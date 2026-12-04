@@ -1,0 +1,15 @@
+# Conditional values in Python 3.10 to 3.13
+
+K30 extends value recovery in `xxdecompiler_python_values.c`. It keeps the original normalized instructions and the I2fix proof guards. Public API and ABI are unchanged.
+
+The copied-continuation proof admits a bounded forward graph with at most 4,096 operations and 64 return leaves. Every operation must be an expression, an accepted forward edge, an exact Boolean keep protocol, or part of the identical terminal continuation. Continuations preserve raw operands and flags. Python 3.13 fused local loads are compared through their validated canonical local slots; store fusion is not generalized. Every arm must retain the same stack prefix and produce exactly one merged value. Exception entries, generators, alternate entries, backward edges, incompatible stack transformations and mixed ordinary shared/copy continuations are refused. A private graph view replaces the proven copies with forward joins. Original instruction provenance and claims are retained.
+
+An isolated recovery attempt preserves an already supported spelling before trying this extension. Its statements and diagnostics are private. A declined attempt restores instruction and edge claims. Tail and predicate dispatch require no pending keyword metadata. The work, arena, graph, recursion, leaf and operation limits remain enforced.
+
+Compound predicates are reduced only in a proven value graph or a forward expression diamond. The complete two-exit decision graph must reduce by single-entry `and`/`or` composition. Operand evaluations keep their order and are never duplicated. None tests retain their polarity. Python 3.13 truth tests require a Boolean conversion or a supported comparison that already produces a Boolean. A raw `UNARY_NOT` before a 3.13 jump is refused because printing it changes the compiler instruction history. Boolean `COPY 1` protocols retain their release-specific conversion and pop sequence.
+
+A value after a terminal statement needs an independent entry and every path through the preceding arm must return or raise. Its continuation stays under an explicit `else`, and an early None return remains explicit. The optimizer's mixed copied/shared store/return continuation remains a named fallback until a statement-exit factoring proof can recover it. Partially terminal statement arms are not reclassified as terminal.
+
+The compile-only gate `xxdecompiler_python_values_310/311/312/313` verifies original fixtures and snapshots, checks bytecode mutations, preserves raw None return provenance, and exercises instruction limits. It uses the unchanged strict comparator. Inputs and emitted sources are compiled only.
+
+Protected expression regions and additional releases must be connected after integration with their respective protocol proofs. This extension does not infer exception coverage or new release rows. Statement Boolean decisions, loop skeletons, constant table histories and unrelated stack creation protocols retain their existing recovery paths.

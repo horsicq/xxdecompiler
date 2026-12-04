@@ -1,0 +1,35 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "(a, b) = (b, a)\n(a, b, c) = (c, a, b)\ndef swapped(a, b, c):\n    (a, b) = (b, a)\n    (a, b, c) = (c, a, b)\n    for x in a:\n        (a, b) = (b, a)\n    return (a, b, c)\nclass C:\n    (x, y) = (left(), right())\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "swapped", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "C", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 3
+  }
+}

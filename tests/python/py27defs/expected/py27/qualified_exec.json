@@ -1,0 +1,63 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def qualified(a, source, namespace):\n    exec (source) in (namespace)\n    def inner():\n        return a\n    return inner\ndef explicit_none(a, source):\n    exec (source) in (None)\n    return (\n    lambda : a)\ndef exec_generator(source, namespace):\n    exec (source) in (namespace)\n    (yield 1)\ndef star_generator():\n    from math import *\n    (yield 1)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "qualified", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "inner", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "explicit_none", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<lambda>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "exec_generator", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "star_generator", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 7
+  }
+}

@@ -1,0 +1,112 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "class Bare:\n    'old style docstring'\n    value = 1\n@decorate\nclass Derived(Base):\n    'new style docstring'\n    def method(self, value=1):\n        return value\ndef factory(seed):\n    class Captured(object):\n        def method(self):\n            return seed\n    def inner(a=1, *args, **kwargs):\n        return (seed, a, args, kwargs)\n    callback = (\n    lambda a=2: (seed, a))\n    return (Captured, inner, callback)\ndef tuple_parameters(a, (b, (c, d)), default=1, *args, **kwargs):\n    return (a, b, c, d, default, args, kwargs)\ndef generator(values):\n    try:\n        try:\n            for value in values:\n                (yield value)\n        except E, error:\n            (yield error)\n    finally:\n        cleanup()\nexpression = (\n((value + 1) for value in values if value))\ndef nested_expression(values):\n    return (\n    ((value * 2) for value in values))\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "Bare", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "Derived", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "method", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "factory", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "Captured", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "method", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "inner", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<lambda>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "tuple_parameters", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "generator", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<genexpr>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "nested_expression", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<genexpr>", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 14
+  }
+}

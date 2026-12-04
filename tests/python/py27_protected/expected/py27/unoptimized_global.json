@@ -1,0 +1,28 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def f(code, g, l):\n    global result\n    try:\n        exec (code) in (g), (l)\n    except E:\n        pass\n    return result\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "f", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 2
+  }
+}

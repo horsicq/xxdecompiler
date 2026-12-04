@@ -1,0 +1,56 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def unpacked(a, (b, (c, d)), x=2, *args, **kw):\n    return (((a + b) + c) + d)\ndef many((a,), (b, c)=(1, 2)):\n    return ((a + b) + c)\npair = (\nlambda (a, b), c=1: ((a + b) + c))\ndef captured((a, b)):\n    return (\n    lambda : (a + b))\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "unpacked", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "many", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<lambda>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "captured", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<lambda>", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 6
+  }
+}

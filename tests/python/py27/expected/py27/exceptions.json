@@ -1,0 +1,49 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def handlers(work, cleanup):\n    try:\n        try:\n            work()\n        except E, error:\n            recover(error)\n        except (A, B), error:\n            recover(error)\n        except:\n            recover(None)\n        else:\n            done()\n    finally:\n        cleanup()\ndef managers(cm):\n    with cm():\n        work()\n    with cm() as value:\n        use(value)\n    with cm():\n        with cm() as other:\n            use(other)\ndef protected(values, cm):\n    for value in values:\n        try:\n            try:\n                with cm() as entered:\n                    if entered:\n                        continue\n                    if value:\n                        break\n                    return entered\n            except E, error:\n                if error:\n                    continue\n                break\n        finally:\n            cleanup()\ndef finally_exits(values):\n    for value in values:\n        try:\n            work(value)\n        finally:\n            if value:\n                break\n            return value\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "handlers", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "managers", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "protected", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "finally_exits", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 5
+  }
+}

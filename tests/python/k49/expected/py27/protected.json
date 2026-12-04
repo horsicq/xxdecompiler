@@ -1,0 +1,35 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def protected(xs, obj):\n    try:\n        ((obj).a, (b, c)) = xs\n    except E, (a, b):\n        obj(a, b)\ndef protected_manager(xs, obj, cm):\n    with cm as (c, d):\n        ((obj).a, ((obj).b, e)) = xs\n        obj(d)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "protected", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "protected_manager", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 3
+  }
+}

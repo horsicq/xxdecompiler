@@ -1,0 +1,35 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "from __future__ import division, absolute_import, with_statement, print_function, unicode_literals\nplain = u'unicode default'\nraw = b'\\x80\\xff'\nexplicit = u'\\u20ac'\ndef printing(a, b):\n    print(a, b, end=u' ')\ndef divided(a, b):\n    return (a / b)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "printing", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "divided", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 3
+  }
+}

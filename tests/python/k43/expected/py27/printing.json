@@ -1,0 +1,28 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def statements(a, b, dest, source, namespace, local):\n    print\n    print (a), (b)\n    print (a), (b),\n    print >>(dest)\n    print >>(dest), (a), (b)\n    print >>(dest), (a), (b),\n    exec (source)\n    exec (source) in (namespace)\n    exec (source) in (namespace), (local)\n    return (`(a)`, (a != b))\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "statements", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 2
+  }
+}

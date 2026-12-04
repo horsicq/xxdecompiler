@@ -1,0 +1,28 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def slices(a, i, j, step, value, key, item):\n    (a)[:] = value\n    (a)[i:] = value\n    (a)[:j] = value\n    (a)[i:j] = value\n    del (a)[:]\n    del (a)[i:]\n    del (a)[:j]\n    del (a)[i:j]\n    (a)[i:j] += value\n    (a)[::step] += value\n    return ((a)[:], (a)[i:], (a)[:j], (a)[i:j], (a)[i:j:step], {key(): item()}, {i, j})\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "slices", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 2
+  }
+}

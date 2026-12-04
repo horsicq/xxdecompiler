@@ -1,0 +1,645 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "path": "src/match_as.py",
+      "sha256": "cbc824e301b87359f22d270f83278b929ef62d1caa57bc14725a7c191d50e8d5",
+      "size": 209
+    },
+    {
+      "path": "src/match_captures.py",
+      "sha256": "b279f99b5d01091900caf855c668dec532937d9fd7b1a9e05a3e18ef161fb173",
+      "size": 183
+    },
+    {
+      "path": "src/match_class.py",
+      "sha256": "6c9da83e357894d26bae6cfcfc730e36ebf6f571cd1e71c79780c38525353c11",
+      "size": 194
+    },
+    {
+      "path": "src/match_class_keywords.py",
+      "sha256": "c696aa0b7659019fe1760083772bb6b47ca8e2875fba2b302270d74e88abfda8",
+      "size": 219
+    },
+    {
+      "path": "src/match_literal.py",
+      "sha256": "e475d16fbd5264a17bb712fc5ebd8845870116a22f0b2d36c6afb3821acafdf4",
+      "size": 212
+    },
+    {
+      "path": "src/match_mapping.py",
+      "sha256": "2f1ffdf251a57ab5d9508acd569eb83d6e62edfcbbd021cd301ded4f05327e9d",
+      "size": 202
+    },
+    {
+      "path": "src/match_mapping_empty.py",
+      "sha256": "eb9fd5602aa5cf0bca3f50a299270a785e8f21395e92d151b83c8ba145654a98",
+      "size": 149
+    },
+    {
+      "path": "src/match_mapping_rest.py",
+      "sha256": "35915ca29de9fee34548bdc88321a9dc855e202ee582d8989fd5e5400b2e26b6",
+      "size": 212
+    },
+    {
+      "path": "src/match_mapping_values.py",
+      "sha256": "107a78975563f552c9be199225ad1c83a72408b8a5a15774b16caa23d11a8d09",
+      "size": 231
+    },
+    {
+      "path": "src/match_module.py",
+      "sha256": "218e679dd3b854cefac7272e5c688f7309cf15c766ed58d759ec6179a95c2fc0",
+      "size": 299
+    },
+    {
+      "path": "src/match_nested.py",
+      "sha256": "4a21a51f5eb3a5320e781a7ff0dc1214cb1e391e691f44fa973a4036a09c1a50",
+      "size": 184
+    },
+    {
+      "path": "src/match_or.py",
+      "sha256": "32a8a28a6f133e9dee1d7107a9265a158556d9e2c50c3827cacc5c4341026f88",
+      "size": 214
+    },
+    {
+      "path": "src/match_or_classes.py",
+      "sha256": "d0536cb9273a7671ccbc692d412694a5eb05ac0e49080c0ebb53ff6e32761397",
+      "size": 158
+    },
+    {
+      "path": "src/match_or_join.py",
+      "sha256": "c5879a454c43dc6785d35ab145091b13109113cb46e10636173afb45f940e3cc",
+      "size": 341
+    },
+    {
+      "path": "src/match_sequence.py",
+      "sha256": "b3e2fb1ca636a134126f336907bf5edc21a25dc0f176279c44dfa66ebb08e110",
+      "size": 200
+    },
+    {
+      "path": "src/match_signed.py",
+      "sha256": "42990e86c1bcb354bb7c51fbeeb6601916b253fa3d4bf5c145762f3af8fadce5",
+      "size": 266
+    },
+    {
+      "path": "src/match_single_guard.py",
+      "sha256": "a5ff7cda9fbfde1ba67d07d5baf889cbb12e382684e43d4314ff9a05adb47668",
+      "size": 180
+    },
+    {
+      "path": "src/match_statements.py",
+      "sha256": "dbf90da08fa83dc21559c0600610aff3984c49f5d9270bf50955a71e8f64d98e",
+      "size": 176
+    },
+    {
+      "path": "src/match_subject_call.py",
+      "sha256": "023635acc88d17994da56a88f0230f034dd21412dc314e26556f53c1d5423642",
+      "size": 194
+    },
+    {
+      "path": "src/match_tail.py",
+      "sha256": "76be4ad9633f475d29ea8cb2fe043e6d38a59aa466a6c45c9df0482a15d783c5",
+      "size": 207
+    },
+    {
+      "path": "src/match_values.py",
+      "sha256": "b150d92493b96aa1973c5a5e0c549b28d64e016b8c07a5c72d1b5d174600148c",
+      "size": 175
+    },
+    {
+      "path": "src/match_wild_sequences.py",
+      "sha256": "3944312c02d157fa96cc7f5f0eba7f24c06e37db82d71c1b7b8e530bd1d2a41d",
+      "size": 461
+    },
+    {
+      "path": "src/pep_aliases.py",
+      "sha256": "9d1aeb9f6caf4c243906e07e2489325e9b134dbe0548cae165195293cfd1de76",
+      "size": 202
+    },
+    {
+      "path": "src/pep_all.py",
+      "sha256": "1e8d92925d500ade02b48995ce906c242e22da3b9a3e52148ab75640ea9f6c83",
+      "size": 333
+    },
+    {
+      "path": "src/pep_classes.py",
+      "sha256": "51cdb6105a62fcd1a6bafef1f4b298dc297ff37fece4068d75da576b0449f072",
+      "size": 245
+    },
+    {
+      "path": "src/pep_defaults.py",
+      "sha256": "967e4add7dff1e38579a5648fc7490b7e58c0fb825bd469811973cbaec7575aa",
+      "size": 153
+    },
+    {
+      "path": "src/pep_functions.py",
+      "sha256": "fc97e5c2bedd5f6d12d5433351599882a5a9bb5216f9391431ef8ca56e4601b7",
+      "size": 300
+    },
+    {
+      "path": "src/pep_nested.py",
+      "sha256": "714cd38a005c7ed38a749ab30a368aaecb56b45dba3b1ebb0e7ed2cb92cfe152",
+      "size": 201
+    },
+    {
+      "path": "expected/py310/match_as.py",
+      "sha256": "328a46884957fcb4bbb3d9efaac247af424d106d0d911e4d6c802823a4c42f22",
+      "size": 175
+    },
+    {
+      "path": "expected/py310/match_captures.py",
+      "sha256": "842384276735e781b6538bd0fae5222bd5f7dbc356eedf4cd923759f92955f19",
+      "size": 83
+    },
+    {
+      "path": "expected/py310/match_class.py",
+      "sha256": "5a103d7cfb734da883bb6b1b79c4e02c8e0d21db78d3f4c52713ecf0da1a7353",
+      "size": 158
+    },
+    {
+      "path": "expected/py310/match_class_keywords.py",
+      "sha256": "886eebe76a55a903d9032a058eed723efa2e16aa40145eff9273fdacefebb902",
+      "size": 181
+    },
+    {
+      "path": "expected/py310/match_literal.py",
+      "sha256": "b149b3770f2828929fef2e7a7306d0fb31417d4d277b950db5d02979ae2c76a5",
+      "size": 208
+    },
+    {
+      "path": "expected/py310/match_mapping.py",
+      "sha256": "9277b893ec5ff4e2e797e25a0c9b36624300defb9946466adc03b2edbb5f69bb",
+      "size": 164
+    },
+    {
+      "path": "expected/py310/match_mapping_empty.py",
+      "sha256": "7408ca16f9f2422e0ccd685d0b642066984ebe79034fd7df6d4353a5ff5e1829",
+      "size": 98
+    },
+    {
+      "path": "expected/py310/match_mapping_rest.py",
+      "sha256": "fbb69d1ba1bd66d9b597d107555c12fedef5875f520eff739cfca74e5eb19636",
+      "size": 174
+    },
+    {
+      "path": "expected/py310/match_mapping_values.py",
+      "sha256": "51819df93f50c159bec31dd6faa833311734de68e15e99d5cc13643538a7822e",
+      "size": 155
+    },
+    {
+      "path": "expected/py310/match_module.py",
+      "sha256": "7f345d379abcd57476e7d8c032727b985e11a01c6b76f015b723d656dd283bdc",
+      "size": 223
+    },
+    {
+      "path": "expected/py310/match_nested.py",
+      "sha256": "2d12d7d8cbcfae1975f2ae0ab8936c83d033034cac961955f260e63f4aa5ce60",
+      "size": 133
+    },
+    {
+      "path": "expected/py310/match_or.py",
+      "sha256": "9e05638c3c034f9416d5899106ff352be6e2658e0f3bffe43b3d4df331b3ac3d",
+      "size": 210
+    },
+    {
+      "path": "expected/py310/match_or_classes.py",
+      "sha256": "9ec44f355a985a6aa76ac5e7e9e31a3c4d27884c75d65a2f4eee4aa7eec7aa1e",
+      "size": 109
+    },
+    {
+      "path": "expected/py310/match_or_join.py",
+      "sha256": "fec4b1a43c2296d59cd03d936733113ab09e07824566099e542bf4857e4a81e3",
+      "size": 308
+    },
+    {
+      "path": "expected/py310/match_sequence.py",
+      "sha256": "c46fa948eddb78ef6d7034c036ef974389851075f4313f36b432ce6ae8f42e0c",
+      "size": 179
+    },
+    {
+      "path": "expected/py310/match_signed.py",
+      "sha256": "4557aa35aca708cca8e4741a027406e1b18fc9d6e3fd6092ef0221c465014e73",
+      "size": 190
+    },
+    {
+      "path": "expected/py310/match_single_guard.py",
+      "sha256": "bb09b1446de3c5f72dadd39dd874e3afb91e7399083232b43110be5b5144b474",
+      "size": 104
+    },
+    {
+      "path": "expected/py310/match_statements.py",
+      "sha256": "769742d9d9f18730cc7fb9ac15f3d35687de64d76966d23951ab8a7301f67e0b",
+      "size": 184
+    },
+    {
+      "path": "expected/py310/match_subject_call.py",
+      "sha256": "32326db98fa1f1182c4aa8929518b87e175840d2975600701ce1fd7c045fde24",
+      "size": 156
+    },
+    {
+      "path": "expected/py310/match_tail.py",
+      "sha256": "6d56b05a3a90e2405047c10401732bcaa5c5089fd84ae452c027a540deaff884",
+      "size": 239
+    },
+    {
+      "path": "expected/py310/match_values.py",
+      "sha256": "98749cfea7be236bfdbb2f96ad70f48fbb7fa41c6170bafd6057d0622e6c6fc5",
+      "size": 137
+    },
+    {
+      "path": "expected/py310/match_wild_sequences.py",
+      "sha256": "f1fa7de76b3d8f2fb19d089e8658d41660d75008acf59289d33b0ec9dabd90c7",
+      "size": 430
+    },
+    {
+      "path": "expected/py311/match_as.py",
+      "sha256": "328a46884957fcb4bbb3d9efaac247af424d106d0d911e4d6c802823a4c42f22",
+      "size": 175
+    },
+    {
+      "path": "expected/py311/match_captures.py",
+      "sha256": "842384276735e781b6538bd0fae5222bd5f7dbc356eedf4cd923759f92955f19",
+      "size": 83
+    },
+    {
+      "path": "expected/py311/match_class.py",
+      "sha256": "5a103d7cfb734da883bb6b1b79c4e02c8e0d21db78d3f4c52713ecf0da1a7353",
+      "size": 158
+    },
+    {
+      "path": "expected/py311/match_class_keywords.py",
+      "sha256": "886eebe76a55a903d9032a058eed723efa2e16aa40145eff9273fdacefebb902",
+      "size": 181
+    },
+    {
+      "path": "expected/py311/match_literal.py",
+      "sha256": "b149b3770f2828929fef2e7a7306d0fb31417d4d277b950db5d02979ae2c76a5",
+      "size": 208
+    },
+    {
+      "path": "expected/py311/match_mapping.py",
+      "sha256": "9277b893ec5ff4e2e797e25a0c9b36624300defb9946466adc03b2edbb5f69bb",
+      "size": 164
+    },
+    {
+      "path": "expected/py311/match_mapping_empty.py",
+      "sha256": "7408ca16f9f2422e0ccd685d0b642066984ebe79034fd7df6d4353a5ff5e1829",
+      "size": 98
+    },
+    {
+      "path": "expected/py311/match_mapping_rest.py",
+      "sha256": "fbb69d1ba1bd66d9b597d107555c12fedef5875f520eff739cfca74e5eb19636",
+      "size": 174
+    },
+    {
+      "path": "expected/py311/match_mapping_values.py",
+      "sha256": "51819df93f50c159bec31dd6faa833311734de68e15e99d5cc13643538a7822e",
+      "size": 155
+    },
+    {
+      "path": "expected/py311/match_module.py",
+      "sha256": "7f345d379abcd57476e7d8c032727b985e11a01c6b76f015b723d656dd283bdc",
+      "size": 223
+    },
+    {
+      "path": "expected/py311/match_nested.py",
+      "sha256": "2d12d7d8cbcfae1975f2ae0ab8936c83d033034cac961955f260e63f4aa5ce60",
+      "size": 133
+    },
+    {
+      "path": "expected/py311/match_or.py",
+      "sha256": "9e05638c3c034f9416d5899106ff352be6e2658e0f3bffe43b3d4df331b3ac3d",
+      "size": 210
+    },
+    {
+      "path": "expected/py311/match_or_classes.py",
+      "sha256": "9ec44f355a985a6aa76ac5e7e9e31a3c4d27884c75d65a2f4eee4aa7eec7aa1e",
+      "size": 109
+    },
+    {
+      "path": "expected/py311/match_or_join.py",
+      "sha256": "fec4b1a43c2296d59cd03d936733113ab09e07824566099e542bf4857e4a81e3",
+      "size": 308
+    },
+    {
+      "path": "expected/py311/match_sequence.py",
+      "sha256": "c46fa948eddb78ef6d7034c036ef974389851075f4313f36b432ce6ae8f42e0c",
+      "size": 179
+    },
+    {
+      "path": "expected/py311/match_signed.py",
+      "sha256": "4557aa35aca708cca8e4741a027406e1b18fc9d6e3fd6092ef0221c465014e73",
+      "size": 190
+    },
+    {
+      "path": "expected/py311/match_single_guard.py",
+      "sha256": "bb09b1446de3c5f72dadd39dd874e3afb91e7399083232b43110be5b5144b474",
+      "size": 104
+    },
+    {
+      "path": "expected/py311/match_statements.py",
+      "sha256": "369d851b2b59e8f4f73d1b3e919344dea3d56e7572b1928d6b7b6ff852e90f33",
+      "size": 145
+    },
+    {
+      "path": "expected/py311/match_subject_call.py",
+      "sha256": "32326db98fa1f1182c4aa8929518b87e175840d2975600701ce1fd7c045fde24",
+      "size": 156
+    },
+    {
+      "path": "expected/py311/match_tail.py",
+      "sha256": "ebefabac137a2d97d8ccc98e835474a278fc7c5f4067711c9ae95e642bf307e9",
+      "size": 171
+    },
+    {
+      "path": "expected/py311/match_values.py",
+      "sha256": "98749cfea7be236bfdbb2f96ad70f48fbb7fa41c6170bafd6057d0622e6c6fc5",
+      "size": 137
+    },
+    {
+      "path": "expected/py311/match_wild_sequences.py",
+      "sha256": "f1fa7de76b3d8f2fb19d089e8658d41660d75008acf59289d33b0ec9dabd90c7",
+      "size": 430
+    },
+    {
+      "path": "expected/py312/match_as.py",
+      "sha256": "328a46884957fcb4bbb3d9efaac247af424d106d0d911e4d6c802823a4c42f22",
+      "size": 175
+    },
+    {
+      "path": "expected/py312/match_captures.py",
+      "sha256": "842384276735e781b6538bd0fae5222bd5f7dbc356eedf4cd923759f92955f19",
+      "size": 83
+    },
+    {
+      "path": "expected/py312/match_class.py",
+      "sha256": "5a103d7cfb734da883bb6b1b79c4e02c8e0d21db78d3f4c52713ecf0da1a7353",
+      "size": 158
+    },
+    {
+      "path": "expected/py312/match_class_keywords.py",
+      "sha256": "886eebe76a55a903d9032a058eed723efa2e16aa40145eff9273fdacefebb902",
+      "size": 181
+    },
+    {
+      "path": "expected/py312/match_literal.py",
+      "sha256": "b149b3770f2828929fef2e7a7306d0fb31417d4d277b950db5d02979ae2c76a5",
+      "size": 208
+    },
+    {
+      "path": "expected/py312/match_mapping.py",
+      "sha256": "9277b893ec5ff4e2e797e25a0c9b36624300defb9946466adc03b2edbb5f69bb",
+      "size": 164
+    },
+    {
+      "path": "expected/py312/match_mapping_empty.py",
+      "sha256": "7408ca16f9f2422e0ccd685d0b642066984ebe79034fd7df6d4353a5ff5e1829",
+      "size": 98
+    },
+    {
+      "path": "expected/py312/match_mapping_rest.py",
+      "sha256": "fbb69d1ba1bd66d9b597d107555c12fedef5875f520eff739cfca74e5eb19636",
+      "size": 174
+    },
+    {
+      "path": "expected/py312/match_mapping_values.py",
+      "sha256": "51819df93f50c159bec31dd6faa833311734de68e15e99d5cc13643538a7822e",
+      "size": 155
+    },
+    {
+      "path": "expected/py312/match_module.py",
+      "sha256": "7f345d379abcd57476e7d8c032727b985e11a01c6b76f015b723d656dd283bdc",
+      "size": 223
+    },
+    {
+      "path": "expected/py312/match_nested.py",
+      "sha256": "2d12d7d8cbcfae1975f2ae0ab8936c83d033034cac961955f260e63f4aa5ce60",
+      "size": 133
+    },
+    {
+      "path": "expected/py312/match_or.py",
+      "sha256": "9e05638c3c034f9416d5899106ff352be6e2658e0f3bffe43b3d4df331b3ac3d",
+      "size": 210
+    },
+    {
+      "path": "expected/py312/match_or_classes.py",
+      "sha256": "9ec44f355a985a6aa76ac5e7e9e31a3c4d27884c75d65a2f4eee4aa7eec7aa1e",
+      "size": 109
+    },
+    {
+      "path": "expected/py312/match_or_join.py",
+      "sha256": "fec4b1a43c2296d59cd03d936733113ab09e07824566099e542bf4857e4a81e3",
+      "size": 308
+    },
+    {
+      "path": "expected/py312/match_sequence.py",
+      "sha256": "c46fa948eddb78ef6d7034c036ef974389851075f4313f36b432ce6ae8f42e0c",
+      "size": 179
+    },
+    {
+      "path": "expected/py312/match_signed.py",
+      "sha256": "4557aa35aca708cca8e4741a027406e1b18fc9d6e3fd6092ef0221c465014e73",
+      "size": 190
+    },
+    {
+      "path": "expected/py312/match_single_guard.py",
+      "sha256": "bb09b1446de3c5f72dadd39dd874e3afb91e7399083232b43110be5b5144b474",
+      "size": 104
+    },
+    {
+      "path": "expected/py312/match_statements.py",
+      "sha256": "769742d9d9f18730cc7fb9ac15f3d35687de64d76966d23951ab8a7301f67e0b",
+      "size": 184
+    },
+    {
+      "path": "expected/py312/match_subject_call.py",
+      "sha256": "32326db98fa1f1182c4aa8929518b87e175840d2975600701ce1fd7c045fde24",
+      "size": 156
+    },
+    {
+      "path": "expected/py312/match_tail.py",
+      "sha256": "6d56b05a3a90e2405047c10401732bcaa5c5089fd84ae452c027a540deaff884",
+      "size": 239
+    },
+    {
+      "path": "expected/py312/match_values.py",
+      "sha256": "98749cfea7be236bfdbb2f96ad70f48fbb7fa41c6170bafd6057d0622e6c6fc5",
+      "size": 137
+    },
+    {
+      "path": "expected/py312/match_wild_sequences.py",
+      "sha256": "f1fa7de76b3d8f2fb19d089e8658d41660d75008acf59289d33b0ec9dabd90c7",
+      "size": 430
+    },
+    {
+      "path": "expected/py312/pep_aliases.py",
+      "sha256": "cfe1c47ec41ff578913afd70ef9ccdae6e01ece8da59d448e16e338e5e4510f7",
+      "size": 121
+    },
+    {
+      "path": "expected/py312/pep_all.py",
+      "sha256": "e29358ab992c6bfb7e3db8f41a6f79dcc30f553d4541c0fa038ef8a6bca37c92",
+      "size": 262
+    },
+    {
+      "path": "expected/py312/pep_classes.py",
+      "sha256": "e3db3f90d8ff52b5a67ea0ee1e094dbece854c357a8026a54a88bc1aefffc012",
+      "size": 181
+    },
+    {
+      "path": "expected/py312/pep_defaults.py",
+      "sha256": "c12576af8324d2fdcbc4f52c041b676cdeb2ab331aba81fbe49dca9befb981ca",
+      "size": 71
+    },
+    {
+      "path": "expected/py312/pep_functions.py",
+      "sha256": "fd03aa0e9c072341402bcbd47bf01f5173258787c131fb98de34ef549760c6a1",
+      "size": 227
+    },
+    {
+      "path": "expected/py312/pep_nested.py",
+      "sha256": "97d8957ae51979bfb32a3dcf8d188091127590ef7e7088dca2565733b9427d71",
+      "size": 133
+    },
+    {
+      "path": "expected/py313/match_as.py",
+      "sha256": "328a46884957fcb4bbb3d9efaac247af424d106d0d911e4d6c802823a4c42f22",
+      "size": 175
+    },
+    {
+      "path": "expected/py313/match_captures.py",
+      "sha256": "842384276735e781b6538bd0fae5222bd5f7dbc356eedf4cd923759f92955f19",
+      "size": 83
+    },
+    {
+      "path": "expected/py313/match_class.py",
+      "sha256": "5a103d7cfb734da883bb6b1b79c4e02c8e0d21db78d3f4c52713ecf0da1a7353",
+      "size": 158
+    },
+    {
+      "path": "expected/py313/match_class_keywords.py",
+      "sha256": "886eebe76a55a903d9032a058eed723efa2e16aa40145eff9273fdacefebb902",
+      "size": 181
+    },
+    {
+      "path": "expected/py313/match_literal.py",
+      "sha256": "b149b3770f2828929fef2e7a7306d0fb31417d4d277b950db5d02979ae2c76a5",
+      "size": 208
+    },
+    {
+      "path": "expected/py313/match_mapping.py",
+      "sha256": "9277b893ec5ff4e2e797e25a0c9b36624300defb9946466adc03b2edbb5f69bb",
+      "size": 164
+    },
+    {
+      "path": "expected/py313/match_mapping_empty.py",
+      "sha256": "7408ca16f9f2422e0ccd685d0b642066984ebe79034fd7df6d4353a5ff5e1829",
+      "size": 98
+    },
+    {
+      "path": "expected/py313/match_mapping_rest.py",
+      "sha256": "fbb69d1ba1bd66d9b597d107555c12fedef5875f520eff739cfca74e5eb19636",
+      "size": 174
+    },
+    {
+      "path": "expected/py313/match_mapping_values.py",
+      "sha256": "51819df93f50c159bec31dd6faa833311734de68e15e99d5cc13643538a7822e",
+      "size": 155
+    },
+    {
+      "path": "expected/py313/match_module.py",
+      "sha256": "7f345d379abcd57476e7d8c032727b985e11a01c6b76f015b723d656dd283bdc",
+      "size": 223
+    },
+    {
+      "path": "expected/py313/match_nested.py",
+      "sha256": "2d12d7d8cbcfae1975f2ae0ab8936c83d033034cac961955f260e63f4aa5ce60",
+      "size": 133
+    },
+    {
+      "path": "expected/py313/match_or.py",
+      "sha256": "9e05638c3c034f9416d5899106ff352be6e2658e0f3bffe43b3d4df331b3ac3d",
+      "size": 210
+    },
+    {
+      "path": "expected/py313/match_or_classes.py",
+      "sha256": "9ec44f355a985a6aa76ac5e7e9e31a3c4d27884c75d65a2f4eee4aa7eec7aa1e",
+      "size": 109
+    },
+    {
+      "path": "expected/py313/match_or_join.py",
+      "sha256": "fec4b1a43c2296d59cd03d936733113ab09e07824566099e542bf4857e4a81e3",
+      "size": 308
+    },
+    {
+      "path": "expected/py313/match_sequence.py",
+      "sha256": "c46fa948eddb78ef6d7034c036ef974389851075f4313f36b432ce6ae8f42e0c",
+      "size": 179
+    },
+    {
+      "path": "expected/py313/match_signed.py",
+      "sha256": "4557aa35aca708cca8e4741a027406e1b18fc9d6e3fd6092ef0221c465014e73",
+      "size": 190
+    },
+    {
+      "path": "expected/py313/match_single_guard.py",
+      "sha256": "bb09b1446de3c5f72dadd39dd874e3afb91e7399083232b43110be5b5144b474",
+      "size": 104
+    },
+    {
+      "path": "expected/py313/match_statements.py",
+      "sha256": "769742d9d9f18730cc7fb9ac15f3d35687de64d76966d23951ab8a7301f67e0b",
+      "size": 184
+    },
+    {
+      "path": "expected/py313/match_subject_call.py",
+      "sha256": "32326db98fa1f1182c4aa8929518b87e175840d2975600701ce1fd7c045fde24",
+      "size": 156
+    },
+    {
+      "path": "expected/py313/match_tail.py",
+      "sha256": "6d56b05a3a90e2405047c10401732bcaa5c5089fd84ae452c027a540deaff884",
+      "size": 239
+    },
+    {
+      "path": "expected/py313/match_values.py",
+      "sha256": "98749cfea7be236bfdbb2f96ad70f48fbb7fa41c6170bafd6057d0622e6c6fc5",
+      "size": 137
+    },
+    {
+      "path": "expected/py313/match_wild_sequences.py",
+      "sha256": "f1fa7de76b3d8f2fb19d089e8658d41660d75008acf59289d33b0ec9dabd90c7",
+      "size": 430
+    },
+    {
+      "path": "expected/py313/pep_aliases.py",
+      "sha256": "cfe1c47ec41ff578913afd70ef9ccdae6e01ece8da59d448e16e338e5e4510f7",
+      "size": 121
+    },
+    {
+      "path": "expected/py313/pep_all.py",
+      "sha256": "e29358ab992c6bfb7e3db8f41a6f79dcc30f553d4541c0fa038ef8a6bca37c92",
+      "size": 262
+    },
+    {
+      "path": "expected/py313/pep_classes.py",
+      "sha256": "e3db3f90d8ff52b5a67ea0ee1e094dbece854c357a8026a54a88bc1aefffc012",
+      "size": 181
+    },
+    {
+      "path": "expected/py313/pep_defaults.py",
+      "sha256": "c12576af8324d2fdcbc4f52c041b676cdeb2ab331aba81fbe49dca9befb981ca",
+      "size": 71
+    },
+    {
+      "path": "expected/py313/pep_functions.py",
+      "sha256": "fd03aa0e9c072341402bcbd47bf01f5173258787c131fb98de34ef549760c6a1",
+      "size": 227
+    },
+    {
+      "path": "expected/py313/pep_nested.py",
+      "sha256": "97d8957ae51979bfb32a3dcf8d188091127590ef7e7088dca2565733b9427d71",
+      "size": 133
+    }
+  ]
+}

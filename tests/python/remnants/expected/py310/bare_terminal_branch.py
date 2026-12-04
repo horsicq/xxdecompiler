@@ -1,0 +1,17 @@
+def launch(child, payload, mode, action, stop, wait):
+    if child:
+        try:
+            if payload is None:
+                action()
+            else:
+                action(payload)
+        except:
+            stop(71)
+    else:
+        if mode:
+            return payload
+        while 71:
+            result = wait()
+            if result.pending:
+                continue
+            return result.value

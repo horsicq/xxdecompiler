@@ -1,0 +1,69 @@
+{
+  "files": [
+    {
+      "flags": 64, 
+      "pyc_sha256": "02b936832629ba2412ff141905bb0d1e5f16b0188014116a2eb85375f296a804", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "comprehension_not_and.py", 
+      "source_sha256": "6e56e68ee79c48776c86db8bbf49e3e63093eab5eaa07279a136b6455bfa9f7e"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "791650f1dfb4b9771c4dbced021d1512dbf24bac2be26ae0f426f565ac42233e", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "raise_module.py", 
+      "source_sha256": "fabae328287d416ab40bfa7b5d5d9d08c622205f17998d433e05ee6a13e50547"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "031d73a11020c79059ce369fd66e81d0b9b6c9faef60859bf309c749020089d6", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "raise_nested.py", 
+      "source_sha256": "2fceb257cd6602e19454c9d6c42f6d4fcabb7d884252d33e6e43cb383f7620ab"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "c83de0cc3afa7e70f68965afc46ea1a09eb2738a5e9195cf5fefbcd2fc3f5bbd", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "raise_suffix.py", 
+      "source_sha256": "76bc3cd7b893f9c3e92bccb4c609d1c1a54a6afc49173c0e3fea6addb0e73e2b"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "d3cb6ce04f315d5ad724766b87e8c1f2a9f673318ed0ed6612e184e896e65a41", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "terminal_try_else.py", 
+      "source_sha256": "5a9ad0c2d20366e2a02546dd756abe9301838eb5e9b61994610b772674cc3cc5"
+    }
+  ], 
+  "header_bytes": 8, 
+  "interpreter": {
+    "magic": "03f30d0a", 
+    "release": "2.7.18"
+  }
+}

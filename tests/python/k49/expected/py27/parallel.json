@@ -1,0 +1,49 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def parallel2(obj, x, y):\n    ((obj).a, (obj).b) = (x(), y())\ndef parallel3(obj, x, y, z):\n    ((obj).a, (obj).b, (obj).c) = (x(), y(), z())\ndef parallel_mixed(obj, x, y, z):\n    (a, (obj).b, (obj)[y()]) = (x(), y(), z())\n    return a\ndef augmented(obj, k, v):\n    (obj).a += v\n    (obj)[k] += v\n    (obj)[k:] += v\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "parallel2", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "parallel3", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "parallel_mixed", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "augmented", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 5
+  }
+}

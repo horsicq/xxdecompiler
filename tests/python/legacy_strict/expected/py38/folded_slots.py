@@ -1,0 +1,10 @@
+def positional(target, keywords):
+    return target(23, **keywords)
+def display(items, last):
+    return [23, *items, *(last,)]
+def configured(value=True):
+    return value
+def folded_history(target, keywords):
+    return target(23, **keywords)
+def explicit_literal(target, keywords):
+    return target(*(23,), **keywords)

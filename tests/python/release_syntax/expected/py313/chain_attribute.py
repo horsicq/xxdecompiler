@@ -1,0 +1,1 @@
+a = owner.value = producer()

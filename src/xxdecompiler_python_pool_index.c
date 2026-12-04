@@ -1,0 +1,152 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_tables.h"
+#include "xxdecompiler_python_fold36.h"
+#include <stdlib.h>
+#include <string.h>
+#define OP(n) XXBYTE_PYTHON_ID_##n
+
+typedef struct pool_entry { xxbyte_python_object object; uint32_t slot; } pool_entry;
+struct py_pool_index { pool_entry *entries; xxbyte_python_object_kind *kinds; uint32_t count; };
+static bool tick(py_source *s) { if (!s->work) return false; --s->work; return true; }
+static int entry_compare(const void *a, const void *b)
+{
+    const pool_entry *x = (const pool_entry *)a, *y = (const pool_entry *)b;
+    if (x->object != y->object) return x->object < y->object ? -1 : 1;
+    return x->slot < y->slot ? -1 : x->slot > y->slot;
+}
+static bool prepare(py_source *s, py_code *c)
+{
+    if (c->pool_index) return true;
+    uint32_t n = c->view.metadata.const_count;
+    if (n > PY_MAX_OPS) return false;
+    struct py_pool_index *p = (struct py_pool_index *)xdc_arena_alloc(&s->arena, sizeof(*p));
+    if (!p) return false;
+    p->entries = (pool_entry *)xdc_arena_alloc(&s->arena, (n ? n : 1) * sizeof(*p->entries));
+    p->kinds = (xxbyte_python_object_kind *)xdc_arena_alloc(&s->arena, (n ? n : 1) * sizeof(*p->kinds));
+    p->count = n;
+    if (!p->entries || !p->kinds) return false;
+    for (uint32_t i = 0; i < n; i++)
+    {
+        xxbyte_python_object_desc d;
+        if (!tick(s) || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &p->entries[i].object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, p->entries[i].object, &d) != XXBYTE_STATUS_OK) return false;
+        p->entries[i].slot = i;
+        p->kinds[i] = d.kind;
+    }
+    /* Charge a comparison-sort upper bound, independent of the C runtime. */
+    size_t levels = 0;
+    for (uint32_t i = n; i; i >>= 1) ++levels;
+    if (n && levels > s->work / n) return false;
+    s->work -= (size_t)n * levels;
+    qsort(p->entries, n, sizeof(*p->entries), entry_compare);
+    c->pool_index = p;
+    return true;
+}
+static int lower_bound(py_source *s, const struct py_pool_index *p, xxbyte_python_object object, uint32_t *position)
+{
+    uint32_t lo = 0, hi = p->count;
+    while (lo < hi)
+    {
+        if (!tick(s)) return -1;
+        uint32_t mid = lo + (hi - lo) / 2;
+        if (p->entries[mid].object < object) lo = mid + 1; else hi = mid;
+    }
+    *position = lo;
+    return lo < p->count && p->entries[lo].object == object;
+}
+int py_shape_constant_slot(py_source *s, py_code *c, xxbyte_python_object object, uint32_t *slot)
+{
+    uint32_t at;
+    if (!prepare(s, c)) return -1;
+    int found = lower_bound(s, c->pool_index, object, &at);
+    if (found > 0) *slot = c->pool_index->entries[at].slot;
+    return found;
+}
+static bool mark(py_source *s, py_code *c, xxbyte_python_object object, uint8_t *seen, unsigned depth)
+{
+    xxbyte_python_object_desc d;
+    uint32_t at;
+    if (depth > 64 || !tick(s) || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK
+        || lower_bound(s, c->pool_index, object, &at) < 0) return false;
+    while (at < c->pool_index->count && c->pool_index->entries[at].object == object)
+    {
+        if (!tick(s)) return false;
+        seen[c->pool_index->entries[at++].slot] = 1;
+    }
+    if (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET)
+        for (uint32_t i = 0; i < d.count; i++)
+        {
+            xxbyte_python_object child;
+            if (xxbyte_python_object_child(s->file, object, i, &child) != XXBYTE_STATUS_OK || !mark(s, c, child, seen, depth + 1)) return false;
+        }
+    return true;
+}
+
+/* Indexed first-use, unused-slot and unused-name policies. History admissions
+ * retain the independent final source-allocation proof. */
+bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool expanded)
+{
+    if (!prepare(s, c)) goto resource;
+    uint32_t n = c->view.metadata.const_count, prefix = 0;
+    uint8_t *seen = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)n + 1);
+    uint8_t *names = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)c->view.metadata.name_count + 1);
+    if (!seen || !names) goto resource;
+    memset(seen, 0, (size_t)n + 1);
+    memset(names, 0, (size_t)c->view.metadata.name_count + 1);
+    if (index != s->root && !class_body && n) seen[0] = 1;
+    if (c->gen_dead_constant && n > 1) seen[1] = 1;
+    py_fold36_seed(s, c, seen);
+    for (uint32_t pc = 0; pc < c->norm.count; pc++)
+    {
+        const py_op *op = c->norm.ops + pc;
+        if (!tick(s)) goto resource;
+        if (op->raw.operand_count && op->raw.operands[0].type == XXBYTE_OPERAND_INDEX
+            && op->raw.operands[0].kind == XXBYTE_INDEX_NAME && op->arg < c->view.metadata.name_count) names[op->arg] = 1;
+        if (op->id != OP(LOAD_CONST) && op->id != OP(KW_NAMES)) continue;
+        {
+            int history = py_fold36_pool(s, c, pc, seen);
+            if (history < 0) return false;
+            if (history) continue;
+        }
+        xxbyte_python_object loaded;
+        xxbyte_python_object_desc d;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], op->arg, &loaded) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, loaded, &d) != XXBYTE_STATUS_OK || !mark(s, c, loaded, seen, 0)) goto resource;
+        while (prefix < n && (seen[prefix] || c->pool_index->kinds[prefix] == XXBYTE_PYTHON_OBJECT_CODE
+                || c->pool_index->kinds[prefix] == XXBYTE_PYTHON_OBJECT_NONE)) ++prefix;
+        if ((d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && !(expanded && d.count))
+            || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET || d.kind == XXBYTE_PYTHON_OBJECT_CODE) continue;
+        for (uint32_t slot = prefix; slot < op->arg; slot++)
+        {
+            if (!tick(s)) goto resource;
+            xxbyte_python_object_kind kind = c->pool_index->kinds[slot];
+            if (seen[slot] || kind == XXBYTE_PYTHON_OBJECT_CODE || kind == XXBYTE_PYTHON_OBJECT_NONE) continue;
+            if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && kind == XXBYTE_PYTHON_OBJECT_TRUE)
+            { seen[slot] = 1; continue; }
+            if (py_tables_constant(s, c, pc, slot)) continue;
+            py_reason(c->result, op, "constant first-use order retains optimizer history");
+            return false;
+        }
+    }
+    for (uint32_t slot = 0; slot < n; slot++)
+    {
+        if (!tick(s)) goto resource;
+        if (!seen[slot] && !py_tables_unused(s, c, slot) && !(c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12)
+                && c->pool_index->kinds[slot] == XXBYTE_PYTHON_OBJECT_TRUE))
+        {
+            py_reason(c->result, NULL, "unused constant slot requires optimizer-history recovery");
+            return false;
+        }
+    }
+    for (uint32_t slot = 0; slot < c->view.metadata.name_count; slot++)
+    {
+        if (!tick(s)) goto resource;
+        if (!names[slot]) { py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery"); return false; }
+    }
+    return true;
+resource:
+    py_reason(c->result, NULL, "source node/allocation/work limit");
+    return false;
+}

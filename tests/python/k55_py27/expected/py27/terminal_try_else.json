@@ -1,0 +1,28 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def f(x):\n    try:\n        use(x)\n    except E:\n        return False\n    else:\n        return True\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "f", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 2
+  }
+}

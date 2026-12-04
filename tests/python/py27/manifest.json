@@ -1,0 +1,153 @@
+{
+  "files": [
+    {
+      "flags": 64, 
+      "pyc_sha256": "6ecd7f8823f1e7fa0b4f43e73717be2b420ef30e55afa211c858c747b972eb6b", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "comparator_cases.py", 
+      "source_sha256": "0423453d6fe4eacc7a42c8fb490a1288d94d1b97a10f0948e19781ac4bf7cc0e"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "0b4519c2a16ee4491dc52ecc96d2ca4d6531613720cf656a779c85b961a5672c", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "control.py", 
+      "source_sha256": "0f9eee565aa5de7b82ee232c120d6b4bbef6a0fc535d12bc4e8008f41d687cbd"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "0dfdc48b6784b6a1328e55f93376b217dee6fbcdffdb40f0e89fd45bd48f7158", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "definitions.py", 
+      "source_sha256": "959e4d3afb589f655be1d1c8b8e3d1d62627fe1dfc4b992b4b4f912a60558b4c"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "ac8d4d773b2a89c0ed9fa9cb97937522e915adeb88c3d74b7f485a59a6b5e079", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "exceptions.py", 
+      "source_sha256": "3518e8369df30f93ed6a7c6925bdd373a77d14b5e9e8824172bc4f6452b921c5"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "c33aacf8860c0c1a746007b90af6b8e02b7b163a714ecb468485207024f7ff35", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "expressions.py", 
+      "source_sha256": "5e382f9d4b341c3c7ad41199b3b31bd1b398549407551378a51a5935517c654f"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "5c67a75b1e0a9f739f2b89ac617e1cab9e4b82269cf6bae4c156e4bbe9a2683d", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "extended_arg.py", 
+      "source_sha256": "2e7573901fc79ce56efa6e1e1d66f8827ed27fb19b612f2e6c9793a431bb9254"
+    }, 
+    {
+      "flags": 254016, 
+      "pyc_sha256": "3f8b123eba6cfa84c9d06969181303bb186932942fa2d756834a2b3605cdb37f", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "future_all.py", 
+      "source_sha256": "f4fef4fd3661dcd67587adcc580fed24adc4657e4023f2753503e7d55e33f8b5"
+    }, 
+    {
+      "flags": 8256, 
+      "pyc_sha256": "b0bedc55ed1b9915040f644a3d536d36c296cfba24e068b0f39b9e154e143192", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "future_division.py", 
+      "source_sha256": "f3d316df2650f18cb8a7a83fd8dda80dc71d0077d7a2f67f591291ba1057de63"
+    }, 
+    {
+      "flags": 131136, 
+      "pyc_sha256": "b279a0a8353f47173951a6c6296b57419d082fc2cb10d28fbb1820f6a3f25e5f", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "future_unicode.py", 
+      "source_sha256": "c55249265e5be5a3ffd25958cb15a16590b9a0993cf2561f21ddb77567e2cd04"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "5b1b78023b1859c027dbf60eb61eed823a1d568fa51a14664c812bc02f5b44a0", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "literals.py", 
+      "source_sha256": "851dccadb22ad696597da95a090577ee7a7aef8657950bdf26f4ca1fb22c75ab"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "c75ff96066f19742c2a599197484a5f0b5f591ecca1a07a716f38583718d66a5", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "positions.py", 
+      "source_sha256": "87e2c6d2b4682e5f5e9f121f13b762629cb55e4e28632bfd57ae91db6aee9f0b"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "e22144275b34a8e572d642a0c89395af042e685de2b0bfe0cc87b19d5cfb522f", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "statements.py", 
+      "source_sha256": "3eb2a398e6c76a0b2eba37ce4e9a4f829a3de5a7ce349167c878f1f2b10d7d7c"
+    }
+  ], 
+  "header_bytes": 8, 
+  "interpreter": {
+    "magic": "03f30d0a", 
+    "release": "2.7.18"
+  }
+}

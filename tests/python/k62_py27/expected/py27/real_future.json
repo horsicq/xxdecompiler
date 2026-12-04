@@ -1,0 +1,21 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "from __future__ import division\nanswer = ((1) / (3))\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 1
+  }
+}

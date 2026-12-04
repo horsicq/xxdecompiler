@@ -1,0 +1,224 @@
+{
+  "bindings/expected/py310/import_docstring.py": {
+    "original_sha256": "f0b046c5f4af1da5b1b877028a445e88023fdfd9d4f2a2b5870edf2b3df6a634",
+    "replacement_sha256": "f0b046c5f4af1da5b1b877028a445e88023fdfd9d4f2a2b5870edf2b3df6a634",
+    "snapshot": "protected/compat/bindings/expected/py310/import_docstring.py",
+    "status": "verified"
+  },
+  "bindings/expected/py310/import_from.py": {
+    "original_sha256": "3117c1effcbd12e5eadb4bd3e5277f6d254db454c5bf8aad700de2c31e46e2cd",
+    "replacement_sha256": "3117c1effcbd12e5eadb4bd3e5277f6d254db454c5bf8aad700de2c31e46e2cd",
+    "snapshot": "protected/compat/bindings/expected/py310/import_from.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py310/import_name.py": {
+    "original_sha256": "d3f95d19febec5386e65124e467af8a0d9842a5db0c74210c5bbb14f23386e5a",
+    "replacement_sha256": "d3f95d19febec5386e65124e467af8a0d9842a5db0c74210c5bbb14f23386e5a",
+    "snapshot": "protected/compat/bindings/expected/py310/import_name.py",
+    "status": "verified"
+  },
+  "bindings/expected/py310/legacy_reads.py": {
+    "original_sha256": "7d1f75465231a3ca94fc28bea24472f6cd0b9836c896efe032128770cc0af628",
+    "replacement_sha256": "7d1f75465231a3ca94fc28bea24472f6cd0b9836c896efe032128770cc0af628",
+    "snapshot": "protected/compat/bindings/expected/py310/legacy_reads.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py310/protected.py": {
+    "original_sha256": "68cfa7af10f70ae4f166a8041acbc799af62675431d61c0386a36bc87e9a0eb2",
+    "replacement_sha256": "68cfa7af10f70ae4f166a8041acbc799af62675431d61c0386a36bc87e9a0eb2",
+    "snapshot": "protected/compat/bindings/expected/py310/protected.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py310/super_binding.py": {
+    "original_sha256": "508bbcc011912a5480d450beca1e51edf65e6997f08ca2ab54f775535f84f441",
+    "replacement_sha256": "508bbcc011912a5480d450beca1e51edf65e6997f08ca2ab54f775535f84f441",
+    "snapshot": "protected/compat/bindings/expected/py310/super_binding.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py311/import_docstring.py": {
+    "original_sha256": "f0b046c5f4af1da5b1b877028a445e88023fdfd9d4f2a2b5870edf2b3df6a634",
+    "replacement_sha256": "f0b046c5f4af1da5b1b877028a445e88023fdfd9d4f2a2b5870edf2b3df6a634",
+    "snapshot": "protected/compat/bindings/expected/py311/import_docstring.py",
+    "status": "verified"
+  },
+  "bindings/expected/py311/import_from.py": {
+    "original_sha256": "417265a6f3a947c865c31e746f6e775a0c8628120d8538eaff2dca992ee83b67",
+    "replacement_sha256": "417265a6f3a947c865c31e746f6e775a0c8628120d8538eaff2dca992ee83b67",
+    "snapshot": "protected/compat/bindings/expected/py311/import_from.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py311/import_name.py": {
+    "original_sha256": "d3f95d19febec5386e65124e467af8a0d9842a5db0c74210c5bbb14f23386e5a",
+    "replacement_sha256": "d3f95d19febec5386e65124e467af8a0d9842a5db0c74210c5bbb14f23386e5a",
+    "snapshot": "protected/compat/bindings/expected/py311/import_name.py",
+    "status": "verified"
+  },
+  "bindings/expected/py311/legacy_reads.py": {
+    "original_sha256": "a50945aae5bbcd1682fd47457759a1e31e8974a07483d610fc5de677f7469c5d",
+    "replacement_sha256": "a50945aae5bbcd1682fd47457759a1e31e8974a07483d610fc5de677f7469c5d",
+    "snapshot": "protected/compat/bindings/expected/py311/legacy_reads.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py311/protected.py": {
+    "original_sha256": "64ad1122911ed04e18f35ddff96e9d92cbd53c208cdb7ccb019ee0ede8b188ad",
+    "replacement_sha256": "64ad1122911ed04e18f35ddff96e9d92cbd53c208cdb7ccb019ee0ede8b188ad",
+    "snapshot": "protected/compat/bindings/expected/py311/protected.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py311/super_binding.py": {
+    "original_sha256": "beda2a2582394cab14cbc0687c384aaf5a46d7db38c2fa03bf74bf39b4d64e4e",
+    "replacement_sha256": "beda2a2582394cab14cbc0687c384aaf5a46d7db38c2fa03bf74bf39b4d64e4e",
+    "snapshot": "protected/compat/bindings/expected/py311/super_binding.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py313/import_docstring.py": {
+    "original_sha256": "f0b046c5f4af1da5b1b877028a445e88023fdfd9d4f2a2b5870edf2b3df6a634",
+    "replacement_sha256": "f0b046c5f4af1da5b1b877028a445e88023fdfd9d4f2a2b5870edf2b3df6a634",
+    "snapshot": "protected/compat/bindings/expected/py313/import_docstring.py",
+    "status": "verified"
+  },
+  "bindings/expected/py313/import_from.py": {
+    "original_sha256": "3e21977f06065378aea356373dcd923a58ba7510dad4ac46b58d4359e540c6d2",
+    "replacement_sha256": "3e21977f06065378aea356373dcd923a58ba7510dad4ac46b58d4359e540c6d2",
+    "snapshot": "protected/compat/bindings/expected/py313/import_from.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py313/import_name.py": {
+    "original_sha256": "d3f95d19febec5386e65124e467af8a0d9842a5db0c74210c5bbb14f23386e5a",
+    "replacement_sha256": "d3f95d19febec5386e65124e467af8a0d9842a5db0c74210c5bbb14f23386e5a",
+    "snapshot": "protected/compat/bindings/expected/py313/import_name.py",
+    "status": "verified"
+  },
+  "bindings/expected/py313/legacy_reads.py": {
+    "original_sha256": "9e4aba0d00799a1d2ab800db06fa9c67a69452e291324b301f28b708c1221e4f",
+    "replacement_sha256": "9e4aba0d00799a1d2ab800db06fa9c67a69452e291324b301f28b708c1221e4f",
+    "snapshot": "protected/compat/bindings/expected/py313/legacy_reads.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py313/protected.py": {
+    "original_sha256": "022e996285b449fc904eb16623ad00a7f5e58e39dadfea136bd09e1e2af72afe",
+    "replacement_sha256": "022e996285b449fc904eb16623ad00a7f5e58e39dadfea136bd09e1e2af72afe",
+    "snapshot": "protected/compat/bindings/expected/py313/protected.py",
+    "status": "incomplete"
+  },
+  "bindings/expected/py313/super_binding.py": {
+    "original_sha256": "c25a4abaaabe2c037c48f817bd09b7fb120d7f9edab433e3290d9f1052bf0c77",
+    "replacement_sha256": "c25a4abaaabe2c037c48f817bd09b7fb120d7f9edab433e3290d9f1052bf0c77",
+    "snapshot": "protected/compat/bindings/expected/py313/super_binding.py",
+    "status": "incomplete"
+  },
+  "elif/expected/py310/comments.py": {
+    "original_sha256": "89622ae93ace113c46832202665681e60aa256f1a85a775f885aae74988ab616",
+    "replacement_sha256": "89622ae93ace113c46832202665681e60aa256f1a85a775f885aae74988ab616",
+    "snapshot": "protected/compat/elif/expected/py310/comments.py",
+    "status": "verified"
+  },
+  "elif/expected/py310/comments_owned.py": {
+    "original_sha256": "dfcfae075358496c09a8af731f501930de4a4ca37a37732f7e410cbe878795b6",
+    "replacement_sha256": "dfcfae075358496c09a8af731f501930de4a4ca37a37732f7e410cbe878795b6",
+    "snapshot": "protected/compat/elif/expected/py310/comments_owned.py",
+    "status": "verified"
+  },
+  "elif/expected/py310/detached.py": {
+    "original_sha256": "47dd67c38f0b65455ad108feed41e89ee37fb851c25e174d13d32d9f5d2e927a",
+    "replacement_sha256": "47dd67c38f0b65455ad108feed41e89ee37fb851c25e174d13d32d9f5d2e927a",
+    "snapshot": "protected/compat/elif/expected/py310/detached.py",
+    "status": "incomplete"
+  },
+  "elif/expected/py311/comments.py": {
+    "original_sha256": "89622ae93ace113c46832202665681e60aa256f1a85a775f885aae74988ab616",
+    "replacement_sha256": "89622ae93ace113c46832202665681e60aa256f1a85a775f885aae74988ab616",
+    "snapshot": "protected/compat/elif/expected/py311/comments.py",
+    "status": "verified"
+  },
+  "elif/expected/py311/comments_owned.py": {
+    "original_sha256": "dfcfae075358496c09a8af731f501930de4a4ca37a37732f7e410cbe878795b6",
+    "replacement_sha256": "dfcfae075358496c09a8af731f501930de4a4ca37a37732f7e410cbe878795b6",
+    "snapshot": "protected/compat/elif/expected/py311/comments_owned.py",
+    "status": "verified"
+  },
+  "elif/expected/py311/detached.py": {
+    "original_sha256": "a232bde328844f8e9638c8a4eb1c0b309e29b897f4736757a4848bf1a80b3d3a",
+    "replacement_sha256": "a232bde328844f8e9638c8a4eb1c0b309e29b897f4736757a4848bf1a80b3d3a",
+    "snapshot": "protected/compat/elif/expected/py311/detached.py",
+    "status": "incomplete"
+  },
+  "elif/expected/py313/comments.py": {
+    "original_sha256": "89622ae93ace113c46832202665681e60aa256f1a85a775f885aae74988ab616",
+    "replacement_sha256": "89622ae93ace113c46832202665681e60aa256f1a85a775f885aae74988ab616",
+    "snapshot": "protected/compat/elif/expected/py313/comments.py",
+    "status": "verified"
+  },
+  "elif/expected/py313/comments_owned.py": {
+    "original_sha256": "dfcfae075358496c09a8af731f501930de4a4ca37a37732f7e410cbe878795b6",
+    "replacement_sha256": "dfcfae075358496c09a8af731f501930de4a4ca37a37732f7e410cbe878795b6",
+    "snapshot": "protected/compat/elif/expected/py313/comments_owned.py",
+    "status": "verified"
+  },
+  "elif/expected/py313/detached.py": {
+    "original_sha256": "1fb4960b5ec498b925ae458d62ede8ee425a5d8a2d81e5bc5ff46c399a343438",
+    "replacement_sha256": "1fb4960b5ec498b925ae458d62ede8ee425a5d8a2d81e5bc5ff46c399a343438",
+    "snapshot": "protected/compat/elif/expected/py313/detached.py",
+    "status": "incomplete"
+  },
+  "fixtures/expected/py310/detached/class_body.py": {
+    "original_sha256": "c0637185f13a1dfed8332c5ed5d0e84230d8c49ddd58ffb292216d1933aee371",
+    "replacement_sha256": "c0637185f13a1dfed8332c5ed5d0e84230d8c49ddd58ffb292216d1933aee371",
+    "snapshot": "protected/compat/fixtures/expected/py310/detached/class_body.py",
+    "status": "verified"
+  },
+  "fixtures/expected/py310/detached/closure_child.py": {
+    "original_sha256": "b11abe5f5ba289cb61966564d4b5e1af3ef1c5afcc354876bae9971136b45835",
+    "replacement_sha256": "b11abe5f5ba289cb61966564d4b5e1af3ef1c5afcc354876bae9971136b45835",
+    "snapshot": "protected/compat/fixtures/expected/py310/detached/closure_child.py",
+    "status": "verified"
+  },
+  "fixtures/expected/py310/detached/module_body.py": {
+    "original_sha256": "1f0c30939e1f20d237e14e7e185c84966c913557450b7e4e8dc6df8db3b302bc",
+    "replacement_sha256": "1f0c30939e1f20d237e14e7e185c84966c913557450b7e4e8dc6df8db3b302bc",
+    "snapshot": "protected/compat/fixtures/expected/py310/detached/module_body.py",
+    "status": "verified"
+  },
+  "fixtures/expected/py310/detached/nested_children.py": {
+    "original_sha256": "ae55ab95dca947d09b27b4d93a3d998acbd16f16da7ccf667300de1d31c19093",
+    "replacement_sha256": "ae55ab95dca947d09b27b4d93a3d998acbd16f16da7ccf667300de1d31c19093",
+    "snapshot": "protected/compat/fixtures/expected/py310/detached/nested_children.py",
+    "status": "verified"
+  },
+  "fixtures/expected/py310/detached/safety.py": {
+    "original_sha256": "ab8248c3b23fba32736bf1d1bd7aeaebc07fe4b6927d6e53febc73a9c037675e",
+    "replacement_sha256": "ab8248c3b23fba32736bf1d1bd7aeaebc07fe4b6927d6e53febc73a9c037675e",
+    "snapshot": "protected/compat/fixtures/expected/py310/detached/safety.py",
+    "status": "incomplete"
+  },
+  "fixtures/expected/py311/detached/safety.py": {
+    "original_sha256": "3e589106a4a0948681307569bf51482a62f8c834446993764cc36f13827abeb7",
+    "replacement_sha256": "3e589106a4a0948681307569bf51482a62f8c834446993764cc36f13827abeb7",
+    "snapshot": "protected/compat/fixtures/expected/py311/detached/safety.py",
+    "status": "incomplete"
+  },
+  "fixtures/expected/py313/detached/safety.py": {
+    "original_sha256": "8a8fa898a809d7cc59bca5f32fc162cc076307093c9e29b941b5d2e87517b16d",
+    "replacement_sha256": "8a8fa898a809d7cc59bca5f32fc162cc076307093c9e29b941b5d2e87517b16d",
+    "snapshot": "protected/compat/fixtures/expected/py313/detached/safety.py",
+    "status": "incomplete"
+  },
+  "compose/expected/py311/terminal_history.py": {
+    "original_sha256": "a30855b91fc4b41835268e8cf644c0e5931b0d7d2afd56cf366f61ad57ea701a",
+    "replacement_sha256": "a30855b91fc4b41835268e8cf644c0e5931b0d7d2afd56cf366f61ad57ea701a",
+    "snapshot": "k58/compat/py311/terminal_history.py",
+    "status": "verified"
+  },
+  "compose/expected/py312/terminal_history.py": {
+    "original_sha256": "a30855b91fc4b41835268e8cf644c0e5931b0d7d2afd56cf366f61ad57ea701a",
+    "replacement_sha256": "a30855b91fc4b41835268e8cf644c0e5931b0d7d2afd56cf366f61ad57ea701a",
+    "snapshot": "k58/compat/py312/terminal_history.py",
+    "status": "verified"
+  },
+  "compose/expected/py313/terminal_history.py": {
+    "original_sha256": "a30855b91fc4b41835268e8cf644c0e5931b0d7d2afd56cf366f61ad57ea701a",
+    "replacement_sha256": "a30855b91fc4b41835268e8cf644c0e5931b0d7d2afd56cf366f61ad57ea701a",
+    "snapshot": "k58/compat/py313/terminal_history.py",
+    "status": "verified"
+  }
+}

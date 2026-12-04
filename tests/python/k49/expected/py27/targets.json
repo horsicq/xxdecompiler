@@ -1,0 +1,63 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def nested(xs):\n    ((a, (b, c)), d) = xs\n    return (a, b, c, d)\ndef attributes(obj, xs):\n    ((obj).a, ((obj).b, (obj).c)) = xs\n    return obj\ndef subscripts(obj, xs, key):\n    ((obj)[key()], ((obj)[key()], (obj)[key():])) = xs\n    return obj\ndef address_calls(obj, key, xs):\n    ((obj()).a, (obj())[key()]) = xs\ndef empty(xs):\n    [] = xs\n    for [] in xs:\n        use(xs)\n    (a, []) = xs\n    return a\ndef simple(xs):\n    (a, b) = xs\n    return (a, b)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "nested", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "attributes", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "subscripts", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "address_calls", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "empty", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "simple", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 7
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "files": [
+    {
+      "flags": 64, 
+      "pyc_sha256": "e8eb6fb5249a8ea01bd70f4c5705c6110644ef292627409d705e31cee4f23da8", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "handler_latch.py", 
+      "source_sha256": "84124aef252ff1d233e3f924ad6ebb4bd317a6db4d79e56701a805751808ee85"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "a9877a0d6966cc0e5e47660678bd2fc4e1f5b88069dff2786b85be00e8efb248", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "list_tuples.py", 
+      "source_sha256": "02ff7f6f8bea9bc6dcd573d4e53752d264d3f885b2eef23a5122666da8c1fbb9"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "7b9e7ec93f424caa03b87ac79d9ebe814334cafb82c79404a756192972728db0", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "mapping.py", 
+      "source_sha256": "a7cfa93ad8fee5edecc0d4359f3ad201a4a69027ac48b46f8681bb4f8bcdbde7"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "f47585867e76be60def6645f22fd220fcc00ac0179c68a57955f257c122b5d99", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "real_folds.py", 
+      "source_sha256": "a832a5fc8e763ccfed5ee7680acd9a3532cec57ee03ec0ed6a10c11d2e325530"
+    }, 
+    {
+      "flags": 8256, 
+      "pyc_sha256": "1016a13f7513e9fc789072865134f5cedcb097bdc822f6cf5579235604549a9d", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "real_future.py", 
+      "source_sha256": "4c613c2b55a78dc834d78e0b2b740c79faf0128f6ebacdbe9b9828a031c984b6"
+    }
+  ], 
+  "header_bytes": 8, 
+  "interpreter": {
+    "magic": "03f30d0a", 
+    "release": "2.7.18"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "emitted": true, 
+  "exit": 2, 
+  "source": "# INCOMPLETE Python 2.7 module; fallback bodies are not recovered source\n# INCOMPLETE 2.7 body; creation site retained when known\n# 2.7 expression/literal/signature is not faithfully representable\npass\n# 000000  LOAD_CONST 0\n# 000003  STORE_NAME 0\n# 000006  LOAD_CONST 1\n# 000009  STORE_NAME 1\n# 000012  LOAD_CONST 2\n# 000015  STORE_NAME 2\n# 000018  LOAD_CONST 3\n# 000021  STORE_NAME 3\n# 000024  LOAD_CONST 20\n# 000027  STORE_NAME 4\n# 000030  LOAD_CONST 21\n# 000033  STORE_NAME 5\n# 000036  LOAD_CONST 22\n# 000039  STORE_NAME 6\n# 000042  LOAD_CONST 14\n# 000045  STORE_NAME 7\n# 000048  LOAD_NAME 7\n# 000051  STORE_NAME 8\n# 000054  LOAD_CONST 15\n# 000057  LOAD_CONST 7\n# 000060  LOAD_CONST 16\n# 000063  LOAD_CONST 17\n# 000066  LOAD_NAME 9\n# 000069  LOAD_CONST 19\n# 000072  BUILD_TUPLE 2\n# 000075  BUILD_TUPLE 5\n# 000078  STORE_NAME 11\n# 000081  LOAD_CONST 18\n# 000084  MAKE_FUNCTION 0\n# 000087  STORE_NAME 12\n# 000090  LOAD_CONST 19\n# 000093  RETURN_VALUE\n# detached child: defaults/decorators/creation site unknown\ndef membership(value):\n    return (value in {1L, u'a', -0.0})\n", 
+  "status": "incomplete", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "LOAD_CONST", 
+        "outcome": "fallback", 
+        "qualified_name": "<module>", 
+        "reason": "2.7 expression/literal/signature is not faithfully representable"
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "membership", 
+        "reason": ""
+      }
+    ], 
+    "complete": false, 
+    "failed": 0, 
+    "fallback": 1, 
+    "structured": 1
+  }
+}

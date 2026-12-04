@@ -1,0 +1,56 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def integer_history():\n    a = ((6) * (7))\n    b = ((18) + (5))\n    c = ((31) - (1))\n    return (a, b, c)\ndef nested_history():\n    a = ((((6) * (7))) * (2))\n    b = ((((2) ** (16))) - (20))\n    return (a, b)\ndef long_history():\n    a = ((1) << (64))\n    b = ((1) << (64))\n    c = ((1L) << (128L))\n    return (a, b, c)\ndef repeated_history():\n    a = (('=') * (20))\n    b = (('=') * (20))\n    return (a, b)\ndef complex_history():\n    a = ((1) + (2.0j))\n    b = ((3.0) - (4.0j))\n    c = ((5.0j) + (6))\n    return (a, b, c)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "integer_history", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "nested_history", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "long_history", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "repeated_history", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "complex_history", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 6
+  }
+}

@@ -1,0 +1,13 @@
+'Discarded scalar conditionals retain different histories across releases.'
+def discard_zero():
+    0 if 0 else 0
+    return 73
+def discard_none():
+    None if None else None
+    return 74
+def discard_positive():
+    pass
+    return 75
+def discard_string():
+    pass
+    return 76

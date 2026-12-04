@@ -1,0 +1,70 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def printing(a, b, stream):\n    print\n    print (a), (b)\n    print (a), (b),\n    print >>(stream)\n    print >>(stream), (a), (b)\n    print >>(stream), (a), (b),\ndef executing(script, globals_map, locals_map):\n    exec (script)\n    exec (script) in (globals_map)\n    exec (script) in (globals_map), (locals_map)\ndef converted(a, b):\n    return (`(a)`, (a != b), (a / b))\ndef raising0():\n    raise\ndef raising1(E):\n    raise (E)\ndef raising2(E, value):\n    raise (E), (value)\ndef raising3(E, value, traceback):\n    raise (E), (value), (traceback)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "printing", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "executing", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "converted", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "raising0", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "raising1", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "raising2", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "raising3", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 8
+  }
+}

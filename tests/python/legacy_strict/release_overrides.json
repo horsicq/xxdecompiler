@@ -1,0 +1,8 @@
+{
+  "copyright": "Copyright (c) 2026 hors<horsicq@gmail.com>; SPDX-License-Identifier: MIT",
+  "snapshots": {
+    "py36-expanded-positional-merge": "answer = func(*left, *right)\n",
+    "py37-expanded-positional-merge": "answer = func(*left, *right)\n",
+    "py38-expanded-positional-merge": "answer = func(*left, *right)\n"
+  }
+}

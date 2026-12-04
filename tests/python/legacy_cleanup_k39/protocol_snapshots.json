@@ -1,0 +1,52 @@
+{
+  "entries": {
+    "legacy_protocols/expected/py36/detached.py": {
+      "input": "legacy_protocols/inputs/detached.py",
+      "input_sha256": "040e40b187d128afc3d68d17e0e8dadf69e2da888137498138f4e11c032318b2",
+      "replacement": "legacy_cleanup_k39/compat/py36/detached.py",
+      "original_sha256": "24e7dac8bafa5d127f01f038bbbbaaff4399adb501f12f52f0fbb89da7958534",
+      "replacement_sha256": "2c6e711c6418518d872787f4282f65c0d77dbfcd6814741260d4506ccd0045d9",
+      "purpose": "More specific K39 fallback diagnostic; no verification credit change"
+    },
+    "legacy_protocols/expected/py36/protected_suspension.py": {
+      "input": "legacy_protocols/inputs/protected_suspension.py",
+      "input_sha256": "ec0b0fbb5dba43a560b6265cad47e194bee0981193692adf44d8a92dc8c506e4",
+      "replacement": "legacy_cleanup_k39/compat/py36/protected_suspension.py",
+      "original_sha256": "6b0d0ae93e5ea0011bc6f8f1709e821a51f10f3ceaefceb74fd24f9ea4cf4ca3",
+      "replacement_sha256": "10c1821b4a7640485d89b41f0e5201b6df0117165b0863c74ef94e49374b2d69",
+      "purpose": "More specific K39 fallback diagnostic; no verification credit change"
+    },
+    "legacy_protocols/expected/py37/detached.py": {
+      "input": "legacy_protocols/inputs/detached.py",
+      "input_sha256": "040e40b187d128afc3d68d17e0e8dadf69e2da888137498138f4e11c032318b2",
+      "replacement": "legacy_cleanup_k39/compat/py37/detached.py",
+      "original_sha256": "edc75274338d51478042aa5b72f6d57cae6110637fc3dc371509e908b815d2df",
+      "replacement_sha256": "e865f537f67ec42da1f79b169a7030f304b045db5dd63f3d2ebefcaff8679d0a",
+      "purpose": "More specific K39 fallback diagnostic; no verification credit change"
+    },
+    "legacy_protocols/expected/py37/protected_suspension.py": {
+      "input": "legacy_protocols/inputs/protected_suspension.py",
+      "input_sha256": "ec0b0fbb5dba43a560b6265cad47e194bee0981193692adf44d8a92dc8c506e4",
+      "replacement": "legacy_cleanup_k39/compat/py37/protected_suspension.py",
+      "original_sha256": "1b6ac9150e0f73836deecc7de248a28772dbf27531b56d408d10c20b97b3c889",
+      "replacement_sha256": "e5efa2be45d3aad687d65262eb6b3b5c93cb7062a57ed5a07c9a001741ca6b41",
+      "purpose": "More specific K39 fallback diagnostic; no verification credit change"
+    },
+    "legacy_protocols/expected/py38/async_iteration.py": {
+      "input": "legacy_protocols/inputs/async_iteration.py",
+      "input_sha256": "c42c5999861694df3e167293b776281b3eec15be12d141c7e594ee48b9afc1db",
+      "replacement": "legacy_cleanup_k39/compat/py38/async_iteration.py",
+      "original_sha256": "b00d313544479637004344b5738eb10066d95dc37d7401389d59490c28e57e4d",
+      "replacement_sha256": "fab68f8af85f609750b8ef7bac6958c94dfff6ecf1be6447a976510e394792e9",
+      "purpose": "More specific K39 fallback diagnostic; no verification credit change"
+    },
+    "legacy_protocols/expected/py38/detached.py": {
+      "input": "legacy_protocols/inputs/detached.py",
+      "input_sha256": "040e40b187d128afc3d68d17e0e8dadf69e2da888137498138f4e11c032318b2",
+      "replacement": "legacy_cleanup_k39/compat/py38/detached.py",
+      "original_sha256": "34638abc9740c09346e087aac21b551ab572b0e211671afb43044d835bb8a6cc",
+      "replacement_sha256": "330790d1094ce85b85b4f2654fd87837843eca5d2273f8e293ca6d41037609c7",
+      "purpose": "More specific K39 fallback diagnostic; no verification credit change"
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "u'module docstring'\nfrom __future__ import division, absolute_import, print_function, unicode_literals\ndef literals(a, b):\n    b'function docstring'\n    print(a, b)\n    folded = ((u'ab') * (8))\n    return ((a / b), b'bytes', u'text', -0x8000000000000001L, -0.0, 2.0j, folded)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "literals", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 2
+  }
+}

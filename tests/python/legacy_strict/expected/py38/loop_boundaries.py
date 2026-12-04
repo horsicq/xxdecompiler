@@ -1,0 +1,25 @@
+def plain(items, consume):
+    for item in items:
+        consume(item)
+    return None
+def exhausted(items, consume, finish):
+    for item in items:
+        consume(item)
+    finish()
+    return None
+def until(condition, consume, finish):
+    while condition():
+        consume()
+    finish()
+    return None
+def nested_branch(left, right, reject):
+    if left and not right:
+        reject()
+    return None
+def selected_loop(enabled, values, consume, finish):
+    if enabled:
+        for value in values:
+            consume(value)
+    else:
+        finish()
+    return enabled

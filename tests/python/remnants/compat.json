@@ -1,0 +1,114 @@
+{
+  "fixtures/expected/py310/p8_limits/branching_finally.py": {
+    "snapshot": "fixtures/expected/py310/p8_limits/branching_finally.py",
+    "status": "verified",
+    "original_sha256": "1743d47962195a8a967c1af0effb144153b975d963400a7d682df6112528b5c3",
+    "replacement_sha256": "1743d47962195a8a967c1af0effb144153b975d963400a7d682df6112528b5c3",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "fixtures/expected/py311/p8_limits/branching_finally.py": {
+    "snapshot": "fixtures/expected/py311/p8_limits/branching_finally.py",
+    "status": "verified",
+    "original_sha256": "1743d47962195a8a967c1af0effb144153b975d963400a7d682df6112528b5c3",
+    "replacement_sha256": "1743d47962195a8a967c1af0effb144153b975d963400a7d682df6112528b5c3",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "compose/expected/py311/nested_handler.py": {
+    "snapshot": "compose/expected/py311/nested_handler.py",
+    "status": "verified",
+    "original_sha256": "ab5cfb97bb39bb3b446cfa1d97db5da07930bdb3d8974d3c7fa4aa3b97580fa6",
+    "replacement_sha256": "ab5cfb97bb39bb3b446cfa1d97db5da07930bdb3d8974d3c7fa4aa3b97580fa6",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "fixtures/expected/py312/p8_limits/branching_finally.py": {
+    "snapshot": "fixtures/expected/py312/p8_limits/branching_finally.py",
+    "status": "verified",
+    "original_sha256": "1743d47962195a8a967c1af0effb144153b975d963400a7d682df6112528b5c3",
+    "replacement_sha256": "1743d47962195a8a967c1af0effb144153b975d963400a7d682df6112528b5c3",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "fixtures/expected/py313/p8_limits/branching_finally.py": {
+    "snapshot": "fixtures/expected/py313/p8_limits/branching_finally.py",
+    "status": "verified",
+    "original_sha256": "1743d47962195a8a967c1af0effb144153b975d963400a7d682df6112528b5c3",
+    "replacement_sha256": "1743d47962195a8a967c1af0effb144153b975d963400a7d682df6112528b5c3",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "compose/expected/py311/erased_terminal_loop.py": {
+    "snapshot": "K20/py311/erased_terminal_loop.py",
+    "status": "verified",
+    "original_sha256": "5b8150f0098eaa50716f53d508d33b736791337ff42897e8ec92ade50570e7ef",
+    "replacement_sha256": "5b8150f0098eaa50716f53d508d33b736791337ff42897e8ec92ade50570e7ef",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "compose/expected/py312/erased_terminal_loop.py": {
+    "snapshot": "K20/py312/erased_terminal_loop.py",
+    "status": "verified",
+    "original_sha256": "5b8150f0098eaa50716f53d508d33b736791337ff42897e8ec92ade50570e7ef",
+    "replacement_sha256": "5b8150f0098eaa50716f53d508d33b736791337ff42897e8ec92ade50570e7ef",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "compose/expected/py313/erased_terminal_loop.py": {
+    "snapshot": "K20/py313/erased_terminal_loop.py",
+    "status": "verified",
+    "original_sha256": "5b8150f0098eaa50716f53d508d33b736791337ff42897e8ec92ade50570e7ef",
+    "replacement_sha256": "5b8150f0098eaa50716f53d508d33b736791337ff42897e8ec92ade50570e7ef",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  }
+}

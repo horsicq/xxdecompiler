@@ -1,0 +1,140 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#include "xxdecompiler_python_norm.h"
+#include <string.h>
+static bool varint(const uint8_t *bytes, size_t size, size_t *at, uint32_t *value)
+{
+    uint32_t x = 0;
+    unsigned steps = 0;
+    uint8_t b;
+    do
+    {
+        if (*at >= size || ++steps > 6 || x > (UINT32_MAX >> 6))
+            return false;
+        b = bytes[(*at)++];
+        x = (x << 6) | (b & 63);
+    } while (b & 64);
+    *value = x;
+    return true;
+}
+bool py_exception_entries(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a,
+    py_exception **entries, size_t *count, xxdecompiler_unit_code_result *r)
+{
+    size_t at = 0, ecap = v->exception_table_size / 4 + 1;
+    *count = 0;
+    if (ecap > SIZE_MAX / sizeof(py_exception)) return false;
+    *entries = (py_exception *)xdc_arena_alloc(a, ecap * sizeof(py_exception));
+    if (!*entries)
+    {
+        py_reason(r, NULL, "graph allocation limit");
+        return false;
+    }
+    while (at < v->exception_table_size)
+    {
+        uint32_t start, length, target, dl;
+        py_exception *e = *entries + *count;
+        if (!varint(v->exception_table, v->exception_table_size, &at, &start)
+            || !varint(v->exception_table, v->exception_table_size, &at, &length)
+            || !varint(v->exception_table, v->exception_table_size, &at, &target)
+            || !varint(v->exception_table, v->exception_table_size, &at, &dl) || !length || start >= n->units
+            || length > n->units - 1 - start || target >= n->units - 1 || n->offsets[start] == PY_NO_INDEX
+            || n->offsets[start + length] == PY_NO_INDEX || n->offsets[target] == PY_NO_INDEX)
+        {
+            py_reason(r, NULL, "exception graph invalid ordered entry");
+            return false;
+        }
+        e->first = n->offsets[start];
+        e->end = n->offsets[start + length];
+        e->target = n->offsets[target];
+        e->depth = dl >> 1;
+        e->lasti = dl & 1;
+        e->handler_items = 1;
+        if (e->depth + 1 + e->lasti > (uint32_t)v->metadata.stacksize)
+        {
+            py_reason(r, NULL, "exception handler stack exceeds stacksize");
+            return false;
+        }
+        ++*count;
+    }
+    return true;
+}
+bool py_graphs(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a, py_cfg *g, xxdecompiler_unit_code_result *r)
+{
+    uint8_t *split;
+    size_t blocks = 0;
+    memset(g, 0, sizeof(*g));
+    split = (uint8_t *)xdc_arena_alloc(a, n->count + 1);
+    g->block_at = (uint32_t *)xdc_arena_alloc(a, (n->count + 1) * sizeof(uint32_t));
+    if (!split || !g->block_at || !py_exception_entries(v, n, a, &g->exceptions, &g->exception_count, r))
+    {
+        py_reason(r, NULL, "graph allocation limit");
+        return false;
+    }
+    memset(split, 0, n->count + 1);
+    split[0] = split[n->count] = 1;
+    for (size_t i = 0; i < n->count; i++)
+    {
+        const py_op *p = n->ops + i;
+        if (p->flags & (PY_JUMP | PY_SETUP)) split[p->target] = 1;
+        if (p->flags & (PY_JUMP | PY_STOP)) split[i + 1] = 1;
+    }
+    for (size_t i = 0; i < g->exception_count; i++)
+    {
+        const py_exception *e = g->exceptions + i;
+        split[e->first] = split[e->end] = split[e->target] = 1;
+    }
+    if (v->mode >= XXBYTE_PYTHON_MODE(3, 6) && v->mode <= XXBYTE_PYTHON_MODE(3, 10))
+    {
+        bool protected_code = false;
+        for (size_t i = 0; i < n->count; i++) protected_code |= (n->ops[i].flags & PY_SETUP) != 0;
+        if (protected_code && !py_legacy_exceptions(v, n, a, g, r)) return false;
+        for (size_t i = 0; i < g->exception_count; i++)
+        {
+            const py_exception *e = g->exceptions + i;
+            split[e->first] = split[e->end] = split[e->target] = 1;
+        }
+    }
+    for (size_t i = 0; i < n->count; i++)
+        blocks += split[i] != 0;
+    if (!blocks || blocks > XDC_GRAPH_MAX_BLOCKS)
+    {
+        py_reason(r, NULL, "normal graph exceeds 512 block analysis limit");
+        return false;
+    }
+    g->blocks = (py_block *)xdc_arena_alloc(a, blocks * sizeof(*g->blocks));
+    g->flow_reachable = (uint8_t *)xdc_arena_alloc(a, blocks);
+    g->input_depths = (int32_t *)xdc_arena_alloc(a, blocks * sizeof(int32_t));
+    if (!g->blocks || !g->flow_reachable || !g->input_depths || xdc_graph_init(&g->normal, blocks, 0) != XXDECOMPILER_OK)
+    {
+        py_reason(r, NULL, "normal graph allocation limit");
+        return false;
+    }
+    blocks = 0;
+    memset(g->flow_reachable, 0, g->normal.count);
+    for (uint32_t i = 0; i < n->count; i++)
+    {
+        if (split[i])
+        {
+            if (blocks)
+                g->blocks[blocks - 1].end = i;
+            g->blocks[blocks++].first = i;
+        }
+        g->block_at[i] = (uint32_t)blocks - 1;
+    }
+    g->blocks[blocks - 1].end = (uint32_t)n->count;
+    g->block_at[n->count] = (uint32_t)blocks;
+    for (size_t i = 0; i < blocks; i++)
+    {
+        const py_op *p = n->ops + g->blocks[i].end - 1;
+        if (p->flags & PY_JUMP)
+            xdc_graph_edge(&g->normal, i, g->block_at[p->target]);
+        if (!(p->flags & PY_STOP) && (!(p->flags & PY_JUMP) || (p->flags & PY_COND)) && i + 1 < blocks)
+            xdc_graph_edge(&g->normal, i, i + 1);
+    }
+    if (xdc_graph_analyze(&g->normal) != XXDECOMPILER_OK)
+    {
+        py_reason(r, NULL, "normal graph analysis work limit");
+        return false;
+    }
+    return true;
+}

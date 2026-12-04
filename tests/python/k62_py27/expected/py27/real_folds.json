@@ -1,0 +1,21 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "first = (1.0 / 3.0)\nsecond = ((0.10000000000000001) + (0.20000000000000001))\nthird = ((0.29999999999999999) - (0.10000000000000001))\nfourth = ((0.25) * (0.75))\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 1
+  }
+}

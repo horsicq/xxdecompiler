@@ -1,0 +1,40 @@
+{
+  "entries": {
+    "bindings/expected/py310/protected.py": {
+      "replacement": "compat/bindings/expected/py310/protected.py",
+      "original_sha256": "68cfa7af10f70ae4f166a8041acbc799af62675431d61c0386a36bc87e9a0eb2",
+      "replacement_sha256": "68cfa7af10f70ae4f166a8041acbc799af62675431d61c0386a36bc87e9a0eb2",
+      "input_sha256": "aa720824af2e932ec93a4a47cfe3bdc869a0f9142c9f4a3d4139f5e11d580f17",
+      "before_status": "incomplete",
+      "after_status": "incomplete",
+      "gains": [
+        {
+          "index": 3,
+          "name": "protected_else"
+        }
+      ],
+      "after_outcomes": [
+        "fallback",
+        "structured",
+        "structured",
+        "structured",
+        "structured",
+        "fallback"
+      ]
+    },
+    "elif/expected/py310/function_class.py": {
+      "replacement": "compat/elif/expected/py310/function_class.py",
+      "original_sha256": "c457e2863acf57946fd4f1dd6fc49b55c0befc983eba7793aa220c62a8914c01",
+      "replacement_sha256": "c457e2863acf57946fd4f1dd6fc49b55c0befc983eba7793aa220c62a8914c01",
+      "input_sha256": "e396a36ed92615902d7e4280594d0fe3064c1ea27adbfdb05c2f850f686aae46",
+      "before_status": "incomplete",
+      "after_status": "incomplete",
+      "gains": [],
+      "after_outcomes": [
+        "structured",
+        "structured",
+        "fallback"
+      ]
+    }
+  }
+}

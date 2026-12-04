@@ -1,0 +1,3353 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#include "xxdecompiler_python_tail_k33.h"
+#include "xxdecompiler_python_def_layout.h"
+#include "xxdecompiler_python_source.h"
+#include "xxdecompiler_python_assert_literal.h"
+#include "xxdecompiler_python_tables.h"
+#include "xxdecompiler_python_exception_tail.h"
+#include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_protected_loops.h"
+#include "xxdecompiler_python_open_spans.h"
+#include "xxdecompiler_python_branches.h"
+#include "xxdecompiler_python_skeleton.h"
+#include "xxdecompiler_python_plain.h"
+#include "xxdecompiler_python_values.h"
+#include "xxdecompiler_python_proof.h"
+#include "xxdecompiler_python_table_proof.h"
+#include "xxdecompiler_python_damaged.h"
+#include "xxdecompiler_python_releases.h"
+#include "xxdecompiler_python_module314.h"
+#include "xxdecompiler_python_fold314.h"
+#include "xxdecompiler_python_with_loop314.h"
+#include "xxdecompiler_python_loops314.h"
+#include "xxdecompiler_python_flow314.h"
+#include "xxdecompiler_python_values314.h"
+#include "xxdecompiler_python_legacy_proof.h"
+#include "xxdecompiler_python_legacy_history.h"
+#include "xxdecompiler_python_fold36.h"
+#include "xxdecompiler_python_legacy_latch.h"
+#include "xxdecompiler_python_legacy_while.h"
+#include "xxdecompiler_python_legacy_tests.h"
+#include "xxdecompiler_python_legacy_control.h"
+#include "xxdecompiler_python_legacy_branches57.h"
+#include "xxdecompiler_python_k42.h"
+#include "xxdecompiler_python_k48.h"
+#include "xxdecompiler_python_k53.h"
+#include <stdio.h>
+#include <string.h>
+#define OP(n) XXBYTE_PYTHON_ID_##n
+py_expr *py_new_expr(py_source *s, py_expr_kind kind)
+{
+    py_expr *e;
+    if (!s->work)
+        return NULL;
+    --s->work;
+    e = (py_expr *)xdc_arena_alloc(&s->arena, sizeof(*e));
+    if (e)
+    {
+        memset(e, 0, sizeof(*e));
+        e->kind = kind;
+        e->identity = ++s->next_value;
+        e->effect = e->identity;
+        e->first_op = PY_NO_INDEX;
+        e->creation_op = PY_NO_INDEX;
+    }
+    return e;
+}
+py_expr **py_items(py_source *s, size_t n)
+{
+    if (n > PY_MAX_OPS)
+        return NULL;
+    return (py_expr **)xdc_arena_alloc(&s->arena, (n ? n : 1) * sizeof(py_expr *));
+}
+py_expr *py_constant(py_source *s, xxbyte_python_object o)
+{
+    py_expr *e = py_new_expr(s, PE_CONST);
+    if (e)
+        e->object = o;
+    return e;
+}
+py_expr *py_name(py_source *s, const py_code *c, xxbyte_python_code_field field, uint32_t index)
+{
+    xxbyte_python_object o = 0;
+    const char *name;
+    py_expr *e;
+    bool local = field == XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES;
+    if ((local ? (!c->locals || index >= c->view.metadata.fast_count ? true : (o = c->locals[index], false))
+               : xxbyte_python_object_child(s->file, c->view.members[field], index, &o) != XXBYTE_STATUS_OK)
+        || (name = py_text(s, o, false)) == NULL
+        || (!py_identifier(name) && !(local && !index && (c->genexpr || py_legacy_comp_input(s, c))) && !((c->type_scope || c->type_class)
+            && (!strcmp(name, ".type_params") || !strcmp(name, ".generic_base")
+                || !strcmp(name, ".defaults") || !strcmp(name, ".kwdefaults")))))
+    {
+        py_reason(c->result, NULL, "identifier needs release-specific Unicode/keyword handling");
+        return NULL;
+    }
+    if (c->genexpr && local && !index)
+    {
+        if (strcmp(name, ".0")) return NULL;
+        py_expr *input = py_new_expr(s, PE_GEN_INPUT);
+        e = py_new_expr(s, PE_ITERATOR);
+        if (e) e->a = input;
+        if (e)
+            for (size_t pc = 0; pc < c->norm.count; pc++)
+                if (c->norm.ops[pc].id == OP(FOR_ITER))
+                {
+                    if (c->norm.ops[pc].flags & PY_ASYNC_FOR) e->flags |= 1;
+                    break;
+                }
+        return input ? e : NULL;
+    }
+    e = py_new_expr(s, PE_NAME);
+    if (e)
+    {
+        e->text = name;
+        if (field == XXBYTE_PYTHON_CODE_NAMES) e->flags |= 0x100;
+        if (field == XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES) e->flags |= 0x200;
+        e->arg = index;
+    }
+    return e;
+}
+static py_stmt *stmt(py_source *s, py_code *c, py_stmt_kind kind, py_expr *a, py_expr *b)
+{
+    py_stmt *st = (py_stmt *)xdc_arena_alloc(&s->arena, sizeof(*st));
+    if (!st)
+        return NULL;
+    st->kind = kind;
+    st->a = a;
+    st->b = b;
+    st->c = NULL;
+    st->identity = ++s->next_value;
+    st->flags = 0;
+    st->next = NULL;
+    st->body = st->orelse = st->finalbody = NULL;
+    st->handlers = NULL;
+    if (c->last)
+        c->last->next = st;
+    else
+        c->first = st;
+    c->last = st;
+    return st;
+}
+static bool is_none(py_source *s, py_expr *e)
+{
+    xxbyte_python_object_desc d;
+    return e && e->kind == PE_CONST && xxbyte_python_object_info(s->file, e->object, &d) == XXBYTE_STATUS_OK
+        && d.kind == XXBYTE_PYTHON_OBJECT_NONE;
+}
+py_stmt *py_add_stmt(py_source *s, py_code *c, py_stmt_kind kind, py_expr *a, py_expr *b)
+{
+    return stmt(s, c, kind, a, b);
+}
+static size_t child_code(py_source *s, xxbyte_python_object object)
+{
+    for (size_t i = 0; i < s->count; i++)
+    {
+        if (!s->work)
+            return SIZE_MAX;
+        --s->work;
+        if (s->codes[i].view.object == object)
+            return i;
+    }
+    return SIZE_MAX;
+}
+static bool constant_contains(py_source *s, xxbyte_python_object root, xxbyte_python_object wanted, unsigned depth)
+{
+    xxbyte_python_object_desc d;
+    if (root == wanted)
+        return true;
+    if (depth > 64 || !s->work)
+        return false;
+    --s->work;
+    if (xxbyte_python_object_info(s->file, root, &d) != XXBYTE_STATUS_OK
+        || (d.kind != XXBYTE_PYTHON_OBJECT_TUPLE && d.kind != XXBYTE_PYTHON_OBJECT_FROZENSET && d.kind != XXBYTE_PYTHON_OBJECT_SLICE))
+        return false;
+    for (uint32_t i = 0; i < d.count; i++)
+    {
+        xxbyte_python_object child;
+        if (xxbyte_python_object_child(s->file, root, i, &child) == XXBYTE_STATUS_OK && constant_contains(s, child, wanted, depth + 1))
+            return true;
+    }
+    return false;
+}
+static py_expr *binary(py_source *s, py_expr_kind kind, py_expr *a, py_expr *b)
+{
+    py_expr *e = py_new_expr(s, kind);
+    if (e)
+    {
+        e->a = a;
+        e->b = b;
+    }
+    return e;
+}
+static bool extend(py_source *s, py_expr *e, py_expr **items, size_t count)
+{
+    return py_shape_extend(s, e, items, count);
+}
+
+static bool same_target(py_expr *a, py_expr *b)
+{
+    if (a == b)
+        return true;
+    if (!a || !b || a->kind != b->kind)
+        return false;
+    if (a->kind == PE_NAME)
+        return !strcmp(a->text, b->text);
+    if (a->kind == PE_ATTR)
+        return a->a == b->a && !strcmp(a->text, b->text);
+    if (a->kind == PE_SUB)
+        return a->a == b->a
+            && (a->b == b->b
+                || (a->b && b->b && a->b->kind == PE_SLICE && b->b->kind == PE_SLICE && a->b->a == b->b->a && a->b->b == b->b->b
+                    && a->b->c == b->b->c));
+    if (a->kind == PE_SLICE)
+        return a->a == b->a && a->b == b->b && a->c == b->c;
+    return false;
+}
+static bool assign(py_source *s, py_code *c, py_expr *target, py_expr *value, py_expr **stack, size_t top)
+{
+    if (c->parallel_assignment) return py_shape_parallel_store(s, c, target, value, top);
+
+    if (!target || !value)
+        return false;
+    if (value->kind == PE_UNPACK)
+    {
+        if (value->a)
+            return false;
+        value->a = target;
+        return true;
+    }
+    if (value->kind == PE_BINARY && (value->flags & PY_INPLACE) && !same_target(target, value->a))
+        return false;
+    if (value->kind == PE_IMPORT_FROM && top == 1 && stack[0] == value->a)
+        top = 0;
+    py_expr *import_root = value;
+    for (unsigned level = 0; import_root->kind == PE_IMPORT_FROM && level < 64; level++)
+        import_root = import_root->a;
+    if (value->kind == PE_IMPORT_FROM && import_root->kind == PE_IMPORT && is_none(s, import_root->b))
+    {
+        /* import package.member as alias uses IMPORT_FROM with a None
+         * from-list. It is distinct from a from-import. */
+        if (value->code != strlen(import_root->text))
+            return false;
+        value = import_root;
+        value->flags |= 4;
+    }
+    /* A chain holds only the same value identity below the current store. */
+    for (size_t i = 0; i < top; i++)
+        if (stack[i] != value)
+            return false;
+    if (c->last && c->last->kind == PS_ASSIGN && c->last->b == value)
+    {
+        if (c->last->a->kind != PE_CHAIN)
+        {
+            py_expr *chain = py_new_expr(s, PE_CHAIN);
+            if (!chain || !extend(s, chain, &c->last->a, 1))
+                return false;
+            c->last->a = chain;
+        }
+        return extend(s, c->last->a, &target, 1);
+    }
+    py_stmt_kind kind = value->kind == PE_TYPE_ALIAS ? PS_TYPE_ALIAS
+        : value->kind == PE_FUNCTION || value->kind == PE_CLASS ? PS_DEF
+        : value->kind == PE_IMPORT || value->kind == PE_IMPORT_FROM           ? PS_IMPORT
+                                                                              : PS_ASSIGN;
+    if (value->kind == PE_FUNCTION)
+    {
+        const char *name = py_text(s, s->codes[value->code].view.members[XXBYTE_PYTHON_CODE_NAME], false);
+        if (name && !strcmp(name, "<lambda>"))
+            kind = PS_ASSIGN;
+    }
+    if (kind == PS_DEF && target->kind != PE_NAME)
+        return false;
+    if (kind == PS_DEF && !py_def_layout_claim(s, c, value))
+        return false;
+    if (value->kind == PE_IMPORT_FROM)
+    {
+        if (c->last && c->last->kind == PS_IMPORT && c->last->b->kind == PE_TUPLE && c->last->b->a == value->a)
+            return extend(s, c->last->a, &target, 1) && extend(s, c->last->b, &value, 1);
+        py_expr *targets = py_new_expr(s, PE_TUPLE), *imports = py_new_expr(s, PE_TUPLE);
+        if (!targets || !imports || !extend(s, targets, &target, 1) || !extend(s, imports, &value, 1))
+            return false;
+        imports->a = value->a;
+        return stmt(s, c, PS_IMPORT, targets, imports) != NULL;
+    }
+    if (kind == PS_ASSIGN && !c->first && target->kind == PE_NAME && !strcmp(target->text, "__doc__") && value->kind == PE_CONST
+        && (c == s->codes + s->root || c->class_body))
+    {
+        /* K27: only a string constant has a docstring spelling. */
+        xxbyte_python_object_desc doc;
+        if (xxbyte_python_object_info(s->file, value->object, &doc) != XXBYTE_STATUS_OK || doc.kind != XXBYTE_PYTHON_OBJECT_STR)
+            return false;
+        return stmt(s, c, PS_EXPR, value, NULL) != NULL;
+    }
+    return stmt(s, c, kind, target, value) != NULL;
+}
+static bool recover_range(py_source *, py_code *, size_t, uint32_t, uint32_t, py_expr **, size_t *, py_loop *, unsigned);
+static bool unconditional(const py_op *p)
+{
+    return (p->flags & (PY_JUMP | PY_COND)) == PY_JUMP;
+}
+static bool natural_member(const py_code *c, uint32_t header, uint32_t pc)
+{
+    return c->loops && header < c->norm.count && pc < c->norm.count
+        && c->loops[(size_t)c->block_at[header] * c->block_count + c->block_at[pc]];
+}
+static bool handler_continue(py_source *s, const py_code *c, const py_loop *loop, uint32_t pc)
+{
+    if (!loop || loop->form != 3 || loop->latch >= c->norm.count
+        || c->norm.ops[pc].target != loop->header) return false;
+    /* A handler is absent from the normal-flow loop forest. Its proven
+     * protected body supplies membership; the source marker and compiler
+     * latch may use adjacent NOP headers for the same infinite loop. */
+    uint32_t header = c->norm.ops[loop->latch].target;
+    for (const py_try_region *r = c->tries; r; r = r->next)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (r->active && r->first >= loop->header && r->first <= loop->latch
+            && natural_member(c, header, r->first))
+            for (const exception_handler *h = r->handlers; h; h = h->following)
+            {
+                if (!s->work) return false;
+                --s->work;
+                if (h->tail == pc && pc < h->end) return true;
+            }
+    }
+    return false;
+}
+static bool dominated(const py_code *c, uint32_t header, uint32_t pc)
+{
+    return c->dominators && header < c->norm.count && pc < c->norm.count
+        && c->dominators[(size_t)c->block_at[pc] * c->block_count + c->block_at[header]];
+}
+bool py_exception_loop_latch(py_code *c, py_loop *loop, uint32_t pc)
+{
+    if (!loop || pc >= c->norm.count || !unconditional(c->norm.ops + pc) || c->norm.ops[pc].target != loop->header
+        || (!natural_member(c, loop->header, pc) && loop->form != 2)) return false;
+    c->owners[pc] = PY_NO_INDEX;
+    c->edges[pc] = (py_edge_annotation){PY_EDGE_LATCH, loop->header, PY_NO_INDEX};
+    return true;
+}
+bool py_exception_loop_exit(const py_code *c, const py_loop *loop, uint32_t pc)
+{
+    return loop && pc < c->norm.count && unconditional(c->norm.ops + pc)
+        && c->norm.ops[pc].target == loop->exit;
+}
+static bool postdominated(const py_code *c, uint32_t pc, uint32_t join)
+{
+    return c->postdominators && pc < c->norm.count && join < c->norm.count
+        && c->postdominators[(size_t)c->block_at[pc] * c->block_count + c->block_at[join]];
+}
+static bool terminal_suite(const py_code *c)
+{
+    return c->seen_return || (c->last && (c->last->kind == PS_BREAK || c->last->kind == PS_CONTINUE));
+}
+static void part_code(py_code *part, const py_code *c)
+{
+    *part = *c;
+    part->first = part->last = NULL;
+    part->seen_return = false;
+    part->return_value = NULL;
+}
+static bool subrange(py_source *s, py_code *part, size_t index, uint32_t first, uint32_t end,
+    py_expr **stack, size_t *top, py_loop *loop, unsigned depth)
+{
+    return recover_range(s, part, index, first, end, stack, top, loop, depth + 1);
+}
+bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
+{
+    py_code *c = s->codes + index;
+    py_expr **stack;
+    size_t top = 0;
+    bool expanded_call = false;
+    if (depth > 64 || c->state == 1)
+    {
+        py_reason(c->result, NULL, "definition recursion limit");
+        return false;
+    }
+    if (c->state == 2)
+        return c->class_body == class_body;
+    if (c->result->reason[0])
+        return false;
+    if (!py_legacy_proof_prepare(s, c)) return false;
+    c->class_body = class_body;
+    c->state = 1;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+    {
+        const char *name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
+        if (name && (!strcmp(name, "__annotate__") || !strcmp(name, "<annotate>"))
+            && (strcmp(name, "__annotate__") || !py314_explicit_annotate(s, c)))
+        {
+            py_reason(c->result, NULL, "3.14 deferred annotations require __annotate__ scope recovery");
+            return false;
+        }
+    }
+    c->owners = (uint32_t *)xdc_arena_alloc(&s->arena, (c->norm.count ? c->norm.count : 1) * sizeof(uint32_t));
+    if (!c->owners)
+        goto resource;
+    memset(c->owners, 0, c->norm.count * sizeof(uint32_t));
+    for (size_t i = 0; i < c->norm.count; i++)
+        if (c->norm.ops[i].flags & (PY_GEN_SKIP | PY_LEGACY_DEAD)) c->owners[i] = PY_NO_INDEX;
+    c->edges = (py_edge_annotation *)xdc_arena_alloc(&s->arena, (c->norm.count ? c->norm.count : 1) * sizeof(*c->edges));
+    if (!c->edges)
+        goto resource;
+    memset(c->edges, 0, c->norm.count * sizeof(*c->edges));
+    c->layout_nops = (uint8_t *)xdc_arena_alloc(&s->arena, c->norm.count ? c->norm.count : 1);
+    if (!c->layout_nops)
+        goto resource;
+    memset(c->layout_nops, 0, c->norm.count);
+    if (!py_exception_prepare(s, c))
+    {
+        py_reason(c->result, NULL, "exception protocol allocation/shape limit");
+        return false;
+    }
+    if (!py_input_proof(s, c)) return false;
+    if (!py314_module_prepare(s, c, index, depth)) return false;
+    if (!py314_fold_prepare(s, c)) return false;
+    {
+        bool expanded = false;
+        unsigned empty_tuples = 0;
+        for (size_t i = 0; i < c->norm.count; i++) expanded |= c->norm.ops[i].id == OP(CALL_FUNCTION_EX);
+        /* Older compiler rows retain their established tuple-pool order.
+         * The stricter expanded-call allocation history starts at 3.10. */
+        expanded_call = expanded && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10);
+        if (expanded)
+            for (uint32_t slot = 0; slot < c->view.metadata.const_count; slot++)
+            {
+                xxbyte_python_object object;
+                xxbyte_python_object_desc d;
+                if (!s->work) goto resource;
+                --s->work;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK
+                    || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) goto resource;
+                if (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && !d.count && ++empty_tuples > 1)
+                {
+                    py_reason(c->result, NULL, "duplicate empty-tuple slots retain expanded-call compiler history");
+                    return false;
+                }
+            }
+    }
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+    {
+        {
+            uint8_t *seen = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)c->view.metadata.const_count + 1);
+            if (!seen)
+                goto resource;
+            memset(seen, 0, (size_t)c->view.metadata.const_count + 1);
+            if (index != s->root && !class_body)
+                seen[0] = 1;
+            if (c->release314->folded) seen[0] = 1;
+            if (c->gen_dead_constant && c->view.metadata.const_count > 1) seen[1] = 1;
+            for (size_t i = 0; i < c->norm.count; i++)
+            {
+                const py_op *op = c->norm.ops + i;
+                if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && op->id == OP(LOAD_SMALL_INT))
+                {
+                    uint32_t slot = py314_small_index(s, c, op->arg);
+                    if (c->result->reason[0]) return false;
+                    if (slot != UINT32_MAX) seen[slot] = 1;
+                    continue;
+                }
+                if (op->id != OP(LOAD_CONST) && op->id != OP(KW_NAMES)
+                    && !((op->flags & PY314_FAST_PATH) && op->raw.id == OP(LOAD_CONST)))
+                    continue;
+                /* 3.14 allocates the implicit return None last and clones it
+                 * into earlier exits; those copies prove no source order. */
+                if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && i + 1 < c->norm.count && c->norm.ops[i + 1].raw.id == OP(RETURN_VALUE)
+                    && py314_none_slot(s, c, op->arg))
+                    continue;
+                xxbyte_python_object loaded;
+                xxbyte_python_object_desc d;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], op->arg, &loaded) != XXBYTE_STATUS_OK
+                    || xxbyte_python_object_info(s->file, loaded, &d) != XXBYTE_STATUS_OK)
+                    goto resource;
+                for (uint32_t slot = 0; slot < c->view.metadata.const_count; slot++)
+                {
+                    if (!s->work)
+                        goto resource;
+                    --s->work;
+                    xxbyte_python_object value;
+                    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &value) != XXBYTE_STATUS_OK)
+                        goto resource;
+                    if (constant_contains(s, loaded, value, 0)
+                        || (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && py314_contains_value(s, loaded, value, 0)))
+                        seen[slot] = 1;
+                    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && slot < op->arg && !seen[slot]
+                        && (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET || d.kind == XXBYTE_PYTHON_OBJECT_SLICE))
+                        (void)py314_late_constant(s, c, op->arg);
+                    if (slot < op->arg && !seen[slot] && (d.kind != XXBYTE_PYTHON_OBJECT_TUPLE || (expanded_call && d.count)) && d.kind != XXBYTE_PYTHON_OBJECT_FROZENSET
+                        && d.kind != XXBYTE_PYTHON_OBJECT_CODE)
+                    {
+                        xxbyte_python_object_desc prior;
+                        if (xxbyte_python_object_info(s->file, value, &prior) != XXBYTE_STATUS_OK)
+                            goto resource;
+                        if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && prior.kind == XXBYTE_PYTHON_OBJECT_TRUE)
+                        {
+                            seen[slot] = 1;
+                            continue;
+                        }
+                        if (prior.kind != XXBYTE_PYTHON_OBJECT_CODE && prior.kind != XXBYTE_PYTHON_OBJECT_NONE)
+                        {
+                            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && py314_late_constant(s, c, op->arg)) continue;
+                            if (py_history_constant(s, c, (uint32_t)i, slot)) continue;
+                            /* The 3.14 generation-order model proves cold-block allocation. */
+                            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !class_body && !c->type_scope && !c->type_class
+                                && c->view.metadata.const_count <= 256) continue;
+                            py_reason(c->result, op, "constant first-use order retains optimizer history");
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        for (uint32_t constant = 0; constant < c->view.metadata.const_count; constant++)
+        {
+            bool used = false;
+            if (constant == 0 && index != s->root && !class_body)
+                used = true;
+            if (!constant && c->release314 && c->release314->folded) used = true;
+            if (constant == 1 && c->gen_dead_constant) used = true;
+            for (size_t i = 0; i < c->norm.count; i++)
+            {
+                const py_op *op = c->norm.ops + i;
+                if (!s->work)
+                    goto resource;
+                --s->work;
+                if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && op->id == OP(LOAD_SMALL_INT)
+                    && py314_small_index(s, c, op->arg) == constant) used = true;
+                if (op->id == OP(LOAD_CONST) || op->id == OP(KW_NAMES)
+                    || ((op->flags & PY314_FAST_PATH) && op->raw.id == OP(LOAD_CONST)))
+                {
+                    xxbyte_python_object loaded, wanted;
+                    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], op->arg, &loaded) != XXBYTE_STATUS_OK
+                        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], constant, &wanted)
+                            != XXBYTE_STATUS_OK)
+                        goto resource;
+                    if (constant_contains(s, loaded, wanted, 0)
+                        || (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && py314_contains_value(s, loaded, wanted, 0)))
+                        used = true;
+                }
+            }
+            if (!used)
+            {
+                xxbyte_python_object value;
+                xxbyte_python_object_desc d;
+                if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12)
+                    && xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], constant, &value) == XXBYTE_STATUS_OK
+                    && xxbyte_python_object_info(s->file, value, &d) == XXBYTE_STATUS_OK && d.kind == XXBYTE_PYTHON_OBJECT_TRUE)
+                    continue;
+                py_reason(c->result, NULL, "unused constant slot requires optimizer-history recovery");
+                return false;
+            }
+        }
+        for (uint32_t name = 0; name < c->view.metadata.name_count; name++)
+        {
+            bool used = false;
+            for (size_t i = 0; i < c->norm.count; i++)
+            {
+                if (!s->work)
+                    goto resource;
+                --s->work;
+                const py_op *op = c->norm.ops + i;
+                if (op->raw.operand_count && op->raw.operands[0].type == XXBYTE_OPERAND_INDEX && op->raw.operands[0].kind == XXBYTE_INDEX_NAME
+                    && op->arg == name)
+                    used = true;
+            }
+            if (!used)
+            {
+                py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery");
+                return false;
+            }
+        }
+    }
+    else
+    {
+        bool pool_ok = py_shape_pool(s, c, index, class_body, expanded_call);
+        if (!py_tables_preflight_done(s, c) || !pool_ok) return false;
+    }
+    stack = py_items(s, PY_MAX_STACK);
+    if (!stack)
+        goto resource;
+    /* Dead stores can leave a local in metadata even when only its load is
+     * present. Printing that load alone would turn it into a global. */
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10))
+    {
+        if (!py_release_scope(s, c))
+            return false;
+    }
+    else
+    {
+        const uint8_t *kinds;
+        uint32_t parameters = (uint32_t)c->view.metadata.argcount + (uint32_t)c->view.metadata.kwonlyargcount
+            + ((c->view.metadata.flags & 4) ? 1u : 0u) + ((c->view.metadata.flags & 8) ? 1u : 0u);
+        kinds = c->kinds;
+        if (!kinds)
+            goto resource;
+        for (uint32_t slot = parameters; slot < c->view.metadata.fast_count; slot++)
+            if ((kinds[slot] & 32) && !(kinds[slot] & 128) && !c->type_scope)
+            {
+                bool bound = false;
+                for (size_t i = 0; i < c->norm.count; i++)
+                {
+                    if (!s->work)
+                        goto resource;
+                    --s->work;
+                    if (c->norm.ops[i].arg == slot
+                        && (c->norm.ops[i].id == OP(STORE_FAST) || c->norm.ops[i].id == OP(DELETE_FAST)
+                            || c->norm.ops[i].id == OP(STORE_DEREF) || c->norm.ops[i].id == OP(DELETE_DEREF)))
+                        bound = true;
+                }
+                if (!bound)
+                {
+                    size_t nops = 0;
+                    for (size_t i = 0; i < c->norm.count; i++)
+                        nops += c->norm.ops[i].id == OP(NOP);
+                    if (nops != 1)
+                    {
+                        py_reason(c->result, NULL, "metadata-only local has ambiguous dead-block position");
+                        return false;
+                    }
+                    if (!c->dead_locals)
+                        c->dead_locals = py_new_expr(s, PE_TUPLE);
+                    py_expr *name = py_name(s, c, XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, slot);
+                    if (!c->dead_locals || !name || !extend(s, c->dead_locals, &name, 1))
+                        goto resource;
+                }
+            }
+    }
+    if (!py_source_edge_proof(s, c)
+        || !recover_range(s, c, index, 0, (uint32_t)c->norm.count, stack, &top, NULL, depth))
+        return false;
+    py_exception_returns(s, c);
+    if (!py_open_span_guards(s, c)) return false; /* K47 */
+    if (!py_legacy_proof_finish(s, c)) return false;
+    if (c->result->reason[0]) return false;
+    if (!py_def_layout_closed(s, c)) return false;
+    for (uint32_t pc = 0; pc < c->norm.count; pc++)
+        if ((c->norm.ops[pc].gen_gap || c->norm.ops[pc].cleanup_copy_gap
+                || (c->norm.ops[pc].cleanup_gap && c->edges[pc].kind == PY_EDGE_CONTINUE
+                    && c->norm.ops[pc].target < c->norm.count && c->norm.ops[c->norm.ops[pc].target].id == OP(FOR_ITER)))
+            && c->edges[pc].kind != PY_EDGE_LATCH
+            && !(c->edges[pc].kind == PY_EDGE_CLONED_EXIT && c->edges[pc].target < c->norm.count
+                && c->edges[c->edges[pc].target].kind == PY_EDGE_LATCH))
+        {
+            py_reason(c->result, c->norm.ops + pc, c->norm.ops[pc].gen_gap
+                ? "generator wrapper has unproven line-dependent loop-jump coverage"
+                : "protected suite has unproven line-dependent loop-jump coverage");
+            return false;
+        }
+    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12))
+        for (uint32_t pc = 0; pc + 1 < c->norm.count; pc++)
+            if ((c->norm.ops[pc].id == OP(POP_JUMP_IF_TRUE) || c->norm.ops[pc].id == OP(POP_JUMP_IF_FALSE))
+                && c->norm.ops[pc + 1].id == OP(LOAD_ASSERTION_ERROR)
+                && (c->norm.ops[c->norm.ops[pc].target].flags & PY_JUMP)
+                && c->norm.ops[c->norm.ops[pc].target].target < pc)
+            {
+                py_reason(c->result, c->norm.ops + pc, "assertion shares a line-dependent optimized loop latch");
+                return false;
+            }
+    /* Module terminal branches retain their else through recover_range.
+     * Class bodies still require a separate implicit-return proof. */
+    if (class_body)
+        for (uint32_t pc = 0; pc + 1 < c->norm.count; pc++)
+            if (c->norm.ops[pc].id == OP(RETURN_VALUE) && !c->exc_skip)
+                for (uint32_t j = pc + 1; j < c->norm.count; j++)
+                {
+                    if (!s->work) goto resource;
+                    --s->work;
+                    if (c->norm.ops[j].id == OP(RETURN_VALUE) || c->owners[j] == PY_NO_INDEX) continue;
+                    if (c->norm.ops[j].id == OP(LOAD_CONST))
+                    {
+                        xxbyte_python_object object;
+                        xxbyte_python_object_desc d;
+                        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->norm.ops[j].arg, &object) != XXBYTE_STATUS_OK
+                            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) goto resource;
+                        if (d.kind == XXBYTE_PYTHON_OBJECT_NONE) continue;
+                    }
+                    py_reason(c->result, c->norm.ops + pc, "module/class implicit return separates source branches that cannot be flattened");
+                    return false;
+                }
+    {
+        const char *name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
+        if (name && c->view.mode < XXBYTE_PYTHON_MODE(3, 12))
+            for (uint32_t pc = 0; pc < c->norm.count; pc++)
+            {
+                const py_op *p = c->norm.ops + pc;
+                if ((p->id == OP(JUMP_IF_FALSE_OR_POP) && c->norm.ops[p->target].id == OP(JUMP_IF_TRUE_OR_POP))
+                    || (p->id == OP(JUMP_IF_TRUE_OR_POP) && c->norm.ops[p->target].id == OP(JUMP_IF_FALSE_OR_POP)))
+                {
+                    py_reason(c->result, p, "mixed boolean threading retains line-dependent compiler history");
+                    return false;
+                }
+            }
+    }
+    if (top)
+    {
+        py_reason(c->result, NULL, "unconsumed stack/protocol state");
+        return false;
+    }
+    if (c->gen_dead_final && c->first && c->first->kind == PS_IF && c->first->next == c->last
+        && c->last->kind == PS_RETURN && is_none(s, c->last->a))
+    {
+        c->first->next = NULL;
+        c->last = c->first;
+    }
+    /* Exact class prologue. The class name and qualname are checked against
+     * their code metadata; no arbitrary stores are silently stripped. */
+    if (class_body)
+    {
+        py_stmt *a = c->first, *b = a ? a->next : NULL;
+        if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && !c->legacy_qualname)
+            c->legacy_qualname = py_legacy_site_qualname(s, c);
+        const char *qual = c->view.mode < XXBYTE_PYTHON_MODE(3, 10) ? c->legacy_qualname : c->qualname;
+        const char *value = b && b->b && b->b->kind == PE_CONST ? py_text(s, b->b->object, false) : NULL;
+        if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && qual && value && strcmp(qual, value)
+            && py_legacy_class_qualname(s, c, value)) qual = c->qualname = value;
+        if (!a || !b || a->kind != PS_ASSIGN || b->kind != PS_ASSIGN || a->a->kind != PE_NAME || b->a->kind != PE_NAME
+            || strcmp(a->a->text, "__module__") || strcmp(b->a->text, "__qualname__") || a->b->kind != PE_NAME
+            || strcmp(a->b->text, "__name__") || !qual || !value || strcmp(qual, value))
+        {
+            py_reason(c->result, NULL, "class plumbing does not match exact __module__/__qualname__ prologue");
+            return false;
+        }
+        c->class_qual_constant = b->b->object;
+        c->first = b->next;
+        if (c->last == b)
+            c->last = NULL;
+        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13))
+        {
+            py_stmt *line = c->first;
+            xxbyte_python_object_desc d;
+            if (!line || line->kind != PS_ASSIGN || line->a->kind != PE_NAME || strcmp(line->a->text, "__firstlineno__")
+                || !((line->b->kind == PE_CONST && xxbyte_python_object_info(s->file, line->b->object, &d) == XXBYTE_STATUS_OK
+                    && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value == c->view.metadata.first_line)
+                    || (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && line->b->kind == PE_SMALL_INT
+                        && (int64_t)line->b->arg == c->view.metadata.first_line)))
+                goto resource;
+            c->class_line_constant = line->b->object;
+            c->first = line->next;
+            size_t line_uses = 0;
+            for (size_t i = 0; i < c->norm.count; i++)
+                if (c->norm.ops[i].id == OP(LOAD_CONST))
+                {
+                    xxbyte_python_object line_constant;
+                    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->norm.ops[i].arg, &line_constant)
+                        != XXBYTE_STATUS_OK)
+                        goto resource;
+                    xxbyte_python_object_desc literal;
+                    if (xxbyte_python_object_info(s->file, line_constant, &literal) != XXBYTE_STATUS_OK)
+                        goto resource;
+                    line_uses += (literal.kind == XXBYTE_PYTHON_OBJECT_INT || literal.kind == XXBYTE_PYTHON_OBJECT_LONG)
+                        && (literal.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && literal.int64_value == c->view.metadata.first_line;
+                }
+            if (line->b->kind == PE_CONST && line_uses != 1)
+            {
+                py_reason(c->result, NULL, "class first-line integer shares a user constant slot");
+                return false;
+            }
+            py_stmt **link = &c->first;
+            while (*link)
+            {
+                py_stmt *current = *link;
+                if (current->kind == PS_ASSIGN && current->a->kind == PE_NAME && !strcmp(current->a->text, "__static_attributes__"))
+                {
+                    if (current->next || current->b->kind != PE_CONST
+                        || xxbyte_python_object_info(s->file, current->b->object, &d) != XXBYTE_STATUS_OK
+                        || d.kind != XXBYTE_PYTHON_OBJECT_TUPLE)
+                    {
+                        py_reason(c->result, NULL, "class static-attribute plumbing shape is ambiguous");
+                        return false;
+                    }
+                    *link = current->next;
+                    c->static_attributes = current->b->object;
+                    break;
+                }
+                link = &current->next;
+            }
+            c->last = NULL;
+            for (py_stmt *current = c->first; current; current = current->next)
+                c->last = current;
+            if (!py314_class_annotations(s, c, index, depth)) return false;
+        }
+    }
+    for (size_t i = 0; i < c->norm.count; i++)
+        if (!c->owners[i])
+        {
+            py_reason(c->result, c->norm.ops + i, "reachable instruction has no source or machinery claim");
+            return false;
+        }
+    if (!py_proof_class_bindings(s, c)) return false;
+    if (!py_proof_cells(s, c)) return false;
+    if (c->genexpr && !py_genexpr_recover(s, c))
+    {
+        py_reason(c->result, NULL, "generator expression clauses are not proven");
+        return false;
+    }
+    for (size_t i = 0; i < c->exception_count; i++)
+        if (!c->exception_claimed[i])
+        {
+            py_reason(c->result, c->norm.ops + c->exceptions[i].first, "exception entry has no exact protocol claim");
+            return false;
+        }
+    if (!py_cleanup_finish(s, c)) return false;
+    if (!py_legacy_finish(s, c)) return false;
+    c->state = 2;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !c->type_scope && !c->type_class)
+    {
+        xxdecompiler_unit_code_result saved = *c->result;
+        if (!py_scope_order(s, c)) (void)py314_return_tails(s, c);
+        *c->result = saved;
+    }
+    if (!py_types_finish(s, c) || (!c->type_scope && !c->type_class && !py_history_order(s, c)))
+    {
+        c->state = 1;
+        if ((c->table_gain || c->table_failure == 4) && s->work && s->arena.status == XXDECOMPILER_OK) py_tables_diagnostic(c);
+        py_reason(c->result, NULL, !s->work || s->arena.status != XXDECOMPILER_OK
+            ? "source table-order proof work/allocation limit" : c->dict_scope_pending
+                ? "dictionary key-tuple allocation intersects an unproven protected continuation"
+                : "source traversal would change name/local/constant table order");
+        return false;
+    }
+    if (!py_shape_assert_history(s, c))
+    {
+        c->state = 1;
+        py_reason(c->result, NULL, !s->work || s->arena.status != XXDECOMPILER_OK
+            ? "source node/allocation/work limit" : "source exit history is not faithfully representable");
+        return false;
+    }
+    if (!py_tables_finish(s, c)) { c->state = 1; return false; }
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !py314_borrow_check(s, c, c->genexpr))
+    {
+        c->state = 1;
+        return false;
+    }
+    if (!py_clone_spelling(s, c)) { c->state = 1; return false; } /* K42 */
+    if (!py_table_tree_proof(s, c)) { c->state = 1; return false; }
+    return true;
+resource:
+    py_tables_preflight_done(s, c);
+    py_reason(c->result, NULL, "source node/allocation/work limit");
+    return false;
+}
+
+static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first, uint32_t end,
+    py_expr **stack, size_t *stack_depth, py_loop *loop, unsigned depth)
+{
+    size_t top = *stack_depth;
+    py_expr *kw = NULL, *assert_test = NULL;
+    uint32_t assert_target = PY_NO_INDEX;
+    bool classcell = false, class_body = c->class_body;
+    if (depth > 64 || first > end || end > c->norm.count)
+        return false;
+#define NEED(n)                                                                                                                            \
+    do                                                                                                                                     \
+    {                                                                                                                                      \
+        if (top < (size_t)(n))                                                                                                             \
+            goto shape;                                                                                                                    \
+    } while (0)
+#define PUSH(e)                                                                                                                            \
+    do                                                                                                                                     \
+    {                                                                                                                                      \
+        py_expr *pushed = (e);                                                                                                             \
+        if (!pushed || top >= PY_MAX_STACK)                                                                                                \
+            goto resource;                                                                                                                 \
+        stack[top++] = pushed;                                                                                                             \
+    } while (0)
+#define POP() stack[--top]
+    for (size_t pc = first; pc < end; pc++)
+    {
+        size_t original_pc = pc;
+        const py_op *p = c->norm.ops + pc;
+        py_expr *a = NULL, *b = NULL, *e = NULL;
+        uint32_t arg = p->arg;
+        if (!s->work)
+            goto resource;
+        --s->work;
+        if (p->flags & (PY_GEN_SKIP | PY_LEGACY_DEAD))
+        {
+            c->owners[pc] = PY_NO_INDEX;
+            continue;
+        }
+        if (c->release314 && c->release314->module_annotations)
+        {
+            uint32_t next_pc = (uint32_t)pc;
+            int handled = py314_module_step(s, c, &next_pc, end, top);
+            if (handled < 0) goto shape;
+            if (handled) { pc = next_pc; continue; }
+        }
+        if (pc == c->gen_dead_at && c->norm.generator)
+        {
+            if (top || c->seen_return) goto shape;
+            a = py_new_expr(s, PE_NAME);
+            e = py_new_expr(s, PE_YIELD);
+            if (!a || !e) goto resource;
+            if (c->view.metadata.free_count)
+            {
+                py_expr *references = py_new_expr(s, PE_TUPLE);
+                if (!references) goto resource;
+                references->items = py_items(s, c->view.metadata.free_count);
+                if (!references->items) goto resource;
+                for (uint32_t slot = 0; slot < c->view.metadata.fast_count; slot++)
+                {
+                    if (!s->work) goto resource;
+                    --s->work;
+                    if (c->kinds[slot] & 128)
+                    {
+                        if (references->count >= c->view.metadata.free_count) goto shape;
+                        references->items[references->count] = py_name(s, c, XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, slot);
+                        if (!references->items[references->count++]) goto shape;
+                    }
+                }
+                if (references->count != c->view.metadata.free_count) goto shape;
+                e->a = references;
+            }
+            a->text = "False";
+            a->flags = 1;
+            if (!stmt(s, c, PS_IF, a, NULL)) goto resource;
+            py_code *dead = py_part_code(s, c); /* Shared arena view keeps the recursive frame small. */
+            if (!dead || !stmt(s, dead, PS_EXPR, e, NULL)) goto resource;
+            c->last->body = dead->first;
+            if (p->id == OP(NOP))
+            {
+                c->owners[pc] = c->last->identity;
+                continue;
+            }
+        }
+        if (!top && !kw && assert_target == PY_NO_INDEX && (c->exception_count || s->open_spans))
+        {
+            /* K47: whole statement runs inside protected code. No new local: the frame is recursive. */
+            arg = py_open_span(s, c, index, (uint32_t)pc, end, stack, loop, depth);
+            if (arg == PY_NO_INDEX) goto resource;
+            if (arg) { pc = arg - 1; continue; }
+            arg = p->arg;
+        }
+        if (c->cleanups)
+        {
+            uint32_t after;
+            int recovered = py_cleanup_region(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth + 1, &after);
+            if (recovered < 0) return false;
+            if (recovered > 0) { pc = after - 1; continue; }
+        }
+        if (!top && (c->tries || c->stars))
+        {
+            uint32_t after;
+            int recovered = py_star_region(s, c, index, (uint32_t)pc, end, loop, depth + 1, &after);
+            if (!recovered) recovered = py_exception_region(s, c, index, (uint32_t)pc, end, loop, depth + 1, &after);
+            if (recovered < 0) return false;
+            if (recovered > 0)
+            {
+                pc = after - 1;
+                continue;
+            }
+        }
+        if (c->exc_skip && c->exc_skip[pc]) continue;
+        if (c->seen_return)
+        {
+            if (c->owners[pc]) continue;
+            py_reason(c->result, p, "unreachable instructions require metadata/dead-code recovery");
+            return false;
+        }
+        {
+            uint32_t next = (uint32_t)pc;
+            int handled = py_types_op(s, c, index, &next, stack, &top, depth);
+            if (!handled && top == 1)
+                handled = py_match_recover(s, c, index, &next, end, stack, &top, loop, depth);
+            if (handled < 0) return false;
+            if (handled > 0)
+            {
+                pc = next;
+                continue;
+            }
+        }
+        if (!top)
+        {
+            /* K40: `while 1:` / `while True:` of 3.6-3.9 first, then the loop-else proof. */
+            uint32_t after;
+            int legacy = py_legacy_infinite_loop(s, c, index, (uint32_t)pc, end, loop, depth, &after);
+            if (!legacy && p->raw.id == OP(SETUP_LOOP))
+                legacy = py_legacy_proof_loop(s, c, index, (uint32_t)pc, end, loop, depth, &after);
+            if (legacy < 0) goto control;
+            if (legacy) { pc = after - 1; continue; }
+        }
+        if (p->raw.id == OP(SETUP_LOOP) || p->raw.id == OP(POP_BLOCK)
+            || (p->raw.id == OP(BREAK_LOOP) && p->id == OP(NOP)))
+        {
+            if (top || !(p->flags & PY_LEGACY_LOOP)) goto control;
+            c->owners[pc] = PY_NO_INDEX;
+            continue;
+        }
+        if (!top && p->id == OP(NOP) && !c->dead_locals && pc + 1 < end
+            && (natural_member(c, (uint32_t)pc, (uint32_t)pc) || natural_member(c, (uint32_t)pc + 1, (uint32_t)pc + 1))
+            && (!loop || loop->header != pc))
+        {
+            uint32_t header = natural_member(c, (uint32_t)pc, (uint32_t)pc) ? (uint32_t)pc : (uint32_t)pc + 1;
+            uint32_t body_first = (uint32_t)pc + 1, latch = PY_NO_INDEX;
+            for (uint32_t j = body_first; j < end; j++)
+            {
+                if (!s->work)
+                    goto resource;
+                --s->work;
+                if (unconditional(c->norm.ops + j) && (c->norm.ops[j].target == header || c->norm.ops[j].target == body_first)
+                    && natural_member(c, c->norm.ops[j].target, j))
+                    latch = j;
+            }
+            /* Multiple compiler headers can share one latch, for example
+             * the loop marker and an empty body. They are one source loop. */
+            if (latch != PY_NO_INDEX && (!loop || loop->form != 3 || latch != loop->latch))
+            {
+                uint32_t region_end = latch + 1;
+                bool terminal_tail = false;
+                for (uint32_t j = body_first; j < region_end; j++)
+                    if ((c->norm.ops[j].flags & PY_COND) && c->norm.ops[j].target >= region_end)
+                    {
+                        if (c->norm.ops[j].target != region_end || region_end == end)
+                            goto control;
+                        terminal_tail = true;
+                    }
+                if (terminal_tail)
+                {
+                    uint32_t normal_limit = end;
+                    while (normal_limit > region_end && c->exc_skip && c->exc_skip[normal_limit - 1]) --normal_limit;
+                    for (uint32_t j = region_end; j < normal_limit; j++)
+                        if ((c->norm.ops[j].flags & PY_JUMP) || ((c->norm.ops[j].flags & PY_STOP) && j + 1 != normal_limit))
+                            goto control;
+                    if (!(c->norm.ops[normal_limit - 1].flags & PY_STOP))
+                        goto control;
+                    region_end = normal_limit;
+                }
+                py_loop child = {(uint32_t)pc, region_end, region_end, latch, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 3, loop};
+                for (const py_try_region *r = c->tries; r; r = r->next)
+                    if (r->first >= body_first && r->first < region_end)
+                        for (const exception_handler *h = r->handlers; h; h = h->following)
+                        {
+                            if (!s->work) goto resource;
+                            --s->work;
+                            if (h->tail >= h->end || !unconditional(c->norm.ops + h->tail)) continue;
+                            uint32_t exit = c->norm.ops[h->tail].target;
+                            if (exit <= region_end || exit > end) continue;
+                            if (child.exit != region_end && child.exit != exit) goto control;
+                            child.exit = exit;
+                        }
+                for (uint32_t j = body_first; j < region_end; j++)
+                    if (unconditional(c->norm.ops + j) && c->norm.ops[j].target != header
+                        && c->norm.ops[j].target != child.header && c->norm.ops[j].target != body_first
+                        && (c->norm.ops[j].target < header || c->norm.ops[j].target >= region_end))
+                    {
+                        if (child.exit != region_end && child.exit != c->norm.ops[j].target)
+                            goto control;
+                        child.exit = c->norm.ops[j].target;
+                    }
+                py_code body;
+                part_code(&body, c);
+                py_expr **inner_stack = py_items(s, PY_MAX_STACK);
+                size_t inner_top = 0;
+                if (!inner_stack || !subrange(s, &body, index, body_first, region_end, inner_stack, &inner_top, &child, depth)
+                    || inner_top)
+                    goto control;
+                if (!py_branches_loop_tail(s, c, &body, region_end, end)) goto control;
+                a = py_new_expr(s, PE_NAME);
+                if (!a)
+                    goto resource;
+                a->text = "True";
+                a->flags = 1;
+                if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12))
+                {
+                    xxbyte_python_object chosen = 0;
+                    bool other_constant = false;
+                    for (uint32_t j = index == s->root ? 0 : 1; j < c->view.metadata.const_count; j++)
+                    {
+                        xxbyte_python_object object;
+                        xxbyte_python_object_desc d;
+                        if (!s->work)
+                            goto resource;
+                        --s->work;
+                        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], j, &object) != XXBYTE_STATUS_OK
+                            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK)
+                            goto resource;
+                        if (d.kind == XXBYTE_PYTHON_OBJECT_TRUE)
+                        {
+                            chosen = object;
+                            break;
+                        }
+                        other_constant |= d.kind != XXBYTE_PYTHON_OBJECT_NONE;
+                        if (!chosen && (d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+                            && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value)
+                            chosen = object;
+                    }
+                    if (chosen)
+                    {
+                        a->kind = PE_CONST;
+                        a->object = chosen;
+                    }
+                    else if (other_constant && !py_loop_literal_trimmed(s, c, (uint32_t)pc, index != s->root && !c->class_body))
+                    {
+                        py_reason(c->result, p, "constant-loop literal is not proven by the pool");
+                        return false;
+                    }
+                }
+                if (!stmt(s, c, PS_WHILE, a, NULL))
+                    goto resource;
+                c->last->body = body.first;
+                c->owners[original_pc] = c->last->identity;
+                pc = region_end - 1;
+                continue;
+            }
+        }
+        int release = (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)) ? 0 : py_release_expr(s, c, p, stack, &top);
+        if (release < 0) goto shape;
+        if (release > 0) goto accounted;
+        switch (p->id)
+        {
+        case OP(YIELD_VALUE):
+        case OP(GET_YIELD_FROM_ITER):
+        case OP(GET_AWAITABLE):
+            if (!(p->flags & PY_GEN_EXPR)) goto unsupported;
+            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 12)
+                && (p->id == OP(YIELD_VALUE) ? p->arg != c->suspension_level
+                    : pc + 3 >= c->norm.count || c->norm.ops[pc + 3].arg != c->suspension_level + 1))
+            {
+                py_reason(c->result, p, "suspension exception depth differs from recovered protected suites");
+                return false;
+            }
+            NEED(1);
+            a = POP();
+            if (p->id == OP(GET_AWAITABLE) && a->kind == PE_COMPREHENSION && (a->flags & 2)) { PUSH(a); break; }
+            PUSH(binary(s, p->id == OP(YIELD_VALUE) ? PE_YIELD : p->id == OP(GET_AWAITABLE) ? PE_AWAIT : PE_YIELD_FROM, a, NULL));
+            break;
+        case OP(LOAD_FAST_AND_CLEAR):
+        {
+            NEED(1);
+            uint32_t after;
+            if (!py_comprehension_inline(s, c, index, (uint32_t)pc, stack[top - 1], top, &e, &after, depth + 1))
+            {
+                py_reason(c->result, p, "inlined comprehension save/restore protocol is not proven");
+                return false;
+            }
+            stack[top - 1] = e;
+            pc = after - 1;
+            break;
+        }
+        case OP(GET_AITER):
+        case OP(GET_ITER):
+            NEED(1);
+            a = POP();
+            PUSH(c->genexpr && a->kind == PE_ITERATOR ? a : binary(s, PE_ITERATOR, a, NULL));
+            if (p->id == OP(GET_AITER)) stack[top - 1]->flags |= 1;
+            break;
+        case OP(FOR_ITER):
+        {
+            NEED(1);
+            a = POP();
+            if (a->kind != PE_ITERATOR || top || p->target <= pc + 1 || p->target > end
+                || ((p->flags & PY_ASYNC_FOR) != 0) != ((a->flags & 1) != 0)
+                || (!natural_member(c, (uint32_t)pc, (uint32_t)pc) && !py_shape_for_terminal(s, c, (uint32_t)pc)
+                    && !py_protected_loop_for(s, c, (uint32_t)pc)))
+                goto control;
+            uint32_t normal = p->target, after = normal;
+            uint32_t legacy_exit = after;
+            bool legacy_boundary = py_legacy_loop_boundary(s, c, (uint32_t)pc, normal, end, &legacy_exit);
+            if (legacy_boundary) c->owners[after++] = PY_NO_INDEX;
+            if (p->flags & PY_ASYNC_FOR) c->owners[after++] = PY_NO_INDEX;
+            if (after < c->norm.count && c->norm.ops[after].id == OP(END_FOR))
+            {
+                c->owners[after++] = PY_NO_INDEX;
+                if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13))
+                {
+                    if (after >= c->norm.count || c->norm.ops[after].id != OP(POP_TOP))
+                        goto control;
+                    c->owners[after++] = PY_NO_INDEX;
+                }
+            }
+            py_loop child = {(uint32_t)pc, after, after, normal - 1, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 1, loop};
+            if (legacy_boundary) child.exit = legacy_exit;
+            if (p->flags & PY_ASYNC_FOR)
+                while (child.latch > pc && (c->norm.ops[child.latch].flags & PY_GEN_SKIP)) --child.latch;
+            for (uint32_t i = (uint32_t)pc + 1; i < normal; i++)
+            {
+                if (!s->work)
+                    goto resource;
+                --s->work;
+                if (!dominated(c, (uint32_t)pc, i) && !c->owners[i] && !(c->norm.ops[i].flags & PY_GEN_SKIP)
+                    && !py_protected_loop_island(s, c, (uint32_t)pc, i))
+                    goto control;
+                if (unconditional(c->norm.ops + i) && c->norm.ops[i].target > normal)
+                {
+                    uint32_t exit = c->norm.ops[i].target;
+                    if (exit < after || exit > end || (child.exit != after && child.exit != exit))
+                        goto control;
+                    child.exit = exit;
+                }
+            }
+            py_code body, otherwise;
+            part_code(&body, c);
+            part_code(&otherwise, c);
+            body.expression_base = c->expression_base + 1;
+            py_expr **inner_stack = py_items(s, PY_MAX_STACK);
+            e = py_new_expr(s, PE_UNPACK);
+            if (!inner_stack || !e)
+                goto resource;
+            inner_stack[0] = e;
+            size_t inner_top = 1;
+            if (!subrange(s, &body, index, (uint32_t)pc + 1, normal, inner_stack, &inner_top, &child, depth)
+                || inner_top || !e->a)
+                goto control;
+            if (body.last && body.last->kind == PS_IF && (body.last->flags & 1u))
+            {
+                body.last->flags &= ~1u;
+                if (!stmt(s, &body, PS_PASS, NULL, NULL)) goto resource;
+                body.last->flags = 1u;
+                c->owners[child.latch] = body.last->identity;
+                c->edges[child.latch].source_identity = body.last->identity;
+            }
+            inner_top = 0;
+            uint32_t suite_end = child.clone_first != PY_NO_INDEX ? end : child.exit;
+            if (suite_end > after && (!subrange(s, &otherwise, index, after, suite_end, inner_stack, &inner_top, loop, depth)
+                    || inner_top))
+                goto control;
+            if (!stmt(s, c, PS_FOR, e, a->a))
+                goto resource;
+            c->last->body = body.first;
+            c->last->orelse = otherwise.first;
+            if (p->flags & PY_ASYNC_FOR) c->last->flags |= 1;
+            if (child.clone_first != PY_NO_INDEX)
+            {
+                py_code exit_code;
+                part_code(&exit_code, c);
+                inner_top = 0;
+                if (!otherwise.seen_return || !subrange(s, &exit_code, index, child.clone_first, child.clone_end,
+                        inner_stack, &inner_top, loop, depth) || inner_top || !exit_code.seen_return || !exit_code.first)
+                    goto control;
+                c->last->next = exit_code.first;
+                c->last = exit_code.last;
+                c->seen_return = true;
+                pc = suite_end - 1;
+            }
+            else
+                pc = child.exit - 1;
+            break;
+        }
+        case OP(JUMP_FORWARD):
+        case OP(JUMP_BACKWARD):
+        case OP(JUMP_BACKWARD_NO_INTERRUPT):
+        case OP(JUMP_ABSOLUTE):
+            if (!loop || top)
+                goto control;
+            if ((p->target == loop->header || (loop->form == 3 && pc == loop->latch))
+                && (natural_member(c, p->target, (uint32_t)pc) || loop->form == 2 || handler_continue(s, c, loop, (uint32_t)pc)
+                    || py_protected_loop_handler(s, c, loop, (uint32_t)pc)))
+            {
+                bool implicit = pc == loop->latch
+                    && (loop->form == 3 ? p->target != loop->header : depth == loop->body_depth);
+                c->edges[pc].kind = implicit ? PY_EDGE_LATCH : PY_EDGE_CONTINUE;
+                if (!implicit && !stmt(s, c, PS_CONTINUE, NULL, NULL))
+                    goto resource;
+            }
+            else if (p->target == loop->exit)
+            {
+                c->edges[pc].kind = PY_EDGE_BREAK;
+                if (!stmt(s, c, PS_BREAK, NULL, NULL))
+                    goto resource;
+            }
+            else
+                goto control;
+            break;
+        case OP(RESUME):
+            if (p->raw_arg)
+                goto shape;
+            break;
+        case OP(MAKE_CELL):
+        case OP(COPY_FREE_VARS):
+            break;
+        case OP(STORE_ANNOTATION):
+        {
+            NEED(1);
+            if (c->view.mode != XXBYTE_PYTHON_MODE(3, 6) || !c->annotations || top != 1
+                || (c->view.metadata.flags & 1)) goto shape;
+            a = POP();
+            e = py_name(s, c, XXBYTE_PYTHON_CODE_NAMES, arg);
+            if (!e) goto shape;
+            if (c->last && c->last->kind == PS_ASSIGN && c->last->a->kind == PE_NAME
+                && !strcmp(c->last->a->text, e->text))
+            {
+                c->last->kind = PS_ANNOTATE;
+                c->last->c = c->last->b;
+                c->last->b = a;
+            }
+            else if (!stmt(s, c, PS_ANNOTATE, e, a)) goto resource;
+            break;
+        }
+        case OP(SETUP_ANNOTATIONS):
+            if (c->annotations)
+                goto shape;
+            c->annotations = true;
+            break;
+        case OP(NOP):
+            if (top && py_def_layout_nop(s, c, (uint32_t)pc, end))
+                break;
+            if (top)
+            {
+                py_reason(c->result, p, "NOP interleaves pending expression effects");
+                return false;
+            }
+            if (c->dead_locals)
+            {
+                a = py_new_expr(s, PE_NAME);
+                if (!a)
+                    goto resource;
+                a->text = "False";
+                a->flags = 1;
+                if (!stmt(s, c, PS_IF, a, NULL))
+                    goto resource;
+                py_code *dead = py_part_code(s, c); /* Shared arena view keeps the recursive frame small. */
+                if (!dead) goto resource;
+                for (size_t i = 0; i < c->dead_locals->count; i++)
+                {
+                    a = py_new_expr(s, PE_NAME);
+                    if (!a)
+                        goto resource;
+                    a->text = "None";
+                    a->flags = 1;
+                    if (!stmt(s, dead, PS_ASSIGN, c->dead_locals->items[i], a))
+                        goto resource;
+                }
+                c->last->body = dead->first;
+                break;
+            }
+            if (!stmt(s, c, PS_PASS, NULL, NULL))
+                goto resource;
+            break;
+        case OP(PUSH_NULL):
+            PUSH(py_new_expr(s, PE_NULL));
+            if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13))
+            {
+                NEED(2);
+                a = stack[top - 1];
+                stack[top - 1] = stack[top - 2];
+                stack[top - 2] = a;
+            }
+            break;
+        case OP(LOAD_CONST):
+        {
+            xxbyte_python_object o;
+            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], arg, &o) != XXBYTE_STATUS_OK)
+                goto shape;
+            PUSH(c->view.mode == XXBYTE_PYTHON_MODE(3, 14) ? py314_fold_load(s, c, (uint32_t)pc, o)
+                : s->fold36 ? py_fold36_constant(s, index, (uint32_t)pc, o) : py_constant(s, o));
+            break;
+        }
+        case OP(LOAD_NAME):
+        case OP(LOAD_GLOBAL):
+        case OP(LOAD_FAST):
+        case OP(LOAD_FAST_CHECK):
+        case OP(LOAD_DEREF):
+        case OP(LOAD_CLOSURE):
+            if (p->flags & PY_NULL)
+                PUSH(py_new_expr(s, PE_NULL));
+            PUSH(py_name(s, c,
+                p->id == OP(LOAD_NAME) || p->id == OP(LOAD_GLOBAL) ? XXBYTE_PYTHON_CODE_NAMES : XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, arg));
+            if (p->id == OP(LOAD_CLOSURE) || (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13)
+                    && p->id == OP(LOAD_FAST) && arg < c->view.metadata.fast_count && (c->kinds[arg] & (64 | 128))))
+                stack[top - 1]->kind = PE_CLOSURE;
+            
+            break;
+        case OP(LOAD_ATTR):
+        {
+            NEED(1);
+            a = POP();
+            e = py_name(s, c, XXBYTE_PYTHON_CODE_NAMES, arg);
+            if (!e)
+                goto shape;
+            e->kind = PE_ATTR;
+            e->a = a;
+            e->creation_op = (uint32_t)pc;
+            if (p->flags & PY_METHOD)
+                PUSH(py_new_expr(s, PE_NULL));
+            PUSH(e);
+            
+            break;
+        }
+        case OP(LOAD_SUPER_ATTR):
+        {
+            NEED(3);
+            py_expr *self = POP(), *cls = POP(), *super = POP();
+            if (super->kind != PE_NAME || strcmp(super->text, "super"))
+                goto shape;
+            e = py_new_expr(s, PE_CALL);
+            if (!e)
+                goto resource;
+            e->a = super;
+            if (p->raw_arg & 2)
+            {
+                e->count = 2;
+                e->items = py_items(s, 2);
+                if (!e->items)
+                    goto resource;
+                e->items[0] = cls;
+                e->items[1] = self;
+            }
+            else
+            {
+                py_expr *parameter = py_name(s, c, XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, 0);
+                if (cls->kind != PE_NAME || strcmp(cls->text, "__class__") || !parameter || self->kind != PE_NAME
+                    || strcmp(self->text, parameter->text))
+                    goto shape;
+            }
+            a = py_name(s, c, XXBYTE_PYTHON_CODE_NAMES, arg);
+            if (!a)
+                goto shape;
+            a->kind = PE_ATTR;
+            a->a = e;
+            a->creation_op = (uint32_t)pc;
+            if (p->raw_arg & 1)
+                PUSH(py_new_expr(s, PE_NULL));
+            PUSH(a);
+            break;
+        }
+        case OP(BINARY_SUBSCR):
+            NEED(2);
+            b = POP();
+            a = POP();
+            PUSH(binary(s, PE_SUB, a, b));
+            break;
+        case OP(BUILD_SLICE):
+            if (arg != 2 && arg != 3)
+                goto shape;
+            NEED(arg);
+            e = py_new_expr(s, PE_SLICE);
+            if (!e)
+                goto resource;
+            e->arg = arg;
+            if (arg == 3)
+            {
+                e->c = POP();
+            }
+            e->b = POP();
+            e->a = POP();
+            if (is_none(s, e->a))
+                e->a = NULL;
+            if (is_none(s, e->b))
+                e->b = NULL;
+            PUSH(e);
+            break;
+        case OP(BINARY_SLICE):
+            NEED(3);
+            b = POP();
+            a = POP();
+            e = binary(s, PE_SLICE, is_none(s, a) ? NULL : a, is_none(s, b) ? NULL : b);
+            if (!e)
+                goto resource;
+            a = POP();
+            PUSH(binary(s, PE_SUB, a, e));
+            break;
+        case OP(UNARY_POSITIVE):
+        case OP(UNARY_NEGATIVE):
+        case OP(UNARY_NOT):
+        case OP(UNARY_INVERT):
+            NEED(1);
+            a = POP();
+            e = binary(s, PE_UNARY, a, NULL);
+            if (!e)
+                goto resource;
+            e->text = p->id == OP(UNARY_POSITIVE) ? "+" : p->id == OP(UNARY_NEGATIVE) ? "-" : p->id == OP(UNARY_NOT) ? "not " : "~";
+            PUSH(e);
+            break;
+        case OP(BINARY_OP):
+        case OP(COMPARE_OP):
+        case OP(IS_OP):
+        case OP(CONTAINS_OP):
+            NEED(2);
+            b = POP();
+            a = POP();
+            e = binary(s, p->id == OP(BINARY_OP) ? PE_BINARY : PE_COMPARE, a, b);
+            if (!e)
+                goto resource;
+            e->arg = arg;
+            e->flags = p->flags;
+            if (p->id == OP(BINARY_OP))
+            {
+                if (arg > 12)
+                    goto shape;
+            }
+            else if (p->id == OP(IS_OP))
+                e->text = arg ? "is not" : "is";
+            else if (p->id == OP(CONTAINS_OP))
+                e->text = arg ? "not in" : "in";
+            else
+            {
+                static const char *const compare[] = { "<", "<=", "==", "!=", ">", ">=" };
+                if (arg > 5)
+                    goto shape;
+                e->text = compare[arg];
+            }
+            PUSH(e);
+            break;
+        case OP(BUILD_TUPLE):
+        case OP(BUILD_LIST):
+        case OP(BUILD_SET):
+        case OP(BUILD_MAP):
+        case OP(BUILD_CONST_KEY_MAP):
+        {
+            size_t count = arg, need = arg;
+            if (p->id == OP(BUILD_MAP))
+                need = count *= 2;
+            if (p->id == OP(BUILD_CONST_KEY_MAP))
+                need = arg + 1;
+            NEED(need);
+            e = py_new_expr(s,
+                p->id == OP(BUILD_TUPLE)      ? PE_TUPLE
+                    : p->id == OP(BUILD_LIST) ? PE_LIST
+                    : p->id == OP(BUILD_SET)  ? PE_SET
+                                              : PE_DICT);
+            if (!e)
+                goto resource;
+            if (p->id == OP(BUILD_CONST_KEY_MAP))
+            {
+                py_expr *keys = POP();
+                if (keys->kind != PE_CONST)
+                    goto shape;
+                e->object = keys->object;
+                e->items = py_items(s, (size_t)arg * 2);
+                if (!e->items)
+                    goto resource;
+                e->count = (size_t)arg * 2;
+                for (size_t i = 0; i < arg; i++)
+                {
+                    xxbyte_python_object key;
+                    if (xxbyte_python_object_child(s->file, keys->object, (uint32_t)i, &key) != XXBYTE_STATUS_OK)
+                        goto shape;
+                    e->items[i * 2] = py_constant(s, key);
+                    e->items[i * 2 + 1] = stack[top - arg + i];
+                }
+                top -= arg;
+            }
+            else
+            {
+                e->items = py_items(s, count);
+                if (!e->items)
+                    goto resource;
+                e->count = count;
+                if (count)
+                    memcpy(e->items, stack + top - count, count * sizeof(*stack));
+                top -= count;
+            }
+            PUSH(e);
+            break;
+        }
+        case OP(MAP_ADD):
+        {
+            NEED(2);
+            b = POP();
+            a = POP();
+            NEED(arg);
+            if (!arg)
+                goto shape;
+            e = stack[top - arg];
+            if (e->kind != PE_DICT)
+                goto shape;
+            py_expr *pair[2] = { a, b };
+            if (!extend(s, e, pair, 2))
+                goto resource;
+            break;
+        }
+        case OP(LIST_EXTEND):
+        case OP(SET_UPDATE):
+        case OP(DICT_UPDATE):
+        case OP(DICT_MERGE):
+        case OP(LIST_APPEND):
+        case OP(SET_ADD):
+        {
+            NEED(1);
+            a = POP();
+            NEED(arg);
+            e = stack[top - arg];
+            bool dict = p->id == OP(DICT_UPDATE) || p->id == OP(DICT_MERGE);
+            if (e->kind != (dict ? PE_DICT : p->id == OP(SET_UPDATE) || p->id == OP(SET_ADD) ? PE_SET : PE_LIST))
+                goto shape;
+            if (p->id == OP(LIST_APPEND) || p->id == OP(SET_ADD))
+            {
+                if (!extend(s, e, &a, 1))
+                    goto resource;
+            }
+            else if (dict)
+            {
+                py_expr *pair[2] = { NULL, a };
+                if (!extend(s, e, pair, 2))
+                    goto resource;
+                if (p->id == OP(DICT_MERGE))
+                    e->flags |= 1;
+            }
+            else
+            {
+                xxbyte_python_object_desc d;
+                /* A compiler-created constant tuple is a folded display. */
+                if (a->kind == PE_CONST && xxbyte_python_object_info(s->file, a->object, &d) == XXBYTE_STATUS_OK && d.count >= 3
+                    && (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET))
+                {
+                    if (e->object)
+                        e->flags |= 0x400;
+                    else
+                        e->object = a->object;
+                    if (d.count > PY_MAX_OPS - e->count)
+                        goto shape;
+                    for (uint32_t j = 0; j < d.count; j++)
+                    {
+                        xxbyte_python_object child;
+                        if (xxbyte_python_object_child(s->file, a->object, j, &child) != XXBYTE_STATUS_OK)
+                            goto shape;
+                        b = py_constant(s, child);
+                        if (b) b->flags |= 0x800; /* Member of the recorded folded display constant. */
+                        if (!b || !extend(s, e, &b, 1))
+                            goto resource;
+                    }
+                }
+                else
+                {
+                    b = binary(s, PE_STAR, a, NULL);
+                    if (!b || !extend(s, e, &b, 1))
+                        goto resource;
+                }
+            }
+            break;
+        }
+        case OP(COPY):
+            NEED(arg);
+            if (!arg)
+                goto shape;
+            a = stack[top - arg];
+            PUSH(a);
+            break;
+        case OP(SWAP):
+            if (arg == 2 && top == 1 && loop && loop->form == 1 && (!loop->parent || py_legacy_test_parents(c, loop->parent))
+                && c->expression_base == 1
+                && (!c->exception_count || py_protected_loop_return(s, c, loop, (uint32_t)pc, end)) && pc + 2 < end
+                && c->norm.ops[pc + 1].id == OP(POP_TOP) && c->norm.ops[pc + 2].id == OP(RETURN_VALUE)
+                && pc < loop->normal_exit && dominated(c, loop->header, (uint32_t)pc))
+            {
+                c->owners[pc] = c->owners[pc + 1] = PY_NO_INDEX;
+                ++pc;
+                break;
+            }
+            /* K42: return inside nested loops pops every iterator. */
+            if (arg == 2 && top == 1 && py_k42_return_claim(c, (uint32_t)pc, end, loop))
+            {
+                pc += 2 * (size_t)c->expression_base - 1;
+                break;
+            }
+            NEED(arg);
+            if (!arg)
+                goto shape;
+            if (top == arg && (arg == 2 || arg == 3) && pc + 1 < end
+                && py_shape_parallel_candidate(c, (uint32_t)pc + 1, end)
+                && c->norm.ops[pc + 1].id != OP(STORE_ATTR) && c->norm.ops[pc + 1].id != OP(STORE_SUBSCR)
+                && !(pc + 2 < end && c->norm.ops[pc + 1].id == OP(SWAP)
+                    && c->norm.ops[pc + 2].id == OP(STORE_SUBSCR))
+                && py_shape_parallel_start(s, c, stack, top) < 0) goto resource;
+            a = stack[top - 1];
+            stack[top - 1] = stack[top - arg];
+            stack[top - arg] = a;
+            break;
+        case OP(DUP_TOP_TWO):
+            NEED(2);
+            a = stack[top - 2];
+            b = stack[top - 1];
+            PUSH(a);
+            PUSH(b);
+            break;
+        case OP(ROT_THREE):
+        case OP(ROT_FOUR):
+        case OP(ROT_N):
+            arg = p->id == OP(ROT_THREE) ? 3 : p->id == OP(ROT_FOUR) ? 4 : arg;
+            NEED(arg);
+            if (!arg)
+                goto shape;
+            if (arg == 3 && top == 3 && pc + 1 < end && c->norm.ops[pc + 1].id == OP(SWAP)
+                && c->norm.ops[pc + 1].arg == 2 && pc + 2 < end && c->norm.ops[pc + 2].id != OP(STORE_SUBSCR)
+                && py_shape_parallel_candidate(c, (uint32_t)pc + 2, end)
+                && py_shape_parallel_start(s, c, stack, top) < 0) goto resource;
+            a = stack[top - 1];
+            memmove(stack + top - arg + 1, stack + top - arg, (arg - 1) * sizeof(*stack));
+            stack[top - arg] = a;
+            break;
+        case OP(TO_BOOL):
+            NEED(1);
+            if (pc + 1 >= c->norm.count || (c->norm.ops[pc + 1].id != OP(UNARY_NOT)
+                    && !(c->norm.ops[pc + 1].flags & PY_COND)))
+                goto shape;
+            break;
+        case OP(KW_NAMES):
+        {
+            xxbyte_python_object o;
+            if (kw || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], arg, &o) != XXBYTE_STATUS_OK)
+                goto shape;
+            kw = py_constant(s, o);
+            if (!kw)
+                goto resource;
+            break;
+        }
+        case OP(CALL):
+        case OP(CALL_KW):
+        case OP(CALL_FUNCTION):
+        case OP(CALL_FUNCTION_KW):
+        case OP(CALL_METHOD):
+        case OP(CALL_FUNCTION_EX):
+        {
+            py_op call = *p;
+            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && p->id == OP(CALL_FUNCTION_EX))
+            {
+                NEED(4);
+                call.raw_arg = 1;
+                if (stack[top - 1]->kind == PE_NULL)
+                {
+                    --top;
+                    call.raw_arg = 0;
+                }
+            }
+            if (p->id == OP(CALL_KW) || p->id == OP(CALL_FUNCTION_KW))
+            {
+                NEED(1);
+                if (kw || stack[top - 1]->kind != PE_CONST)
+                    goto shape;
+                kw = POP();
+            }
+            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && p->id != OP(CALL_METHOD))
+            {
+                size_t argc = p->id == OP(CALL_FUNCTION_EX) ? 1 + (p->raw_arg & 1) : arg;
+                NEED(argc + 1);
+                if (top >= PY_MAX_STACK)
+                    goto resource;
+                size_t start = top - argc - 1;
+                memmove(stack + start + 1, stack + start, (top - start) * sizeof(*stack));
+                stack[start] = py_new_expr(s, PE_NULL);
+                if (!stack[start])
+                    goto resource;
+                ++top;
+            }
+            if (p->id != OP(CALL_FUNCTION_EX))
+                call.id = OP(CALL);
+            e = py_fold_call(s, c, &call, stack, &top, &kw);
+            if (!e)
+                goto shape;
+            e->creation_op = (uint32_t)pc;
+            if (!py_shape_local_call(s, c, e)) goto resource;
+            if (!py_types_call(s, c, &e, depth))
+                goto shape;
+            if (e->kind != PE_CALL)
+            {
+                PUSH(e);
+                break;
+            }
+            if (e->a->kind == PE_FUNCTION && s->codes[e->a->code].genexpr)
+            {
+                e = py_gen_call(s, c, e);
+                if (!e) goto shape;
+                PUSH(e);
+                break;
+            }
+            size_t argc = e->count;
+            if (e->a->kind == PE_FUNCTION && py_comprehension_name(py_text(s,
+                    s->codes[e->a->code].view.members[XXBYTE_PYTHON_CODE_NAME], false)))
+            {
+                if (argc != 1 || !(e = py_comprehension_child(s, e->a, e->items[0], depth + 1)))
+                    goto child_failure;
+            }
+            else if (e->a->kind == PE_BUILD_CLASS)
+            {
+                if (argc < 2 || e->items[0]->kind != PE_FUNCTION || e->items[1]->kind != PE_CONST)
+                    goto shape;
+                py_expr *function = e->items[0];
+                uint32_t code_slot = PY_NO_INDEX, name_slot = PY_NO_INDEX;
+                for (uint32_t slot = 0; slot < c->view.metadata.const_count; slot++)
+                {
+                    xxbyte_python_object object;
+                    if (!s->work)
+                        goto resource;
+                    --s->work;
+                    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK)
+                        goto shape;
+                    if (object == s->codes[function->code].view.object) code_slot = slot;
+                    if (object == e->items[1]->object) name_slot = slot;
+                }
+                if (name_slot < code_slot)
+                {
+                    bool prior = false;
+                    for (uint32_t j = 0; j < function->creation_op && j < c->norm.count; j++)
+                    {
+                        if (!s->work)
+                            goto resource;
+                        --s->work;
+                        if (c->norm.ops[j].id == OP(LOAD_CONST))
+                        {
+                            xxbyte_python_object object;
+                            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->norm.ops[j].arg, &object)
+                                != XXBYTE_STATUS_OK)
+                                goto shape;
+                            prior |= constant_contains(s, object, e->items[1]->object, 0);
+                        }
+                    }
+                    if (!prior)
+                    {
+                        py_reason(c->result, p, "class name pool order predates the recovered creation site");
+                        return false;
+                    }
+                }
+                a = py_new_expr(s, PE_CLASS);
+                if (!a)
+                    goto resource;
+                a->a = e;
+                a->code = e->items[0]->code;
+                const char *classname = py_text(s, e->items[1]->object, true),
+                           *codename = py_text(s, s->codes[a->code].view.members[XXBYTE_PYTHON_CODE_NAME], true);
+                if (!classname || !codename || strcmp(classname, codename))
+                    goto child_failure;
+                if (c->type_scope && s->codes[a->code].type_class)
+                {
+                    xxbyte_python_object_desc keys = {0};
+                    if (e->object && xxbyte_python_object_info(s->file, e->object, &keys) != XXBYTE_STATUS_OK) goto shape;
+                    if (keys.count >= argc || e->items[argc - keys.count - 1]->kind != PE_GENERIC_BASE)
+                        goto shape;
+                    size_t base = argc - keys.count - 1;
+                    a->type_params = e->items[base]->a;
+                    memmove(e->items + base, e->items + base + 1, keys.count * sizeof(*e->items));
+                    --e->count;
+                }
+                (void)py_recover(s, a->code, true, depth + 1);
+                e = a;
+            }
+            else if (argc == 1 && (e->items[0]->kind == PE_FUNCTION || e->items[0]->kind == PE_CLASS)
+                && ((e->flags & 8) || c->view.mode <= XXBYTE_PYTHON_MODE(3, 10)))
+            {
+                a = e->items[0];
+                if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && a->kind == PE_FUNCTION)
+                {
+                    const char *name = py_text(s, s->codes[a->code].view.members[XXBYTE_PYTHON_CODE_NAME], false);
+                    if (!name) goto child_failure;
+                    if (!strcmp(name, "<lambda>"))
+                    {
+                        PUSH(e);
+                        break;
+                    }
+                }
+                if (!extend(s, a, &e->a, 1))
+                    goto resource;
+                e = a;
+            }
+            PUSH(e);
+            break;
+        }
+        case OP(PRECALL):
+            /* Typed raw dataflow accounts for the 3.11 argument transfer.
+             * The expression stack retains arguments until CALL folds it. */
+            if (pc + 1 >= c->norm.count || c->norm.ops[pc + 1].id != OP(CALL) || c->norm.ops[pc + 1].arg != arg)
+                goto shape;
+            break;
+        case OP(SET_FUNCTION_ATTRIBUTE):
+        {
+            NEED(2);
+            e = POP();
+            a = POP();
+            if (e->kind != PE_FUNCTION)
+                goto shape;
+            if (arg == 1 && !e->a) e->a = a;
+            else if (arg == 2 && !e->b) e->b = a;
+            else if (arg == 4 && !e->c) e->c = a;
+            else if (arg == 16 && c->view.mode == XXBYTE_PYTHON_MODE(3, 14)
+                && py314_annotations(s, e, a, depth + 1)) { }
+            else if (arg == 8 && a->kind == PE_TUPLE)
+            {
+                py_code *child = s->codes + e->code;
+                size_t freeindex = 0;
+                if (a->count != child->view.metadata.free_count)
+                    goto shape;
+                for (uint32_t slot = 0; slot < child->view.metadata.fast_count; slot++)
+                    if (child->kinds[slot] & 128)
+                    {
+                        py_expr *name = py_name(s, child, XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, slot);
+                        if (!name || freeindex >= a->count || a->items[freeindex]->kind != PE_CLOSURE
+                            || strcmp(name->text, a->items[freeindex]->text))
+                            goto shape;
+                        ++freeindex;
+                    }
+            }
+            else goto shape;
+            PUSH(e);
+            break;
+        }
+        case OP(MAKE_FUNCTION):
+        {
+            xxbyte_python_object legacy_qualobject = 0;
+            if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && !py_release_qualname(s, c, stack, &top, &legacy_qualobject))
+                goto shape;
+            NEED(1);
+            a = POP();
+            const char *qualname = NULL;
+            xxbyte_python_object qualobject = legacy_qualobject;
+            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10))
+            {
+                qualname = a->kind == PE_CONST ? py_text(s, a->object, false) : NULL;
+                qualobject = a->object;
+                NEED(1);
+                a = POP();
+                if (!qualname)
+                    goto shape;
+            }
+            if (a->kind != PE_CONST)
+                goto shape;
+            size_t ci = child_code(s, a->object);
+            if (ci == SIZE_MAX)
+                goto shape;
+            if (++s->codes[ci].creation_count != 1 && !s->codes[ci].genexpr)
+            {
+                py_reason(c->result, p, "shared code constant has multiple creation sites");
+                return false;
+            }
+            e = py_new_expr(s, PE_FUNCTION);
+            if (!e)
+                goto resource;
+            e->code = ci;
+            e->creation_op = a->first_op;
+            e->object = qualobject;
+            s->codes[ci].parent = index;
+            if (qualname && !py_damaged_qualname(s, index, ci, qualname))
+            {
+                py_reason(c->result, p, "creation qualified name does not follow the lexical nesting");
+                return false;
+            }
+            if (qualname && ((s->codes[ci].view.metadata.flags & 1u) || !s->codes[ci].qualname))
+                s->codes[ci].qualname = qualname;
+            if (arg & 8)
+            {
+                NEED(1);
+                b = POP();
+                if (b->kind != PE_TUPLE)
+                    goto shape;
+                if (b->count != s->codes[ci].view.metadata.free_count)
+                    goto shape;
+                py_code *child = s->codes + ci;
+                const uint8_t *kinds;
+                kinds = child->kinds;
+                if (!kinds)
+                    goto shape;
+                size_t freeindex = 0;
+                for (uint32_t slot = 0; slot < child->view.metadata.fast_count; slot++)
+                    if (kinds[slot] & 128)
+                    {
+                        py_expr *name = py_name(s, child, XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, slot);
+                        if (!name || freeindex >= b->count || b->items[freeindex]->kind != PE_CLOSURE
+                            || strcmp(name->text, b->items[freeindex]->text))
+                            goto shape;
+                        ++freeindex;
+                    }
+            }
+            if (arg & 4)
+            {
+                NEED(1);
+                e->c = POP();
+                if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 9) && !py_release_annotations(s, e))
+                {
+                    py_reason(c->result, p, "legacy function annotations require an ordered dictionary of signature keys");
+                    goto shape;
+                }
+            }
+            if (arg & 2)
+            {
+                NEED(1);
+                e->b = POP();
+            }
+            if (arg & 1)
+            {
+                NEED(1);
+                e->a = POP();
+            }
+            if (arg & ~15u)
+                goto shape;
+            /* Class bodies are recovered after LOAD_BUILD_CLASS consumes the
+             * function. Ordinary functions have CO_OPTIMIZED. */
+            if ((s->codes[ci].view.metadata.flags & 1) && !s->codes[ci].type_scope
+                && !py_comprehension_name(py_text(s, s->codes[ci].view.members[XXBYTE_PYTHON_CODE_NAME], false)))
+                (void)py_recover(s, ci, false, depth + 1);
+            PUSH(e);
+            break;
+        }
+        case OP(LOAD_BUILD_CLASS):
+            PUSH(py_new_expr(s, PE_BUILD_CLASS));
+            break;
+        case OP(STORE_NAME):
+        case OP(STORE_FAST):
+        case OP(STORE_GLOBAL):
+        case OP(STORE_DEREF):
+            if (top == 3)
+            {
+                int handled = py_shape_fast_parallel(s, c, (uint32_t)pc, end, stack);
+                if (handled < 0) goto shape;
+                if (handled) { top = 0; pc += 2; break; }
+            }
+            NEED(1);
+            a = POP();
+            e = py_name(s, c,
+                p->id == OP(STORE_NAME) || p->id == OP(STORE_GLOBAL) ? XXBYTE_PYTHON_CODE_NAMES : XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, arg);
+            if (top && stack[top - 1] == a && !(class_body && e && !strcmp(e->text, "__classcell__")) && pc + 1 < end
+                && c->norm.ops[pc + 1].id != OP(STORE_NAME) && c->norm.ops[pc + 1].id != OP(STORE_FAST)
+                && c->norm.ops[pc + 1].id != OP(STORE_GLOBAL) && c->norm.ops[pc + 1].id != OP(STORE_DEREF))
+            {
+                if (!e || e->kind != PE_NAME)
+                    goto shape;
+                b = binary(s, PE_WALRUS, e, a);
+                if (!b)
+                    goto resource;
+                stack[top - 1] = b;
+                break;
+            }
+            if (!c->parallel_assignment && top == 1 && stack[0] != a && a->kind != PE_UNPACK && a->kind != PE_IMPORT_FROM && pc + 1 < c->norm.count)
+            {
+                const py_op *next = c->norm.ops + pc + 1;
+                if (next->id != OP(STORE_NAME) && next->id != OP(STORE_FAST) && next->id != OP(STORE_GLOBAL) && next->id != OP(STORE_DEREF))
+                    goto shape;
+                py_expr *target2 = py_name(s, c,
+                    next->id == OP(STORE_NAME) || next->id == OP(STORE_GLOBAL) ? XXBYTE_PYTHON_CODE_NAMES
+                                                                               : XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES,
+                    next->arg);
+                py_expr *targets = py_new_expr(s, PE_TUPLE), *values = py_new_expr(s, PE_TUPLE);
+                if (!e || !target2 || !targets || !values)
+                    goto resource;
+                targets->items = py_items(s, 2);
+                values->items = py_items(s, 2);
+                if (!targets->items || !values->items)
+                    goto resource;
+                targets->count = values->count = 2;
+                bool swapped = pc && c->norm.ops[pc - 1].id == OP(SWAP) && c->norm.ops[pc - 1].arg == 2;
+                targets->items[swapped ? 0 : 1] = e;
+                targets->items[swapped ? 1 : 0] = target2;
+                values->items[swapped ? 0 : 1] = a;
+                values->items[swapped ? 1 : 0] = stack[0];
+                if (values->items[0]->effect >= values->items[1]->effect)
+                    goto shape;
+                if (!stmt(s, c, PS_ASSIGN, targets, values))
+                    goto resource;
+                c->owners[pc] = c->last->identity;
+                c->owners[pc + 1] = c->last->identity;
+                top = 0;
+                ++pc;
+                break;
+            }
+            if (class_body && e && !strcmp(e->text, "__classcell__"))
+            {
+                if (pc < 2 || pc + 1 >= c->norm.count
+                    || (c->norm.ops[pc - 2].id != OP(LOAD_CLOSURE) && !(c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && c->norm.ops[pc - 2].id == OP(LOAD_FAST)))
+                    || c->norm.ops[pc - 1].id != OP(COPY)
+                    || c->norm.ops[pc - 1].arg != 1 || c->norm.ops[pc + 1].id != OP(RETURN_VALUE) || top != 1 || a != stack[0]
+                    || a->kind != PE_CLOSURE || strcmp(a->text, "__class__"))
+                    goto shape;
+                classcell = true;
+                break;
+            }
+            if (!e || !assign(s, c, e, a, stack, top))
+                goto shape;
+            break;
+        case OP(STORE_ATTR):
+            NEED(2);
+            a = POP();
+            b = POP();
+            e = py_name(s, c, XXBYTE_PYTHON_CODE_NAMES, arg);
+            if (!e)
+                goto shape;
+            e->kind = PE_ATTR;
+            e->a = a;
+            if (!assign(s, c, e, b, stack, top))
+                goto shape;
+            break;
+        case OP(STORE_SUBSCR):
+            NEED(3);
+            b = POP();
+            a = POP();
+            e = binary(s, PE_SUB, a, b);
+            a = POP();
+            if (c->annotations && e && e->a->kind == PE_NAME && !strcmp(e->a->text, "__annotations__") && e->b->kind == PE_CONST)
+            {
+                const char *name = py_text(s, e->b->object, true);
+                py_expr *target = py_new_expr(s, PE_NAME);
+                if (!name || !target || top)
+                    goto shape;
+                target->text = name;
+                if (c->last && c->last->kind == PS_ASSIGN && c->last->a->kind == PE_NAME && !strcmp(c->last->a->text, name))
+                {
+                    c->last->kind = PS_ANNOTATE;
+                    c->last->c = c->last->b;
+                    c->last->b = a;
+                }
+                else if (!stmt(s, c, PS_ANNOTATE, target, a))
+                    goto resource;
+                break;
+            }
+            if (!assign(s, c, e, a, stack, top))
+                goto shape;
+            break;
+        case OP(STORE_SLICE):
+        {
+            NEED(4);
+            b = POP();
+            a = POP();
+            e = binary(s, PE_SLICE, is_none(s, a) ? NULL : a, is_none(s, b) ? NULL : b);
+            a = POP();
+            e = binary(s, PE_SUB, a, e);
+            a = POP();
+            if (!assign(s, c, e, a, stack, top))
+                goto shape;
+            break;
+        }
+        case OP(UNPACK_SEQUENCE):
+        case OP(UNPACK_EX):
+        {
+            NEED(1);
+            a = POP();
+            size_t count = p->id == OP(UNPACK_EX) ? (arg & 255) + (arg >> 8) + 1 : arg;
+            if (count > 1024)
+                goto shape;
+            e = py_new_expr(s, PE_TUPLE);
+            if (!e)
+                goto resource;
+            e->count = count;
+            e->items = py_items(s, count);
+            if (!e->items)
+                goto resource;
+            if (a->kind == PE_UNPACK)
+                a->a = e;
+            else
+            {
+                if (!assign(s, c, e, a, stack, top))
+                    goto shape;
+            }
+            for (size_t i = 0; i < count; i++)
+            {
+                py_expr *leaf = py_new_expr(s, PE_UNPACK);
+                if (!leaf)
+                    goto resource;
+                e->items[i] = leaf;
+                if (p->id == OP(UNPACK_EX) && i == (arg & 255))
+                {
+                    b = binary(s, PE_STAR, leaf, NULL);
+                    if (!b)
+                        goto resource;
+                    e->items[i] = b;
+                }
+            }
+            for (size_t i = count; i > 0; i--)
+            {
+                b = e->items[i - 1];
+                PUSH(b->kind == PE_STAR ? b->a : b);
+            }
+            break;
+        }
+        case OP(DELETE_NAME):
+        case OP(DELETE_GLOBAL):
+        case OP(DELETE_FAST):
+        case OP(DELETE_DEREF):
+            e = py_name(s, c,
+                p->id == OP(DELETE_NAME) || p->id == OP(DELETE_GLOBAL) ? XXBYTE_PYTHON_CODE_NAMES : XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES,
+                arg);
+            if (top || !e || !stmt(s, c, PS_DELETE, e, NULL))
+                goto shape;
+            break;
+        case OP(DELETE_ATTR):
+            NEED(1);
+            a = POP();
+            e = py_name(s, c, XXBYTE_PYTHON_CODE_NAMES, arg);
+            if (!e)
+                goto shape;
+            e->kind = PE_ATTR;
+            e->a = a;
+            if (top || !stmt(s, c, PS_DELETE, e, NULL))
+                goto shape;
+            break;
+        case OP(DELETE_SUBSCR):
+            NEED(2);
+            b = POP();
+            a = POP();
+            e = binary(s, PE_SUB, a, b);
+            if (top || !e || !stmt(s, c, PS_DELETE, e, NULL))
+                goto shape;
+            break;
+        case OP(POP_TOP):
+            if (!top && loop && loop->form == 1)
+            {
+                /* Iterator-discard edge stub, proven by the surrounding for
+                 * region. The raw flow already checked the actual slot. */
+                c->owners[pc] = PY_NO_INDEX;
+                if (index == s->root && !loop->parent && c->expression_base == 1 && !c->exception_count
+                    && pc + 2 < end && c->norm.ops[pc + 1].id == OP(LOAD_CONST)
+                    && c->norm.ops[pc + 2].id == OP(RETURN_VALUE))
+                {
+                    xxbyte_python_object value;
+                    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS],
+                            c->norm.ops[pc + 1].arg, &value) != XXBYTE_STATUS_OK) goto shape;
+                    py_expr *literal = py_constant(s, value);
+                    if (!literal) goto resource;
+                    if (is_none(s, literal))
+                    {
+                        /* A module cannot return explicitly. This terminal
+                         * iterator discard is a break whose destination is
+                         * the implicit module exit, bypassing the for else. */
+                        loop->exit = (uint32_t)c->norm.count;
+                        if (!stmt(s, c, PS_BREAK, NULL, NULL)) goto resource;
+                        c->owners[pc + 1] = c->owners[pc + 2] = c->last->identity;
+                        c->edges[pc] = (py_edge_annotation){PY_EDGE_BREAK, loop->exit, c->last->identity};
+                        pc += 2;
+                        break;
+                    }
+                }
+                if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && pc + 1 == end && end == loop->normal_exit)
+                {
+                    if (!stmt(s, c, PS_BREAK, NULL, NULL))
+                        goto resource;
+                    c->edges[pc] = (py_edge_annotation){PY_EDGE_BREAK, loop->normal_exit, c->last->identity};
+                    break;
+                }
+                uint32_t finish = (uint32_t)pc + 1;
+                while (finish < end && !(c->norm.ops[finish].flags & (PY_JUMP | PY_STOP)))
+                {
+                    if (!s->work)
+                        goto resource;
+                    --s->work;
+                    ++finish;
+                }
+                if (finish < end && (c->norm.ops[finish].id == OP(RETURN_VALUE) || c->norm.ops[finish].id == OP(RAISE_VARARGS)))
+                {
+                    if (c->exception_count && finish > pc + 2 && c->norm.ops[finish - 1].id == OP(LOAD_CONST)
+                        && c->norm.ops[finish].id == OP(RETURN_VALUE))
+                    {
+                        bool restored = true;
+                        for (uint32_t j = (uint32_t)pc + 1; j + 1 < finish; ++j)
+                        {
+                            if (!s->work) goto resource;
+                            --s->work;
+                            if (!c->exc_skip || !c->exc_skip[j]) restored = false;
+                        }
+                        /* A return immediately after proven handler restores
+                         * remains inside the for body and protected suite. */
+                        if (restored) break;
+                    }
+                    if (finish == pc + 2 && c->norm.ops[pc + 1].id == OP(LOAD_CONST)
+                        && c->norm.ops[finish].id == OP(RETURN_VALUE))
+                    {
+                        uint32_t constant = c->norm.ops[pc + 1].arg, first_other = UINT32_MAX;
+                        for (uint32_t j = loop->normal_exit; j < c->norm.count; j++)
+                        {
+                            if (!s->work)
+                                goto resource;
+                            --s->work;
+                            if (c->norm.ops[j].id == OP(LOAD_CONST) && c->norm.ops[j].arg && c->norm.ops[j].arg < first_other)
+                            {
+                                bool before = false;
+                                xxbyte_python_object wanted;
+                                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->norm.ops[j].arg, &wanted)
+                                    != XXBYTE_STATUS_OK)
+                                    goto shape;
+                                for (uint32_t k = 0; k < loop->header; k++)
+                                {
+                                    if (!s->work)
+                                        goto resource;
+                                    --s->work;
+                                    if (c->norm.ops[k].id == OP(LOAD_CONST))
+                                    {
+                                        xxbyte_python_object prior;
+                                        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->norm.ops[k].arg, &prior)
+                                            != XXBYTE_STATUS_OK)
+                                            goto shape;
+                                        before |= constant_contains(s, prior, wanted, 0);
+                                    }
+                                }
+                                if (!before)
+                                    first_other = c->norm.ops[j].arg;
+                            }
+                        }
+                        /* A literal return can be emitted before iterator
+                         * cleanup by the compiler without reordering effects.
+                         * Constant-pool order distinguishes an in-body return
+                         * from an exit cloned after an else suite. */
+                        if (!constant || constant <= first_other)
+                            break;
+                    }
+                    if (loop->clone_first != PY_NO_INDEX)
+                    {
+                        if (loop->clone_end - loop->clone_first != finish - pc)
+                            goto control;
+                        for (uint32_t j = 0; j < finish - pc; j++)
+                            if (c->norm.ops[loop->clone_first + j].id != c->norm.ops[pc + 1 + j].id
+                                || c->norm.ops[loop->clone_first + j].arg != c->norm.ops[pc + 1 + j].arg)
+                                goto control;
+                    }
+                    else
+                        loop->clone_first = (uint32_t)pc + 1, loop->clone_end = finish + 1;
+                    if (!stmt(s, c, PS_BREAK, NULL, NULL))
+                        goto resource;
+                    for (uint32_t j = (uint32_t)pc + 1; j <= finish; j++)
+                    {
+                        c->owners[j] = c->last->identity;
+                        c->edges[j] = (py_edge_annotation){PY_EDGE_CLONED_EXIT, loop->clone_first, c->last->identity};
+                    }
+                    pc = finish;
+                }
+                break;
+            }
+            NEED(1);
+            a = POP();
+            if (a->kind == PE_IMPORT)
+                break;
+            if (a->kind == PE_IMPORT_FROM)
+            {
+                py_expr *root = a;
+                for (unsigned level = 0; root->kind == PE_IMPORT_FROM && level < 64; level++)
+                    root = root->a;
+                if (root->kind == PE_IMPORT && is_none(s, root->b))
+                    break;
+            }
+            if (top || !stmt(s, c, PS_EXPR, a, NULL))
+                goto shape;
+            break;
+        case OP(RETURN_VALUE):
+            NEED(1);
+            a = POP();
+            if (a->kind == PE_CONST && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12)
+                && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && p->raw.id != OP(RETURN_CONST))
+            {
+                a = py_tables_folded_return(s, c, a);
+                if (!a) goto resource;
+            }
+            if (top || kw)
+                goto shape;
+            c->return_value = a;
+            c->seen_return = true;
+            if (index == s->root || class_body)
+            {
+                if (!is_none(s, a) && !(class_body && classcell && a->kind == PE_CLOSURE && !strcmp(a->text, "__class__")))
+                    goto shape;
+            }
+            else
+            {
+                const char *name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
+                if (!name)
+                    goto shape;
+                if (strcmp(name, "<lambda>") && !stmt(s, c, PS_RETURN, a, NULL))
+                    goto resource;
+            }
+            break;
+        case OP(RAISE_VARARGS):
+            if (arg > 2)
+                goto shape;
+            NEED(arg);
+            b = arg == 2 ? POP() : NULL;
+            a = arg ? POP() : NULL;
+            if (top)
+                goto shape;
+            if (assert_target != PY_NO_INDEX)
+            {
+                py_expr *message = NULL;
+                if (arg != 1 || b)
+                    goto shape;
+                if (a->kind == PE_CALL && a->a->kind == PE_ASSERT_ERROR && a->count == 1)
+                    message = a->items[0];
+                else if (a->kind != PE_ASSERT_ERROR)
+                    goto shape;
+                if (pc + 1 != assert_target || !stmt(s, c, PS_ASSERT, assert_test, message))
+                    goto shape;
+                assert_target = PY_NO_INDEX;
+            }
+            else
+            {
+                py_expr *test = NULL, *message = NULL;
+                int assertion = py_assert_literal(s, c, p, a, b, &test, &message);
+                if (assertion < 0 || !stmt(s, c, assertion ? PS_ASSERT : PS_RAISE,
+                    assertion ? test : a, assertion ? message : b)) goto resource;
+                c->seen_return = true;
+            }
+            break;
+        case OP(LOAD_ASSERTION_ERROR):
+            PUSH(py_new_expr(s, PE_ASSERT_ERROR));
+            break;
+        case OP(JUMP_IF_FALSE_OR_POP):
+        case OP(JUMP_IF_TRUE_OR_POP):
+        case OP(POP_JUMP_IF_FALSE):
+        case OP(POP_JUMP_IF_NONE):
+        case OP(POP_JUMP_IF_NOT_NONE):
+        case OP(POP_JUMP_IF_TRUE):
+        {
+            NEED(1);
+            if (assert_target == PY_NO_INDEX)
+            {
+                uint32_t after = 0;
+                if (top >= 2 && !py314_value_preflight(s, c, (uint32_t)pc)) goto control;
+                int plain = kw ? 0 : py314_mixed_value(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
+                if (plain < 0) goto control;
+                if (plain > 0) { pc = after - 1; break; }
+                plain = kw ? 0 : py_values_tail(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
+                if (!plain) plain = py_legacy_control_tail(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
+                if (!plain) plain = py_plain_value_tail(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
+                /* K42: py_plain_chain, then the negated/asserted chain. */
+                if (!plain) plain = py_k42_chain(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
+                if (!plain && top == 1)
+                    plain = py_plain_while(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &after);
+                if (!plain && top == 1 && c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+                    plain = py314_top_while(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &after);
+                if (!plain && top == 1 && c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+                    plain = py314_decision_while(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &after);
+                if (!plain && top == 1 && c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+                    plain = py314_plain_while(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &after);
+                if (!plain && top == 1 && c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+                    plain = py314_while_or(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &after);
+                if (plain < 0) goto control;
+                if (plain > 0) { top = 0; pc = after - 1; break; }
+                if (top == 1)
+                {
+                    plain = py_plain_for_guard(s, c, index, (uint32_t)pc, end, stack[0], loop, depth);
+                    if (!plain) plain = py314_for_positive(s, c, index, (uint32_t)pc, end, stack[0], loop, depth);
+                    if (plain < 0) goto control;
+                    if (plain > 0) { top = 0; pc = end - 1; break; }
+                }
+            }
+            if (top == 1 && assert_target == PY_NO_INDEX && py_shape_empty_continue(c, (uint32_t)pc, loop))
+            {
+                e = binary(s, PE_UNARY, stack[top - 1], NULL);
+                if (!e) goto resource;
+                e->text = "not ";
+                stack[top - 1] = e;
+            }
+            if (top == 1 && assert_target == PY_NO_INDEX)
+            {
+                int lifted = py_branches_loop_if(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth);
+                if (lifted < 0) goto control;
+                if (lifted > 0) { --top; pc = end - 1; break; }
+                int positive = py_skeleton_positive(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth);
+                if (positive < 0) goto control;
+                if (positive > 0) { --top; pc = end - 1; break; }
+            }
+            bool truth = p->id == OP(POP_JUMP_IF_TRUE) || p->id == OP(JUMP_IF_TRUE_OR_POP);
+            bool keep = p->id == OP(JUMP_IF_FALSE_OR_POP) || p->id == OP(JUMP_IF_TRUE_OR_POP);
+            bool duplicate = !keep && top >= 2 && stack[top - 1] == stack[top - 2] && pc + 1 < end
+                && c->norm.ops[pc + 1].id == OP(POP_TOP);
+            if (!keep && !duplicate && assert_target == PY_NO_INDEX && top == 1)
+            {
+                /* K48: `assert a and b`: a decision ending at the assertion. */
+                int chained = py_k48_assert_chain(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &assert_test, &assert_target);
+                if (chained < 0) goto control;
+                if (chained > 0) { --top; pc = (size_t)chained - 1; break; }
+            }
+            if (!keep && assert_target == PY_NO_INDEX && pc + 1 < end
+                && c->norm.ops[pc + 1].id == OP(LOAD_ASSERTION_ERROR))
+            {
+            assert_test = py_shape_assert(s, p, POP());
+            if (!assert_test) goto resource;
+            if (top)
+                goto control;
+            assert_target = p->target;
+            break;
+            }
+            /* K40: a legacy loop-tail test threaded to the header ends at the latch. */
+            uint32_t threaded = assert_target == PY_NO_INDEX && !keep
+                ? py_legacy_threaded_target(c, loop, (uint32_t)pc, end) : PY_NO_INDEX;
+            if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep && top == 1 && p->target == pc + 1
+                && p->id == OP(POP_JUMP_IF_FALSE) && py_legacy_empty_if(c))
+            {
+                /* K40: `if test: pass` jumps to the next instruction either way. */
+                a = POP();
+                if (!py_legacy_guard_statement(s, c, a, PS_PASS)) goto resource;
+                break;
+            }
+            if (threaded == PY_NO_INDEX && (assert_target != PY_NO_INDEX || p->target <= pc + 1 || p->target > end))
+            {
+                if ((c->genexpr || (c->norm.generator && !c->exception_count && c->view.mode <= XXBYTE_PYTHON_MODE(3, 11)))
+                    && !keep && loop && p->target == loop->header)
+                {
+                    a = POP();
+                    if (top) goto control;
+                    if (p->id == OP(POP_JUMP_IF_NONE) || p->id == OP(POP_JUMP_IF_NOT_NONE))
+                    {
+                        b = py_new_expr(s, PE_NAME);
+                        if (!b) goto resource;
+                        b->text = "None";
+                        b->flags = 1;
+                        a = binary(s, PE_COMPARE, a, b);
+                        if (!a) goto resource;
+                        a->text = p->id == OP(POP_JUMP_IF_NONE) ? "is" : "is not";
+                    }
+                    else if (!truth)
+                    {
+                        e = binary(s, PE_UNARY, a, NULL);
+                        if (!e) goto resource;
+                        e->text = "not ";
+                        a = e;
+                    }
+                    /* K40: built by a helper so that this recursive frame holds
+                     * one code-sized local less. */
+                    if (!py_legacy_guard_statement(s, c, a, PS_CONTINUE)) goto resource;
+                    break;
+                }
+                goto control;
+            }
+            a = POP();
+            uint32_t target = threaded != PY_NO_INDEX ? threaded : p->target;
+            uint32_t body_start = (uint32_t)pc + 1;
+            int legacy_chain = py_legacy_chain_test(s, c, index, (uint32_t)pc, end,
+                stack, &top, &a, &body_start, &target, loop, depth);
+            if (!legacy_chain && !top) legacy_chain = py_legacy_while_test(s, c, index, (uint32_t)pc, end,
+                &a, &body_start, &target, loop, depth);
+            if (legacy_chain < 0) goto control;
+            if (!top && (c->exception_count || (c->norm.generator && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12))))
+            {
+                int composed = py_compose_latch_if(s, c, index, (uint32_t)pc, end, a, loop, depth);
+                if (composed < 0) goto control;
+                if (composed > 0) { pc = end - 1; break; }
+            }
+            py_expr **branch_stack = py_items(s, PY_MAX_STACK);
+            if (!branch_stack)
+                goto resource;
+            if (duplicate)
+            {
+                --top;
+                c->owners[pc + 1] = PY_NO_INDEX;
+            }
+            if (!legacy_chain && !truth && !keep && !duplicate && !top && !loop && index != s->root && !c->class_body)
+            {
+                int lifted = py_tail_return(s, c, index, (uint32_t)pc, target, end, a, depth);
+                if (lifted < 0) goto control;
+                if (lifted > 0) { pc = end - 1; break; }
+            }
+            /* Chained comparisons carry the middle value below the first
+             * comparison. Its identity is used again, then discarded on the
+             * false edge. Print that operand only once. */
+            if ((keep || duplicate) && !truth && a->kind == PE_COMPARE && top && stack[top - 1] == a->b
+                && target + 1 < c->norm.count && c->norm.ops[target].id == OP(SWAP)
+                && c->norm.ops[target].arg == 2 && c->norm.ops[target + 1].id == OP(POP_TOP))
+            {
+                e = py_new_expr(s, PE_COMPARE_CHAIN);
+                if (!e || !extend(s, e, &a, 1))
+                    goto resource;
+                size_t base = top - 1, right_top = top;
+                py_expr *middle = a->b;
+                memcpy(branch_stack, stack, top * sizeof(*stack));
+                uint32_t at = (uint32_t)pc + (duplicate ? 2 : 1), suffix = PY_NO_INDEX;
+                while (at < target)
+                {
+                    uint32_t stop = at;
+                    bool another = false;
+                    for (; stop < target; stop++)
+                    {
+                        if (!s->work)
+                            goto resource;
+                        --s->work;
+                        if (c->norm.ops[stop].flags & PY_COND)
+                        {
+                            if (c->norm.ops[stop].target != target)
+                                goto control;
+                            another = true;
+                            break;
+                        }
+                    }
+                    if (!another)
+                    {
+                        for (stop = at; stop < target; stop++)
+                            if (c->norm.ops[stop].id == OP(COMPARE_OP) || c->norm.ops[stop].id == OP(IS_OP)
+                                || c->norm.ops[stop].id == OP(CONTAINS_OP))
+                                break;
+                        if (stop == target)
+                            goto control;
+                        ++stop;
+                    }
+                    py_code rhs;
+                    part_code(&rhs, c);
+                    if (!subrange(s, &rhs, index, at, stop, branch_stack, &right_top, loop, depth)
+                        || rhs.first || right_top <= base)
+                        goto control;
+                    b = branch_stack[right_top - 1];
+                    if (b->kind != PE_COMPARE || b->a != middle || !extend(s, e, &b, 1))
+                        goto control;
+                    if (another)
+                    {
+                        bool dup = right_top >= base + 3 && branch_stack[right_top - 2] == b;
+                        right_top -= dup ? 2 : 1;
+                        if (right_top != base + 1 || branch_stack[base] != b->b)
+                            goto control;
+                        middle = b->b;
+                        c->owners[stop] = e->identity;
+                        at = stop + 1;
+                        if (dup)
+                        {
+                            if (at >= target || c->norm.ops[at].id != OP(POP_TOP))
+                                goto control;
+                            c->owners[at++] = e->identity;
+                        }
+                    }
+                    else
+                    {
+                        if (right_top != base + 1)
+                            goto control;
+                        suffix = stop;
+                        break;
+                    }
+                }
+                if (suffix == PY_NO_INDEX || suffix >= target)
+                    goto control;
+                c->owners[target] = c->owners[target + 1] = e->identity;
+                top = base;
+                if (unconditional(c->norm.ops + suffix) && c->norm.ops[suffix].target > target + 1
+                    && c->norm.ops[suffix].target <= end)
+                {
+                    c->owners[suffix] = e->identity;
+                    PUSH(e);
+                    pc = c->norm.ops[suffix].target - 1;
+                }
+                else
+                {
+                    uint32_t length = target - suffix, duplicate_start = target + 2;
+                    if (length > c->norm.count - duplicate_start)
+                        goto control;
+                    for (uint32_t j = 0; j < length; j++)
+                    {
+                        const py_op *x = c->norm.ops + suffix + j, *y = c->norm.ops + duplicate_start + j;
+                        if ((x->flags & PY_JUMP) || x->id != y->id || x->arg != y->arg || x->flags != y->flags)
+                            goto control;
+                        if (x->id != OP(STORE_FAST) && x->id != OP(LOAD_FAST) && x->id != OP(LOAD_FAST_CHECK)
+                            && x->id != OP(LOAD_CONST) && x->id != OP(RETURN_VALUE))
+                        {
+                            py_reason(c->result, x, "chained-comparison continuation exceeds a proven exit stub");
+                            return false;
+                        }
+                    }
+                    py_code exit_code;
+                    part_code(&exit_code, c);
+                    branch_stack[base] = e;
+                    right_top = base + 1;
+                    if (!subrange(s, &exit_code, index, suffix, target, branch_stack, &right_top, loop, depth))
+                        goto control;
+                    if (exit_code.first)
+                    {
+                        if (c->last) c->last->next = exit_code.first;
+                        else c->first = exit_code.first;
+                        c->last = exit_code.last;
+                    }
+                    c->seen_return = exit_code.seen_return;
+                    c->return_value = exit_code.return_value;
+                    memcpy(stack, branch_stack, right_top * sizeof(*stack));
+                    top = right_top;
+                    for (uint32_t j = 0; j < length; j++)
+                        c->owners[duplicate_start + j] = c->owners[suffix + j];
+                    pc = duplicate_start + length - 1;
+                }
+                break;
+            }
+            if (keep || duplicate)
+            {
+                py_code rhs;
+                part_code(&rhs, c);
+                size_t right_top = top;
+                memcpy(branch_stack, stack, top * sizeof(*stack));
+                if (!subrange(s, &rhs, index, (uint32_t)pc + (duplicate ? 2 : 1), target,
+                        branch_stack, &right_top, loop, depth) || rhs.first || right_top != top + 1)
+                    goto control;
+                e = binary(s, PE_BOOL, a, branch_stack[top]);
+                if (!e)
+                    goto resource;
+                e->text = truth ? "or" : "and";
+                PUSH(e);
+                pc = target - 1;
+                break;
+            }
+            bool lifted_condition = legacy_chain > 0;
+            {
+                int lifted = kw || lifted_condition ? 0 : py_values_condition(s, c, index, (uint32_t)pc, end,
+                    &body_start, &target, &a, loop, depth);
+                if (lifted < 0) goto control;
+                if (lifted > 0) { truth = false; lifted_condition = true; }
+            }
+            if (!top && !lifted_condition)
+            {
+                int lifted = py_branches_condition(s, c, index, (uint32_t)pc, end,
+                    &body_start, &target, &a, loop, depth);
+                if (lifted < 0) goto control;
+                if (lifted > 0) { truth = false; lifted_condition = true; }
+            }
+            if (!lifted_condition)
+            {
+                /* K48: `a and b and ... z or d` threaded to one join (3.10/3.11). */
+                memcpy(branch_stack, stack, top * sizeof(*stack));
+                int lifted = py_k48_value_chain(s, c, index, (uint32_t)pc, end, a, branch_stack, top, loop, depth, &e);
+                if (lifted < 0) goto control;
+                if (lifted > 0) { PUSH(e); pc = (size_t)lifted - 1; break; }
+            }
+            if (!lifted_condition && (p->id == OP(POP_JUMP_IF_NONE) || p->id == OP(POP_JUMP_IF_NOT_NONE)))
+            {
+                b = py_new_expr(s, PE_NAME);
+                if (!b)
+                    goto resource;
+                b->text = "None";
+                b->flags = 1;
+                a = binary(s, PE_COMPARE, a, b);
+                if (!a)
+                    goto resource;
+                a->text = p->id == OP(POP_JUMP_IF_NONE) ? "is not" : "is";
+                /* K33: a 3.11 None test keeps its operand's origin so the rotated-loop proofs can compare the cloned latch test. */
+                /* K42: and on unprotected 3.12/3.13 (rotated None loops). */
+                if (py_k42_none_origin(c)) a->first_op = a->a->first_op;
+                truth = false;
+            }
+            if (truth && !top && c->exception_count && loop && loop->form == 3 && target == loop->latch)
+            {
+                a = py_branch_condition(s, p, a);
+                if (!a) goto resource;
+                truth = false;
+            }
+            if (!lifted_condition && truth && !top)
+            {
+                /* K48: `if not a and b:` starts with a true-jump term. */
+                int lifted = py_k48_negated_and(s, c, index, (uint32_t)pc, &body_start, &target, end, &a, loop, depth);
+                if (lifted < 0) goto control;
+                if (lifted > 0) { truth = false; lifted_condition = true; }
+            }
+            if (!lifted_condition && !truth && !top && (p->flags & PY_POP)
+                && py_tail_condition(s, c, index, (uint32_t)pc, &body_start, &target, end, &a, loop, depth) < 0)
+                goto control;
+            if (!truth && !top)
+            {
+                uint32_t after;
+                int recovered = py_loop_history(s, c, index, (uint32_t)pc, body_start, target, end, a, loop, depth, &after);
+                if (recovered < 0) goto control;
+                if (recovered) { pc = after - 1; break; }
+            }
+            else if (!top && !lifted_condition && p->id == OP(POP_JUMP_IF_TRUE) && py_loop_negated_entry(c))
+            {
+                /* K33: `while not test:` enters through a true-jump to the cloned exit; the loop proof
+                 * itself is unchanged and only receives the fallthrough predicate. */
+                uint32_t after = 0;
+                py_expr *negated = py_branch_condition(s, p, a);
+                int recovered = negated ? py_loop_history(s, c, index, (uint32_t)pc, body_start, target, end, negated, loop, depth, &after) : 0;
+                if (recovered < 0) goto control;
+                if (recovered) { pc = after - 1; break; }
+            }
+            /* K40: the last test of a legacy loop-tail `or` is threaded to the header as well. */
+            uint32_t or_exit = target > pc + 1 && target < end ? py_legacy_threaded_target(c, loop, target - 1, end) : PY_NO_INDEX;
+            if (or_exit == PY_NO_INDEX && target > pc + 1 && target < end) or_exit = c->norm.ops[target - 1].target;
+            if (!lifted_condition && target > pc + 1 && target < end && (c->norm.ops[target - 1].flags & PY_POP)
+                && c->norm.ops[target].id != OP(LOAD_ASSERTION_ERROR)
+                && or_exit > target && or_exit <= end)
+            {
+                py_code *rhs = py_part_code(s, c);
+                if (!rhs) goto resource;
+                size_t right_top = top;
+                memcpy(branch_stack, stack, top * sizeof(*stack));
+                if (!subrange(s, rhs, index, (uint32_t)pc + 1, target - 1, branch_stack, &right_top, loop, depth)
+                    || rhs->first || right_top != top + 1)
+                    goto control;
+                py_expr *right = py_branch_condition(s, c->norm.ops + target - 1, branch_stack[top]);
+                if (!right) goto control;
+                if (!truth)
+                {
+                    a = binary(s, PE_UNARY, a, NULL);
+                    if (!a) goto resource;
+                    a->text = "not ";
+                }
+                a = binary(s, PE_BOOL, a, right);
+                if (!a)
+                    goto resource;
+                a->text = "or";
+                c->owners[target - 1] = a->identity;
+                body_start = target;
+                target = or_exit;
+                truth = false;
+            }
+            /* 3.10/3.11 thread an and/or expression directly to its final
+             * join. Lift both value regions before surrounding statements. */
+            if (target > pc + 1 && (c->norm.ops[target - 1].id == OP(JUMP_IF_TRUE_OR_POP)
+                    || c->norm.ops[target - 1].id == OP(JUMP_IF_FALSE_OR_POP)) && c->norm.ops[target - 1].target > target
+                && c->norm.ops[target - 1].target <= end)
+            {
+                py_code left, right;
+                part_code(&left, c);
+                part_code(&right, c);
+                size_t left_top = top, right_top = top;
+                memcpy(branch_stack, stack, top * sizeof(*stack));
+                if (!subrange(s, &left, index, (uint32_t)pc + 1, target - 1, branch_stack, &left_top, loop, depth)
+                    || left.first || left_top != top + 1)
+                    goto control;
+                b = binary(s, PE_BOOL, a, branch_stack[top]);
+                if (!b)
+                    goto resource;
+                b->text = truth ? "or" : "and";
+                uint32_t join = c->norm.ops[target - 1].target;
+                memcpy(branch_stack, stack, top * sizeof(*stack));
+                if (!subrange(s, &right, index, target, join, branch_stack, &right_top, loop, depth)
+                    || right.first || right_top != top + 1)
+                    goto control;
+                e = binary(s, PE_BOOL, b, branch_stack[top]);
+                if (!e)
+                    goto resource;
+                e->text = c->norm.ops[target - 1].id == OP(JUMP_IF_TRUE_OR_POP) ? "or" : "and";
+                c->owners[target - 1] = e->identity;
+                PUSH(e);
+                pc = join - 1;
+                break;
+            }
+            /* Older compilers keep one test at the natural-loop header.
+             * The backward latch must return to the expression's first op,
+             * so a source continue reevaluates the whole condition. */
+            if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 9) && !truth && !top
+                && a->first_op != PY_NO_INDEX && target > pc + 1
+                && unconditional(c->norm.ops + target - 1)
+                && c->norm.ops[target - 1].target == a->first_op
+                && natural_member(c, a->first_op, (uint32_t)pc)
+                /* K40: a 3.6/3.7 while loop has its own SETUP_LOOP; a test at the
+                 * header of the enclosing constant-test loop is a statement of it. */
+                && !(c->view.mode < XXBYTE_PYTHON_MODE(3, 8) && loop && loop->header == a->first_op))
+            {
+                py_loop child = {a->first_op, target, target, target - 1, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 2, loop};
+                uint32_t legacy_exit;
+                bool legacy_boundary = py_legacy_loop_boundary(s, c, a->first_op, target, end, &legacy_exit);
+                if (legacy_boundary) child.exit = legacy_exit;
+                for (uint32_t j = (uint32_t)pc + 1; j + 1 < target; ++j)
+                {
+                    if (!s->work) goto resource;
+                    --s->work;
+                    if (unconditional(c->norm.ops + j) && c->norm.ops[j].target > target)
+                    {
+                        uint32_t exit = c->norm.ops[j].target;
+                        if (exit > end || (child.exit != target && child.exit != exit)) goto control;
+                        child.exit = exit;
+                    }
+                }
+                py_code body, otherwise;
+                part_code(&body, c);
+                part_code(&otherwise, c);
+                size_t inner_top = 0;
+                if (!subrange(s, &body, index, body_start, target - 1, branch_stack, &inner_top, &child, depth)
+                    || inner_top || !subrange(s, &otherwise, index, target + legacy_boundary, child.exit, branch_stack, &inner_top, loop, depth)
+                    || inner_top || !stmt(s, c, PS_WHILE, a, NULL)) goto control;
+                c->last->body = body.first;
+                c->last->orelse = otherwise.first;
+                c->owners[original_pc] = c->owners[target - 1] = c->last->identity;
+                if (legacy_boundary) c->owners[target] = PY_NO_INDEX;
+                c->edges[target - 1] = (py_edge_annotation){PY_EDGE_LATCH, a->first_op, c->last->identity};
+                pc = child.exit - 1;
+                break;
+            }
+            /* The initial while test and its cloned latch test must have
+             * identical normalized effects and operands. The natural loop
+             * proves that the latch returns to this body's single entry. */
+            uint32_t header = (uint32_t)pc + 1;
+            if (!truth && !top) target = py_loop_history_exit(s, c, (uint32_t)pc, header, target, end);
+            if (!truth && !top && target < c->norm.count && unconditional(c->norm.ops + target)
+                && c->norm.ops[target].target > target && c->norm.ops[target].target <= end
+                && (natural_member(c, header, header) || c->exception_count))
+            {
+                c->owners[target] = PY_NO_INDEX;
+                if (c->exc_skip) c->exc_skip[target] = 1;
+                target = c->norm.ops[target].target;
+            }
+            uint32_t tail_jump = target - 1;
+            uint32_t tail_test = tail_jump;
+            bool while_shape = false;
+            if (a->first_op != PY_NO_INDEX && a->first_op <= pc && !top
+                && (natural_member(c, header, header) || c->exception_count))
+            {
+                if (unconditional(c->norm.ops + tail_jump) && c->norm.ops[tail_jump].target == header && tail_jump)
+                    tail_test = tail_jump - 1;
+                const py_op *latch = c->norm.ops + tail_test;
+                uint32_t condition_first = py_skeleton_condition_first(c, a);
+                size_t length = pc - condition_first;
+                bool same_test = latch->id == p->id;
+                bool opposite_test = (latch->id == OP(POP_JUMP_IF_TRUE) && p->id == OP(POP_JUMP_IF_FALSE))
+                    || (latch->id == OP(POP_JUMP_IF_FALSE) && p->id == OP(POP_JUMP_IF_TRUE))
+                    || (latch->id == OP(POP_JUMP_IF_NONE) && p->id == OP(POP_JUMP_IF_NOT_NONE))
+                    || (latch->id == OP(POP_JUMP_IF_NOT_NONE) && p->id == OP(POP_JUMP_IF_NONE));
+                if ((latch->flags & PY_COND) && tail_test >= length && tail_test - length >= header
+                    && ((tail_test == tail_jump && latch->target == header && opposite_test)
+                        || (tail_test != tail_jump && latch->target == target && same_test)))
+                {
+                    while_shape = true;
+                    for (size_t j = 0; j < length; j++)
+                    {
+                        const py_op *x = c->norm.ops + condition_first + j, *y = c->norm.ops + tail_test - length + j;
+                        if (x->id != y->id || x->arg != y->arg || x->flags != y->flags
+                            || (condition_first != a->first_op
+                                && (x->raw_opcode != y->raw_opcode || x->raw_arg != y->raw_arg)))
+                            while_shape = false;
+                    }
+                    if (while_shape)
+                    {
+                        py_code body;
+                        part_code(&body, c);
+                        /* A source continue reevaluates the condition. A
+                         * compiler body header after a cloned latch test is
+                         * not interchangeable with that source entry. */
+                        uint32_t continue_header = py_skeleton_condition_first(c, a);
+                        py_loop child = {continue_header, target, target, PY_NO_INDEX, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 2, loop};
+                        for (uint32_t j = header; j < tail_test - length; j++)
+                            if (unconditional(c->norm.ops + j) && c->norm.ops[j].target > target)
+                            {
+                                if (c->norm.ops[j].target > end || (child.exit != target && child.exit != c->norm.ops[j].target))
+                                    goto control;
+                                child.exit = c->norm.ops[j].target;
+                            }
+                        size_t inner_top = 0;
+                        if (!subrange(s, &body, index, header, tail_test - (uint32_t)length,
+                                branch_stack, &inner_top, &child, depth) || inner_top)
+                            goto control;
+                        if (truth)
+                        {
+                            a = binary(s, PE_UNARY, a, NULL);
+                            if (!a)
+                                goto resource;
+                            a->text = "not ";
+                        }
+                        if (!stmt(s, c, PS_WHILE, a, NULL))
+                            goto resource;
+                        c->last->body = body.first;
+                        if (child.exit > target)
+                        {
+                            py_code otherwise;
+                            part_code(&otherwise, c);
+                            if (!subrange(s, &otherwise, index, target, child.exit, branch_stack, &inner_top, loop, depth) || inner_top)
+                                goto control;
+                            c->last->orelse = otherwise.first;
+                        }
+                        for (uint32_t j = tail_test - (uint32_t)length; j < target; j++)
+                            c->owners[j] = c->last->identity;
+                        if (tail_test != tail_jump)
+                            c->edges[tail_jump] = (py_edge_annotation){PY_EDGE_LATCH, header, c->last->identity};
+                        pc = child.exit - 1;
+                        break;
+                    }
+                }
+            }
+            if (truth)
+            {
+                if (loop && loop->form == 3
+                    && !(c->exception_count && target == loop->latch && unconditional(c->norm.ops + target))
+                    && !py_branches_loop_guard(s, c, (uint32_t)pc, target, end, loop)
+                    && !py_skeleton_guard(s, c, (uint32_t)pc, target, end, loop))
+                {
+                    py_reason(c->result, p, "infinite-loop exit orientation needs an edge proof");
+                    return false;
+                }
+                if (a->kind == PE_COMPARE && a->text && (!strcmp(a->text, "is") || !strcmp(a->text, "is not")
+                        || !strcmp(a->text, "in") || !strcmp(a->text, "not in"))
+                    && !(!top && py314_inverted_test(s, c, (uint32_t)pc, a)))
+                {
+                    py_reason(c->result, p, "inverted identity/membership branch needs a proven positive region");
+                    return false;
+                }
+                a = binary(s, PE_UNARY, a, NULL);
+                if (!a)
+                    goto resource;
+                a->text = "not ";
+            }
+            py_code *yes = py_part_code(s, c), *no = py_part_code(s, c);
+            if (!yes || !no) goto resource;
+            uint32_t yes_end = target, join = target;
+            uint32_t branch_tail = target - 1;
+            bool branch_join = false;
+            bool factored_join = py_tail_branch_join(s, c, body_start, target, end);
+            if (factored_join) join = end;
+            if (loop && branch_tail > pc && branch_tail < loop->latch
+                && (c->norm.ops[branch_tail].flags & PY_LEGACY_DEAD)
+                && c->norm.ops[branch_tail].target == loop->header)
+            {
+                /* The compiler's dead latch after a terminal first arm
+                 * proves an else suite. Flattening it drops that latch. */
+                yes_end = branch_tail;
+                join = loop->latch;
+            }
+            else if (target > pc + 2 && py_legacy_else_latch(c, loop, body_start, target - 1, target, end))
+            {
+                /* K40: a threaded test in the body proves the else suite. */
+                yes_end = branch_tail;
+                join = loop->latch;
+            }
+            if ((c->tries || c->cleanups) && !py_compose_branch_tail(s, c, body_start, target, &branch_tail)) branch_tail = target - 1;
+            if (target > pc + 1 && unconditional(c->norm.ops + branch_tail)
+                && (c->norm.ops[branch_tail].target > target
+                    || (c->exception_count && c->region_exit && c->norm.ops[branch_tail].target == c->region_exit
+                        && c->region_exit < first))
+                && (c->norm.ops[branch_tail].target <= end || c->norm.ops[branch_tail].target == c->region_exit)
+                && (!loop || c->norm.ops[branch_tail].target != loop->exit))
+            {
+                branch_join = true;
+                yes_end = branch_tail == target - 1 ? branch_tail : target;
+                yes->region_exit = no->region_exit = c->norm.ops[branch_tail].target;
+                c->edges[branch_tail] = (py_edge_annotation){PY_EDGE_THREADED, yes->region_exit, 0};
+                join = yes->region_exit > end || yes->region_exit < target ? end : yes->region_exit;
+            }
+            size_t yes_top = top, no_top = top;
+            memcpy(branch_stack, stack, top * sizeof(*stack));
+            /* K42: an arm whose last nested test was threaded to the if/else join. */
+            /* K48: or an arm whose nested jumps were threaded past its own end jump. */
+            if (!py_k48_yes_arm(s, yes, index, (uint32_t)pc, body_start, target, yes_end, end,
+                    !branch_join && !factored_join && join == target && yes_end == target && !top, branch_join && !top,
+                    branch_stack, &yes_top, loop, depth + 1, &join))
+                goto control;
+            py_expr *yes_value = yes_top == top + 1 ? branch_stack[top] : NULL;
+            memcpy(branch_stack, stack, top * sizeof(*stack));
+            if (join != target && !subrange(s, no, index, target, join, branch_stack, &no_top, loop, depth))
+                goto control;
+            if (index == s->root && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)
+                && !loop && yes->seen_return && join == target && target < end && !top && !yes_value)
+            {
+                /* Module RETURN None is implicit in source. Its taken branch
+                 * still bypasses the other terminal suite, which must remain
+                 * an else rather than an unconditional continuation. Before
+                 * 3.10 the compiler does not copy the module exit into an
+                 * arm, and an else after a terminal arm keeps a dead jump:
+                 * without that jump the rest is the continuation. */
+                if (!subrange(s, no, index, target, end, branch_stack, &no_top, loop, depth) || !no->seen_return)
+                    goto control;
+                join = end;
+            }
+            if (join != target && !yes->first && !no->first && yes_value && no_top == top + 1)
+            {
+                if (c->exception_count && c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 9)
+                    && branch_join && c->norm.ops[branch_tail].raw.id != OP(JUMP_FORWARD))
+                {
+                    py_reason(c->result, c->norm.ops + branch_tail, "legacy conditional value arm exit is not JUMP_FORWARD");
+                    return false;
+                }
+                if (!postdominated(c, (uint32_t)original_pc, yes->region_exit))
+                    goto control;
+                if (c->cleanups)
+                    for (uint32_t op = (uint32_t)original_pc; op < join; op++)
+                    {
+                        if (!s->work) goto resource;
+                        --s->work;
+                        if (c->exc_skip[op] && c->norm.ops[op].raw.id != OP(NOP)
+                            && !(c->norm.ops[op].flags & PY_GEN_SKIP))
+                        {
+                            py_reason(c->result, p, "conditional value crosses a pending cleanup exit");
+                            return false;
+                        }
+                    }
+                for (py_stmt *prior = c->first; prior; prior = prior->next)
+                {
+                    if (!s->work)
+                        goto resource;
+                    --s->work;
+                    if (prior->kind == PS_IF && (c->cleanups || !py_tail_fallthrough(s, prior->body, 0)
+                            || !py_tail_fallthrough(s, prior->orelse, 0)))
+                    {
+                        bool shared = c->cleanups != NULL || (!c->exception_count
+                            && !py_shape_raised_exit(s, prior)
+                            && !py_plain_value_entry(s, c, a->first_op, (uint32_t)original_pc, join)
+                            && !py_k53_loop_exit_entry(s, c, prior, a->first_op, (uint32_t)original_pc, join) /* K53 */
+                            && !py_values_entry(s, c, prior, a->first_op, (uint32_t)original_pc, join));
+                        for (uint32_t j = 0; j < a->first_op && j < original_pc; j++)
+                        {
+                            if (!s->work) goto resource;
+                            --s->work;
+                            if ((c->norm.ops[j].flags & PY_JUMP) && c->norm.ops[j].target > a->first_op
+                                && c->norm.ops[j].target < join) shared = true;
+                        }
+                        if (shared)
+                        {
+                            py_reason(c->result, p, "conditional value follows an unfactored statement exit");
+                            return false;
+                        }
+                    }
+                }
+                e = binary(s, PE_CONDITIONAL, a, yes_value);
+                if (!e)
+                    goto resource;
+                e->c = branch_stack[top];
+                PUSH(e);
+            }
+            else
+            {
+                if (branch_join && loop && loop->form == 3 && join == loop->latch && yes->first)
+                {
+                    bool markers = true;
+                    for (py_stmt *node = yes->first; node; node = node->next)
+                    {
+                        if (!s->work) goto resource;
+                        --s->work;
+                        if (node->kind != PS_PASS) markers = false;
+                    }
+                    if (markers && !stmt(s, yes, PS_PASS, NULL, NULL)) goto resource;
+                }
+                bool has_terminal = false;
+                for (uint32_t j = body_start; j < yes_end; j++)
+                {
+                    if (!s->work) goto resource;
+                    --s->work;
+                    if ((c->norm.ops[j].id == OP(RETURN_VALUE) || c->norm.ops[j].id == OP(RAISE_VARARGS))
+                        && (!c->exc_skip || !c->exc_skip[j])) has_terminal = true;
+                }
+                if (!terminal_suite(yes) && !postdominated(c, (uint32_t)original_pc,
+                        branch_join ? yes->region_exit : join)
+                    && !py_branches_join(s, c, (uint32_t)original_pc, end,
+                        branch_join ? yes->region_exit : join)
+                    && !py_shape_loop_join(s, c, (uint32_t)original_pc, end,
+                        branch_join ? yes->region_exit : join, loop)
+                    && !factored_join
+                    && !py_tail_cloned_join(s, c, (uint32_t)original_pc, end, branch_join ? yes->region_exit : join)
+                    && !py_skeleton_join(s, c, (uint32_t)original_pc, end,
+                        branch_join ? yes->region_exit : join, loop)
+                    && !(!branch_join && py_legacy_threaded_join(s, c, (uint32_t)original_pc, join))
+                    && !(c->exception_count && (branch_join || has_terminal || (loop && join == loop->latch)
+                            || py_cleanup_cloned_exit(s, c, body_start, yes_end))
+                        && py_compose_join(s, c, (uint32_t)original_pc, end,
+                            branch_join ? yes->region_exit : join))
+                    && !py_legacy_control_join(s, c, (uint32_t)original_pc, end,
+                        branch_join ? yes->region_exit : join))
+                    goto control;
+                if (!yes->first && !top && !yes_top && !no_top && no->first && branch_join)
+                    (void)py_legacy_empty_arm57(s, c, yes, a, (uint32_t)original_pc, body_start, target, yes_end, join, loop);
+                if (yes_top != top || no_top != top || top || !yes->first || !stmt(s, c, PS_IF, a, NULL))
+                    goto control;
+                c->last->body = yes->first;
+                c->last->orelse = no->first;
+                /* The shared latch needs a source marker after this branch.
+                 * Without it CPython threads the forward join into separate
+                 * continues, regardless of nested-if versus elif spelling. */
+                if (branch_join && loop && loop->form == 1 && join == loop->latch)
+                    c->last->flags |= 1u;
+                if (yes->seen_return && no->seen_return && join != target)
+                    c->seen_return = true;
+            }
+            if (yes_end != target)
+                c->owners[target - 1] = e ? e->identity : c->last->identity;
+            pc = join - 1;
+            break;
+        }
+        case OP(IMPORT_NAME):
+        {
+            NEED(2);
+            b = POP();
+            a = POP();
+            xxbyte_python_object_desc level;
+            memset(&level, 0, sizeof(level));
+            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && a->kind == PE_SMALL_INT)
+                level.flags = XXBYTE_PYTHON_OBJECT_HAS_INT64, level.int64_value = a->arg;
+            else if (a->kind == PE_CONST)
+            {
+                if (xxbyte_python_object_info(s->file, a->object, &level) != XXBYTE_STATUS_OK) goto shape;
+            }
+            if (!(level.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) || level.int64_value < 0 || level.int64_value > 100)
+                goto shape;
+            xxbyte_python_object o;
+            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_NAMES], arg, &o) != XXBYTE_STATUS_OK)
+                goto shape;
+            e = py_new_expr(s, PE_IMPORT);
+            if (!e)
+                goto resource;
+            e->text = py_text(s, o, false);
+            e->arg = (uint32_t)level.int64_value;
+            e->a = a;
+            e->b = b;
+            if (!e->text || strspn(e->text, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.") != strlen(e->text)
+                || !py_damaged_dotted(e->text, e->arg))
+                goto shape;
+            PUSH(e);
+            break;
+        }
+        case OP(IMPORT_FROM):
+            NEED(1);
+            a = stack[top - 1];
+            if (a->kind != PE_IMPORT && a->kind != PE_IMPORT_FROM)
+                goto shape;
+            e = py_name(s, c, XXBYTE_PYTHON_CODE_NAMES, arg);
+            if (!e)
+                goto shape;
+            e->kind = PE_IMPORT_FROM;
+            e->a = a;
+            {
+                py_expr *root = a;
+                for (unsigned level = 0; root->kind == PE_IMPORT_FROM && level < 64; level++)
+                    root = root->a;
+                if (root->kind != PE_IMPORT)
+                    goto shape;
+                if (is_none(s, root->b))
+                {
+                    size_t start = a->kind == PE_IMPORT ? strcspn(root->text, ".") + 1 : a->code + 1;
+                    size_t size = strlen(root->text), part = strlen(e->text);
+                    if (start > size || part > size - start || strncmp(root->text + start, e->text, part)
+                        || (root->text[start + part] && root->text[start + part] != '.'))
+                        goto shape;
+                    e->code = start + part;
+                }
+            }
+            PUSH(e);
+            break;
+        case OP(IMPORT_STAR):
+            NEED(1);
+            if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+                && ((c->view.metadata.flags & 1) || c->class_body))
+            {
+                py_reason(c->result, p, "legacy import-star requires module scope");
+                return false;
+            }
+            e = POP();
+            if (top || e->kind != PE_IMPORT)
+                goto shape;
+            e->flags |= 2;
+            if (!stmt(s, c, PS_IMPORT, NULL, e))
+                goto resource;
+            break;
+        case OP(CALL_INTRINSIC_1):
+            if (p->raw_arg == 5)
+            {
+                NEED(1);
+                a = POP();
+                e = binary(s, PE_UNARY, a, NULL);
+                if (!e)
+                    goto resource;
+                e->text = "+";
+                PUSH(e);
+                break;
+            }
+            if (p->raw_arg == 2)
+            {
+                NEED(1);
+                e = stack[top - 1];
+                if (e->kind != PE_IMPORT || top != 1)
+                    goto shape;
+                e->flags |= 2;
+                if (!stmt(s, c, PS_IMPORT, NULL, e))
+                    goto resource;
+                break;
+            }
+            /* Intrinsic 6 implements LIST_TO_TUPLE; other protocols stay named. */
+            if (p->raw_arg == 6)
+            {
+                NEED(1);
+                if (stack[top - 1]->kind != PE_LIST)
+                    goto shape;
+                stack[top - 1]->kind = PE_TUPLE;
+                stack[top - 1]->flags |= 2;
+                break;
+            }
+            goto unsupported;
+        case OP(CONVERT_VALUE):
+            NEED(1);
+            if (arg < 1 || arg > 3)
+                goto shape;
+            e = binary(s, PE_FORMAT, POP(), NULL);
+            if (!e)
+                goto resource;
+            e->arg = arg;
+            e->flags = 1;
+            PUSH(e);
+            break;
+        case OP(FORMAT_SIMPLE):
+        case OP(FORMAT_WITH_SPEC):
+        case OP(FORMAT_VALUE):
+            if (p->id != OP(FORMAT_VALUE))
+                arg = p->id == OP(FORMAT_WITH_SPEC) ? 4 : 0;
+            NEED((arg & 4) ? 2 : 1);
+            b = (arg & 4) ? POP() : NULL;
+            a = POP();
+            if (a->kind == PE_FORMAT && (a->flags & 1))
+            {
+                arg |= a->arg;
+                a = a->a;
+            }
+            e = binary(s, PE_FORMAT, a, b);
+            if (!e)
+                goto resource;
+            e->arg = arg;
+            PUSH(e);
+            break;
+        case OP(BUILD_STRING):
+            NEED(arg);
+            e = py_new_expr(s, PE_STRING);
+            if (!e)
+                goto resource;
+            e->count = arg;
+            e->items = py_items(s, arg);
+            if (!e->items)
+                goto resource;
+            if (arg)
+                memcpy(e->items, stack + top - arg, (size_t)arg * sizeof(*stack));
+            top -= arg;
+            PUSH(e);
+            break;
+        case OP(LIST_TO_TUPLE):
+            NEED(1);
+            if (stack[top - 1]->kind != PE_LIST)
+                goto shape;
+            stack[top - 1]->kind = PE_TUPLE;
+            stack[top - 1]->flags |= 2;
+            break;
+        default:
+            if (p->flags & PY_JUMP)
+                goto control;
+            goto unsupported;
+        }
+    accounted:
+        /* The claim refers to the surviving value/statement identity. The
+         * sentinel denotes exact, validated compiler machinery. */
+        if (top && stack[top - 1]->first_op == PY_NO_INDEX)
+        {
+            py_expr *value = stack[top - 1];
+            value->first_op = (uint32_t)original_pc;
+            py_expr *children[3] = {value->a, value->b, value->c};
+            for (size_t j = 0; j < 3; j++)
+                if (children[j] && children[j]->first_op < value->first_op)
+                    value->first_op = children[j]->first_op;
+            for (size_t j = 0; j < value->count; j++)
+                if (value->items[j] && value->items[j]->first_op < value->first_op)
+                    value->first_op = value->items[j]->first_op;
+        }
+        c->owners[original_pc] = (p->id == OP(RESUME) || p->id == OP(MAKE_CELL) || p->id == OP(COPY_FREE_VARS)) ? PY_NO_INDEX
+            : top                                                                                      ? stack[top - 1]->identity
+            : c->last                                                                                  ? c->last->identity
+                                                                                                       : PY_NO_INDEX;
+        if (c->edges[original_pc].kind != PY_EDGE_NONE)
+        {
+            if (p->flags & PY_JUMP)
+                c->edges[original_pc].target = p->target;
+            c->edges[original_pc].source_identity = c->owners[original_pc];
+        }
+        continue;
+    child_failure:
+        py_reason(c->result, p, "child definition cannot be represented faithfully");
+        return false;
+    control:
+        /* A jump no region claimed. Name the actual shape instead of a stale
+         * package reference: with exception entries present the unrecovered
+         * region composes branches/loops with try/except (for example a
+         * module-level "try: from x import ... except ImportError: pass"
+         * inside an if/elif chain); otherwise it is a plain branch/loop shape
+         * that recovery does not yet cover. */
+        py_reason(c->result, p, c->exception_count
+            ? "control-flow region over exception-protected (try/except) code is not recovered"
+            : py_branches_reason(c, p, loop, top));
+        return false;
+    unsupported:
+        py_reason(c->result, p, "opcode protocol not implemented in P3 recovery");
+        return false;
+    shape:
+        py_reason(c->result, p, "stack/creation-site shape is not safely representable");
+        return false;
+    }
+
+    if (kw || assert_target != PY_NO_INDEX || c->parallel_assignment)
+    {
+        py_reason(c->result, NULL, "unconsumed region protocol state");
+        return false;
+    }
+    if (!py_values_finish(s, c)) goto resource;
+    *stack_depth = top;
+    return true;
+resource:
+    py_reason(c->result, NULL, "source node/allocation/work limit");
+    return false;
+#undef NEED
+#undef PUSH
+#undef POP
+}
+
+bool py_recover_range(py_source *s, py_code *c, size_t index, uint32_t first, uint32_t end,
+    py_expr **stack, size_t *top, py_loop *loop, unsigned depth)
+{
+    return recover_range(s, c, index, first, end, stack, top, loop, depth);
+}
+bool py_recover_fragment(py_source *s, py_code *c, size_t index, uint32_t first, uint32_t end,
+    py_expr **stack, size_t *top, void *loop, unsigned depth)
+{
+    return recover_range(s, c, index, first, end, stack, top, (py_loop *)loop, depth);
+}

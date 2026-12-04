@@ -1,0 +1,35 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def f(code, g, l, x):\n    exec (code) in (g), (l)\n    try:\n        assert x\n    except E:\n        return AssertionError\n    return x\ndef explicit(code, g, l, x):\n    global AssertionError\n    exec (code) in (g), (l)\n    try:\n        assert x\n    except E:\n        return AssertionError\n    return x\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "f", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "explicit", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 3
+  }
+}

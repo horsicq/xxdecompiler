@@ -1,0 +1,56 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def branches(a, b, c):\n    if (a and (b or c)):\n        return (a < b < c)\n    elif b:\n        return (a or (b and c))\n    else:\n        return c\ndef loops(values, flag):\n    while flag:\n        if values:\n            break\n        flag -= 1\n        continue\n    else:\n        flag = 4\n    for item in values:\n        if item:\n            continue\n        if flag:\n            break\n    else:\n        flag += 1\n    return flag\ndef comprehensions(xs, ys, pairs):\n    one = [(x + 1) for x in xs if x]\n    nested = [[(x + y) for y in ys] for x in xs]\n    unpacked = [(a, b) for (a, b) in pairs]\n    unique = (\n    {(x + 1) for x in xs if x})\n    mapping = (\n    {x: (x + 1) for x in xs if x})\n    return (one, nested, unpacked, unique, mapping, x)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "branches", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "loops", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "comprehensions", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<setcomp>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<dictcomp>", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 6
+  }
+}

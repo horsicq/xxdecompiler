@@ -1,0 +1,9 @@
+{
+  "sources": {
+    "py36-build_tuple_unpack": "answer = (*left, *right)\n",
+    "py36-expanded-positional-merge": "answer = func(*left, *right)\n",
+    "py37-build_tuple_unpack": "answer = (*left, *right)\n",
+    "py37-expanded-positional-merge": "answer = func(*left, *right)\n",
+    "py38-expanded-positional-merge": "answer = func(*left, *right)\n"
+  }
+}

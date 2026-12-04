@@ -1,0 +1,56 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def loop(xs, obj):\n    for (a, ((obj).x, b)) in xs:\n        obj(a, b)\n    return obj\ndef comprehension(xs, obj):\n    return [(a + b) for (a, (b, (obj).x)) in xs]\ndef continue_or(xs):\n    for x in xs:\n        if (x or check(x)):\n            continue\n        use(x)\ndef continue_negated_and(xs):\n    for x in xs:\n        if (not (x and check(x))):\n            continue\n        use(x)\ndef continue_while(x):\n    while x:\n        if (check(x) or other(x)):\n            continue\n        use(x)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "loop", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "comprehension", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "continue_or", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "continue_negated_and", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "continue_while", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 6
+  }
+}

@@ -1,0 +1,32 @@
+@PACKAGE_INIT@
+include(CMakeFindDependencyMacro)
+set(_xxdc_package_prefix "${PACKAGE_PREFIX_DIR}")
+find_dependency(xxfclib CONFIG)
+set(_xxdc_native_libraries "")
+if(@XXDECOMPILER_CONFIG_X86@ OR @XXDECOMPILER_CONFIG_ARM@)
+    find_dependency(cdisasm CONFIG)
+    if(@XXDECOMPILER_CONFIG_X86@)
+        list(APPEND _xxdc_native_libraries cdisasm::cdisasm_x86)
+    endif()
+    if(@XXDECOMPILER_CONFIG_ARM@)
+        list(APPEND _xxdc_native_libraries cdisasm::cdisasm_arm)
+    endif()
+endif()
+# xxbyte installs its archive and configured headers without a CMake config.
+if(NOT TARGET xxbyte::xxbyte)
+    find_library(_xxdc_xxbyte NAMES xxbyte HINTS "${_xxdc_package_prefix}/@CMAKE_INSTALL_LIBDIR@" REQUIRED)
+    add_library(xxbyte::xxbyte STATIC IMPORTED)
+    set_target_properties(xxbyte::xxbyte PROPERTIES IMPORTED_LOCATION "${_xxdc_xxbyte}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_xxdc_package_prefix}/@CMAKE_INSTALL_INCLUDEDIR@"
+        INTERFACE_COMPILE_DEFINITIONS XXBYTE_STATIC
+        INTERFACE_LINK_LIBRARIES xxfclib::xxfclib)
+endif()
+if(NOT TARGET xxdecompiler::xxdecompiler)
+    find_library(_xxdc_library NAMES xxdecompiler HINTS "${_xxdc_package_prefix}/@CMAKE_INSTALL_LIBDIR@" REQUIRED)
+    add_library(xxdecompiler::xxdecompiler STATIC IMPORTED)
+    set_target_properties(xxdecompiler::xxdecompiler PROPERTIES IMPORTED_LOCATION "${_xxdc_library}"
+        INTERFACE_INCLUDE_DIRECTORIES "${_xxdc_package_prefix}/@CMAKE_INSTALL_INCLUDEDIR@"
+        INTERFACE_COMPILE_DEFINITIONS "XXDECOMPILER_ENABLE_DEX=@XXDECOMPILER_CONFIG_DEX@;XXDECOMPILER_ENABLE_DOTNET=@XXDECOMPILER_CONFIG_DOTNET@;XXDECOMPILER_ENABLE_JAVA=@XXDECOMPILER_CONFIG_JAVA@;XXDECOMPILER_ENABLE_PYTHON=@XXDECOMPILER_CONFIG_PYTHON@;XXDECOMPILER_ENABLE_SCRIPTS=@XXDECOMPILER_CONFIG_SCRIPTS@;XXDECOMPILER_ENABLE_MACHINES=@XXDECOMPILER_CONFIG_MACHINES@;XXDECOMPILER_ENABLE_X86=@XXDECOMPILER_CONFIG_X86@;XXDECOMPILER_ENABLE_ARM=@XXDECOMPILER_CONFIG_ARM@"
+        INTERFACE_LINK_LIBRARIES "xxbyte::xxbyte;xxfclib::xxfclib;${_xxdc_native_libraries}")
+endif()
+check_required_components(xxdecompiler)

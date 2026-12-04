@@ -1,0 +1,161 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#ifndef XXDECOMPILER_PSEUDOC_X64_H
+#define XXDECOMPILER_PSEUDOC_X64_H
+#include "xxdecompiler_pseudoc_graph.h"
+#include "xxdecompiler_pseudoc_stack.h"
+#include <xxdecompiler/xxdecompiler.h>
+
+enum {
+    XDC_X64_SP = 4,
+    XDC_X64_BP = 5,
+    XDC_X64_CF = 16,
+    XDC_X64_ZF = 17,
+    XDC_X64_SF = 18,
+    XDC_X64_OF = 19,
+    XDC_X64_PF = 20,
+    XDC_X64_MEMORY = 21,
+    XDC_X64_XMM0 = 22,
+    XDC_X64_FP_STATE = 38,
+    /* Upper 64 bits of XMM0..15: exact after 128-bit moves and zeroing
+     * writes, opaque (UNDEFINED) after any other low-half write. */
+    XDC_X64_XMM_HIGH0 = 39,
+    XDC_X64_VARIABLES = 55
+};
+typedef struct xdc_x64_parameter {
+    unsigned reg; /* GPRs 0..15 as RAX,RCX,RDX,RBX,RSP,RBP,RSI,RDI,R8..R15.
+                   * FLOAT32/64 parameters use XMM low-lane variables22..37. */
+    xdc_ir_type type;
+    const char *name;
+} xdc_x64_parameter;
+typedef struct xdc_x64_callee {
+    uint64_t address;
+    const char *name;
+    const xdc_x64_parameter *parameters;
+    size_t parameter_count;
+    xdc_ir_type return_type;
+    uint32_t clobbered_registers;
+    unsigned memory_effects;
+    bool does_not_return;
+    bool variadic; /* Fixed parameters above; each site adds the further
+                    * canonical GPR arguments that its own block writes. */
+    /* Optional inline body (Ghidra `option inline`), inline_size bytes at
+     * address. A call is replaced by the body: the call's return-address
+     * push becomes SP - 8 (the slot is not written) and each RET pops it and
+     * continues after the call. A straight-line body ending in one RET is
+     * cloned at every site (Ghidra's EZ model, origins at the call). Any
+     * other body keeps its own addresses, so only the first site in decode
+     * order is spliced; later sites, and calls of the analyzed function
+     * itself, remain calls and are reported as refused sites. */
+    const uint8_t *inline_code, *inline_valid;
+    size_t inline_size;
+    /* Nonzero: the integer result is stored at the callee's incoming SP +
+     * offset (the caller's SP + offset - 8 at the call); RAX is clobbered. */
+    uint32_t return_stack_offset;
+    /* Nonzero: a call fixup (Ghidra guard_dispatch_icall). A call to this
+     * callee transfers to the address in variable dispatch_register - 1: a
+     * proven constant callee, else the indirect prototype of that site. */
+    unsigned dispatch_register;
+} xdc_x64_callee;
+/* Ghidra `override dest`: the destination of the call, or of the other
+ * operation (SYSCALL), at address becomes target. CALL_CALL replaces a
+ * call's destination; CALLOTHER_CALL turns the operation into a call;
+ * CALLOTHER_BRANCH turns it into a branch to target inside this function. */
+typedef enum xdc_x64_dest_kind {
+    XDC_X64_DEST_CALL_CALL = 1,
+    XDC_X64_DEST_CALLOTHER_CALL = 2,
+    XDC_X64_DEST_CALLOTHER_BRANCH = 3
+} xdc_x64_dest_kind;
+typedef struct xdc_x64_dest_override {
+    uint64_t address, target;
+    xdc_x64_dest_kind kind;
+} xdc_x64_dest_override;
+/* Optional per-node storage report for a raw p-code dump: the architectural
+ * register a value was written to, as the lifter wrote it. variable indexes
+ * the graph's register variables, bits is the written width and shift the bit
+ * offset inside the register (8 for AH..BH). valid is false for every node
+ * that was never written to a register. */
+typedef struct xdc_x64_node_storage {
+    unsigned char variable, shift, valid;
+    unsigned short bits;
+} xdc_x64_node_storage;
+typedef struct xdc_x64_input {
+    const uint8_t *code, *code_valid;
+    size_t code_size;
+    uint64_t address;
+    const xdc_x64_parameter *parameters;
+    size_t parameter_count;
+    const xdc_x64_callee *callees;
+    size_t callee_count;
+    xdc_ir_type return_type;
+    const xxdecompiler_pseudoc_readonly *readonly_regions;
+    size_t readonly_count;
+    /* Immutable image metadata used only by checked table recovery. It does
+     * not authorize ordinary scalar/vector LOAD folding. Conflicting overlap
+     * with readonly_regions is rejected; identical bytes may overlap. */
+    const xxdecompiler_pseudoc_readonly *table_regions;
+    size_t table_count; /* At most64. */
+    /* Optional transactional output. Bit i means table_regions[i] contributed
+     * at least one byte to a final proved table interval, not that its whole
+     * descriptor was consumed. Zero on entry or any lifting failure. */
+    uint64_t *table_used_mask;
+    /* Non-emitting signature-demand discovery only. This relaxes selector
+     * definedness for table discovery, never its guard/dominance/range proof.
+     * Callers must infer demanded inputs then relift with false before output. */
+    bool signature_probe;
+    bool c_object_model; /* Sets xdc_ir_graph.external_objects for every built graph. */
+    /* Flow overrides: each address holds a direct CALL or JMP that is a call
+     * followed by a return of its result. Every address must be decoded. */
+    const uint64_t *call_returns;
+    size_t call_return_count; /* At most 64. */
+    /* Microsoft x64 calls: XMM6..15 survive a call; a callee parameter with
+     * register 64+k is the stack argument at the call's SP + 8k; variadic
+     * arguments follow RCX, RDX, R8, R9 by position. */
+    bool microsoft_abi;
+    /* 32-bit protected mode (x86-32): EAX..EDI are the whole GPR variables
+     * 0..7 (32 bits), addresses and SP are 32 bits, a callee parameter with
+     * register 64+k is the stack argument at the call's SP + 4k, and a 64-bit
+     * integer result travels in EDX:EAX. */
+    bool x86_32;
+    /* Prototypes of indirect CALL sites (callee address = the CALL's own
+     * address, name unused): the call keeps its computed target as its last
+     * input. With opaque_indirect, every other indirect site becomes such a
+     * call with no arguments and conservative effects (discovery only). */
+    const xdc_x64_callee *indirect_calls;
+    size_t indirect_call_count; /* At most 64. */
+    bool opaque_indirect;
+    /* Destination overrides (at most 64); every address must decode. */
+    const xdc_x64_dest_override *dest_overrides;
+    size_t dest_override_count;
+    /* Optional: on success receives an owned array of node_storage_count
+     * entries, indexed by node id, reporting the register each value was
+     * written to. The caller frees it with free(). */
+    xdc_x64_node_storage **node_storage;
+    size_t *node_storage_count;
+    /* Optional inline outputs: bit i when callees[i] was inlined, and the
+     * call sites of inline callees left as calls (at most 64). */
+    uint64_t *inlined_callees;
+    uint64_t *refused_inline_sites;
+    size_t *refused_inline_count;
+} xdc_x64_input;
+
+/* XMM variables represent only their low 64 raw bits. Supported scalar SSE
+ * operations preserve the unused low-lane bits; instructions that could
+ * observe or transfer upper 64/128-bit lanes are rejected. A separate opaque
+ * FP_STATE version orders MXCSR effects and traps, independently of memory.
+ * Calls conservatively invalidate every tracked XMM lane and FP_STATE. This
+ * remains safe when an ABI preserves some XMM registers, but loses precision.
+ * Bounded scalar x64 migration. Each reachable instruction has an atomic
+ * block. Indirect calls are relifted only after a conservative SSA/memory
+ * probe proves one constant target with an explicit prototype. The returned
+ * graph remains unfinalized, as for the ARM lifters; caller owns it on failure.
+ * No legacy emitted text or instruction-fixture recognition is consulted. */
+bool xdc_x64_lift(const xdc_x64_input *, const xxdecompiler_options *, xdc_ir_graph *, xxdecompiler_result *);
+/* Ordinary RET uses the ABI continuation only after balanced SP, preserved
+ * callee-save registers, and proof that all stores stay inside an unescaped
+ * allocated frame. This bounded contract excludes explicit return-slot writes
+ * and all external stores. Run before private memory lowering. */
+/* As xdc_x64_returns_validate with an explicit callee-saved GPR mask. */
+bool xdc_x64_returns_validate_abi(const xdc_ir_graph *, const xdc_stack_proof *, uint64_t preserved, xxdecompiler_result *);
+bool xdc_x64_returns_validate(const xdc_ir_graph *, const xdc_stack_proof *, xxdecompiler_result *);
+#endif

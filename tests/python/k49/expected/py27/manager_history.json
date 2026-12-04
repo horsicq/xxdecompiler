@@ -1,0 +1,56 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def manager_sequential(a, b, xs, obj):\n    with a:\n        ((obj).x, (obj).y) = xs\n    with b:\n        ((obj).x, (obj).y) = xs\ndef manager_three(a, b, c, xs, obj):\n    with a:\n        ((obj).x, (obj).y) = xs\n    with b:\n        ((obj).x, (obj).y) = xs\n    with c:\n        ((obj).x, (obj).y) = xs\ndef manager_nested(a, b, xs, obj):\n    with a:\n        with b:\n            ((obj).x, (obj).y) = xs\ndef manager_post_tuple(a, b, xs, obj):\n    with a:\n        ((obj).x, (obj).y) = xs\n    with b:\n        pass\n    return (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)\ndef manager_one_post_tuple(a, xs, obj):\n    with a:\n        ((obj).x, (obj).y) = xs\n    return (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "manager_sequential", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "manager_three", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "manager_nested", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "manager_post_tuple", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "manager_one_post_tuple", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 6
+  }
+}

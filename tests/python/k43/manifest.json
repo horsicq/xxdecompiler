@@ -1,0 +1,69 @@
+{
+  "files": [
+    {
+      "flags": 64, 
+      "pyc_sha256": "ce2645a0b11aa7cbaaf6e3a4569bac8ad2ebdbb9307df67b3ca7d29f9b20d116", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "fold_history.py", 
+      "source_sha256": "6fe52b45164a78603f35f3746a105c6444b1e1399e8ada7207f9ced30ce77ecf"
+    }, 
+    {
+      "flags": 221248, 
+      "pyc_sha256": "9ea171fc64957534cb41b80124cd20789c20cc455330d20cda1ded1be3506a12", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "futures.py", 
+      "source_sha256": "64a4d6aaa1cb92423ff287bb60f8a9d19cecb5b87418f261bd3d5fe4f391d4c9"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "46e79b6e1bf4c3b1e851459eb7a8651f2633608cf68c84349e26bf0c004cefe2", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "none_layout.py", 
+      "source_sha256": "8dc9a9d4c79e2c12603ac4905310ba220b829314d1871f885a698bb4013b7790"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "5efdc1276c43a211de4f4f1ed1fe63bc6a6db5810f67260994046f9d828c9ada", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "printing.py", 
+      "source_sha256": "95e553e74c9f3834e2f4811d41f07f45c6734f10ecfe0f2e434a1f0ac9c79c5b"
+    }, 
+    {
+      "flags": 64, 
+      "pyc_sha256": "8867a773517e78c5736bbaed3c2588a253c8aafd0b5ac8738d59531a3a000028", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "slices.py", 
+      "source_sha256": "223e80b2829fcad9964f6e5f440797a013d36e3bb81fcbce97a690026db37fca"
+    }
+  ], 
+  "header_bytes": 8, 
+  "interpreter": {
+    "magic": "03f30d0a", 
+    "release": "2.7.18"
+  }
+}

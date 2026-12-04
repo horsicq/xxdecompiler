@@ -1,0 +1,28 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def expressions(a, i, j, k, f, va, kw):\n    mapping = {key(): value()}\n    result = f(a, named=1, *va, **kw)\n    results = (f(a), f(a, named=1), f(a, *va), f(a, **kw), f(a, *va, **kw))\n    slices = ((a)[:], (a)[i:], (a)[:j], (a)[i:j], (a)[::k])\n    (a)[:] = result\n    (a)[i:] = result\n    (a)[:j] = result\n    (a)[i:j] = result\n    del (a)[:]\n    del (a)[i:]\n    del (a)[:j]\n    del (a)[i:j]\n    (a)[:] += result\n    (a)[i:] += result\n    (a)[:j] += result\n    (a)[i:j] += result\n    (a)[::k] += result\n    a /= result\n    return (mapping, results, slices)\nimport package.part as alias\nfrom . import sibling\nfrom ..parent import member as renamed\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "expressions", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 2
+  }
+}
