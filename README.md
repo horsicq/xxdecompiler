@@ -1,5 +1,7 @@
 # xxdecompiler
 
+Python 3.14 allocation recovery contracts: [K68](docs/PYTHON_K68.md).
+
 A C11 library and `xxdecompile` CLI for converting supported bytecode to source
 and native instructions to pseudo-C. It produces functions and methods
 without executing the input.

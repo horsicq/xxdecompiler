@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_binding_provenance.h"
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_flow314.h"
+#include "xxdecompiler_python_legacy_comp65.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
@@ -88,6 +89,10 @@ static bool call_context(py_source *s, py_code *c, py_expr *e)
             return module_binding(s, c, root);
         }
     }
+    /* K65: 3.6 has no LOAD_METHOD, and 3.7-3.9 choose it from the call
+     * spelling alone (positional, unstarred, no keywords), never from
+     * enclosing import facts. The same source spelling keeps LOAD_ATTR. */
+    if (py_legacy_comp65_attribute_call(c, e)) return true;
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14))
         return false;
     if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))

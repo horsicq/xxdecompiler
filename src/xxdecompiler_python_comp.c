@@ -11,6 +11,7 @@
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_table_proof.h"
 #include "xxdecompiler_python_releases.h"
+#include "xxdecompiler_python_legacy_comp65.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_legacy_class_qualname(py_source *s, py_code *c, const char *value)
@@ -348,6 +349,7 @@ py_expr *py_comprehension_child(py_source *s, py_expr *function, py_expr *iterat
         if (c->norm.ops[j].flags & PY_GEN_SKIP) c->owners[j] = PY_NO_INDEX;
         else return NULL;
     if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !py314_borrow_check(s, c, true)) return NULL;
+    if (!py_legacy_comp65_pool(s, c)) return NULL;
     c->state = 2;
     s->codes[function->code] = *c;
     return e;

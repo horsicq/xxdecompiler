@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_protected.h"
 #include "xxdecompiler_python_legacy_exits56.h"
+#include "xxdecompiler_python_legacy_comp65.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
@@ -209,7 +210,8 @@ static bool statements(py_source *s, py_code *c, const py_stmt *first, unsigned 
         if (!s->work) return false;
         --s->work;
         if (!spelling(s, c, st->a, 0) || !spelling(s, c, st->b, 0) || !spelling(s, c, st->c, 0)) return false;
-        if (st->kind == PS_EXPR && constant_expression(s, st->a, 0) != 0)
+        if (st->kind == PS_EXPR && !(st == c->first && py_legacy_comp65_docstring(s, c, st))
+            && constant_expression(s, st->a, 0) != 0)
         {
             py_reason(c->result, NULL, "legacy protected constant expression has unproven compiler statement spelling");
             return false;

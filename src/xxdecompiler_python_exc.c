@@ -10,8 +10,11 @@
 #include "xxdecompiler_python_legacy_protected.h"
 #include "xxdecompiler_python_legacy_epilogues.h"
 #include "xxdecompiler_python_legacy_exits56.h"
+#include "xxdecompiler_python_legacy_provenance.h"
+#include "xxdecompiler_python_legacy_else64.h"
 #include "xxdecompiler_python_k52.h"
 #include "xxdecompiler_python_k58.h"
+#include "xxdecompiler_python_k68.h"
 #include "xxdecompiler_python_table_proof.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -1070,6 +1073,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         uint32_t legacy_join = py_protected_legacy_else(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_legacy_bare_else(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_legacy_exits56_else(s, c, region, join, end);
+        if (!legacy_join) legacy_join = py_legacy_else64(s, c, region, join, end);
         if (join < region->after || (join > end && join != c->region_exit)) goto refuse;
         claim(c, normal_end - 1, normal_end);
         --normal_end;
@@ -1382,13 +1386,15 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         }
         if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 8) && c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
             && loop && suite.last && suite.last->kind == PS_CONTINUE
-            && h->end < c->norm.count && ops[h->end].id == OP(RERAISE))
+            && h->end < c->norm.count && ops[h->end].id == OP(RERAISE)
+            && !py_legacy_provenance_within(c, h->first, h->end)) /* K63: the epilogue behind an explicit continue is proven later */
         {
             py_reason(c->result, ops + h->first, "legacy handler latch may be a threaded else exit without explicit continue cleanup");
             goto refuse;
         }
         handlers_terminal &= suite.seen_return;
         out->body = suite.first;
+        if (!py_k68_handler_exit(s, c, out, h)) goto refuse;
         *link = out;
         link = &out->next;
     }

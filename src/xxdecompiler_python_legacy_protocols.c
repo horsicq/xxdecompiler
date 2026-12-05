@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_legacy_proof.h"
 #include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_history55.h"
+#include "xxdecompiler_python_legacy_provenance.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
@@ -228,6 +229,7 @@ bool py_legacy_finish(py_source *s, py_code *c)
 {
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9)) return true;
     if (!py_legacy_assert_finish(s, c) || !py_legacy_proof_not(s, c) || !py_legacy_proof_lines(s, c)) return false;
+    if (!py_legacy_provenance_finish(s, c)) return false; /* K63 */
     if (!py_legacy_handler_statements(s, c)) return false;
     if (c->norm.generator && !c->genexpr && !c->exception_count && !legacy_filters(s, c, c->first, false, 0))
     {

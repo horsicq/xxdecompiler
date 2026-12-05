@@ -126,68 +126,14 @@ def probe_stack(net, family, kind):
     else:
         return True
 def build_value(stack, factory, arguments):
-    # FALLBACK code object 5; creation site recovered; body unavailable
-    # control-flow region over exception-protected (try/except) code is not recovered
-    ...
-    # CPython 3.12, first line 58; 234 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_FAST 2 (arguments)
-    # 000004  POP_JUMP_IF_TRUE 28 (to 62)
-    # 000006  LOAD_GLOBAL 1 (NULL + isinstance)
-    # 000016  LOAD_FAST 1 (factory)
-    # 000018  LOAD_GLOBAL 2 (type)
-    # 000028  CALL 2
-    # 000036  POP_JUMP_IF_FALSE 12 (to 62)
-    # 000038  LOAD_GLOBAL 5 (NULL + hasattr)
-    # 000048  LOAD_FAST 1 (factory)
-    # 000050  LOAD_CONST 1 (initial_arguments)
-    # 000052  CALL 2
-    # 000060  POP_JUMP_IF_FALSE 7 (to 76)
-    # 000062  NOP
-    # 000064  PUSH_NULL
-    # 000066  LOAD_FAST 1 (factory)
-    # 000068  LOAD_FAST 2 (arguments)
-    # 000070  CALL_FUNCTION_EX 0
-    # 000072  STORE_FAST 3 (value)
-    # 000074  JUMP_FORWARD 17 (to 110)
-    # 000076  LOAD_FAST 1 (factory)
-    # 000078  LOAD_ATTR 11 (NULL|self + __new__)
-    # 000098  LOAD_FAST 1 (factory)
-    # 000100  CALL 1
-    # 000108  STORE_FAST 3 (value)
-    # 000110  LOAD_FAST 0 (stack)
-    # 000112  LOAD_ATTR 13 (NULL|self + append)
-    # 000132  LOAD_FAST 3 (value)
-    # 000134  CALL 1
-    # 000142  POP_TOP
-    # 000144  RETURN_CONST 0 (None)
-    # 000146  PUSH_EXC_INFO
-    # 000148  LOAD_GLOBAL 6 (TypeError)
-    # 000158  CHECK_EXC_MATCH
-    # 000160  POP_JUMP_IF_FALSE 32 (to 226)
-    # 000162  STORE_FAST 4 (problem)
-    # 000164  LOAD_GLOBAL 7 (NULL + TypeError)
-    # 000174  LOAD_CONST 2 (constructor )
-    # 000176  LOAD_FAST 1 (factory)
-    # 000178  LOAD_ATTR 8 (__name__)
-    # 000198  FORMAT_VALUE 1 (str)
-    # 000200  LOAD_CONST 3 ( failed: )
-    # 000202  LOAD_FAST 4 (problem)
-    # 000204  FORMAT_VALUE 1 (str)
-    # 000206  BUILD_STRING 4
-    # 000208  CALL 1
-    # 000216  RAISE_VARARGS 1
-    # 000218  LOAD_CONST 0 (None)
-    # 000220  STORE_FAST 4 (problem)
-    # 000222  DELETE_FAST 4 (problem)
-    # 000224  RERAISE 1
-    # 000226  RERAISE 0
-    # 000228  COPY 3
-    # 000230  POP_EXCEPT
-    # 000232  RERAISE 1
-    # exception table: 23 encoded bytes (validated)
-    # exception bytes +0: a0 05 41 09 00 c1 09 09 41 32 03 c1 12 1b 41 2d
-    # exception bytes +16: 03 c1 2d 05 41 32 03
+    if arguments or (not isinstance(factory, type) or hasattr(factory, 'initial_arguments')):
+        try:
+            value = factory(*arguments)
+        except TypeError as problem:
+            raise TypeError(f'''constructor {factory.__name__!s} failed: {problem!s}''')
+    else:
+        value = factory.__new__(factory)
+    stack.append(value)
 def drain(codec, data, limit):
     chunks = []
     while True:

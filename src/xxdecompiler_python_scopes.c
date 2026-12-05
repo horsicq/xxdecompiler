@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_k42.h"
 #include "xxdecompiler_python_k53.h"
 #include "xxdecompiler_python_k59.h"
+#include "xxdecompiler_python_k68.h"
 #include "xxdecompiler_python_tables.h"
 #include "xxdecompiler_python_allocation.h"
 #include "xxdecompiler_python_binding_provenance.h"
@@ -27,6 +28,8 @@ typedef struct name_order
     unsigned with_depth, with_loop; /* 3.14 open with statements: in total, since the innermost loop */
     unsigned handler_depth, handler_loop; /* K53: open named except handlers, likewise */
     bool k53_handlers; /* K53: named-handler cleanup None is modelled */
+    py_k68_pool *pool;
+    bool folded_result;
 } name_order;
 static bool pool_entry(py_source *s, xxbyte_python_object object)
 {
@@ -37,6 +40,11 @@ static bool pool_entry(py_source *s, xxbyte_python_object object)
  * the traversal has not produced yet prove another compiler order. */
 static bool constant_claim(name_order *o, uint32_t slot)
 {
+    if (o->pool)
+    {
+        o->constants[slot] = 1; o->next_constant = slot + 1;
+        return true;
+    }
     for (uint32_t j = o->next_constant; j < slot; j++)
     {
         xxbyte_python_object prior;
@@ -103,10 +111,20 @@ static bool constant(name_order *o, xxbyte_python_object object, unsigned depth)
         uint32_t slot = 0;
         int found = py_shape_constant_slot(o->s, o->c, object, &slot);
         if (found < 0) return false;
+        if (found && !py_k68_pool_record(o->pool, slot, o->folded_result)) return false;
         if (found && !o->constants[slot])
         {
             if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && o->c->late_constants && o->c->late_constants[slot])
             {
+                /* K68 recovers a complete folded suffix. Appended results
+                 * must retain their order as well as their generated operands. */
+                if (!o->pool && o->c->late_constants[slot] == 2)
+                    for (uint32_t j = 0; j < slot; ++j)
+                    {
+                        if (!o->s->work) return false;
+                        --o->s->work;
+                        if (o->c->late_constants[j] == 2 && !o->constants[j]) return false;
+                    }
                 /* A folded negation still allocates its operand in order. */
                 uint32_t operand = py314_negation_operand(o->s, o->c, object);
                 if (operand == UINT32_MAX - 1) return false;
@@ -132,6 +150,12 @@ static bool constant(name_order *o, xxbyte_python_object object, unsigned depth)
 /* 3.14: claim slot in code-generation order. */
 static bool ordered(name_order *o, uint32_t slot)
 {
+    if (!py_k68_pool_record(o->pool, slot, false)) return false;
+    if (o->pool)
+    {
+        o->constants[slot] = 1; o->next_constant = slot + 1; o->generated = true;
+        return true;
+    }
     if (o->constants[slot]) return true;
     for (uint32_t j = o->next_constant; j < slot; j++)
     {
@@ -193,7 +217,11 @@ static bool literal(name_order *o, xxbyte_python_object object, unsigned depth)
     else return generated(o, object);
     uint32_t slot = py314_pool_find(o->s, o->c, object);
     if (slot == UINT32_MAX - 1) return false;
-    if (slot != UINT32_MAX) o->constants[slot] = 1;
+    if (slot != UINT32_MAX)
+    {
+        if (!py_k68_pool_record(o->pool, slot, true)) return false;
+        o->constants[slot] = 1;
+    }
     return true;
 }
 /* 3.14: a with statement's exit call loads None (also the await after
@@ -393,7 +421,14 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
     }
     case PE_FOLDED314:
         if (o->c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || !o->c->release314 || (!o->c->release314->folded && e->flags != PY_K59_FOLDED) || !e->a) return false;
-        return expr(o, e->a, depth + 1) && constant(o, e->object, depth + 1);
+        if (!expr(o, e->a, depth + 1) || !py_k68_pool_wrapped(o->pool, e)) return false;
+        {
+            bool saved = o->folded_result;
+            o->folded_result = true;
+            bool ok = constant(o, e->object, depth + 1);
+            o->folded_result = saved;
+            return ok;
+        }
     case PE_CONST:
     {
         /* A folded literal owns one pool slot. Its elements can have later
@@ -581,6 +616,7 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
     {
         if (!o->s->work) return false;
         --o->s->work;
+        if (st->kind == PS_RETURN && !st->a && o->pool && !with_none(o)) return false;
         if (st->kind == PS_RETURN && (st->flags & PY_ALLOCATION_RETURN))
         {
             o->deferred_none = st->a->object;
@@ -730,6 +766,11 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             break;
         }
         case PS_MATCH:
+            if (o->pool)
+            {
+                py_reason(o->c->result, NULL, "scalar-fold allocation through match patterns is not proven");
+                return false;
+            }
             if (!expr(o, st->a, depth + 1)) return false;
             for (py_stmt *cs = st->body; cs; cs = cs->next)
                 if (!expr(o, cs->a, depth + 1) || !expr(o, cs->b, depth + 1) || !suite(o, cs->body, depth + 1)) return false;
@@ -913,6 +954,7 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
         if (c != s->codes + s->root && !c->class_body
             && (c->view.mode < XXBYTE_PYTHON_MODE(3, 14) || (c->view.metadata.flags & 0x4000000u)))
             order.constants[0] = 1, order.next_constant = 1, order.generated = true;
+        if (!py_k68_pool_begin(s, c, order.constants, &order.pool)) return false;
         if (c->view.mode == XXBYTE_PYTHON_MODE(3, 6))
         {
             /* The peephole folder appends tuple display constants after
@@ -1005,6 +1047,7 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
             || xxbyte_python_object_info(s->file, first, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_NONE) return false;
     }
     return order.next == count && order.next_local == c->view.metadata.local_count
+        && py_k68_pool_finish(order.pool)
         && (legacy || py_tables_complete(s, c, order.constants));
 }
 
@@ -1032,6 +1075,8 @@ bool py_scope_order(py_source *s, py_code *c)
     }
     if (!ok && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
         ok = py_allocation_order(s, c, scope_order);
+    if (!ok && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
+        ok = py_k68_fold_tables(s, c, scope_order);
     if (!ok && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
         ok = py_k59_fold_tables(s, c, scope_order);
     bool limited = !s->work;

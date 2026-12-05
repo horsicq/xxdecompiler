@@ -78,62 +78,15 @@ def probe_stack(net, family, kind):
     else:
         return True
 def build_value(stack, factory, arguments):
-    # FALLBACK code object 5; creation site recovered; body unavailable
-    # control-flow region over exception-protected (try/except) code is not recovered
-    ...
-    # CPython 3.10, first line 58; 104 code bytes
-    # 000000  LOAD_FAST 2 (arguments)
-    # 000002  POP_JUMP_IF_TRUE 12 (to 24)
-    # 000004  LOAD_GLOBAL 0 (isinstance)
-    # 000006  LOAD_FAST 1 (factory)
-    # 000008  LOAD_GLOBAL 1 (type)
-    # 000010  CALL_FUNCTION 2
-    # 000012  POP_JUMP_IF_FALSE 12 (to 24)
-    # 000014  LOAD_GLOBAL 2 (hasattr)
-    # 000016  LOAD_FAST 1 (factory)
-    # 000018  LOAD_CONST 1 (initial_arguments)
-    # 000020  CALL_FUNCTION 2
-    # 000022  POP_JUMP_IF_FALSE 40 (to 80)
-    # 000024  SETUP_FINALLY 6 (to 38)
-    # 000026  LOAD_FAST 1 (factory)
-    # 000028  LOAD_FAST 2 (arguments)
-    # 000030  CALL_FUNCTION_EX 0
-    # 000032  STORE_FAST 3 (value)
-    # 000034  POP_BLOCK
-    # 000036  JUMP_FORWARD 26 (to 90)
-    # 000038  DUP_TOP
-    # 000040  LOAD_GLOBAL 3 (TypeError)
-    # 000042  JUMP_IF_NOT_EXC_MATCH 39 (to 78)
-    # 000044  POP_TOP
-    # 000046  STORE_FAST 4 (problem)
-    # 000048  POP_TOP
-    # 000050  SETUP_FINALLY 9 (to 70)
-    # 000052  LOAD_GLOBAL 3 (TypeError)
-    # 000054  LOAD_CONST 2 (constructor %s failed: %s)
-    # 000056  LOAD_FAST 1 (factory)
-    # 000058  LOAD_ATTR 4 (__name__)
-    # 000060  LOAD_FAST 4 (problem)
-    # 000062  BUILD_TUPLE 2
-    # 000064  BINARY_MODULO
-    # 000066  CALL_FUNCTION 1
-    # 000068  RAISE_VARARGS 1
-    # 000070  LOAD_CONST 0 (None)
-    # 000072  STORE_FAST 4 (problem)
-    # 000074  DELETE_FAST 4 (problem)
-    # 000076  RERAISE 1
-    # 000078  RERAISE 0
-    # 000080  LOAD_FAST 1 (factory)
-    # 000082  LOAD_METHOD 5 (__new__)
-    # 000084  LOAD_FAST 1 (factory)
-    # 000086  CALL_METHOD 1
-    # 000088  STORE_FAST 3 (value)
-    # 000090  LOAD_FAST 0 (stack)
-    # 000092  LOAD_METHOD 6 (append)
-    # 000094  LOAD_FAST 3 (value)
-    # 000096  CALL_METHOD 1
-    # 000098  POP_TOP
-    # 000100  LOAD_CONST 0 (None)
-    # 000102  RETURN_VALUE
+    if arguments or (not isinstance(factory, type) or hasattr(factory, 'initial_arguments')):
+        try:
+            value = factory(*arguments)
+        except TypeError as problem:
+            raise TypeError('constructor %s failed: %s' % (factory.__name__, problem))
+    else:
+        value = factory.__new__(factory)
+    stack.append(value)
+    return None
 def drain(codec, data, limit):
     chunks = []
     while True:

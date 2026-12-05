@@ -8,6 +8,7 @@
 #include "xxdecompiler_python_k53.h"
 #include "xxdecompiler_python_flow314.h"
 #include "xxdecompiler_python_values314.h"
+#include "xxdecompiler_python_k67.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TEST_CAP 64
 
@@ -422,7 +423,7 @@ int py_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
     py_expr *test, py_loop *parent, unsigned depth, uint32_t *after)
 {
     const py_op *ops = c->norm.ops;
-    if (!supported(c) || depth >= 64 || pc >= end || end > c->norm.count || !pop_test(ops + pc)
+    if ((!supported(c) && !py_k67_while_candidate(c)) || depth >= 64 || pc >= end || end > c->norm.count || !pop_test(ops + pc)
         || !test || test->first_op == PY_NO_INDEX || test->first_op > pc) return 0;
     uint32_t first = test->first_op;
     /* A separate NULL call marker precedes the callable's expression origin.
@@ -468,6 +469,7 @@ int py_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
         if (body) break;
     }
     if (!body) return 0;
+    if (c->exception_count && !py_k67_while_protection(s, c, first, body, tail, latch)) return 0;
     for (uint32_t j = 0; j < c->norm.count; ++j)
     {
         if (!s->work) return -1;

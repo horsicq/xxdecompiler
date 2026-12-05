@@ -18,6 +18,7 @@
 #include "xxdecompiler_python_review314.h"
 #include "xxdecompiler_python_legacy_proof.h"
 #include "xxdecompiler_python_py27_print.h"
+#include "xxdecompiler_python_legacy_comp65.h"
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
@@ -1092,6 +1093,7 @@ static bool print_statements(py_source *s, xdc_writer *w, py_code *c, py_stmt *f
                     break;
                 }
             }
+            if (!py_legacy_comp65_expression(s, c, st)) return false;
             if (!py_print_expr(s, w, st->a, 0) || !wr(w, "\n")) return false;
             break;
         default:

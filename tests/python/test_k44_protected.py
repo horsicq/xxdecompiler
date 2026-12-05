@@ -121,7 +121,9 @@ def main():
         gap = MINOR == 9 and name in ('finally_raise', 'binding_raise')
         if gap:
             target = entry(unit, 'f')
-            assert target['outcome'] == 'fallback' and 'unreachable compiler' in target['reason'], (name, unit)
+            # K63 admits the unreachable unbinding copy of binding_raise; the handler proof still refuses that body.
+            assert target['outcome'] == 'fallback' and ('unreachable compiler' in target['reason']
+                or (name == 'binding_raise' and 'legacy handler header or cleanup' in target['reason'])), (name, unit)
             assert result['status'] == 'incomplete', (name, result)
         else:
             assert result['status'] == 'verified' and unit['complete'], (name, unit, result)

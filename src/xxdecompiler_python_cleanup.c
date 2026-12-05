@@ -9,6 +9,7 @@
 #include "xxdecompiler_python_with_loop314.h"
 #include "xxdecompiler_python_k52.h"
 #include "xxdecompiler_python_k58.h"
+#include "xxdecompiler_python_k66.h"
 #include "xxdecompiler_python_table_proof.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -391,6 +392,9 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
             r->body_end = begin, final_cleanup_end = finish;
     }
     if (!r->body_end) return false;
+    /* K66: a constant returned behind an earlier 3.10 copy is a return inside the suite. */
+    for (cleanup_copy *m = r->copies; legacy && m; m = m->next)
+        if (m->source == enter && m->end < r->body_end && !py_k66_with_return_marker(s, c, m->first, m->end)) return false;
     for (size_t i = 0; i < c->exception_count; i++)
     {
         const py_exception *e = c->exceptions + i;
@@ -528,6 +532,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         && (ops[final_cleanup_end].id == OP(LOAD_CONST) || ops[final_cleanup_end].id == OP(LOAD_SMALL_INT)) && !none_at(s, c, final_cleanup_end)
         && final_cleanup_end + 1 < h && ops[final_cleanup_end + 1].id == OP(RETURN_VALUE))
     {
+        if (legacy && !py_k66_with_return_marker(s, c, r->body_end, final_cleanup_end)) return false;
         r->return_constant = true;
         r->after = tail;
         if (r->body_end && ops[r->body_end - 1].id == OP(NOP)) claim(c, r->body_end - 1, r->body_end);

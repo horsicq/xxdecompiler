@@ -108,7 +108,7 @@ bool py_k59_fold_tables(py_source *s, py_code *c, bool (*proof)(py_source *, py_
         unsigned before = r.count;
         if (c->table_failure != 1 || c->table_expected >= slot || !candidate(&r, slot)) break;
         if (!suite(&r, c->first, 0) || !expression(&r, c->return_value, 0) || r.count == before) break;
-        late[slot] = 1;
+        late[slot] = 3; /* Scalar recipe: checked by the K68 allocation ledger. */
         ok = proof(s, c, false, false);
         if (c->result->reason[0] || s->arena.status != XXDECOMPILER_OK || !s->work) break;
     }

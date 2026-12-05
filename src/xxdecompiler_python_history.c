@@ -4,6 +4,8 @@
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_k48.h"
 #include "xxdecompiler_python_k53.h"
+#include "xxdecompiler_python_k67.h"
+#include "xxdecompiler_python_k68.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_history_constant(py_source *s, const py_code *c, uint32_t pc, uint32_t slot)
 {
@@ -155,6 +157,8 @@ bool py_history_order(py_source *s, py_code *c)
     bool original = py_scope_order(s, c);
     if (!original && !c->result->reason[0] && s->work) original = py_k48_value_spelling(s, c); /* K48 */
     if (!original && !c->result->reason[0] && s->work) original = py_k53_try_else(s, c); /* K53 */
+    if (!original && !c->result->reason[0] && s->work) original = py_k67_handler_returns(s, c); /* K67 */
+    if (!original && !c->result->reason[0] && s->work) original = py_k68_table_order(s, c);
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || !c->tries || c->result->reason[0]) return original;
     history_change changes[64];
     size_t count = 0, available = s->work, cap = available < 262144u ? available : 262144u;

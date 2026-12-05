@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_legacy_tests.h"
+#include "xxdecompiler_python_legacy_comp65.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define SITE_OP_CAP 4096u
@@ -138,6 +139,11 @@ static bool site(py_source *s, const py_code *child, uint8_t *cells)
     cached->site = 1;
     return true;
 }
+/* K65: the same creation-site proof for an implicit comprehension child. */
+bool py_legacy_creation_site(py_source *s, const py_code *child)
+{
+    return site(s, child, NULL);
+}
 bool py_legacy_creation_cell(py_source *s, const py_code *parent, uint32_t slot)
 {
     if (!legacy(parent) || parent == s->codes + s->root || !parent->kinds
@@ -258,5 +264,5 @@ bool py_legacy_creation_prepare(py_source *s)
         call->a = fn; call->count = 1; call->items[0] = iterator;
         c->creation_expression = py_gen_call(s, parent, call);
     }
-    return true;
+    return py_legacy_comp65_prepare(s);
 }

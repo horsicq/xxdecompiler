@@ -145,6 +145,7 @@ typedef struct py314_state
     size_t detached_signature_function, detached_signature_annotation; /* Reciprocal 1-based sibling attachment. */
     struct py314_value_join *value_joins;
     size_t value_join_count;
+    struct py_k68_handler_exit_record *k68_handler_exits;
 } py314_state;
 typedef struct py_code
 {

@@ -10,6 +10,7 @@
 #include "xxdecompiler_python_k48.h"
 #include "xxdecompiler_python_k53.h"
 #include "xxdecompiler_python_flow314.h"
+#include "xxdecompiler_python_k67.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define MAX_TESTS 64
@@ -174,7 +175,7 @@ static py_expr *predicate(py_source *s, const py_op *p, py_expr *value, bool inv
  * optimizer rewrites "not (a is b)" to "a is not b", another opcode. */
 static bool k48_negations(py_source *s, const py_code *c, const branch_test *tests, unsigned count, unsigned tree)
 {
-    if (c->exception_count || c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+    if ((c->exception_count && !py_k67_while_candidate(c)) || c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
         || (c->view.mode > XXBYTE_PYTHON_MODE(3, 13) && !py314_unprotected_input(s, (py_code *)c))) return false;
     if (tree >= count) return true;
     const py_op *p = c->norm.ops + tests[tree].test;
@@ -208,6 +209,7 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
     /* Retain the established nested-if spelling of already recovered two-term
      * groups. The larger decision reducer is needed only past that contract. */
     bool positive_pair314 = !latch && py314_positive_pair(s, c, pc, *value);
+    positive_pair314 |= !latch && py_k67_pair(c, pc, *value);
     if (!latch && ops[pc].id == OP(POP_JUMP_IF_TRUE) && ops[pc].target > pc + 1 && ops[pc].target < end
         && ops[ops[pc].target - 1].id == OP(POP_JUMP_IF_FALSE)
         && ops[ops[pc].target - 1].target > ops[pc].target)
@@ -290,7 +292,8 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
         || (ops[tests[count - 1].test].id == OP(POP_JUMP_IF_TRUE) && stub == PY_NO_INDEX && !last_not)) return 0;
     if (c->exception_count && !(latch
             ? py_protected_flow_loop(s, c, tests[0].first, end, tests[count - 1].test, stub, loop->header)
-            : py_protected_flow_uniform(s, c, tests[0].first, at))) return 0;
+            : (py_protected_flow_uniform(s, c, tests[0].first, at)
+                || py_k67_decision(s, c, tests[0].first, at)))) return 0;
     /* A third exit or an alternate entry cannot be expressed as this Boolean
      * tree. Prove the complete graph before recovering or claiming operands. */
     for (unsigned i = 0; i < count; ++i)

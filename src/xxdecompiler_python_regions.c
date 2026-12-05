@@ -34,6 +34,9 @@
 #include "xxdecompiler_python_k42.h"
 #include "xxdecompiler_python_k48.h"
 #include "xxdecompiler_python_k53.h"
+#include "xxdecompiler_python_legacy_comp65.h"
+#include "xxdecompiler_python_k67.h"
+#include "xxdecompiler_python_k66.h"
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -825,6 +828,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     }
     if (!py_clone_spelling(s, c)) { c->state = 1; return false; } /* K42 */
     if (!py_table_tree_proof(s, c)) { c->state = 1; return false; }
+    if (!py_k66_input(s, c)) { c->state = 1; return false; } /* K66: block-stack admission, after named guards */
     return true;
 resource:
     py_tables_preflight_done(s, c);
@@ -1638,6 +1642,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             NEED(arg);
             if (!arg)
                 goto shape;
+            if (top == 2 && arg == 2 && py_legacy_comp65_constant_pair(s, c, p, stack[0], stack[1]))
+                goto shape;
             if (top == arg && (arg == 2 || arg == 3) && pc + 1 < end
                 && py_shape_parallel_candidate(c, (uint32_t)pc + 1, end)
                 && c->norm.ops[pc + 1].id != OP(STORE_ATTR) && c->norm.ops[pc + 1].id != OP(STORE_SUBSCR)
@@ -2418,6 +2424,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (lifted < 0) goto control;
                 if (lifted > 0) { --top; pc = end - 1; break; }
                 int positive = py_skeleton_positive(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth);
+                if (!positive) positive = py_k67_terminal_or(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth);
                 if (positive < 0) goto control;
                 if (positive > 0) { --top; pc = end - 1; break; }
             }
@@ -3086,6 +3093,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !py_tail_cloned_join(s, c, (uint32_t)original_pc, end, branch_join ? yes->region_exit : join)
                     && !py_skeleton_join(s, c, (uint32_t)original_pc, end,
                         branch_join ? yes->region_exit : join, loop)
+                    && !py_k67_forward_join(s, c, (uint32_t)original_pc, end,
+                        branch_join ? yes->region_exit : join)
                     && !(!branch_join && py_legacy_threaded_join(s, c, (uint32_t)original_pc, join))
                     && !(c->exception_count && (branch_join || has_terminal || (loop && join == loop->latch)
                             || py_cleanup_cloned_exit(s, c, body_start, yes_end))

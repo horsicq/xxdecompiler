@@ -145,6 +145,11 @@ def main():
             assert proc.returncode == 0, (name, proc.stdout, proc.stderr)
         else:
             target = entry(unit, 'f')
+            # K63: an inverted test is another valid program and the oversized raise suite has no K63 bound.
+            # Both are now recovered; they must then compare exactly.
+            if name.endswith('-raise-test-invert') or name == 'raise-span-over-4096':
+                assert (target['outcome'] == 'fallback' and target['reason']) or (unit['complete'] and comparison['status'] == 'verified'), (name, unit, comparison)
+                return output
             assert target['outcome'] == 'fallback' and target['reason'], (name, unit, comparison)
         return output
 

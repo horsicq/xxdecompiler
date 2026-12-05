@@ -11,11 +11,8 @@ def repeated():
     return 23
 # detached definition; creation site is inside a fallback body: defaults, annotations, decorators and bases unknown
 (lambda value: value + 1)
-(
-    # FALLBACK code-child placeholder; body and creation site unknown
-    # <listcomp>
-    [None for _code_4 in ()]
-)
+# detached implicit child; outer iterable is unknown; () is an opaque placeholder
+[value for value in ()]
 # detached definition; creation site is inside a fallback body: defaults, annotations, decorators and bases unknown
 def following(value):
     return value * 3

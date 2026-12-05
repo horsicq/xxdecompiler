@@ -14,6 +14,7 @@
 #include "xxdecompiler_python_legacy_epilogues.h"
 #include "xxdecompiler_python_review_legacy.h"
 #include "xxdecompiler_python_legacy_exits56.h"
+#include "xxdecompiler_python_legacy_provenance.h"
 #include <stdio.h>
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_legacy_handlers.h"
@@ -165,6 +166,7 @@ static bool py_analyze_codes(py_source *s)
         if (ok) ok = py_legacy_protected_dead(s, c, &graph);
         if (ok) ok = py_legacy_bare_epilogues(s, c, &graph);
         if (ok) ok = py_legacy_exits56_dead(s, c, &graph);
+        if (ok && !(ok = py_legacy_provenance_dead(s, c, &graph))) py_reason(c->result, NULL, "source node/allocation/work limit"); /* K63 */
         if (ok) ok = py_legacy_history_preflight(s, c);
         if (ok)
             for (size_t j = 0; j < graph.normal.count; j++)

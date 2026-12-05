@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_releases.h"
+#include "xxdecompiler_python_legacy_comp65.h"
 #include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_legacy_protected.h"
 #include "xxdecompiler_python_history55.h"
@@ -75,7 +76,7 @@ static const char *site_qualname(py_source *s, py_code *c, unsigned depth)
     else
     {
         const char *prefix = site_qualname(s, parent, depth + 1);
-        const char *sep = parent->view.metadata.flags & 1 ? ".<locals>." : ".";
+        const char *sep = py_legacy_comp65_separator(s, parent);
         size_t length = strlen(qual), n = prefix ? strlen(prefix) : 0, m = strlen(sep);
         if (!prefix || length < n || length - n < m || length - n - m != strlen(name)
             || strncmp(qual, prefix, n) || strncmp(qual + n, sep, m) || strcmp(qual + n + m, name)) return NULL;

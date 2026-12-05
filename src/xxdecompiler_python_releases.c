@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_releases.h"
+#include "xxdecompiler_python_legacy_comp65.h"
 #include "xxdecompiler_python_legacy_proof.h"
 #include <stdio.h>
 #include <string.h>
@@ -202,7 +203,7 @@ bool py_release_qualname(py_source *s, py_code *c, py_expr **stack, size_t *top,
     else
     {
         const char *parent = c->legacy_qualname ? c->legacy_qualname : py_legacy_site_qualname(s, c);
-        const char *sep = c->view.metadata.flags & 1 ? ".<locals>." : ".";
+        const char *sep = py_legacy_comp65_separator(s, c);
         size_t n = parent ? strlen(parent) : 0, m = strlen(sep);
         if (!parent || strlen(qual) != n + m + strlen(name) || strncmp(qual, parent, n)
             || strncmp(qual + n, sep, m) || strcmp(qual + n + m, name)) return false;
@@ -349,6 +350,7 @@ int py_release_expr(py_source *s, py_code *c, const py_op *p, py_expr **stack, s
     {
         size_t n = p->id == OP(ROT_TWO) ? 2 : p->id == OP(ROT_THREE) ? 3 : 4;
         if (*top < n) return -1;
+        if (py_legacy_comp65_rotation(s, c, p, stack, *top) < 0) return -1;
         e = stack[*top - 1];
         memmove(stack + *top - n + 1, stack + *top - n, (n - 1) * sizeof(*stack));
         stack[*top - n] = e;

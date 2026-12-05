@@ -9,9 +9,8 @@ def quit_session(link, expected):
     finally:
         link.close()
 def take_slot(pool, wait, patience, clock):
-    if not wait:
-        if patience is not None:
-            raise ValueError('patience needs a waiting caller')
+    if not wait and patience is not None:
+        raise ValueError('patience needs a waiting caller')
     taken = False
     deadline = None
     with pool.guard:

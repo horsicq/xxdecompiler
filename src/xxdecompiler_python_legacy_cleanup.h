@@ -21,6 +21,7 @@ typedef struct py_legacy_cleanup_facts
     bool extended, erased;
     const void *history55_refs; /* Private, view-keyed literal identity proof. */
     bool history55_lines; /* Newly admitted literals require source-line proof. */
+    uint8_t *provenance63; /* K63: per operation, an unreachable epilogue candidate awaiting its source owner. */
 } py_legacy_cleanup_facts;
 py_legacy_cleanup_facts *py_legacy_cleanup_facts_at(const py_norm *);
 bool py_legacy_cleanup_erased(const py_norm *);

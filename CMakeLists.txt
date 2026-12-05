@@ -144,6 +144,7 @@ if(XXDECOMPILER_ENABLE_JAVA)
 endif()
 if(XXDECOMPILER_ENABLE_PYTHON)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k58.c src/xxdecompiler_python_k58.h)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k66.c src/xxdecompiler_python_k66.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python.c src/xxdecompiler_python_input.c
         src/xxdecompiler_python_validate.c src/xxdecompiler_python_unit.c
         src/xxdecompiler_python_norm.c src/xxdecompiler_python_cfg.c src/xxdecompiler_python_flow.c
@@ -183,7 +184,12 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_review_legacy.c
         src/xxdecompiler_python_k59.c
         src/xxdecompiler_python_k59_control.c
+        src/xxdecompiler_python_k67.c src/xxdecompiler_python_k67.h
         src/xxdecompiler_python_k59_folds.c
+        src/xxdecompiler_python_k68.c
+        src/xxdecompiler_python_k68.h
+        src/xxdecompiler_python_k68_folds.c
+        src/xxdecompiler_python_k68_pool.c
         src/xxdecompiler_python_plain.c src/xxdecompiler_python_proof.c
         src/xxdecompiler_python_loadable.c src/xxdecompiler_python_damaged.c
         src/xxdecompiler_python_values.c
@@ -200,7 +206,9 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_legacy_handlers.c
         src/xxdecompiler_python_legacy_handlers.h
         src/xxdecompiler_python_legacy_epilogues.c src/xxdecompiler_python_legacy_epilogues.h
+        src/xxdecompiler_python_legacy_else64.c src/xxdecompiler_python_legacy_else64.h
         src/xxdecompiler_python_legacy_exits56.c src/xxdecompiler_python_legacy_exits56.h
+        src/xxdecompiler_python_legacy_provenance.c src/xxdecompiler_python_legacy_provenance.h
         src/xxdecompiler_python_legacy_dead_handlers.c src/xxdecompiler_python_legacy_protected.c src/xxdecompiler_python_legacy_protected.h
         src/xxdecompiler_python_source.c src/xxdecompiler_python_comp.c src/xxdecompiler_python_exc.c
         src/xxdecompiler_python_shapes.c src/xxdecompiler_python_pool_index.c
@@ -233,6 +241,7 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_legacy_control.c
         src/xxdecompiler_python_legacy_creation.c
         src/xxdecompiler_python_legacy_branches57.c
+        src/xxdecompiler_python_legacy_comp65.c
     src/xxdecompiler_python_history55.c
     src/xxdecompiler_python_history62.c
     src/xxdecompiler_python_history62.h
