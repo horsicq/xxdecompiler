@@ -1,0 +1,9 @@
+{
+ "bare_tail": [],
+ "handler_chain_raise": [],
+ "nested_branch_raise": [],
+ "handler_bound_raise": [6, 7, 8],
+ "finally_handler_raise": [6, 7, 8],
+ "finally_return": [9],
+ "bare_return": [8, 9]
+}
