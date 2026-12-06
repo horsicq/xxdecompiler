@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_exception_tail.h"
 #include "xxdecompiler_python_cleanup.h"
+#include "xxdecompiler_python_k69.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TAIL_LIMIT 256u
 #define COPY_LIMIT 64u
@@ -18,6 +19,8 @@ static bool supported(const py_code *c)
 bool py_tail_cleanup_overlap(py_source *s, const py_code *c, uint32_t first, uint32_t end)
 {
     if (!c->cleanups) return false;
+    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 8))
+        return py_k69_overlap(s, c, first, end);
     if (!supported(c) || first >= end || end > c->norm.count) return true;
     for (const struct py_cleanup_region *r = c->cleanups; r; r = r->next)
     {

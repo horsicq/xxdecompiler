@@ -16,6 +16,7 @@ target_sources(xxdecompiler PRIVATE
 target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_py27_layout62.inc)
 target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_py27_joins62.inc)
 target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_py27_real62.inc)
+target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_py27_else_continue73.inc)
 set(XXDECOMPILER_PYTHON27 "" CACHE FILEPATH "Optional CPython 2.7 interpreter for compile-only printer/oracle gates")
 set(XXDECOMPILER_PYTHON_COMPARE_INTERPRETERS "" CACHE STRING "Additional CPython 3.6-3.13 comparator interpreters (;-list)")
 set(XXDECOMPILER_PY27_CONSOLE "" CACHE FILEPATH "Built CXDecompiler executable for optional 2.7 console gates")

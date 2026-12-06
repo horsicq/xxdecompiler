@@ -370,6 +370,7 @@ static void flow_retarget(struct p27_flow *f, const p27_frame *fr, bool sense, s
     }
 }
 #include "xxdecompiler_python_py27_filter55.inc"
+#include "xxdecompiler_python_py27_else_continue73.inc"
 
 static int flow_conditional(p27_source *s, size_t index, p27_flow_io io)
 {
@@ -488,6 +489,10 @@ static int flow_conditional(p27_source *s, size_t index, p27_flow_io io)
         return 1;
     }
     size_t limit = flow_limit(f, c, f->depth), label = level ? flow_label(target, limit, pc) : target;
+    if (level && target <= pc) {
+        size_t continued_label = p27_else_continue_label(s, c, pc, target, top, limit);
+        if (continued_label != SIZE_MAX) label = continued_label;
+    }
     if (label <= pc + 1 || label > limit || label >= c->count) FLOW_FAIL("branch label is outside its region");
     if (level && sense && c->ops[label - 1].id == OP(RAISE_VARARGS) && c->ops[label - 1].operands[0].extra == 1) {
         /* An `if` that raises keeps its exit jump; assert has none. */

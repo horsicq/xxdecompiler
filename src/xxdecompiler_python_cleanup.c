@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_protected_flow.h"
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_legacy_cleanup.h"
+#include "xxdecompiler_python_k70.h"
 #include "xxdecompiler_python_with_loop314.h"
 #include "xxdecompiler_python_k52.h"
 #include "xxdecompiler_python_k58.h"
@@ -527,6 +528,11 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
             claim(c, tail, tail + 1);
             r->after = ops[tail].target;
         }
+    }
+    else if (py_k70_with_none_return(s, c, r, final_cleanup_end, tail))
+    {
+        r->return_constant = true;
+        r->after = tail;
     }
     else if (none_at(s, c, tail) && tail + 1 < c->norm.count && ops[tail + 1].id == OP(RETURN_VALUE)
         && (ops[final_cleanup_end].id == OP(LOAD_CONST) || ops[final_cleanup_end].id == OP(LOAD_SMALL_INT)) && !none_at(s, c, final_cleanup_end)

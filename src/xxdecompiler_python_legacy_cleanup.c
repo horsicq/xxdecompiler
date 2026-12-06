@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_cleanup.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_handlers.h"
+#include "xxdecompiler_python_k70.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
@@ -55,7 +56,7 @@ static bool none(py_source *s, const py_code *c, uint32_t pc)
 }
 const py_legacy_cleanup *py_legacy_cleanup_setup(const py_norm *n, uint32_t pc)
 {
-    for (const py_legacy_cleanup *r = py_legacy_cleanup_regions(n); r; r = r->next) if (r->first == pc) return r;
+    for (const py_legacy_cleanup *r = py_legacy_cleanup_regions(n); r; r = r->next) if (r->first == pc || (py_k70_async(n, r) && pc == r->first - 4)) return r;
     return NULL;
 }
 const py_legacy_cleanup *py_legacy_cleanup_target(const py_norm *n, uint32_t pc)
@@ -74,6 +75,7 @@ bool py_legacy_cleanup_effect(const py_norm *n, uint32_t pc, xxbyte_python_stack
 bool py_legacy_cleanup_plan(py_source *s, py_code *c)
 {
     if (c->view.mode < PY(6) || c->view.mode > PY(8)) return true;
+    if (!py_k70_async_plan(s, c)) return false;
     py_norm *n = &c->norm;
     py_legacy_cleanup_facts *facts = py_legacy_cleanup_facts_at(n);
     if (!facts) { py_reason(c->result, NULL, "legacy cleanup has no normalized origin facts"); return false; }
@@ -233,6 +235,7 @@ bool py_legacy_cleanup_stacksize(const xxbyte_python_code_view *v, const py_norm
             case OP(SETUP_LOOP): case OP(POP_BLOCK): break;
             case OP(SETUP_EXCEPT): case OP(SETUP_FINALLY): taken += 6; break;
             case OP(SETUP_WITH): ++normal; taken += 6; break;
+            case OP(SETUP_ASYNC_WITH): taken += 5; break;
             case OP(BEGIN_FINALLY): normal += 6; break;
             case OP(WITH_CLEANUP_START): normal += 2; break;
             case OP(WITH_CLEANUP_FINISH): normal -= 3; break;
@@ -280,6 +283,11 @@ bool py_legacy_cleanup_prepare(py_source *s, py_code *c)
         r->cleanup_first = p->dispatch; r->cleanup_end = p->end;
         r->normal_tail = r->after = p->end + 1; r->cleanup_return = p->terminal ? p->end : PY_NO_INDEX;
         r->with = p->with; r->next = c->cleanups; c->cleanups = r;
+        if (py_k70_async(&c->norm, p))
+        {
+            r->first = p->first - 4;
+            r->asynchronous = true;
+        }
         for (size_t j = 0; j < c->exception_count; ++j)
         {
             if (!spend(s)) return false;

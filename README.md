@@ -73,3 +73,5 @@ The R1 through R5 proof checks composed with I7 are documented in
 Python 3.14 round-six ordinary value and loop proofs: [PYTHON_K60.md](docs/PYTHON_K60.md).
 
 K56-K62 and I7r proof composition: [PYTHON_I8.md](docs/PYTHON_I8.md).
+
+Terminal protected continuations and iterator returns: [PYTHON_K71.md](docs/PYTHON_K71.md).

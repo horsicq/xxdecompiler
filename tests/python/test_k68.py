@@ -154,6 +154,12 @@ def main():
     check('handler_marker_kind', rebuild(handlers, target, lambda c: change_word(c, 'NOP', 0, 'NOT_TAKEN')), target)
     check('handler_borrow', rebuild(handlers, target, lambda c: change_word(c, 'LOAD_FAST_BORROW', replacement='LOAD_FAST')), target)
     check('handler_checked', rebuild(handlers, target, lambda c: change_word(c, 'LOAD_FAST_BORROW', replacement='LOAD_FAST_CHECK')), target)
+    def colliding_names(c):
+        names = list(c.co_names)
+        assert names[:2] == ['value', 'LookupError']
+        names[0], names[1] = names[1], names[0]
+        return c.replace(co_names=tuple(names))
+    check('handler_global_local_collision', rebuild(handlers, target, colliding_names), target)
     check('handler_stack', rebuild(handlers, target, lambda c: c.replace(co_stacksize=c.co_stacksize+1)), target)
     check('handler_unused', rebuild(handlers, target, lambda c: c.replace(co_consts=c.co_consts+('unreferenced',))), target)
     def depth(c):
@@ -172,6 +178,15 @@ def main():
     check('fold_unused', rebuild(folds, 'power_seed', lambda c: c.replace(co_consts=c.co_consts+('unreferenced',))), 'power_seed')
     check('fold_stack', rebuild(folds, 'protected_seed', lambda c: c.replace(co_stacksize=c.co_stacksize+1)), 'protected_seed')
     check('fold_suffix_order', rebuild(folds, 'folded_suffix', lambda c: swap_constants(c, 1, 3)), 'folded_suffix')
+    check('fold_small_integer_pool_slot', rebuild(folds, 'folded_suffix', lambda c: swap_constants(c, 0, 1)), 'folded_suffix')
+    def comparison_flag(c, index):
+        comparisons = [i for i in dis.get_instructions(c) if i.opname == 'COMPARE_OP']
+        raw = bytearray(c.co_code)
+        raw[comparisons[index].offset + 1] ^= 16
+        return c.replace(co_code=bytes(raw))
+    for index in (0, 1):
+        check('fold_compare_flag_%d' % index,
+              rebuild(folds, 'folded_suffix', lambda c, i=index: comparison_flag(c, i)), 'folded_suffix')
     check('fold_int64_limit', rebuild(folds, 'power_seed', lambda c: constant(c, 1, 2**64-1)), 'power_seed')
     for size in (4096, 4097):
         code = compile("def repeated_limit(value):\n    marker = 'x' * 4096\n    if value:\n        return marker\n    return 'x'\n", 'k68/repeat-limit', 'exec', dont_inherit=True, optimize=0)

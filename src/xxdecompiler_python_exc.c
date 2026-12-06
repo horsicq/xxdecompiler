@@ -6,12 +6,15 @@
 #include "xxdecompiler_python_exception_tail.h"
 #include "xxdecompiler_python_legacy_proof.h"
 #include "xxdecompiler_python_legacy_cleanup.h"
+#include "xxdecompiler_python_r6.h"
 #include "xxdecompiler_python_legacy_handlers.h"
+#include "xxdecompiler_python_k71.h"
 #include "xxdecompiler_python_legacy_protected.h"
 #include "xxdecompiler_python_legacy_epilogues.h"
 #include "xxdecompiler_python_legacy_exits56.h"
 #include "xxdecompiler_python_legacy_provenance.h"
 #include "xxdecompiler_python_legacy_else64.h"
+#include "xxdecompiler_python_k69.h"
 #include "xxdecompiler_python_k52.h"
 #include "xxdecompiler_python_k58.h"
 #include "xxdecompiler_python_k68.h"
@@ -726,7 +729,9 @@ static bool prepare_legacy(py_source *s, py_code *c)
             claim(c, pc, pc + 3);
             h->first = pc + 3;
             h->end = h->next;
-            if (h->bare) bound = h->end = h->next = py_legacy_handler_bound(s, c, r, h->first, h->end);
+            if (h->bare) bound = h->end = h->next = py_k69_handler_bound(s, c, r, h->first,
+                py_legacy_handler_bound(s, c, r, h->first, h->end));
+            if (h->bare && !py_r6_bare_reraiser(s, c, r, h)) return false; /* R6 */
             if (h->name)
             {
                 const py_legacy_cleanup *binding = py_legacy_cleanup_setup(&c->norm, h->first);
@@ -736,6 +741,14 @@ static bool prepare_legacy(py_source *s, py_code *c)
                     ++h->first;
                     claim(c, binding->body_end, h->end);
                     h->end = binding->body_end;
+                }
+                else if (binding && py_k69_binding(s, c, h->first, h->end, h->name))
+                {
+                    claim(c, h->first, h->first + 1);
+                    ++h->first;
+                    claim(c, binding->body_end, h->end - 1);
+                    h->pop = c->view.mode == XXBYTE_PYTHON_MODE(3, 6) ? binding->body_end + 1 : binding->end + 1;
+                    h->tail = h->end - 1;
                 }
                 else
                 {
@@ -748,7 +761,7 @@ static bool prepare_legacy(py_source *s, py_code *c)
                 h->end = restore;
                 }
             }
-            pending = py_tail_cleanup_overlap(s, c, h->first, h->end);
+            pending = h->pop == PY_NO_INDEX && py_tail_cleanup_overlap(s, c, h->first, h->end);
             for (uint32_t j = h->first; j < h->end; j++)
             {
                 if (ops[j].id == OP(POP_BLOCK)) claim(c, j, j + 1);
@@ -777,7 +790,8 @@ static bool prepare_legacy(py_source *s, py_code *c)
             }
             if (h->bare)
                 for (size_t header = 0; header < c->block_count; header++)
-                    if (c->loops[header * c->block_count + c->block_at[setup]] && !py_tail_bare_loop(s, c, r, h))
+                    if (c->loops[header * c->block_count + c->block_at[setup]] && !py_tail_bare_loop(s, c, r, h)
+                        && !py_k69_bare_loop(s, c, r, h))
                     {
                         py_reason(c->result, ops + setup, "legacy bare-handler loop boundary is not proven");
                         return false;
@@ -1063,17 +1077,25 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     }
     else if (normal_end > protected_end && nonjump(ops + normal_end - 1))
     {
+        uint32_t legacy_label = py_k69_label(s, c, region, normal_end);
+        if (legacy_label == PY_NO_INDEX - 1)
+        {
+            py_reason(c->result, ops + normal_end - 1, "legacy source label requires an absolute threaded try exit");
+            goto refuse;
+        }
         if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 9)
-            && ops[normal_end - 1].raw.id != OP(JUMP_FORWARD))
+            && ops[normal_end - 1].raw.id != OP(JUMP_FORWARD) && legacy_label == PY_NO_INDEX)
         {
             py_reason(c->result, ops + normal_end - 1, "legacy try normal exit is not JUMP_FORWARD");
             goto refuse;
         }
         join = ops[normal_end - 1].target;
+        if (legacy_label != PY_NO_INDEX) join = legacy_label;
         uint32_t legacy_join = py_protected_legacy_else(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_legacy_bare_else(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_legacy_exits56_else(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_legacy_else64(s, c, region, join, end);
+        if (!legacy_join) legacy_join = py_k69_else(s, c, region, join, end);
         if (join < region->after || (join > end && join != c->region_exit)) goto refuse;
         claim(c, normal_end - 1, normal_end);
         --normal_end;
@@ -1101,7 +1123,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                 for (exception_handler *h = region->handlers; h; h = h->following)
                     if (h->pop != PY_NO_INDEX && h->pop != PY_NO_INDEX - 1 && h->tail < h->end)
                     {
-                        if (h->tail + 1 == h->end && nonjump(ops + h->tail) && ops[h->tail].target == join)
+                        if (h->tail + 1 == py_legacy_bare_suite_end(c, h) && nonjump(ops + h->tail) && ops[h->tail].target == join)
                         {
                             /* This handler joins the actual continuation. It
                              * has no cloned suffix to factor into the try. */
@@ -1194,6 +1216,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         tail_first = body.deferred_first;
         tail_end = body.deferred_end;
     }
+    uint32_t normal_common = common;
     if (!common && !body.deferred_end && (body.seen_return
             || (normal_end > protected_end && (ops[normal_end - 1].flags & PY_STOP))))
         for (exception_handler *h = region->handlers; h; h = h->following)
@@ -1217,6 +1240,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                     --s->work;
                     cloned = same_op(ops + normal_end - common + j, ops + h->tail + j);
                 }
+                normal_common = !cloned && py_k71_separate_tail(s, c, region, h, protected_end, normal_end) ? 0 : common;
                 if (cloned)
                     for (uint32_t j = 0; j < common; ++j)
                     {
@@ -1230,8 +1254,9 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             }
         }
     while (common && c->exc_skip[tail_first]) ++tail_first, --common;
-    if (!body.deferred_end && !legacy_tail_end && normal_end > protected_end + common)
-        if (!py_recover_range(s, &otherwise, index, protected_end, normal_end - common, stack, &top, loop, depth + 1) || top) goto refuse;
+    if (normal_common) normal_common = common;
+    if (!body.deferred_end && !legacy_tail_end && normal_end > protected_end + normal_common)
+        if (!py_recover_range(s, &otherwise, index, protected_end, normal_end - normal_common, stack, &top, loop, depth + 1) || top) goto refuse;
     if (legacy_else_end > legacy_else_first)
         if (!py_recover_range(s, &otherwise, index, legacy_else_first, legacy_else_end, stack, &top, loop, depth + 1) || top) goto refuse;
     if ((c->view.mode == XXBYTE_PYTHON_MODE(3, 11) || c->view.mode == XXBYTE_PYTHON_MODE(3, 12)) && protected_end < normal_end
@@ -1352,7 +1377,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             }
         }
         else if (suite_end > h->first && nonjump(ops + suite_end - 1)
-            && (ops[suite_end - 1].target == join || (py_cleanup_continuation(c, join)
+            && (ops[suite_end - 1].target == join || py_k69_same_label(c, ops[suite_end - 1].target, join) || (py_cleanup_continuation(c, join)
                 && py_cleanup_continuation(c, ops[suite_end - 1].target))))
         {
             if (py_exception_loop_exit(c, loop, suite_end - 1))

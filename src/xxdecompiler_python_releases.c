@@ -82,8 +82,7 @@ int py_release_map(const xxbyte_python_code_view *v, py_op *p, xxdecompiler_unit
     case OP(SETUP_WITH):
         if (v->mode >= PY(6) && v->mode <= PY(9)) return 1;
         py_reason(r, p, "legacy with cleanup requires P8 suppression/exit recovery"); return -1;
-    case OP(SETUP_ASYNC_WITH):
-        py_reason(r, p, "legacy async with cleanup requires suppression/exit recovery"); return -1;
+    case OP(SETUP_ASYNC_WITH): return 1; /* K70: complete cleanup proof before graph construction. */
     case OP(WITH_CLEANUP_START):
     case OP(WITH_CLEANUP_FINISH):
         if (v->mode <= PY(8)) return 1;

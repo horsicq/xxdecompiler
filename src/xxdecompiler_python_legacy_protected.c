@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_legacy_latch.h"
+#include "xxdecompiler_python_k69.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
 bool py_legacy_protected_uniform(const py_code *c, uint32_t first, uint32_t end)
@@ -99,7 +100,7 @@ bool py_legacy_protected_loop_tail(const py_code *c, const py_loop *loop, uint32
         && latch->raw.id == OP(JUMP_ABSOLUTE) && plain(latch) && latch->target == loop->header
         && (latch->flags & PY_LEGACY_DEAD) && latch[-1].id == OP(RERAISE)
         && latch[-1].raw.id == (c->view.mode <= PY(8) ? OP(END_FINALLY) : OP(RERAISE))
-        && !latch[-1].arg && latch[-1].restore_target == dispatch;
+        && !latch[-1].arg && (latch[-1].restore_target == dispatch || py_k69_bare_restore(c, dispatch, after));
 }
 static bool trim(py_source *s, py_code *suite, py_stmt **head, uint32_t header, unsigned depth)
 {

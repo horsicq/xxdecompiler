@@ -6,6 +6,47 @@
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define K68_CAP 32u
+bool py_k68_source_facts(py_source *s, py_code *c)
+{
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14)) return true;
+    for (size_t pc = 0; pc < c->norm.count; ++pc)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *p = c->norm.ops + pc;
+        if (p->id == OP(COMPARE_OP) && pc + 1 < c->norm.count
+            && (c->norm.ops[pc + 1].id == OP(POP_JUMP_IF_TRUE)
+                || c->norm.ops[pc + 1].id == OP(POP_JUMP_IF_FALSE)))
+        {
+            bool length = pc >= 2 && c->norm.ops[pc - 2].id == OP(GET_LEN)
+                && c->norm.ops[pc - 1].id == OP(LOAD_CONST);
+            if (((p->flags & PY_BOOL) != 0) == length)
+            {
+                py_reason(c->result, p, "3.14 comparison decision has wrong boolean-conversion spelling");
+                return false;
+            }
+        }
+        if (p->id != OP(LOAD_GLOBAL) || !(c->view.metadata.flags & 1u)) continue;
+        xxbyte_python_object object;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_NAMES], p->arg, &object) != XXBYTE_STATUS_OK) return false;
+        const char *name = py_text(s, object, false);
+        if (!name || !c->locals || !c->kinds) return false;
+        for (uint32_t j = 0; j < c->view.metadata.fast_count; ++j)
+        {
+            if (!s->work) return false;
+            --s->work;
+            if (!(c->kinds[j] & (32u | 64u | 128u))) continue;
+            const char *local = py_text(s, c->locals[j], false);
+            if (!local) return false;
+            if (!strcmp(name, local))
+            {
+                py_reason(c->result, p, "3.14 global load conflicts with local binding");
+                return false;
+            }
+        }
+    }
+    return true;
+}
 typedef struct py_k68_handler_exit_record
 {
     struct py_k68_handler_exit_record *next;

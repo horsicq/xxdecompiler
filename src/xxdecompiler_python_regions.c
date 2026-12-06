@@ -8,6 +8,7 @@
 #include "xxdecompiler_python_exception_tail.h"
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_protected_loops.h"
+#include "xxdecompiler_python_k71.h"
 #include "xxdecompiler_python_open_spans.h"
 #include "xxdecompiler_python_branches.h"
 #include "xxdecompiler_python_skeleton.h"
@@ -36,7 +37,10 @@
 #include "xxdecompiler_python_k53.h"
 #include "xxdecompiler_python_legacy_comp65.h"
 #include "xxdecompiler_python_k67.h"
+#include "xxdecompiler_python_k68.h"
 #include "xxdecompiler_python_k66.h"
+#include "xxdecompiler_python_r6.h"
+#include "xxdecompiler_python_k72.h"
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -691,6 +695,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
         py_reason(c->result, NULL, "unconsumed stack/protocol state");
         return false;
     }
+    if (!py_k72_markers(s, c)) return false;
     if (c->gen_dead_final && c->first && c->first->kind == PS_IF && c->first->next == c->last
         && c->last->kind == PS_RETURN && is_none(s, c->last->a))
     {
@@ -827,8 +832,10 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
         return false;
     }
     if (!py_clone_spelling(s, c)) { c->state = 1; return false; } /* K42 */
+    if (!py_k68_source_facts(s, c)) { c->state = 1; return false; }
     if (!py_table_tree_proof(s, c)) { c->state = 1; return false; }
     if (!py_k66_input(s, c)) { c->state = 1; return false; } /* K66: block-stack admission, after named guards */
+    if (!py_r6_input(s, c)) { c->state = 1; return false; } /* R6: raw facts the wave-8 proofs relied on */
     return true;
 resource:
     py_tables_preflight_done(s, c);
@@ -1625,7 +1632,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         case OP(SWAP):
             if (arg == 2 && top == 1 && loop && loop->form == 1 && (!loop->parent || py_legacy_test_parents(c, loop->parent))
                 && c->expression_base == 1
-                && (!c->exception_count || py_protected_loop_return(s, c, loop, (uint32_t)pc, end)) && pc + 2 < end
+                && (!c->exception_count || py_protected_loop_return(s, c, loop, (uint32_t)pc, end)
+                    || py_k71_for_return(s, c, loop, (uint32_t)pc, end)) && pc + 2 < end
                 && c->norm.ops[pc + 1].id == OP(POP_TOP) && c->norm.ops[pc + 2].id == OP(RETURN_VALUE)
                 && pc < loop->normal_exit && dominated(c, loop->header, (uint32_t)pc))
             {
@@ -2023,6 +2031,9 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     goto resource;
                 targets->count = values->count = 2;
                 bool swapped = pc && c->norm.ops[pc - 1].id == OP(SWAP) && c->norm.ops[pc - 1].arg == 2;
+                /* R6/I10: 3.6-3.10 rotate a two-value assignment (ROT_TWO). */
+                if (!swapped && c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 10))
+                    goto shape;
                 targets->items[swapped ? 0 : 1] = e;
                 targets->items[swapped ? 1 : 0] = target2;
                 values->items[swapped ? 0 : 1] = a;
@@ -3112,7 +3123,9 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 /* The shared latch needs a source marker after this branch.
                  * Without it CPython threads the forward join into separate
                  * continues, regardless of nested-if versus elif spelling. */
-                if (branch_join && loop && loop->form == 1 && join == loop->latch)
+                int k71_marker = py_k71_for_marker(s, c, loop, (uint32_t)original_pc, join, yes);
+                if (k71_marker < 0) goto control;
+                if ((branch_join && loop && loop->form == 1 && join == loop->latch) || k71_marker > 0)
                     c->last->flags |= 1u;
                 if (yes->seen_return && no->seen_return && join != target)
                     c->seen_return = true;

@@ -229,7 +229,7 @@ CASES += [
     ('literal_return', lambda: module(LITERAL_RETURN), [], ['literal_return'], ((3, 8), (3, 9))),
     ('with_loop', lambda: module(WITH_LOOP), [], ['with_loop'], ((3, 9),)),
     ('long_with_control', lambda: module(LONG_FALLBACK), [], ['<module>', 'opaque', 'defaulted'], ((3, 6), (3, 7), (3, 8))),
-    ('long_async_fallback', lambda: module(LONG_FALLBACK.replace('def opaque(', 'async def opaque(', 1).replace('    with cm:', '    async with cm:', 1)), ['opaque'], ['<module>', 'defaulted'], ((3, 6), (3, 7), (3, 8))),
+    ('long_async_fallback', lambda: module(LONG_FALLBACK.replace('def opaque(', 'async def opaque(', 1).replace('    with cm:', '    async with cm:', 1)), [], ['<module>', 'opaque', 'defaulted'], ((3, 6), (3, 7), (3, 8))),
     ('assert_retained', patched('def f(a,b):\n    assert a and b, "message"\n', 'f',
                                'POP_JUMP_IF_FALSE', retained_assert), ['f'], [], ((3, 6),)),
 ]

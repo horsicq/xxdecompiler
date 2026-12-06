@@ -8,6 +8,8 @@ bool py_legacy_proof_finish(py_source *s, py_code *c);
 /* 3.6 only: a not inside and/or must be a real UNARY_NOT; splits a plain
  * "if a and not b:" into nested ifs, refuses every other jump-level not. */
 bool py_legacy_proof_not(py_source *s, py_code *c);
+/* R6: the same check for the element and filters of a 3.6 comprehension child. */
+bool py_legacy_proof_comp_not(py_source *s, py_code *c, const py_expr *e);
 /* 3.6-3.9: refuses a body whose single-line statements would switch the
  * compiler's peephole pass off while it holds peephole-folded defaults. */
 bool py_legacy_proof_lines(py_source *s, py_code *c);

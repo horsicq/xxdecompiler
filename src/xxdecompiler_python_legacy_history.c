@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_history55.h"
 #include "xxdecompiler_python_history62.h"
 #include "xxdecompiler_python_legacy_placement.h"
+#include "xxdecompiler_python_r6.h"
 #include "xxdecompiler_python_legacy_while.h"
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_legacy_handlers.h"
@@ -301,7 +302,8 @@ void py_legacy_publication(py_source *s, bool detached)
 }
 bool py_legacy_terminal_history(py_source *s, py_code *c)
 {
-    if (legacy(c) && c->norm.count && (c->norm.ops[0].flags & PY_LEGACY_MULTI)) return py_legacy_placement(s, c);
+    if (legacy(c) && c->norm.count && (c->norm.ops[0].flags & PY_LEGACY_MULTI))
+        return py_legacy_placement(s, c) && py_r6_multi_dead_jumps(s, c); /* R6 */
     if (!legacy(c) || c->exception_count || c->norm.count < 2
         || !(c->norm.ops[c->norm.count - 1].flags & PY_LEGACY_DEAD)) return true;
     /* A final source if/else leaves a compiler implicit exit after its two

@@ -89,46 +89,14 @@ def collect_flat(actions, groups, seen, slots):
         slots[start, end] = group
     return slots
 def first_signature(order, build):
-    # FALLBACK code object 3; creation site recovered; body unavailable
-    # stack/creation-site shape is not safely representable
-    ...
-    # CPython 3.13, first line 37; 116 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_FAST 0 (order)
-    # 000004  GET_ITER
-    # 000006  FOR_ITER 33 (to 76)
-    # 000010  STORE_FAST 2 (base)
-    # 000012  NOP
-    # 000014  LOAD_FAST 2 (base)
-    # 000016  LOAD_ATTR 0 (signature_text)
-    # 000036  STORE_FAST 3 (text)
-    # 000038  LOAD_FAST 3 (text)
-    # 000040  TO_BOOL
-    # 000048  POP_JUMP_IF_FALSE 10 (to 72)
-    # 000052  LOAD_FAST 1 (build)
-    # 000054  PUSH_NULL
-    # 000056  LOAD_FAST 3 (text)
-    # 000058  CALL 1
-    # 000066  SWAP 2
-    # 000068  POP_TOP
-    # 000070  RETURN_VALUE
-    # 000072  JUMP_BACKWARD 35 (to 6)
-    # 000076  END_FOR
-    # 000078  POP_TOP
-    # 000080  RETURN_CONST 0 (None)
-    # 000082  PUSH_EXC_INFO
-    # 000084  LOAD_GLOBAL 2 (AttributeError)
-    # 000094  CHECK_EXC_MATCH
-    # 000096  POP_JUMP_IF_FALSE 4 (to 108)
-    # 000100  POP_TOP
-    # 000102  POP_EXCEPT
-    # 000104  JUMP_BACKWARD 51 (to 6)
-    # 000108  RERAISE 0
-    # 000110  COPY 3
-    # 000112  POP_EXCEPT
-    # 000114  RERAISE 1
-    # exception table: 12 encoded bytes (validated)
-    # exception bytes +0: 87 0c 29 02 a9 0a 37 05 b6 01 37 05
+    for base in order:
+        try:
+            text = base.signature_text
+        except AttributeError:
+            continue
+        if text:
+            return build(text)
+        pass
 def note_signatures(order, build):
     # FALLBACK code object 4; creation site recovered; body unavailable
     # protected loop tail keeps an unproven clause-end latch

@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_k53.h"
 #include "xxdecompiler_python_k59.h"
 #include "xxdecompiler_python_k68.h"
+#include "xxdecompiler_python_k70.h"
 #include "xxdecompiler_python_tables.h"
 #include "xxdecompiler_python_allocation.h"
 #include "xxdecompiler_python_binding_provenance.h"
@@ -497,6 +498,19 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
         uint32_t slot = py314_small_index(o->s, o->c, e->arg);
         xxbyte_python_object object;
         if (o->c->result->reason[0]) return false;
+        if (slot != UINT32_MAX && slot && !o->pool && e->first_op < o->c->norm.count
+            && o->c->norm.ops[e->first_op].id == XXBYTE_PYTHON_ID_LOAD_SMALL_INT)
+        {
+            bool referenced = false;
+            for (size_t pc = 0; pc < o->c->norm.count; ++pc)
+            {
+                if (!o->s->work) return false;
+                --o->s->work;
+                const py_op *p = o->c->norm.ops + pc;
+                if (p->id == XXBYTE_PYTHON_ID_LOAD_CONST && p->arg == slot) referenced = true;
+            }
+            if (!referenced) return false;
+        }
         /* An unretained small integer must not be the first generated constant. */
         if (slot == UINT32_MAX && o->check_constants && !o->dead && !o->generated) return false;
         if (slot == UINT32_MAX && o->check_constants && !o->dead) o->generated = true;
@@ -643,14 +657,16 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             break;
         case PS_FINALLY:
         {
+            if (py_k70_finally_first(o->c) && !suite(o, st->orelse, depth + 1)) return false;
             py_stmt *saved = o->pending_finally;
             o->pending_finally = st->orelse;
             if (!suite(o, st->body, depth + 1)) return false;
             o->pending_finally = saved;
-            if (!suite(o, st->orelse, depth + 1)) return false;
+            if (!py_k70_finally_first(o->c) && !suite(o, st->orelse, depth + 1)) return false;
             break;
         }
         case PS_TRY:
+            if (py_k70_finally_first(o->c) && !suite(o, st->finalbody, depth + 1)) return false;
             if (!suite(o, st->body, depth + 1)) return false;
             if (!(st->flags & 2) && o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && !suite(o, st->orelse, depth + 1)) return false;
             for (py_handler *h = st->handlers; h; h = h->next)
@@ -676,7 +692,7 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
                     }
             }
             if (((st->flags & 2) || o->c->view.mode < XXBYTE_PYTHON_MODE(3, 11)) && !suite(o, st->orelse, depth + 1)) return false;
-            if (!suite(o, st->finalbody, depth + 1)) return false;
+            if (!py_k70_finally_first(o->c) && !suite(o, st->finalbody, depth + 1)) return false;
             break;
         case PS_DEF:
             for (size_t i = st->b->count; i > 0; i--) if (!expr(o, st->b->items[i - 1], depth + 1)) return false;

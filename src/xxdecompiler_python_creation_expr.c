@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_creation.h"
 #include "xxdecompiler_python_binding.h"
 #include "xxdecompiler_python_legacy_creation.h"
+#include "xxdecompiler_python_k69.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
@@ -161,7 +162,7 @@ bool py_creation_prepare(py_source *s)
             else c->creation_expression = expr;
         }
     }
-    return py_legacy_creation_prepare(s) && imports(s);
+    return py_k69_creation_prepare(s) && py_legacy_creation_prepare(s) && imports(s);
 }
 bool py_creation_declined(py_source *s)
 {

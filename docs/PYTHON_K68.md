@@ -73,6 +73,13 @@ not activate it; a cheap size rejection precedes scans of large tables. Normal
 generator expressions are covered. General generators, async scopes and match
 patterns remain outside the new scalar-history composition.
 
+R7 adds 3.14 source checks for a global read that collides with a local,
+and comparison boolean-conversion spelling immediately before a pop decision.
+It also refuses a nonzero small-integer pool slot with no constant load when
+an ordinary small-integer source expression would otherwise claim that slot
+outside the active folding ledger. Those cases would change bytecode or the
+pool when recompiled. The general table-order refusal reports the latter.
+
 ## Verification
 
 `test_k68.py` compiles three original MIT fixtures, verifies output through

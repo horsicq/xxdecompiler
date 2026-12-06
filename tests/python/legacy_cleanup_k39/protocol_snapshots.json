@@ -45,7 +45,7 @@
       "input_sha256": "040e40b187d128afc3d68d17e0e8dadf69e2da888137498138f4e11c032318b2",
       "replacement": "legacy_cleanup_k39/compat/py38/detached.py",
       "original_sha256": "34638abc9740c09346e087aac21b551ab572b0e211671afb43044d835bb8a6cc",
-      "replacement_sha256": "dafae283e1b85ecbecb2a9176ec78fda65e778f5a3b668165509e187e04c7ea5",
+      "replacement_sha256": "e0fbdcc236f2bd82a578df38232d41cff002f138ac8d686cf1c1113d89c08e85",
       "purpose": "More specific K39 fallback diagnostic; no verification credit change"
     }
   }

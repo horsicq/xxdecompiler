@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_loops314.h"
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_proof.h"
+#include "xxdecompiler_python_k72.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TEST_CAP 32u
@@ -56,7 +57,7 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
     py_expr *test, py_loop *parent, unsigned depth, uint32_t *after)
 {
     const py_op *ops = c->norm.ops;
-    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || c->exception_count || c->view.exception_table_size
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14)
         || c->norm.generator || depth >= 64 || !test || test->first_op == PY_NO_INDEX
         || pc >= end || end > c->norm.count || !false_test(ops + pc)
         || !c->block_at || !c->loops || !c->dominators || !c->block_count) return 0;
@@ -66,6 +67,8 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
     uint32_t latch = exit - 1;
     if (ops[latch].id != OP(JUMP_BACKWARD) || ops[latch].raw.id != OP(JUMP_BACKWARD)
         || (ops[latch].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[latch].target != first) return 0;
+    if ((c->exception_count || c->view.exception_table_size)
+        && !py_k72_protected_loop(s, c, first, latch)) return 0;
     uint32_t header = c->block_at[first], tail = c->block_at[latch];
     if (!c->dominators[(size_t)tail * c->block_count + header]
         || !c->loops[(size_t)header * c->block_count + tail]) return 0;

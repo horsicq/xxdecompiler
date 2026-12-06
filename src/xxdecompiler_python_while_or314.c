@@ -4,6 +4,7 @@
  * latch, alternate entries and both loop continuations are one proof. */
 #include "xxdecompiler_python_flow314.h"
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_k72.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TEST_CAP 32u
@@ -44,7 +45,8 @@ int py314_while_or(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
 {
     const py_op *ops = c->norm.ops;
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || depth >= 60 || !value || value->first_op == PY_NO_INDEX
-        || pc >= end || end > c->norm.count || !true_test(ops + pc) || !py314_unprotected_input(s, c)) return 0;
+        || pc >= end || end > c->norm.count || !true_test(ops + pc)
+        || !(py_k72_loop_candidate(c) || py314_unprotected_input(s, c))) return 0;
     uint32_t first = value->first_op;
     if (first && ops[first - 1].id == OP(PUSH_NULL) && c->block_at[first - 1] == c->block_at[first]) --first;
     if (first > pc) return 0;
@@ -93,6 +95,7 @@ int py314_while_or(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
     }
     if (exit <= body || exit > end) return 0;
     uint32_t latch = exit - 1, header = c->block_at[first], tail = c->block_at[latch];
+    if (c->exception_count && !py_k72_protected_loop(s, c, first, latch)) return 0;
     if (ops[latch].id != OP(JUMP_BACKWARD) || ops[latch].raw.id != OP(JUMP_BACKWARD)
         || (ops[latch].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[latch].target != first
         || !c->dominators[(size_t)tail * c->block_count + header]

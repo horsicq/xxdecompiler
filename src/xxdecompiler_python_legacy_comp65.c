@@ -2,6 +2,9 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_legacy_comp65.h"
 #include "xxdecompiler_python_releases.h"
+#include "xxdecompiler_python_fold36.h"
+#include "xxdecompiler_python_legacy_history.h"
+#include <stdint.h>
 #include <string.h>
 
 static bool legacy(const py_code *c)
@@ -309,12 +312,42 @@ bool py_legacy_comp65_docstring(py_source *s, const py_code *c, const py_stmt *s
     }
     return false;
 }
+/* R6: 3.6 leaves the operand of a peephole fold in co_consts and appends the
+ * result. True when slot is such an operand: of a rebuilt fold history, or of a
+ * later slot that holds its negation, inversion or a tuple containing it. */
+bool py_legacy_comp65_fold_operand(py_source *s, const py_code *c, uint32_t slot)
+{
+    if (py_fold36_active(s, c)) return !py_fold36_appended(s, c, slot);
+    xxbyte_python_object v, w;
+    xxbyte_python_object_desc dv, dw;
+    uint32_t n = c->view.metadata.const_count;
+    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &v) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, v, &dv) != XXBYTE_STATUS_OK) return false;
+    for (uint32_t j = slot + 1; j < n; ++j)
+    {
+        if (!tick(s) || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], j, &w) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, w, &dw) != XXBYTE_STATUS_OK) return false;
+        if (dv.kind == dw.kind && (dv.kind == XXBYTE_PYTHON_OBJECT_INT || dv.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (dv.flags & dw.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && dv.int64_value > INT64_MIN
+            && (dw.int64_value == -dv.int64_value || dw.int64_value == ~dv.int64_value)) return true;
+        if (dv.kind == XXBYTE_PYTHON_OBJECT_FLOAT && dw.kind == dv.kind && dw.real_bits == (dv.real_bits ^ UINT64_C(0x8000000000000000)))
+            return true;
+        if (dw.kind != XXBYTE_PYTHON_OBJECT_TUPLE) continue;
+        for (uint32_t i = 0; i < dw.count && i < 4096u; ++i)
+        {
+            xxbyte_python_object e;
+            if (!tick(s) || xxbyte_python_object_child(s->file, w, i, &e) != XXBYTE_STATUS_OK) return false;
+            if (py_legacy_constant_match(s, e, v)) return true;
+        }
+    }
+    return false;
+}
 /* A recovered comprehension body reproduces only the constants it loads:
  * 3.7-3.9 fold before code generation. Any other slot is compiler or
  * optimizer history the printed source cannot recreate. */
 bool py_legacy_comp65_pool(py_source *s, const py_code *c)
 {
-    if (!legacy(c)) return true;
+    if (!legacy(c) && c->view.mode != XXBYTE_PYTHON_MODE(3, 10)) return true;
     uint32_t n = c->view.metadata.const_count;
     if (!n) return true;
     if (n > 4096u) return false;
@@ -334,8 +367,12 @@ bool py_legacy_comp65_pool(py_source *s, const py_code *c)
     if (c->view.mode == XXBYTE_PYTHON_MODE(3, 6))
         for (uint32_t slot = 0; slot < n; ++slot)
             if (seen[slot]) first = slot + 1;
-    for (uint32_t slot = first; slot < n; ++slot)
-        if (!seen[slot])
+    /* R6: an unloaded slot below the last loaded one must be the operand of
+     * a 3.6 fold: of a rebuilt fold history (fold36.c), or of a later unary
+     * or tuple fold result. Any other slot is history the source cannot
+     * recreate (an edited load of another slot left it behind). */
+    for (uint32_t slot = 0; slot < n; ++slot)
+        if (!seen[slot] && (slot >= first || !py_legacy_comp65_fold_operand(s, c, slot)))
         {
             py_reason(c->result, NULL, "legacy comprehension constant slot is not loaded by its recovered body");
             return false;

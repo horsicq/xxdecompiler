@@ -18,4 +18,6 @@ bool py_k68_pool_begin(py_source *, py_code *, const uint8_t *, py_k68_pool **);
 bool py_k68_pool_record(py_k68_pool *, uint32_t, bool);
 bool py_k68_pool_wrapped(py_k68_pool *, const py_expr *);
 bool py_k68_pool_finish(py_k68_pool *);
+/* Check 3.14 source facts that allocation retries do not prove. */
+bool py_k68_source_facts(py_source *, py_code *);
 #endif

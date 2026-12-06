@@ -38,4 +38,7 @@ bool py_legacy_comp65_pool(py_source *, const py_code *);
 /* Printer guard for a 3.6-3.9 constant expression statement: true when it
  * has a compiler statement spelling (a proven docstring); false refuses. */
 bool py_legacy_comp65_expression(py_source *, py_code *, const py_stmt *);
+/* R6: true when an unloaded 3.6 constant slot is the operand of a peephole fold.
+ */
+bool py_legacy_comp65_fold_operand(py_source *, const py_code *, uint32_t);
 #endif

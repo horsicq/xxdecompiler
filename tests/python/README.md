@@ -442,3 +442,5 @@ code-child positions. Fixtures and new snapshots live in `py314d/`. Regenerate
 only those snapshots with the matching 3.14 interpreter and `--refresh`; every
 structured claim is checked by the unchanged strict comparator.
 `test_k59.py` adds compile-only loop-chain, terminal table order and late integer allocation fixtures, strict snapshots and one-fact refusal cases for 3.12-3.14.
+
+`test_k71.py` checks terminal protected continuations, iterator returns and latch markers with the strict comparator CLI, new versioned snapshots, one-fact refusals and 511/512/513-instruction boundaries. See [the proof contracts](../../docs/PYTHON_K71.md).

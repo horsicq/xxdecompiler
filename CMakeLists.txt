@@ -144,7 +144,10 @@ if(XXDECOMPILER_ENABLE_JAVA)
 endif()
 if(XXDECOMPILER_ENABLE_PYTHON)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k58.c src/xxdecompiler_python_k58.h)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k70.c src/xxdecompiler_python_k70.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k66.c src/xxdecompiler_python_k66.h)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_r6.c src/xxdecompiler_python_r6.h)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k69.c src/xxdecompiler_python_k69.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python.c src/xxdecompiler_python_input.c
         src/xxdecompiler_python_validate.c src/xxdecompiler_python_unit.c
         src/xxdecompiler_python_norm.c src/xxdecompiler_python_cfg.c src/xxdecompiler_python_flow.c
@@ -185,11 +188,14 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_k59.c
         src/xxdecompiler_python_k59_control.c
         src/xxdecompiler_python_k67.c src/xxdecompiler_python_k67.h
+        src/xxdecompiler_python_k71.c src/xxdecompiler_python_k71.h
+        src/xxdecompiler_python_k71_tail.c
         src/xxdecompiler_python_k59_folds.c
         src/xxdecompiler_python_k68.c
         src/xxdecompiler_python_k68.h
         src/xxdecompiler_python_k68_folds.c
         src/xxdecompiler_python_k68_pool.c
+        src/xxdecompiler_python_k72.c src/xxdecompiler_python_k72.h
         src/xxdecompiler_python_plain.c src/xxdecompiler_python_proof.c
         src/xxdecompiler_python_loadable.c src/xxdecompiler_python_damaged.c
         src/xxdecompiler_python_values.c

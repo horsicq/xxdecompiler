@@ -6,9 +6,11 @@
 #include "xxdecompiler_python_k53.h"
 #include "xxdecompiler_python_k67.h"
 #include "xxdecompiler_python_k68.h"
+#include "xxdecompiler_python_k70.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_history_constant(py_source *s, const py_code *c, uint32_t pc, uint32_t slot)
 {
+    if (py_k70_final_constant(s, c, pc, slot)) return true;
     for (uint32_t j = 0; j < c->norm.count; j++)
     {
         if (!s->work) return false;

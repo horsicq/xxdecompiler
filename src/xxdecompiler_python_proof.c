@@ -8,6 +8,7 @@
 #include "xxdecompiler_python_r4.h"
 #include "xxdecompiler_python_k58.h"
 #include "xxdecompiler_python_table_proof.h"
+#include "xxdecompiler_python_k71.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define NAME_CAP 64
@@ -327,6 +328,7 @@ bool py_proof_code(py_source *s, py_code *c)
     for (uint32_t pc = 0; pc < c->norm.count; pc++)
     {
         if (!work(s)) return false;
+        if (!py_k71_input_op(c, pc)) return false;
         if (!py_proof_test(c, pc))
         {
             py_reason(c->result, c->norm.ops + pc, "None test consumes an erased truth conversion");

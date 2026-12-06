@@ -620,3 +620,18 @@ py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e)
     }
     return tuple;
 }
+
+/* R6: a 3.6 comprehension child is recovered by py_comprehension_child, which
+ * does not pass py_legacy_finish: check its element and filters the same way. */
+bool py_legacy_proof_comp_not(py_source *s, py_code *c, const py_expr *e)
+{
+    if (c->view.mode != PY(6) || !e) return true;
+    int found = jump_not(s, c, e->a, false, 0);
+    if (!found) found = jump_not(s, c, e->b, false, 0);
+    for (const py_comp_clause *cl = e->clauses; !found && cl; cl = cl->next)
+        if (cl->filter) found = jump_not(s, c, cl->value, false, 0);
+    if (!found) return true;
+    py_reason(c->result, NULL, found > 0 ? "3.6 Boolean test needs a jump-level not that its compiler evaluates as a value"
+        : "source node/allocation/work limit");
+    return false;
+}
