@@ -1,0 +1,3386 @@
+[
+  {
+    "mode": "fn",
+    "seed": "body_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      17,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[17] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "body_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      10,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[10] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "body_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      6,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[16] -> f__m8: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "body_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      5,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[5] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "body_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_join",
+    "function": "f",
+    "mutation": [
+      "op",
+      11,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[10] -> f__m5: instructions[11] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_join",
+    "function": "f",
+    "mutation": [
+      "op",
+      6,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_join",
+    "function": "f",
+    "mutation": [
+      "op",
+      0,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[0] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_join",
+    "function": "f",
+    "mutation": [
+      "op",
+      0,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[0] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      22,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[22] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "branch_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[74] -> f__m37: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_return",
+    "function": "f",
+    "mutation": [
+      "op",
+      20,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[20] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_return",
+    "function": "f",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_return",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[38] -> f__m19: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_return",
+    "function": "f",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_return",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      22,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[36] -> f__m18: instructions[22] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      18,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[18] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      9,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[9] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      3,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> f__m3: instructions[3] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "else_returns",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_bound_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      15,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[15] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_bound_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_bound_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_bound_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      21,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[10] -> f__m5: instructions[21] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      20,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[20] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      17,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[10] -> f__m5: instructions[17] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      16,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[16] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      9,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[18] -> f__m9: instructions[9] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[34] -> f__m17: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_chain_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      33,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[34] -> f__m17: instructions[33] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_chain_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      24,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[24] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_chain_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      23,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[74] -> f__m37: instructions[23] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_chain_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      18,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[18] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_chain_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[16] -> f__m8: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_chain_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_chain_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[18] -> f__m9: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_chain_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_exit_else",
+    "function": "f",
+    "mutation": [
+      "op",
+      26,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[26] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_exit_else",
+    "function": "f",
+    "mutation": [
+      "op",
+      23,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[23] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_exit_else",
+    "function": "f",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_exit_else",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[10] -> f__m5: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_exit_else",
+    "function": "f",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[36] -> f__m18: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_exit_else",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[16] -> f__m8: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[18] -> f__m9: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "handler_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "loop_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      10,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[10] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "loop_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      0,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[0] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "loop_handler_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      17,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[17] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "loop_handler_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      12,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[12] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "loop_handler_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      0,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[0] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      33,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> f__m3: instructions[33] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      29,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[10] -> f__m5: instructions[29] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      27,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[27] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      23,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[16] -> f__m8: instructions[23] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      21,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[21] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      21,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[16] -> f__m8: instructions[21] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      17,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[17] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      16,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[16] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      11,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[38] -> f__m19: instructions[11] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_branch_raise",
+    "function": "f",
+    "mutation": [
+      "op",
+      3,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[3] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_chain",
+    "function": "f",
+    "mutation": [
+      "op",
+      25,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[25] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_chain",
+    "function": "f",
+    "mutation": [
+      "op",
+      24,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[24] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_chain",
+    "function": "f",
+    "mutation": [
+      "op",
+      19,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[19] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_chain",
+    "function": "f",
+    "mutation": [
+      "op",
+      15,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[15] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_chain",
+    "function": "f",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_chain",
+    "function": "f",
+    "mutation": [
+      "op",
+      9,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[9] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_chain",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_exit",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[16] -> f__m8: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_exit",
+    "function": "f",
+    "mutation": [
+      "op",
+      12,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[12] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_exit",
+    "function": "f",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "terminal_exit",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_branch",
+    "function": "f",
+    "mutation": [
+      "op",
+      31,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> f__m3: instructions[31] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_branch",
+    "function": "f",
+    "mutation": [
+      "op",
+      21,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[19] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_branch",
+    "function": "f",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_branch",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      46,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[40] -> f__m20: instructions[46] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      42,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[18] -> f__m9: instructions[42] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      38,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[38] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      33,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[18] -> f__m9: instructions[33] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      31,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[17] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      24,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[76] -> f__m38: instructions[24] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      19,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[19] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      12,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[12] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[18] -> f__m9: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_clauses",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> f__m3: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_literal",
+    "function": "f",
+    "mutation": [
+      "op",
+      38,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[38] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_literal",
+    "function": "f",
+    "mutation": [
+      "op",
+      34,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[34] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_literal",
+    "function": "f",
+    "mutation": [
+      "op",
+      30,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[20] -> f__m10: instructions[30] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_literal",
+    "function": "f",
+    "mutation": [
+      "op",
+      28,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[26] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_literal",
+    "function": "f",
+    "mutation": [
+      "op",
+      21,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[21] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_literal",
+    "function": "f",
+    "mutation": [
+      "op",
+      16,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[16] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_literal",
+    "function": "f",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[18] -> f__m9: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_literal",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> f__m3: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_nested",
+    "function": "f",
+    "mutation": [
+      "op",
+      44,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[44] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_nested",
+    "function": "f",
+    "mutation": [
+      "op",
+      40,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[40] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_nested",
+    "function": "f",
+    "mutation": [
+      "op",
+      33,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> f__m3: instructions[33] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_nested",
+    "function": "f",
+    "mutation": [
+      "op",
+      28,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[28] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_nested",
+    "function": "f",
+    "mutation": [
+      "op",
+      21,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[21] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_nested",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[10] -> f__m5: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_nested",
+    "function": "f",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[38] -> f__m19: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_nested",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[36] -> f__m18: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      41,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[41] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      37,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> f__m4: instructions[37] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      33,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[33] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      31,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[29] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      24,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> f__m3: instructions[24] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      19,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[19] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      12,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> f__m3: instructions[12] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> f__m1: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "typed_else_terminal",
+    "function": "f",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> f__m2: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "grid",
+    "mutation": [
+      "child",
+      1,
+      "child",
+      0,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[26] -> grid__m13: co_consts[1] -> <listcomp>: co_consts[0] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "grid",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[4] -> grid__m2: co_consts[1] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "grid",
+    "mutation": [
+      "arg",
+      5,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> grid__m1: instructions[5] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "pairs",
+    "mutation": [
+      "child",
+      1,
+      "child",
+      0,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> pairs__m1: co_consts[1] -> <dictcomp>: co_consts[0] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "pairs",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[4] -> pairs__m2: co_consts[1] -> <dictcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "pairs",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      6,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> pairs__m1: co_consts[1] -> <dictcomp>: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "pairs",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      5,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> pairs__m1: co_consts[1] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "pairs",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      4,
+      2
+    ],
+    "before_reason": "<module>: co_consts[2] -> pairs__m1: co_consts[1] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "nested_comprehensions",
+    "function": "pairs",
+    "mutation": [
+      "child",
+      1,
+      "mv",
+      4
+    ],
+    "before_reason": "<module>: co_consts[2] -> pairs__m1: co_consts[1] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      7,
+      "child",
+      0,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[7] -> <listcomp>: co_consts[0] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      7,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[7] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      5,
+      "hdr",
+      "name",
+      "<listcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[5] -> <listcomp>: co_flags differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      5,
+      "hdr",
+      "name",
+      "<setcomp>"
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_consts[5] -> <setcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      5,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[5] -> <dictcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      5,
+      "arg",
+      5,
+      1
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_consts[5] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      5,
+      "arg",
+      4,
+      2
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_consts[5] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      5,
+      "mv",
+      4
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[5] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      3,
+      "hdr",
+      "name",
+      "<listcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[3] -> <listcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      3,
+      "hdr",
+      "name",
+      "<dictcomp>"
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_consts[3] -> <dictcomp>: co_flags differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      3,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[3] -> <setcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<dictcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[1] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<setcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[1] -> <setcomp>: co_flags differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_consts[1] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      8,
+      0
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: instructions[2] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      10,
+      0
+    ],
+    "before_reason": "<module>: co_consts[36] -> drive_parts__m18: co_consts[1] -> <listcomp>: co_names differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      10,
+      1
+    ],
+    "before_reason": "<module>: co_consts[38] -> drive_parts__m19: co_consts[1] -> <listcomp>: co_names differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      8,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: instructions[2] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      8,
+      "LOAD_FAST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: instructions[2] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: instructions[2] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      7,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_cellvars differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      7,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_cellvars differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_cellvars differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      6,
+      0
+    ],
+    "before_reason": "<module>: co_consts[18] -> drive_parts__m9: co_consts[1] -> <listcomp>: co_names differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      6,
+      2
+    ],
+    "before_reason": "<module>: co_consts[20] -> drive_parts__m10: co_consts[1] -> <listcomp>: co_names differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      5,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_consts[1] -> <listcomp>: instructions[5] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      4,
+      1
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_consts[1] -> <listcomp>: co_names differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      4,
+      2
+    ],
+    "before_reason": "<module>: co_consts[6] -> drive_parts__m3: co_consts[1] -> <listcomp>: co_names differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      4,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_consts[1] -> <listcomp>: instructions[4] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      4,
+      "LOAD_DEREF"
+    ],
+    "before_reason": "<module>: co_consts[6] -> drive_parts__m3: co_consts[1] -> <listcomp>: co_names differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      3,
+      "STORE_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_consts[1] -> <listcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      3,
+      "STORE_DEREF"
+    ],
+    "before_reason": "<module>: co_consts[8] -> drive_parts__m4: instructions[2] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "op",
+      51,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> drive_parts__m3: instructions[51] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      42,
+      1
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: instructions[42] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      42,
+      2
+    ],
+    "before_reason": "<module>: co_consts[6] -> drive_parts__m3: instructions[42] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      41,
+      1
+    ],
+    "before_reason": "<module>: co_consts[6] -> drive_parts__m3: instructions[41] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      41,
+      2
+    ],
+    "before_reason": "<module>: co_consts[8] -> drive_parts__m4: instructions[41] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      40,
+      1
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: instructions[40] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      40,
+      2
+    ],
+    "before_reason": "<module>: co_consts[6] -> drive_parts__m3: instructions[40] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      39,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: instructions[39] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      39,
+      2
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: instructions[39] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      37,
+      2
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      37,
+      3
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      37,
+      4
+    ],
+    "before_reason": "<module>: co_consts[6] -> drive_parts__m3: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      37,
+      5
+    ],
+    "before_reason": "<module>: co_consts[8] -> drive_parts__m4: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      37,
+      0
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      37,
+      1
+    ],
+    "before_reason": "<module>: co_consts[4] -> drive_parts__m2: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      34,
+      1
+    ],
+    "before_reason": "<module>: co_consts[6] -> drive_parts__m3: instructions[34] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      34,
+      2
+    ],
+    "before_reason": "<module>: co_consts[8] -> drive_parts__m4: instructions[34] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "op",
+      24,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> drive_parts__m1: instructions[24] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      24,
+      1
+    ],
+    "before_reason": "<module>: co_consts[12] -> drive_parts__m6: instructions[24] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      24,
+      2
+    ],
+    "before_reason": "<module>: co_consts[14] -> drive_parts__m7: instructions[24] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "op",
+      23,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[20] -> drive_parts__m10: instructions[23] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[20] -> drive_parts__m10: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      14,
+      1
+    ],
+    "before_reason": "<module>: co_consts[30] -> drive_parts__m15: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      14,
+      2
+    ],
+    "before_reason": "<module>: co_consts[32] -> drive_parts__m16: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[30] -> drive_parts__m15: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      7,
+      1
+    ],
+    "before_reason": "<module>: co_consts[40] -> drive_parts__m20: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "drive_parts",
+    "mutation": [
+      "arg",
+      7,
+      2
+    ],
+    "before_reason": "<module>: co_consts[42] -> drive_parts__m21: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "k66",
+      "const",
+      6,
+      1
+    ],
+    "before_reason": "<module>: co_consts[6] -> keyword_parts__m3: co_consts[1] -> <listcomp>: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<setcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyword_parts__m1: co_consts[1] -> <setcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<dictcomp>"
+    ],
+    "before_reason": "<module>: co_consts[4] -> keyword_parts__m2: co_consts[1] -> <dictcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[6] -> keyword_parts__m3: co_consts[1] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      6,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyword_parts__m1: co_consts[1] -> <listcomp>: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      6,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyword_parts__m1: co_consts[1] -> <listcomp>: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      6,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> keyword_parts__m3: co_consts[1] -> <listcomp>: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "del",
+      5
+    ],
+    "before_reason": "<module>: co_consts[6] -> keyword_parts__m3: co_consts[1] -> <listcomp>: co_names differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "child",
+      1,
+      "op",
+      4,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyword_parts__m1: co_consts[1] -> <listcomp>: instructions[4] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "op",
+      17,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyword_parts__m1: instructions[17] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "arg",
+      7,
+      0
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyword_parts__m1: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "opaque_comprehensions",
+    "function": "keyword_parts",
+    "mutation": [
+      "op",
+      4,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyword_parts__m1: instructions[4] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "rotate_two",
+    "mutation": [
+      "del",
+      2
+    ],
+    "before_reason": "<module>: co_consts[4] -> rotate_two__m2: instructions[2] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "rotate_attr",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> rotate_attr__m1: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "rotate_attr",
+    "mutation": [
+      "op",
+      5,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> rotate_attr__m1: instructions[5] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "rotate_attr",
+    "mutation": [
+      "op",
+      3,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> rotate_attr__m1: instructions[3] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "listed",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<dictcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> listed__m1: co_consts[1] -> <dictcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "listed",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<setcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> listed__m1: co_consts[1] -> <setcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "listed",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[4] -> listed__m2: co_consts[1] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "listed",
+    "mutation": [
+      "arg",
+      5,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> listed__m1: instructions[5] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "keyed",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<listcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyed__m1: co_consts[1] -> <listcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "keyed",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<setcomp>"
+    ],
+    "before_reason": "<module>: co_consts[4] -> keyed__m2: co_consts[1] -> <setcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "keyed",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyed__m1: co_consts[1] -> <dictcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "keyed",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      5,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyed__m1: co_consts[1] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "keyed",
+    "mutation": [
+      "child",
+      1,
+      "arg",
+      4,
+      2
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyed__m1: co_consts[1] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "keyed",
+    "mutation": [
+      "child",
+      1,
+      "mv",
+      4
+    ],
+    "before_reason": "<module>: co_consts[2] -> keyed__m1: co_consts[1] -> <dictcomp>: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "nested_rows",
+    "mutation": [
+      "child",
+      1,
+      "child",
+      0,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[26] -> nested_rows__m13: co_consts[1] -> <listcomp>: co_consts[0] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "nested_rows",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[4] -> nested_rows__m2: co_consts[1] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "nested_rows",
+    "mutation": [
+      "arg",
+      5,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> nested_rows__m1: instructions[5] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_parent",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<dictcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_parent__m1: co_consts[1] -> <dictcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_parent",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<setcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_parent__m1: co_consts[1] -> <setcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_parent",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_parent__m1: co_consts[1] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_parent",
+    "mutation": [
+      "arg",
+      11,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_parent__m1: instructions[11] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_parent",
+    "mutation": [
+      "arg",
+      9,
+      0
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_parent__m1: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_parent",
+    "mutation": [
+      "arg",
+      9,
+      1
+    ],
+    "before_reason": "<module>: co_consts[4] -> opaque_parent__m2: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_parent",
+    "mutation": [
+      "arg",
+      6,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_parent__m1: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<dictcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_closure__m1: co_consts[1] -> <dictcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<listcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_closure__m1: co_consts[1] -> <listcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_closure__m1: co_consts[1] -> <setcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "arg",
+      11,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_closure__m1: instructions[11] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "op",
+      19,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[144] -> opaque_closure__m72: instructions[19] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "arg",
+      9,
+      0
+    ],
+    "before_reason": "<module>: co_consts[2] -> opaque_closure__m1: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "arg",
+      9,
+      1
+    ],
+    "before_reason": "<module>: co_consts[4] -> opaque_closure__m2: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "op",
+      6,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[20] -> opaque_closure__m10: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "opaque_closure",
+    "mutation": [
+      "arg",
+      6,
+      1
+    ],
+    "before_reason": "<module>: co_consts[30] -> opaque_closure__m15: instructions[6] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      39,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> typed_else__m1: instructions[39] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      35,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[6] -> typed_else__m3: instructions[35] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      31,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[74] -> typed_else__m37: instructions[31] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      24,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> typed_else__m2: instructions[24] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      19,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> typed_else__m1: instructions[19] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[10] -> typed_else__m5: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      12,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[16] -> typed_else__m8: instructions[12] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> typed_else__m1: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[16] -> typed_else__m8: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else_return",
+    "mutation": [
+      "op",
+      29,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> typed_else_return__m4: instructions[29] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else_return",
+    "mutation": [
+      "op",
+      21,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> typed_else_return__m1: instructions[21] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else_return",
+    "mutation": [
+      "op",
+      16,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> typed_else_return__m2: instructions[16] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else_return",
+    "mutation": [
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> typed_else_return__m4: instructions[7] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "typed_else_return",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> typed_else_return__m2: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "handler_raise_tail",
+    "mutation": [
+      "op",
+      15,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[10] -> handler_raise_tail__m5: instructions[15] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "handler_raise_tail",
+    "mutation": [
+      "op",
+      14,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[12] -> handler_raise_tail__m6: instructions[14] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "handler_raise_tail",
+    "mutation": [
+      "op",
+      9,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> handler_raise_tail__m2: instructions[9] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "handler_raise_tail",
+    "mutation": [
+      "op",
+      1,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[38] -> handler_raise_tail__m19: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "two_tests_raise",
+    "mutation": [
+      "op",
+      13,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> two_tests_raise__m4: instructions[13] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "two_tests_raise",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> two_tests_raise__m1: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "two_tests_raise",
+    "mutation": [
+      "op",
+      2,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> two_tests_raise__m1: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "two_tests_raise",
+    "mutation": [
+      "op",
+      0,
+      "LOAD_CONST"
+    ],
+    "before_reason": "<module>: co_consts[2] -> two_tests_raise__m1: instructions[0] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "two_tests_raise",
+    "mutation": [
+      "op",
+      0,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> two_tests_raise__m2: instructions[0] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "two_tests_raise",
+    "mutation": [
+      "k66",
+      "jump",
+      3,
+      20
+    ],
+    "before_reason": "<module>: co_consts[8] -> two_tests_raise__m4: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "two_tests_raise",
+    "mutation": [
+      "k66",
+      "jump",
+      3,
+      16
+    ],
+    "before_reason": "<module>: co_consts[74] -> two_tests_raise__m37: instructions[1] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "loop_continue",
+    "mutation": [
+      "op",
+      26,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[34] -> loop_continue__m17: instructions[26] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "loop_continue",
+    "mutation": [
+      "op",
+      12,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> loop_continue__m1: instructions[12] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "loop_continue",
+    "mutation": [
+      "op",
+      0,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[8] -> loop_continue__m4: instructions[0] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "else_after_return",
+    "mutation": [
+      "op",
+      8,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[2] -> else_after_return__m1: instructions[8] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "else_after_return",
+    "mutation": [
+      "op",
+      7,
+      "STORE_NAME"
+    ],
+    "before_reason": "<module>: co_consts[24] -> else_after_return__m12: co_varnames differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "else_after_return",
+    "mutation": [
+      "op",
+      4,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[24] -> else_after_return__m12: instructions[4] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "else_after_return",
+    "mutation": [
+      "op",
+      2,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[4] -> else_after_return__m2: instructions[2] differ"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "filtered",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<dictcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> filtered__m1: co_consts[1] -> <dictcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "filtered",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "name",
+      "<setcomp>"
+    ],
+    "before_reason": "<module>: co_consts[2] -> filtered__m1: co_consts[1] -> <setcomp>: detached definition is absent from the opaque body"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "filtered",
+    "mutation": [
+      "child",
+      1,
+      "hdr",
+      "const"
+    ],
+    "before_reason": "<module>: co_consts[2] -> filtered__m1: co_consts[1] -> <listcomp>: co_consts length differs"
+  },
+  {
+    "mode": "fn",
+    "seed": "wave8",
+    "function": "filtered",
+    "mutation": [
+      "arg",
+      5,
+      1
+    ],
+    "before_reason": "<module>: co_consts[2] -> filtered__m1: instructions[5] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "op",
+      7,
+      "STORE_GLOBAL"
+    ],
+    "before_reason": "<module>: instructions[18] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "op",
+      12,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: instructions[12] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "op",
+      18,
+      "STORE_GLOBAL"
+    ],
+    "before_reason": "<module>: instructions[7] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      4,
+      "op",
+      0,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[4] -> Holder: instructions[0] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      4,
+      "op",
+      5,
+      "STORE_GLOBAL"
+    ],
+    "before_reason": "<module>: instructions[1] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      4,
+      "op",
+      11,
+      "STORE_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[4] -> Holder: instructions[23] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      4,
+      "op",
+      17,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[4] -> Holder: instructions[17] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      4,
+      "op",
+      22,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[4] -> Holder: instructions[22] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "protected_docstring",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      4,
+      "op",
+      23,
+      "STORE_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[4] -> Holder: instructions[11] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "op",
+      0,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: instructions[0] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "op",
+      7,
+      "STORE_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[2]: values differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "op",
+      11,
+      "STORE_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[4]: values differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "op",
+      15,
+      "STORE_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[6]: values differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      1,
+      "op",
+      5,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[1] -> __init__: instructions[5] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      1,
+      "op",
+      5,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[1] -> __init__: instructions[5] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      1,
+      "op",
+      7,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[1] -> __init__: instructions[7] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      1,
+      "op",
+      7,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[1] -> __init__: instructions[7] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      1,
+      "op",
+      9,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[1] -> __init__: instructions[9] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      1,
+      "op",
+      9,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[1] -> __init__: instructions[9] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      1,
+      "op",
+      11,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[1] -> __init__: instructions[11] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      1,
+      "op",
+      11,
+      "LOAD_GLOBAL"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[1] -> __init__: instructions[11] differ"
+  },
+  {
+    "mode": "mod",
+    "seed": "parallel_values",
+    "function": "<module>",
+    "mutation": [
+      "child",
+      0,
+      "child",
+      5,
+      "op",
+      11,
+      "LOAD_NAME"
+    ],
+    "before_reason": "<module>: co_consts[0] -> Record: co_consts[5] -> store: instructions[11] differ"
+  }
+]

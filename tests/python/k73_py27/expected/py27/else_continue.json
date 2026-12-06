@@ -1,0 +1,35 @@
+{
+  "emitted": true, 
+  "exit": 0, 
+  "source": "def filter_for(items):\n    for item in items:\n        if item:\n            process(item)\n        else:\n            continue\n        finish(item)\ndef filter_while(items):\n    while items:\n        if (not ready(items)):\n            process(items)\n        else:\n            continue\n        finish(items)\n", 
+  "status": "verified", 
+  "unit": {
+    "code_objects": [
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "<module>", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "filter_for", 
+        "reason": ""
+      }, 
+      {
+        "offset": 0, 
+        "opcode": "", 
+        "outcome": "structured", 
+        "qualified_name": "filter_while", 
+        "reason": ""
+      }
+    ], 
+    "complete": true, 
+    "failed": 0, 
+    "fallback": 0, 
+    "structured": 3
+  }
+}

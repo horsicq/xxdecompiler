@@ -1,0 +1,21 @@
+{
+  "files": [
+    {
+      "flags": 64, 
+      "pyc_sha256": "104b54f30963769646bba69601ad7ebff09d5f4290595cb84d479891f8c0e125", 
+      "settings": {
+        "dont_inherit": true, 
+        "flags": 0, 
+        "mode": "exec", 
+        "optimize": 0
+      }, 
+      "source": "else_continue.py", 
+      "source_sha256": "52c466567c7b246078ff0e90e15ca459513bf75cde43f76b6e1fe3ecc9fcac97"
+    }
+  ], 
+  "header_bytes": 8, 
+  "interpreter": {
+    "magic": "03f30d0a", 
+    "release": "2.7.18"
+  }
+}
