@@ -148,6 +148,7 @@ if(XXDECOMPILER_ENABLE_PYTHON)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k66.c src/xxdecompiler_python_k66.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_r6.c src/xxdecompiler_python_r6.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k69.c src/xxdecompiler_python_k69.h)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k74.c src/xxdecompiler_python_k74.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python.c src/xxdecompiler_python_input.c
         src/xxdecompiler_python_validate.c src/xxdecompiler_python_unit.c
         src/xxdecompiler_python_norm.c src/xxdecompiler_python_cfg.c src/xxdecompiler_python_flow.c
@@ -196,6 +197,7 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_k68_folds.c
         src/xxdecompiler_python_k68_pool.c
         src/xxdecompiler_python_k72.c src/xxdecompiler_python_k72.h
+        src/xxdecompiler_python_k76.c src/xxdecompiler_python_k76.h
         src/xxdecompiler_python_plain.c src/xxdecompiler_python_proof.c
         src/xxdecompiler_python_loadable.c src/xxdecompiler_python_damaged.c
         src/xxdecompiler_python_values.c
@@ -242,7 +244,7 @@ if(XXDECOMPILER_ENABLE_PYTHON)
     src/xxdecompiler_python_tables.c
     src/xxdecompiler_python_table_shapes.c
     src/xxdecompiler_python_history.c
-        src/xxdecompiler_python_legacy_history.c src/xxdecompiler_python_legacy_placement.c src/xxdecompiler_python_fold36.c src/xxdecompiler_python_legacy_latch.c src/xxdecompiler_python_legacy_defaults.c src/xxdecompiler_python_legacy_while.c
+        src/xxdecompiler_python_legacy_history.c src/xxdecompiler_python_legacy_placement.c src/xxdecompiler_python_fold36.c src/xxdecompiler_python_legacy_latch.c src/xxdecompiler_python_legacy_defaults.c src/xxdecompiler_python_legacy_while.c src/xxdecompiler_python_k75.c
         src/xxdecompiler_python_legacy_tests.c
         src/xxdecompiler_python_legacy_control.c
         src/xxdecompiler_python_legacy_creation.c

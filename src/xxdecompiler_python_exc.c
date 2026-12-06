@@ -15,6 +15,7 @@
 #include "xxdecompiler_python_legacy_provenance.h"
 #include "xxdecompiler_python_legacy_else64.h"
 #include "xxdecompiler_python_k69.h"
+#include "xxdecompiler_python_k74.h"
 #include "xxdecompiler_python_k52.h"
 #include "xxdecompiler_python_k58.h"
 #include "xxdecompiler_python_k68.h"
@@ -157,6 +158,25 @@ static bool legacy_merge(legacy_state *states, size_t count, uint32_t pc, int64_
     }
     return true;
 }
+/* K74: BREAK_LOOP and CONTINUE_LOOP leave every block above their loop block
+ * to the interpreter. Replay that on the solver's block stack, innermost
+ * block first, and let the K74 ledger decide and record each crossing. */
+static bool legacy_unwind(const py_norm *n, const legacy_state *states, const legacy_block *blocks,
+    uint32_t pc, uint32_t *block, int64_t *d)
+{
+    uint32_t loop = py_k74_loop(n, pc);
+    if (py_k74_exit(n, pc) == 3) return loop != PY_NO_INDEX && states[loop].depth >= 0 && *block == states[loop].block;
+    if (loop == PY_NO_INDEX || states[loop].depth < 0 || !py_k74_begin(n, pc)) return false;
+    while (*block != states[loop].block)
+    {
+        if (*block == PY_NO_INDEX) return false;
+        const legacy_block *b = blocks + *block;
+        if (!py_k74_cross(n, pc, *block / 2, b->handler, b->depth, *d)) return false;
+        *d = b->depth;
+        *block = b->parent;
+    }
+    return py_k74_arrive(n, pc, states[loop].depth, *d);
+}
 bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a,
     py_cfg *g, xxdecompiler_unit_code_result *r)
 {
@@ -191,7 +211,7 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
             states[pc].pending = false;
             const py_op *p = n->ops + pc;
             uint32_t block = states[pc].block;
-            int64_t d = states[pc].depth;
+            int64_t d = states[pc].depth, unwound = -1; /* K74: depth left by a replayed CONTINUE_LOOP. */
             if (v->mode <= XXBYTE_PYTHON_MODE(3, 9) && p->id == OP(RAISE_VARARGS) && p->arg <= 2
                 && block != PY_NO_INDEX && blocks[block].handler && d == (int64_t)blocks[block].depth + 3 + p->arg)
                 n->ops[pc].restore_target = blocks[block].target;
@@ -236,6 +256,13 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
                     py_reason(r, p, "POP_BLOCK without a matching protected block");
                     return false;
                 }
+                /* K74: a 3.6/3.7 try/except body ends at its block level; those
+                 * compilers never keep a value (a pending return) across POP_BLOCK. */
+                if (v->mode <= XXBYTE_PYTHON_MODE(3, 7) && n->ops[block / 2].raw.id == OP(SETUP_EXCEPT) && d != (int64_t)blocks[block].depth)
+                {
+                    py_reason(r, p, "legacy POP_BLOCK closes a try/except body above its block level");
+                    return false;
+                }
                 targets[pc] = blocks[block].target;
                 depths[pc] = blocks[block].depth;
                 block = blocks[block].parent;
@@ -272,9 +299,19 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
                     block = blocks[block].parent;
                 }
                 if (py_legacy_cleanup_effect(n, pc, &effect)) {}
+                else if (py_k74_exit(n, pc) == 1)
+                {
+                    if (!legacy_unwind(n, states, blocks, pc, &block, &d))
+                    {
+                        py_reason(r, p, "legacy CONTINUE_LOOP does not unwind proven blocks of its loop");
+                        return false;
+                    }
+                    memset(&effect, 0, sizeof(effect));
+                    unwound = d;
+                }
                 else if (py_legacy_exits56_effect(n, pc, &effect))
                 {
-                    if (block != PY_NO_INDEX)
+                    if ((block != PY_NO_INDEX || py_k74_recorded(n)) && !legacy_unwind(n, states, blocks, pc, &block, &d))
                     {
                         py_reason(r, p, "legacy loop break still owns a protected or saved handler block");
                         return false;
@@ -301,7 +338,7 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
             if ((p->flags & PY_JUMP) && !(p->flags & PY_SETUP))
             {
                 if (xxbyte_python_stack_effect(v->mode, &p->raw, 1, &effect) != XXBYTE_STATUS_OK
-                    || !legacy_merge(states, count, p->target, (int64_t)states[pc].depth + effect.net, block, v, r)) return false;
+                    || !legacy_merge(states, count, p->target, unwound >= 0 ? unwound : (int64_t)states[pc].depth + effect.net, block, v, r)) return false;
             }
             if (!(p->flags & PY_STOP) && (!(p->flags & PY_JUMP) || (p->flags & PY_COND) || (p->flags & PY_SETUP)))
             {

@@ -8,6 +8,7 @@
 #include "xxdecompiler_python_legacy_while.h"
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_legacy_handlers.h"
+#include "xxdecompiler_python_k75.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_legacy_constant_match(py_source *s, xxbyte_python_object a, xxbyte_python_object b)
@@ -240,7 +241,8 @@ bool py_legacy_dead_blocks(py_source *s, py_code *c, const py_cfg *g)
         {
             if (tests > 1) c->norm.ops[0].flags |= PY_LEGACY_MULTI;
             uint32_t target = g->block_at[c->norm.ops[first].target];
-            if (c->norm.ops[first].target <= first && !g->normal.loops[(size_t)target * g->normal.count + target])
+            if (c->norm.ops[first].target <= first && !g->normal.loops[(size_t)target * g->normal.count + target]
+                && !py_k75_dead_latch(s, c, g, first))
             {
                 py_reason(c->result, c->norm.ops + first, "legacy dead backward edge has no live loop-header provenance");
                 return false;

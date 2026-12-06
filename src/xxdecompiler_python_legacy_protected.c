@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_legacy_latch.h"
 #include "xxdecompiler_python_k69.h"
+#include "xxdecompiler_python_k74.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
 bool py_legacy_protected_uniform(const py_code *c, uint32_t first, uint32_t end)
@@ -47,7 +48,7 @@ bool py_legacy_protected_latches(const py_norm *n, const uint32_t *scope, uint32
             && (p->flags & (PY_JUMP | PY_COND | PY_SETUP)) == PY_JUMP;
         bool test = (p->raw.id == OP(POP_JUMP_IF_FALSE) || p->raw.id == OP(POP_JUMP_IF_TRUE))
             && p->id == p->raw.id && (p->flags & (PY_JUMP | PY_COND | PY_POP | PY_SETUP)) == (PY_JUMP | PY_COND | PY_POP);
-        if (!plain && !test) return false;
+        if (!plain && !test && p->raw.id != OP(CONTINUE_LOOP)) return false; /* K74 checks the unwind's target */
         if (header != PY_NO_INDEX && header != p->target) return false;
         header = p->target;
     }
@@ -202,7 +203,10 @@ static bool protected_statements(py_source *s, const py_code *c, const py_stmt *
 }
 bool py_legacy_protected_statements(py_source *s, const py_code *c)
 {
-    if (c->view.mode < PY(6) || c->view.mode > PY(7) || !c->exception_count) return true;
+    if (c->view.mode < PY(6) || c->view.mode > PY(9)) return true;
+    if (!py_k74_threaded(s, c)) return false; /* K74: review finding 1.3; I11: every 3.6-3.9 code object */
+    if (c->view.mode > PY(7) || !c->exception_count) return true;
+    if (py_k74_recorded(&c->norm)) return py_k74_statements(s, c); /* K74: exact unwind ownership instead */
     if (protected_statements(s, c, c->first, false, 0)) return true;
     py_reason(c->result, NULL, "legacy protected continue placement exceeds its work/depth limit");
     return false;

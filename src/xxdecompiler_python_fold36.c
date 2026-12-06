@@ -643,6 +643,21 @@ bool py_fold36_prepare(py_source *s, py_code *c)
     }
     for (uint32_t base = slots - 1, tries = 0; base >= floor && tries < FOLD_DESCENT && !found && x.budget && s->work; base--, tries++)
         found = simulate(&x, base, NULL) == 1;
+    /* Two separately emitted scalar-then-tuple folds can have equal results.
+     * The last pair alone also parses as a history, but leaves the first
+     * pair as unexplained source constants. Try both pairs together only
+     * when their complete result values match. The full simulator still
+     * proves source operands, ordering, stack peaks and every load. */
+    if (found && x.base >= 3 && x.base + 2 == slots && x.base - 2 >= floor
+        && f->descs[x.base - 1].kind == XXBYTE_PYTHON_OBJECT_TUPLE
+        && f->descs[x.base + 1].kind == XXBYTE_PYTHON_OBJECT_TUPLE
+        && same_value(&x, f->objects[x.base - 2], f->objects[x.base], 0)
+        && same_value(&x, f->objects[x.base - 1], f->objects[x.base + 1], 0))
+    {
+        uint32_t previous_base = x.base;
+        if (!simulate(&x, previous_base - 2, NULL))
+            found = simulate(&x, previous_base, NULL) == 1;
+    }
     /* The search is bounded separately; the unit budget pays a fixed part. */
     size_t paid = (FOLD_BUDGET - x.budget) / 64u + 1u;
     s->work = s->work > paid ? s->work - paid : 0;

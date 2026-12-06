@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_k70.h"
+#include "xxdecompiler_python_k74.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
@@ -150,7 +151,7 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
             uint32_t t = q->target;
             bool inside = j > pc && j <= end;
             if (!inside && t > pc && t <= end) goto refuse;
-            if (j > pc && j < body_end && (t <= pc || t > body_end)) goto refuse;
+            if (j > pc && j < body_end && (t <= pc || t > body_end) && !py_k74_exit(n, j)) goto refuse; /* K74 replays a loop exit */
             if (j >= h && j < end && (t < h || t > end)) goto refuse;
             if (j >= body_end && j < h) goto refuse;
         }
@@ -219,7 +220,7 @@ bool py_legacy_cleanup_stacksize(const xxbyte_python_code_view *v, const py_norm
     for (size_t i = 0; i < n->count; ++i) depths[i] = -1;
     depths[0] = 0;
     size_t work = 0, peak = 0;
-    bool pending = true;
+    bool pending = true, replay = v->mode == PY(7) && py_k74_used(n);
     while (pending)
     {
         pending = false;
@@ -232,7 +233,12 @@ bool py_legacy_cleanup_stacksize(const xxbyte_python_code_view *v, const py_norm
             xxbyte_python_stack_info e;
             switch (p->raw.id)
             {
-            case OP(SETUP_LOOP): case OP(POP_BLOCK): break;
+            case OP(SETUP_LOOP):
+                /* K74: the 3.7 compiler gives the loop exit the depth at SETUP_LOOP;
+                 * BREAK_LOOP and CONTINUE_LOOP end their path without an edge. */
+                if (replay && p->target < n->count && depth > depths[p->target]) depths[p->target] = (int32_t)depth, pending = true;
+                break;
+            case OP(POP_BLOCK): break;
             case OP(SETUP_EXCEPT): case OP(SETUP_FINALLY): taken += 6; break;
             case OP(SETUP_WITH): ++normal; taken += 6; break;
             case OP(SETUP_ASYNC_WITH): taken += 5; break;
@@ -253,7 +259,7 @@ bool py_legacy_cleanup_stacksize(const xxbyte_python_code_view *v, const py_norm
             if (normal > PY_MAX_STACK || taken > PY_MAX_STACK) return false;
             if (normal > (int64_t)peak) peak = (size_t)normal;
             if ((p->flags & (PY_JUMP | PY_SETUP)) && taken > (int64_t)peak) peak = (size_t)taken;
-            if (p->flags & (PY_JUMP | PY_SETUP))
+            if ((p->flags & (PY_JUMP | PY_SETUP)) && !(replay && py_k74_exit(n, pc)))
             {
                 if (p->target >= n->count) return false;
                 if (taken > depths[p->target]) depths[p->target] = (int32_t)taken, pending = true;

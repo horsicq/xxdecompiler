@@ -14,11 +14,9 @@ def signed_zero(flag, consume):
     # CPython 3.6, first line 12; 26 code bytes
     # 000000  LOAD_FAST 0 (flag) | 000002  POP_JUMP_IF_FALSE 14 (to 14) | 000004  LOAD_FAST 1 (consume) | 000006  LOAD_CONST 5 (<marshal kind 14, count 2>) | 000008  CALL_FUNCTION 1 | 000010  POP_TOP | 000012  JUMP_FORWARD 8 (to 22) | 000014  LOAD_FAST 1 (consume) | 000016  LOAD_CONST 6 (<marshal kind 14, count 2>) | 000018  CALL_FUNCTION 1 | 000020  POP_TOP | 000022  LOAD_CONST 0 (None) | 000024  RETURN_VALUE | 
 def empty_cycle(trigger):
-    # FALLBACK code object 4; creation site recovered; body unavailable
-    # legacy dead backward edge has no live loop-header provenance
-    ...
-    # CPython 3.6, first line 19; 20 code bytes
-    # 000000  SETUP_LOOP 14 (to 16) | 000002  LOAD_FAST 0 (trigger) | 000004  CALL_FUNCTION 0 | 000006  POP_TOP | 000008  LOAD_GLOBAL 0 (RuntimeError) | 000010  RAISE_VARARGS 1 | 000012  JUMP_ABSOLUTE 2 (to 2) | 000014  POP_BLOCK | 000016  LOAD_CONST 0 (None) | 000018  RETURN_VALUE | 
+    while 1:
+        trigger()
+        raise RuntimeError
 def expanded_call(flag, factory, keywords):
     # FALLBACK code object 5; creation site recovered; body unavailable
     # legacy empty positional tuple needs expanded-call compiler-history recovery

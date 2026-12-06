@@ -150,10 +150,11 @@ static bool exits310(py_source *s, const py_code *c)
  * return value); POP_EXCEPT closes a handler block with exactly the saved
  * exception above its level (one more only behind ROT_FOUR); END_ASYNC_FOR
  * closes a handler block from its entry depth; a return leaves no block. */
-enum { K66_SETUP = 1, K66_HANDLER = 2, K66_MAX_BLOCKS = 20 };
+enum { K66_SETUP = 1, K66_HANDLER = 2, K66_LOOP = 3 /* K74: a 3.6/3.7 SETUP_LOOP block */, K66_MAX_BLOCKS = 20 };
 typedef struct k66_block
 {
     uint32_t kind, level, parent, height;
+    uint32_t origin; /* K74: the SETUP_LOOP operation of a loop block */
 } k66_block;
 typedef struct k66_walk
 {
@@ -178,6 +179,7 @@ static bool same_stack(k66_walk *w, uint32_t a, uint32_t b)
         if (a == PY_NO_INDEX || b == PY_NO_INDEX) return false;
         const k66_block *x = w->blocks + a, *y = w->blocks + b;
         if (x->kind != y->kind || x->level != y->level || x->height != y->height) return false;
+        if (x->kind == K66_LOOP && x->origin != y->origin) return false; /* K74: two loops are two block stacks */
         a = x->parent; b = y->parent;
     }
     return false;
@@ -186,7 +188,7 @@ static uint32_t push_block(k66_walk *w, uint32_t parent, uint32_t kind, uint32_t
 {
     uint32_t height = parent == PY_NO_INDEX ? 1 : w->blocks[parent].height + 1;
     if (height > K66_MAX_BLOCKS || w->used >= w->capacity) return PY_NO_INDEX - 1;
-    w->blocks[w->used] = (k66_block) { kind, level, parent, height };
+    w->blocks[w->used] = (k66_block) { kind, level, parent, height, PY_NO_INDEX };
     return w->used++;
 }
 /* 1 queued or equal, 0 refused (reason set). */
@@ -251,15 +253,58 @@ static int run(k66_walk *w, const uint8_t *label, bool legacy, bool local)
             /* 3.6/3.7: a loop's exit (its break target) restores the level. */
             if (jt(c, p) >= count) return walk_refuse(w, pc, "block setup has no exact level or handler");
             uint32_t entry = id == OP(SETUP_LOOP) ? stack : push_block(w, stack, K66_HANDLER, (uint32_t)depth);
+            uint32_t body = push_block(w, stack, id == OP(SETUP_LOOP) ? K66_LOOP : K66_SETUP, (uint32_t)depth);
+            if (body < w->capacity) w->blocks[body].origin = pc;
             if (!enter(w, pc, jt(c, p), depth + taken.net, entry)
-                || !enter(w, pc, pc + 1, depth + fall.net, push_block(w, stack, K66_SETUP, (uint32_t)depth))) return K66_REFUSED;
+                || !enter(w, pc, pc + 1, depth + fall.net, body)) return K66_REFUSED;
             continue;
         }
-        if (id == OP(BREAK_LOOP) || id == OP(CONTINUE_LOOP)) continue; /* dynamic unwinding to the loop block */
+        if (id == OP(BREAK_LOOP) || id == OP(CONTINUE_LOOP))
+        {
+            /* K74: the interpreter unwinds every block above the innermost
+             * loop block (an except-handler block down to its saved exception,
+             * any other block to its level). CONTINUE_LOOP then jumps with the
+             * loop block open, which the compiler emits only across at least
+             * one such block; BREAK_LOOP pops the loop block to its level and
+             * continues at the SETUP_LOOP target. */
+            uint32_t at = stack, crossed = 0;
+            int64_t left = depth;
+            bool outside = false; /* a local walk does not know the frame around its handler */
+            while (at != PY_NO_INDEX && w->blocks[at].kind != K66_LOOP)
+            {
+                const k66_block *b = w->blocks + at;
+                if (left < (int64_t)b->level + (b->kind == K66_HANDLER ? 3 : 0))
+                {
+                    if (!local) return walk_refuse(w, pc, "loop exit unwinds a block below its level");
+                    outside = true;
+                    break;
+                }
+                left = b->level;
+                at = b->parent;
+                ++crossed;
+            }
+            /* The exit leaves the local walk: this path ends, as it did
+             * before the walk followed loop exits. Every queued path is still
+             * checked. */
+            if (outside || (local && at == PY_NO_INDEX)) continue;
+            if (at == PY_NO_INDEX) return walk_refuse(w, pc, "BREAK_LOOP/CONTINUE_LOOP has no loop block to unwind to");
+            const k66_block *loop = w->blocks + at;
+            if (id == OP(CONTINUE_LOOP))
+            {
+                if (!crossed || jt(c, p) >= count || jt(c, p) <= loop->origin || jt(c, p) >= pc)
+                    return walk_refuse(w, pc, "CONTINUE_LOOP does not leave a protected block for its own loop header");
+                if (!enter(w, pc, jt(c, p), left, at)) return K66_REFUSED;
+                continue;
+            }
+            if (left < (int64_t)loop->level || loop->origin >= count || jt(c, ops + loop->origin) >= count)
+                return walk_refuse(w, pc, "BREAK_LOOP unwinds its loop block below its level");
+            if (!enter(w, pc, jt(c, ops + loop->origin), loop->level, loop->parent)) return K66_REFUSED;
+            continue;
+        }
         if (id == OP(POP_BLOCK))
         {
             if (local && !top) return K66_UNKNOWN;
-            if (!top || top->kind != K66_SETUP) return walk_refuse(w, pc, "POP_BLOCK does not close a setup block");
+            if (!top || (top->kind != K66_SETUP && top->kind != K66_LOOP)) return walk_refuse(w, pc, "POP_BLOCK does not close a setup block");
             if (depth != top->level && (legacy || depth != (int64_t)top->level + 1))
                 return walk_refuse(w, pc, "POP_BLOCK closes a block at a value depth the compiler never leaves");
             /* 3.8+ never keeps a constant return value across unwinding. */

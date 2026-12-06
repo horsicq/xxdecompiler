@@ -22,4 +22,9 @@ bool py_table_tree_proof(py_source *, py_code *);
 /* Retaining an unused scalar through a conditional changes a literal return
  * into an evaluated return. That spelling must retain protection ownership. */
 bool py_table_literal_bridge(py_source *, py_code *, const py_expr *);
+/* K76: the plain try region recorded for a recovered statement (NULL for
+ * finally/with/star records and for releases without records), and the
+ * cleanup-handler block of a recorded inlined comprehension. */
+const struct py_try_region *py_table_statement_try(py_source *, const py_code *, const py_stmt *);
+bool py_table_comprehension_handler(py_source *, const py_code *, const py_expr *, uint32_t *handler);
 #endif

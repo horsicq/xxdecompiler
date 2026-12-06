@@ -818,7 +818,8 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             if (!expr(o, st->a, depth + 1) || !expr(o, st->b, depth + 1) || !expr(o, st->c, depth + 1)) return false;
             if (unwinds && !literal && !with_none(o)) return false;
         }
-            if ((st->kind == PS_RETURN || st->kind == PS_BREAK || st->kind == PS_CONTINUE) && o->pending_finally)
+            if ((st->kind == PS_RETURN || st->kind == PS_BREAK || st->kind == PS_CONTINUE) && o->pending_finally
+                && o->c->view.mode != XXBYTE_PYTHON_MODE(3, 6) && o->c->view.mode != XXBYTE_PYTHON_MODE(3, 7)) /* K74: pending exits run the one finally suite */
             {
                 py_stmt *saved = o->pending_finally;
                 o->pending_finally = NULL;

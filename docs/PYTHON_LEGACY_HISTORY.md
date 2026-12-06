@@ -4,7 +4,7 @@ K55 extends the stack, tuple, filter and sibling-line proofs in [compiler histor
 K62 adds [2.7 container layout, handler joins, real folds and 3.6 membership-set histories](PYTHON_HISTORY_K62.md).
 K73 adds [2.7 threaded else-continue history](PYTHON27_K73.md).
 K63 adds [one provenance proof for the unreachable epilogues of 3.6-3.9](PYTHON_LEGACY_PROVENANCE_K63.md).
-K69 adds [protected suite and retained-label ownership for 3.6-3.8](PYTHON_K69.md).
+K69 adds [protected suite and retained-label ownership for 3.6-3.8](PYTHON_K69.md). K74 adds [the 3.6/3.7 loop-exit unwind replay](PYTHON_K74.md). I11 adds [the threading, constant and placement facts found when integrating K74 and K75](PYTHON_I11.md).
 
 K45 extends this work with [jump-context comparison chains, compound loop tests and forward conditional values](PYTHON_LEGACY_TESTS_K45.md).
 

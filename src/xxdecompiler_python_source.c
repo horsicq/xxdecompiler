@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
+#include "xxdecompiler_python_k75.h"
 #include "xxdecompiler_python_k42.h"
 #include "xxdecompiler_python_loops314.h"
 #include "xxdecompiler_python_signature314.h"
@@ -191,7 +192,8 @@ static bool py_analyze_codes(py_source *s)
             while (first < c->norm.count && ((c->norm.ops[first].flags & PY_GEN_SKIP) || c->norm.ops[first].id == XXBYTE_PYTHON_ID_RESUME
                     || c->norm.ops[first].id == XXBYTE_PYTHON_ID_MAKE_CELL || c->norm.ops[first].id == XXBYTE_PYTHON_ID_COPY_FREE_VARS))
                 ++first;
-            if (!graph.exception_count && !loop && branch && first < c->norm.count && c->norm.ops[first].id == XXBYTE_PYTHON_ID_NOP)
+            if (!graph.exception_count && !loop && branch && first < c->norm.count && c->norm.ops[first].id == XXBYTE_PYTHON_ID_NOP
+                && !py_k75_leading_loop(s, c, (uint32_t)first)) /* K75 */
             {
                 py_reason(c->result, c->norm.ops + first, "folded leading block has no loop/exit provenance");
                 ok = false;
@@ -227,7 +229,9 @@ static bool py_analyze_codes(py_source *s)
                 memcpy(c->dominators, graph.normal.dom, blocks * blocks);
                 memcpy(c->postdominators, graph.normal.postdom, blocks * blocks);
                 for (size_t j = 0; j < blocks; j++) c->block_first[j] = graph.blocks[j].first;
-                for (size_t j = 0; j < c->norm.count; j++)
+                /* I11: 3.6-3.9 never keep an unused True for a constant loop;
+                 * the exemption below is for 3.10/3.11 only. */
+                for (size_t j = 0; c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && j < c->norm.count; j++)
                     if (c->norm.ops[j].id == XXBYTE_PYTHON_ID_NOP
                         && (c->loops[(size_t)c->block_at[j] * blocks + c->block_at[j]]
                             || (j + 1 < c->norm.count && c->loops[(size_t)c->block_at[j + 1] * blocks + c->block_at[j + 1]])))

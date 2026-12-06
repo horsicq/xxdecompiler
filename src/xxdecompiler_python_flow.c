@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_history55.h"
+#include "xxdecompiler_python_k74.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 typedef struct flow
@@ -144,8 +145,8 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
                     else if (p->flags & PY_LEGACY_LOOP)
                     {
                         memset(&effect, 0, sizeof(effect));
-                        effect.net = p->id == OP(POP_TOP) ? -1 : 0;
-                        effect.minimum_depth = effect.net < 0 ? 1 : 0;
+                        effect.net = (p->id == OP(POP_TOP) ? -1 : 0) - (int64_t)py_k74_drop(n, i); /* K74: replayed unwind */
+                        effect.minimum_depth = effect.net < 0 ? (uint64_t)-effect.net : 0;
                         if ((p->raw.id == OP(SETUP_LOOP) || p->raw.id == OP(POP_BLOCK)) && depth
                             && !py_legacy_iterator_prefix(v, n, s, depth)
                             && !py_history55_prefix(v, n, g, i, s, depth, &f.work))
@@ -290,6 +291,7 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
                             return false;
                         }
                         size_t jd = (size_t)((int64_t)depth + taken.net);
+                        if (py_k74_exit(n, (uint32_t)i) == 1) jd = next; /* K74: the unwind precedes the transfer */
                         memcpy(jump, s, (jd < next ? jd : next) * sizeof(*jump));
                         for (size_t j = next; j < jd; j++)
                             jump[j] = (py_value) { ((uint64_t)i << 14) + PY_MAX_STACK + j + 1, i, PY_VALUE };

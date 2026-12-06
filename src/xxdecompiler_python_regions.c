@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
+#include "xxdecompiler_python_k75.h"
 #include "xxdecompiler_python_tail_k33.h"
 #include "xxdecompiler_python_def_layout.h"
 #include "xxdecompiler_python_source.h"
@@ -41,6 +42,7 @@
 #include "xxdecompiler_python_k66.h"
 #include "xxdecompiler_python_r6.h"
 #include "xxdecompiler_python_k72.h"
+#include "xxdecompiler_python_k76.h"
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -834,6 +836,8 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     if (!py_clone_spelling(s, c)) { c->state = 1; return false; } /* K42 */
     if (!py_k68_source_facts(s, c)) { c->state = 1; return false; }
     if (!py_table_tree_proof(s, c)) { c->state = 1; return false; }
+    if (!py_k76_block_order(s, c)) { c->state = 1; return false; } /* K76: handler blocks in source emission order */
+    if (!py_k76_pass_markers(s, c)) { c->state = 1; return false; } /* K76: a try-end line marker is not a source pass */
     if (!py_k66_input(s, c)) { c->state = 1; return false; } /* K66: block-stack admission, after named guards */
     if (!py_r6_input(s, c)) { c->state = 1; return false; } /* R6: raw facts the wave-8 proofs relied on */
     return true;
@@ -1048,6 +1052,15 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     {
                         if (child.exit != region_end && child.exit != c->norm.ops[j].target)
                             goto control;
+                        if (!(loop && c->norm.ops[j].target == loop->header
+                                /* I11b, 3.10/3.11 (they keep the latch of a for loop behind a break): an outer
+                                 * "latch" inside this loop is an exit of it, not the latch. */
+                                && ((region_end > loop->latch
+                                        && (loop->latch < header || c->view.mode > XXBYTE_PYTHON_MODE(3, 11)))
+                                    || (region_end < c->norm.count
+                                        && unconditional(c->norm.ops + region_end)
+                                        && c->norm.ops[region_end].target == loop->header)))
+                            && !py_k76_loop_exit(s, c, header, c->norm.ops[j].target)) goto control; /* K76 */
                         child.exit = c->norm.ops[j].target;
                     }
                 py_code body;
@@ -1058,6 +1071,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     || inner_top)
                     goto control;
                 if (!py_branches_loop_tail(s, c, &body, region_end, end)) goto control;
+                if (!py_k76_forever_exit(s, c, body_first, region_end, end, child.exit, loop ? loop->exit : PY_NO_INDEX))
+                    goto control; /* K76 */
                 a = py_new_expr(s, PE_NAME);
                 if (!a)
                     goto resource;
@@ -1154,7 +1169,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             if (a->kind != PE_ITERATOR || top || p->target <= pc + 1 || p->target > end
                 || ((p->flags & PY_ASYNC_FOR) != 0) != ((a->flags & 1) != 0)
                 || (!natural_member(c, (uint32_t)pc, (uint32_t)pc) && !py_shape_for_terminal(s, c, (uint32_t)pc)
-                    && !py_protected_loop_for(s, c, (uint32_t)pc)))
+                    && !py_protected_loop_for(s, c, (uint32_t)pc) && !py_k75_for_latch(s, c, (uint32_t)pc)))
                 goto control;
             uint32_t normal = p->target, after = normal;
             uint32_t legacy_exit = after;
@@ -1247,7 +1262,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 goto control;
             if ((p->target == loop->header || (loop->form == 3 && pc == loop->latch))
                 && (natural_member(c, p->target, (uint32_t)pc) || loop->form == 2 || handler_continue(s, c, loop, (uint32_t)pc)
-                    || py_protected_loop_handler(s, c, loop, (uint32_t)pc)))
+                    || py_protected_loop_handler(s, c, loop, (uint32_t)pc)
+                    || (loop->form == 1 && pc == loop->latch && py_k75_for_latch(s, c, loop->header))))
             {
                 bool implicit = pc == loop->latch
                     && (loop->form == 3 ? p->target != loop->header : depth == loop->body_depth);
@@ -2366,7 +2382,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     message = a->items[0];
                 else if (a->kind != PE_ASSERT_ERROR)
                     goto shape;
-                if (pc + 1 != assert_target || !stmt(s, c, PS_ASSERT, assert_test, message))
+                if ((pc + 1 != assert_target && !py_k75_threaded_assert(s, c, (uint32_t)pc, assert_target))
+                    || !stmt(s, c, PS_ASSERT, assert_test, message))
                     goto shape;
                 assert_target = PY_NO_INDEX;
             }
@@ -2807,20 +2824,25 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             /* Older compilers keep one test at the natural-loop header.
              * The backward latch must return to the expression's first op,
              * so a source continue reevaluates the whole condition. */
-            if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 9) && !truth && !top
+            if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 9) && (!truth || py_k75_negated_header(c, p, a)) && !top
                 && a->first_op != PY_NO_INDEX && target > pc + 1
-                && unconditional(c->norm.ops + target - 1)
-                && c->norm.ops[target - 1].target == a->first_op
+                && ((unconditional(c->norm.ops + target - 1)
+                        && c->norm.ops[target - 1].target == a->first_op)
+                    || py_k75_latchless_while(c, a->first_op, (uint32_t)pc, target)) /* K75 */
                 && natural_member(c, a->first_op, (uint32_t)pc)
+                /* I11: a 3.6/3.7 while header directly follows its SETUP_LOOP. */
+                && (c->view.mode > XXBYTE_PYTHON_MODE(3, 7) || (a->first_op && c->norm.ops[a->first_op - 1].raw.id == OP(SETUP_LOOP)))
                 /* K40: a 3.6/3.7 while loop has its own SETUP_LOOP; a test at the
                  * header of the enclosing constant-test loop is a statement of it. */
                 && !(c->view.mode < XXBYTE_PYTHON_MODE(3, 8) && loop && loop->header == a->first_op))
             {
+                /* K75: after a final return the latch was deleted (3.6/3.7). */
+                uint32_t latch_end = py_k75_latchless_while(c, a->first_op, (uint32_t)pc, target) ? target : target - 1;
                 py_loop child = {a->first_op, target, target, target - 1, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 2, loop};
                 uint32_t legacy_exit;
                 bool legacy_boundary = py_legacy_loop_boundary(s, c, a->first_op, target, end, &legacy_exit);
                 if (legacy_boundary) child.exit = legacy_exit;
-                for (uint32_t j = (uint32_t)pc + 1; j + 1 < target; ++j)
+                for (uint32_t j = (uint32_t)pc + 1; j < latch_end; ++j)
                 {
                     if (!s->work) goto resource;
                     --s->work;
@@ -2835,14 +2857,17 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 part_code(&body, c);
                 part_code(&otherwise, c);
                 size_t inner_top = 0;
-                if (!subrange(s, &body, index, body_start, target - 1, branch_stack, &inner_top, &child, depth)
+                if (!subrange(s, &body, index, body_start, latch_end, branch_stack, &inner_top, &child, depth)
                     || inner_top || !subrange(s, &otherwise, index, target + legacy_boundary, child.exit, branch_stack, &inner_top, loop, depth)
-                    || inner_top || !stmt(s, c, PS_WHILE, a, NULL)) goto control;
+                    || inner_top) goto control;
+                if (truth && !(a = py_branch_condition(s, p, a))) goto resource; /* K75: while not <test> */
+                if (!stmt(s, c, PS_WHILE, a, NULL)) goto control;
                 c->last->body = body.first;
                 c->last->orelse = otherwise.first;
-                c->owners[original_pc] = c->owners[target - 1] = c->last->identity;
+                c->owners[original_pc] = c->last->identity;
+                if (latch_end != target) c->owners[target - 1] = c->last->identity;
                 if (legacy_boundary) c->owners[target] = PY_NO_INDEX;
-                c->edges[target - 1] = (py_edge_annotation){PY_EDGE_LATCH, a->first_op, c->last->identity};
+                if (latch_end != target) c->edges[target - 1] = (py_edge_annotation){PY_EDGE_LATCH, a->first_op, c->last->identity};
                 pc = child.exit - 1;
                 break;
             }

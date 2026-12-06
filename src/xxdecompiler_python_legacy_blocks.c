@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_legacy_protected.h"
 #include "xxdecompiler_python_legacy_exits56.h"
+#include "xxdecompiler_python_k74.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
 /* CPython 3.6/3.7 loops that contain protected blocks (SETUP_EXCEPT,
@@ -21,6 +22,7 @@
 bool py_legacy_protected_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdecompiler_unit_code_result *r)
 {
     uint32_t active[64], loops[64], depth = 0, loop_depth = 0;
+    bool k74 = false; /* An exit or block close that only the K74 replay proves. */
     uint32_t *scope = (uint32_t *)xdc_arena_alloc(arena, n->count * sizeof(uint32_t));
     uint32_t *outer = (uint32_t *)xdc_arena_alloc(arena, n->count * sizeof(uint32_t));
     uint32_t *pop = (uint32_t *)xdc_arena_alloc(arena, n->count * sizeof(uint32_t));
@@ -37,6 +39,14 @@ bool py_legacy_protected_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdec
         py_op *p = n->ops + i;
         if (!*work) goto limit;
         --*work;
+        /* K74: the peephole pass deletes the POP_BLOCK behind a protected
+         * body that ends in RETURN_VALUE. The body still ends at its handler. */
+        while (depth && n->ops[active[depth - 1]].raw.id != OP(SETUP_LOOP) && n->ops[active[depth - 1]].target <= i)
+        {
+            if (!py_k74_unpopped(n, active[depth - 1], i)) goto shape;
+            k74 = true;
+            pop[active[--depth]] = PY_NO_INDEX - 1;
+        }
         scope[i] = loop_depth ? loops[loop_depth - 1] : PY_NO_INDEX;
         if (p->id == OP(SETUP_LOOP) || (p->flags & PY_SETUP))
         {
@@ -74,7 +84,8 @@ bool py_legacy_protected_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdec
         if (up == PY_NO_INDEX) continue;
         /* A loop inside a protected body ends before that body ends; a
          * protected setup inside a loop dispatches inside the loop. */
-        if (p->id == OP(SETUP_LOOP) && n->ops[up].id != OP(SETUP_LOOP) && p->target > pop[up]) goto shape;
+        if (p->id == OP(SETUP_LOOP) && n->ops[up].id != OP(SETUP_LOOP)
+            && p->target > (pop[up] == PY_NO_INDEX - 1 ? n->ops[up].target : pop[up])) goto shape;
         if (p->id != OP(SETUP_LOOP) && scope[i] != PY_NO_INDEX && p->target >= pop[scope[i]]) goto shape;
     }
     for (uint32_t i = 0; i < n->count; ++i)
@@ -118,9 +129,12 @@ bool py_legacy_protected_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdec
         }
         else if (p->raw.id == OP(BREAK_LOOP))
         {
-            if (block == PY_NO_INDEX || (guarded[block] && !py_legacy_exits56_break(n, scope, pop, block, i, work))
+            /* K74: the block solver replays a break that unwinds protected blocks. */
+            bool replay = block != PY_NO_INDEX && guarded[block] && !py_legacy_exits56_break(n, scope, pop, block, i, work);
+            if (block == PY_NO_INDEX || (replay && p->raw.size != 2)
                 || i + 1 >= n->count || n->ops[i + 1].raw.id != OP(BREAK_LOOP))
                 goto shape;
+            k74 |= replay;
             bool iterator = false;
             for (uint32_t j = block + 1; j < pop[block]; ++j)
             {
@@ -137,12 +151,19 @@ bool py_legacy_protected_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdec
             jump->target = n->ops[block].target;
         }
         else if (p->id == OP(CONTINUE_LOOP))
-            goto shape;
+        {
+            /* K74: the loop's own continue target; the unwind is replayed later. */
+            if (!py_k74_continue(n, scope, pop, block, i, work)) goto shape;
+            k74 = true;
+            p->id = OP(JUMP_ABSOLUTE);
+            p->flags = PY_LEGACY_LOOP | PY_JUMP;
+        }
         else if (p->flags & PY_JUMP)
         {
             if (scope[p->target] != block) goto shape;
         }
     }
+    if (!py_k74_note(n, arena, scope, pop, k74)) goto limit;
     return true;
 shape:
     py_reason(r, NULL, "legacy loop and protected block interleaving is not proven");

@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_releases.h"
+#include "xxdecompiler_python_k75.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
 /* Recover only loop blocks, never exception/with blocks. Lexical intervals
@@ -27,6 +28,7 @@ bool py_legacy_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdecompiler_un
         py_op *p = n->ops + i;
         if (!*work) goto limit;
         --*work;
+        while (depth && py_k75_latchless_close(n, active[depth - 1], i)) --depth; /* K75 */
         scope[i] = depth ? active[depth - 1] : PY_NO_INDEX;
         if (p->id == OP(SETUP_LOOP))
         {
@@ -51,9 +53,10 @@ bool py_legacy_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdecompiler_un
         uint32_t block = scope[i];
         if (p->id == OP(SETUP_LOOP))
         {
-            if (pop[i] == PY_NO_INDEX || scope[p->target] != scope[i]) goto shape;
+            uint32_t close = pop[i] != PY_NO_INDEX ? pop[i] : p->target; /* K75 */
+            if ((pop[i] == PY_NO_INDEX && !py_k75_latchless_close(n, i, p->target)) || scope[p->target] != scope[i]) goto shape;
             bool cycle = false;
-            for (uint32_t j = i + 1; j < pop[i]; ++j)
+            for (uint32_t j = i + 1; j < close; ++j)
             {
                 if (!*work) goto limit;
                 --*work;
@@ -61,7 +64,7 @@ bool py_legacy_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdecompiler_un
                 if (scope[j] == i && (edge->flags & PY_JUMP) && edge->target > i && edge->target <= j
                     && scope[edge->target] == i) cycle = true;
             }
-            if (!cycle) goto shape;
+            if (!cycle && !py_k75_terminal_loop(n, i, close)) goto shape; /* K75 */
             p->id = OP(NOP);
             p->flags = PY_LEGACY_LOOP;
         }
@@ -74,7 +77,8 @@ bool py_legacy_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdecompiler_un
         {
             if (block == PY_NO_INDEX || i + 1 >= n->count || n->ops[i + 1].raw.id != OP(BREAK_LOOP)) goto shape;
             bool iterator = false;
-            for (uint32_t j = block + 1; j < pop[block]; ++j)
+            uint32_t close = pop[block] != PY_NO_INDEX ? pop[block] : n->ops[block].target; /* K75 */
+            for (uint32_t j = block + 1; j < close; ++j)
             {
                 if (!*work) goto limit;
                 --*work;

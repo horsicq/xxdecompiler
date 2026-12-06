@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_legacy_while.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_placement.h"
+#include "xxdecompiler_python_k75.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 /* Marks a statement recovered by this file (py_stmt.flags of PS_WHILE). */
@@ -22,7 +23,8 @@ bool py_legacy_infinite_anchor(const py_code *c, uint32_t pop)
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 7)
         || pop < 2 || pop + 1 > c->norm.count || ops[pop].raw.id != OP(POP_BLOCK)) return false;
     const py_op *latch = ops + pop - 1;
-    if (!plain_jump(latch) || latch->target >= pop - 1 || !latch->target) return false;
+    /* K75: `while 1: pass` returns to the latch itself. */
+    if (!plain_jump(latch) || latch->target > pop - 1 || !latch->target) return false;
     const py_op *setup = ops + latch->target - 1;
     return setup->raw.id == OP(SETUP_LOOP) && setup->target == pop + 1;
 }
@@ -43,16 +45,18 @@ int py_legacy_infinite_loop(py_source *s, py_code *c, size_t index, uint32_t pc,
             if (ops[j].raw.id == OP(SETUP_LOOP)) ++nesting;
             if (ops[j].raw.id == OP(POP_BLOCK) && !--nesting) pop = j;
         }
-        if (pop == PY_NO_INDEX || pop < pc + 3 || !(ops[pop].flags & PY_LEGACY_DEAD)
+        if (pop == PY_NO_INDEX || pop < pc + 2 || !(ops[pop].flags & PY_LEGACY_DEAD)
             || !py_legacy_infinite_anchor(c, pop) || ops[pop - 1].target != pc + 1 || pop + 1 > end) return 0;
         header = pc + 1; latch = pop - 1; exit = pop + 1;
     }
     else
     {
         if (!c->loops || !c->block_at || (outer && outer->header == pc) || ops[pc].id == OP(FOR_ITER)
-            || !c->loops[(size_t)c->block_at[pc] * c->block_count + c->block_at[pc]]) return 0;
+            || (!c->loops[(size_t)c->block_at[pc] * c->block_count + c->block_at[pc]]
+                && !py_k75_dead_header(s, c, pc, end))) return 0; /* K75 */
         header = pc; latch = PY_NO_INDEX;
-        for (uint32_t j = pc + 1; j < end; ++j)
+        if (plain_jump(ops + pc) && ops[pc].target == pc) latch = pc; /* K75: `while True: pass` */
+        for (uint32_t j = pc + 1; j < end && latch != pc; ++j)
         {
             if (!s->work) return -1;
             --s->work;

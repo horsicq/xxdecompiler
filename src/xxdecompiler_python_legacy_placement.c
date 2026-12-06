@@ -67,7 +67,7 @@ static uint32_t statement_pc(placement *p, const py_stmt *st)
         const py_op *op = c->norm.ops + pc;
         bool match = false;
         if (st->kind == PS_RETURN) match = op->id == OP(RETURN_VALUE);
-        else if (st->kind == PS_RAISE) match = op->id == OP(RAISE_VARARGS);
+        else if (st->kind == PS_RAISE || st->kind == PS_ASSERT) match = op->id == OP(RAISE_VARARGS); /* K75: assert */
         else if (st->kind == PS_BREAK || st->kind == PS_CONTINUE)
             match = (op->flags & (PY_JUMP | PY_COND)) == PY_JUMP || op->raw.id == OP(BREAK_LOOP)
                 || op->raw.id == OP(CONTINUE_LOOP);
@@ -84,6 +84,14 @@ static uint32_t suite_end(placement *p, py_stmt *suite, unsigned depth)
     py_stmt *last = last_of(p, suite);
     if (!last || p->why || depth > 64) return PY_NO_INDEX;
     if (simple_terminal(last)) return statement_pc(p, last);
+    /* K75: a final assert ends with its owned raise; the latch or join that
+     * its passing test was threaded past survives right behind it. That
+     * threading is peephole history: the recovered lines must keep the pass. */
+    if (last->kind == PS_ASSERT)
+    {
+        py_legacy_test_lines_mark(p->c);
+        return statement_pc(p, last);
+    }
     if (last->kind == PS_WHILE) return py_legacy_infinite_end(p->s, p->c, last);
     if (last->kind != PS_IF) return PY_NO_INDEX;
     return suite_end(p, last->orelse ? last->orelse : last->body, depth + 1);

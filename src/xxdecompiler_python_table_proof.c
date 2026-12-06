@@ -1430,3 +1430,23 @@ bool py_table_tree_proof(py_source *s, py_code *c)
     xdc_arena_free(&temporary);
     return accepted;
 }
+/* K76: read-only views of the recorded regions for the handler-block order proof. */
+const struct py_try_region *py_table_statement_try(py_source *s, const py_code *c, const py_stmt *st)
+{
+    py_table_region *r = region_find(s, c, st);
+    return r && !r->cleanup_region && !r->star.after && !r->comprehension ? r->try_region : NULL;
+}
+bool py_table_comprehension_handler(py_source *s, const py_code *c, const py_expr *e, uint32_t *handler)
+{
+    for (py_table_region *r = s->table_regions; r; r = r->next)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (r->ops == c->norm.ops && r->comprehension == e)
+        {
+            *handler = r->comp_handler;
+            return true;
+        }
+    }
+    return false;
+}
