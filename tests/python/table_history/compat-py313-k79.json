@@ -1,0 +1,26 @@
+{
+  "entries": {
+    "bindings/expected/py313/protected.py": {
+      "replacement": "k79/bindings/expected/py313/protected.py",
+      "original_sha256": "022e996285b449fc904eb16623ad00a7f5e58e39dadfea136bd09e1e2af72afe",
+      "replacement_sha256": "12b5204092cd7a9c610935c3b73062725d5ebc8e0cc696d5b08a48def6237d42",
+      "input_sha256": "c57428ef40de15e0fdecada171a715aafeee07db1cb175fc75d97e8eac2a9cc1",
+      "before_status": "incomplete",
+      "after_status": "incomplete",
+      "gains": [
+        {
+          "index": 5,
+          "name": "protected_loop_marker"
+        }
+      ],
+      "after_outcomes": [
+        "fallback",
+        "structured",
+        "structured",
+        "structured",
+        "structured",
+        "structured"
+      ]
+    }
+  }
+}
