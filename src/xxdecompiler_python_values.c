@@ -326,6 +326,8 @@ int py_values_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
     py_cfg graph;
     if (!py_graphs(&c->view, &view.norm, &s->arena, &graph, c->result))
     { xdc_graph_free(&graph.normal); return -1; }
+    /* R9: region facts are defined only for a reducible graph. */
+    if (!graph.normal.reducible) { xdc_graph_free(&graph.normal); return -1; }
     size_t blocks = graph.normal.count;
     view.block_at = graph.block_at; view.block_count = blocks;
     view.block_first = (uint32_t *)xdc_arena_alloc(&s->arena, blocks * sizeof(uint32_t));

@@ -58,7 +58,9 @@ def main():
             counts['protected_history_refusals']+=1
         if src.stem=='shared_returns':
             assert entries['shared_arm']['outcome']=='fallback',entries
-            assert 'shared effectful tail' in entries['shared_arm']['reason'],entries
+            # R9: the 3.10/3.12 shared constant assignment fact refuses first.
+            assert ('shared effectful tail' in entries['shared_arm']['reason']
+                    or 'shared constant assignment before adjacent implicit returns' in entries['shared_arm']['reason']),entries
             counts['shared_history_refusals']+=1
         complete = src.stem=='nonlocals' or (sys.version_info.minor != 12 and src.stem in ('classes','imports'))
         assert unit['complete']==complete,unit

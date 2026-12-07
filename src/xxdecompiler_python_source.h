@@ -252,6 +252,7 @@ typedef struct py_source
     struct py_legacy_creation *legacy_creation; /* K57: proven opaque-parent lexical cells. */
     bool k58_flags_checked, k58_flags_valid;
     struct py_table_region *table_regions; /* Arena-owned exception proof provenance. */
+    uint8_t *k79_marks; /* K79: per code object, 1 = recovered through a K79 admission (arena-owned, lazily made). */
     size_t table_proof_serial;
     struct py_static_attributes *static_attributes; /* Active class print proof, arena-owned. */
     size_t count, work, print_work;

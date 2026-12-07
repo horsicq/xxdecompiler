@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_protected_loops.h"
+#include "xxdecompiler_python_k79.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 static bool modern(const py_code *c)
@@ -21,7 +22,7 @@ bool py_protected_loop_for(py_source *s, const py_code *c, uint32_t header)
     uint32_t end = ops[header].target;
     if (ops[header].id != OP(FOR_ITER) || (ops[header].flags & PY_ASYNC_FOR)
         || end <= header + 1 || end >= c->norm.count || end - header > 2048) return false;
-    bool latch = false;
+    bool latch = false, k79 = false;
     for (const py_try_region *r = c->tries; r; r = r->next)
     {
         if (!s->work) return false;
@@ -45,7 +46,11 @@ bool py_protected_loop_for(py_source *s, const py_code *c, uint32_t header)
         if (!s->work) return false;
         --s->work;
         if (r->first <= header || r->first >= end || r->dispatch >= end) continue;
-        if (!(ops[r->dispatch - 1].flags & PY_STOP)) return false;
+        if (!(ops[r->dispatch - 1].flags & PY_STOP))
+        {
+            if (!py_k79_for_break(s, c, header, r->dispatch - 1)) return false; /* K79 */
+            k79 = true;
+        }
         for (uint32_t pc = 0; pc < c->norm.count; pc++)
         {
             if (!s->work) return false;
@@ -77,13 +82,14 @@ bool py_protected_loop_for(py_source *s, const py_code *c, uint32_t header)
         if (p->id == OP(FOR_ITER) || p->id == OP(YIELD_VALUE) || (p->flags & PY_SETUP)) return false;
         if (p->flags & PY_JUMP)
         {
+            if (p->target >= end && py_k79_for_break(s, c, header, pc)) { good[pc - header] = 1; k79 = true; continue; } /* K79: break */
             if (p->target <= pc || p->target >= end || !good[p->target - header]) return false;
             exit = !(p->flags & PY_COND) || (pc + 1 < end && good[pc + 1 - header]);
         }
         else if (!exit) exit = pc + 1 < end && good[pc + 1 - header];
         good[pc - header] = (uint8_t)exit;
     }
-    return good[1] != 0;
+    return good[1] != 0 && (!k79 || py_k79_admit(s, c));
 }
 bool py_protected_loop_return(py_source *s, const py_code *c, const py_loop *loop, uint32_t pc, uint32_t end)
 {

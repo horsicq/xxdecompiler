@@ -21,12 +21,15 @@ recompiled source, and the block-stack coverage of both (handler of every
 instruction from a static block-stack walk) is recorded as blocks_equal.
 Nothing is imported or executed.
 """
+import ctypes as _ctypes, sys as _sys  # I13: crashes end with their code, never a Windows dialog
+if _sys.platform == 'win32': _ctypes.windll.kernel32.SetErrorMode(_ctypes.windll.kernel32.SetErrorMode(0) | 0x0001 | 0x0002 | 0x8000)
 import argparse, ast, dis, importlib.util, json, marshal, opcode, subprocess, sys, time, types
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS))
 import compare_code as oracle
+from sweep_batches import compare_copy, run_isolated
 
 MINOR = sys.version_info[1]
 TAG = 'py%d%d' % sys.version_info[:2]
@@ -269,7 +272,7 @@ def module(source, name):
     return compile(source, name, 'exec', dont_inherit=True, optimize=0)
 
 
-def run_batch(driver, work, stem, name, text, muts):
+def run_batch(driver, work, stem, name, text, muts, timeout=600):
     pieces = []
     for i in range(len(muts)):
         body = text.replace('def %s(' % name, 'def %s__m%d(' % (name, i), 1)
@@ -296,7 +299,7 @@ def run_batch(driver, work, stem, name, text, muts):
     pyc.write_bytes(importlib.util.MAGIC_NUMBER + bytes(12 if MINOR >= 7 else 8) + marshal.dumps(mod))
     if out.exists():
         out.unlink()
-    proc = subprocess.run([str(driver), str(pyc), str(out)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600,
+    proc = subprocess.run([str(driver), str(pyc), str(out)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     if proc.returncode not in (0, 2):
         return [dict(i=i, m=list(muts[i]), status='driver_failed', rc=proc.returncode) for i in range(len(muts))], 'driver rc %d' % proc.returncode
@@ -304,9 +307,9 @@ def run_batch(driver, work, stem, name, text, muts):
     labels = list(tree(mod))
     assert len(labels) == len(unit['code_objects']), (len(labels), len(unit['code_objects']))
     outcome = {}
-    for c, o in zip(labels, unit['code_objects']):
+    for at, (c, o) in enumerate(zip(labels, unit['code_objects'])):
         if '__m' in c.co_name:
-            outcome[c.co_name] = (o['outcome'], o['reason'], c)
+            outcome[c.co_name] = (o['outcome'], o['reason'], c, at)
     try:
         candidate = compile(out.read_bytes(), '<k66>', 'exec', dont_inherit=True, optimize=0)
         cands = {c.co_name: c for c in tree(candidate)}
@@ -319,18 +322,21 @@ def run_batch(driver, work, stem, name, text, muts):
         if not applied.get(i):
             continue
         key = '%s__m%d' % (name, i)
-        res, reason, orig = outcome[key]
+        res, reason, orig, at = outcome[key]
         status = res
         detail = {}
         if res == 'structured':
             cand = cands.get(key) if cands else None
-            cmp = oracle.compare_objects(orig, cand) if cand is not None else dict(status='missing', reason='missing')
+            native = unit['code_objects'][at:at + sum(1 for _ in tree(orig))]
+            cmp = compare_copy(orig, cand, native) if cand is not None else dict(status='missing', reason='missing')
             status = 'verified' if cmp['status'] == 'verified' else 'MISMATCH'
             if status == 'MISMATCH':
                 reason = 'CMP: ' + str(cmp.get('reason'))
             if cand is not None:
                 detail = dict(blocks_equal=coverage(orig) == coverage(cand),
                               instructions_equal=orig.co_code == cand.co_code)
+            if cmp.get('recursive_mismatch'):
+                detail['opaque_child_difference'] = cmp['recursive_mismatch']
         elif res == 'failed':
             status = 'failed'
         rows.append(dict(i=i, m=list(muts[i]), status=status, reason=reason, **detail))
@@ -364,13 +370,17 @@ def main():
             for at in range(0, len(muts), a.chunk):
                 part = muts[at:at + a.chunk]
                 stem = '%s_%s_%d' % (seed.stem, name, at)
-                rows, mstatus = run_batch(driver, work, stem, name, text, part)
-                for r in rows:
-                    r.update(seed=seed.stem, function=name, release=TAG, module_status=mstatus)
-                    counts[r['status']] = counts.get(r['status'], 0) + 1
-                    if r['status'] in ('MISMATCH', 'failed', 'driver_failed') or mstatus == 'does_not_compile':
-                        print('!!', r, flush=True)
-                results.extend(rows)
+                run = lambda stem, name, text, part: run_batch(driver, work, stem, name, text, part)
+                for rows, mstatus in run_isolated(run, stem, name, text, part):
+                    for r in rows:
+                        r.update(seed=seed.stem, function=name, release=TAG, module_status=mstatus)
+                        r['edit'] = at + r.get('i', 0)  # I13: index into muts, stable through batch splitting
+                        counts[r['status']] = counts.get(r['status'], 0) + 1
+                        if r['status'] == 'verified' and r.get('opaque_child_difference'):
+                            counts['verified_parent'] = counts.get('verified_parent', 0) + 1
+                        if r['status'] in ('MISMATCH', 'failed', 'driver_failed', 'driver_timeout') or mstatus == 'does_not_compile':
+                            print('!!', r, flush=True)
+                    results.extend(rows)
             print(TAG, seed.stem, name, len(muts), counts, '%.0fs' % (time.time() - t0), flush=True)
     (work / 'summary.json').write_text(json.dumps(results, indent=1) + '\n')
 

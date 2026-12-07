@@ -83,6 +83,7 @@ class Walker:
 
     def __init__(self, data, release, max_nodes=400000):
         self.data = data
+        self.release = release_tuple(release)
         self.layout = code_layout(release)
         self.refs = []
         self.nodes = []
@@ -108,7 +109,7 @@ class Walker:
         node.flag = bool(raw & FLAG_REF)
         t = chr(node.type)
         p = at + 1
-        reserve = t in '([{<>)c'
+        reserve = t in '([{<>)c:'
         if node.flag and reserve:
             node.ref = len(self.refs)
             self.refs.append(node)
@@ -164,6 +165,13 @@ class Walker:
             node.lenoff, node.lenwidth, node.count = p, 1, n
             p += 1
             for _ in range(n):
+                kid = self.walk(p, depth + 1)
+                node.kids.append(kid)
+                p = kid.end
+        elif t == ':':
+            if self.release < (3, 14):
+                raise WalkError('slice type requires Python 3.14')
+            for _ in range(3):
                 kid = self.walk(p, depth + 1)
                 node.kids.append(kid)
                 p = kid.end
@@ -232,6 +240,9 @@ def deref(walker, node, out=None):
             deref(walker, kid, out)
     elif t == ')':
         out.append(len(node.kids))
+        for kid in node.kids:
+            deref(walker, kid, out)
+    elif t == ':':
         for kid in node.kids:
             deref(walker, kid, out)
     elif t == '{':

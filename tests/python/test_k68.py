@@ -20,6 +20,12 @@ from test_k53 import swap_constants
 import damaged_pyc
 import test_314_round2 as h
 
+def code_identity(data, node):
+    """Qualified name and first line of a code node of a dereferenced payload."""
+    name = data[slice(*node.fields['qualname'].payload)]
+    line = [offset for field, offset in node.ints if field == 'firstlineno']
+    return name, data[line[0]:line[0] + 4] if line else None
+
 def preserved_payload(code, original):
     """CodeType.replace drops 3.14 parameter bits. Keep the compiler's bytes.
 
@@ -28,25 +34,34 @@ def preserved_payload(code, original):
     from accidentally changing another field during a mutation.
     """
     original_bytes = h.pyc_bytes(original)
+    prior, top = damaged_pyc.walk(original_bytes, 16, '3.14')
+    original_bytes = original_bytes[:16] + bytes(damaged_pyc.deref(prior, top))
     prior, _ = damaged_pyc.walk(original_bytes, 16, '3.14')
-    kinds = {}
+    # R9: match code objects in walk order; equal qualnames (two lambdas, a
+    # redefined function) with different locals made a name key ambiguous.
+    kinds = []
     for node in prior.nodes:
         if node.type != ord('c'):
             continue
         name = damaged_pyc.resolve(prior, node.fields['qualname'])
         value = damaged_pyc.resolve(prior, node.fields['localspluskinds'])
-        kinds[original_bytes[slice(*name.payload)]] = original_bytes[slice(*value.payload)]
+        kinds.append((original_bytes[slice(*name.payload)], original_bytes[slice(*value.payload)],
+                      code_identity(original_bytes, node)))
     raw = h.pyc_bytes(code)
     walker, root = damaged_pyc.walk(raw, 16, '3.14')
     raw = raw[:16] + bytes(damaged_pyc.deref(walker, root))
     walker, _ = damaged_pyc.walk(raw, 16, '3.14')
     payload = bytearray(raw)
-    for node in walker.nodes:
-        if node.type != ord('c'):
-            continue
+    codes = [node for node in walker.nodes if node.type == ord('c')]
+    assert len(codes) == len(kinds)
+    for node, (original_name, expected, identity) in zip(codes, kinds):
         name = raw[slice(*node.fields['qualname'].payload)]
         value = node.fields['localspluskinds']
-        expected = kinds[name]
+        assert name == original_name
+        # I13: the qualified name and the first line must match at every walk
+        # position, so a reordered code object is rejected, not given the
+        # other object's kinds field.
+        assert code_identity(raw, node) == identity, 'code objects reordered'
         assert value.payload[1]-value.payload[0] == len(expected)
         payload[slice(*value.payload)] = expected
     return bytes(payload)

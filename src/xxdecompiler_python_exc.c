@@ -23,6 +23,7 @@
 #include "xxdecompiler_python_k68.h"
 #include "xxdecompiler_python_table_proof.h"
 #include "xxdecompiler_python_k80.h"
+#include "xxdecompiler_python_k79.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_exception_preflight(const py_norm *n, xxdecompiler_unit_code_result *r)
@@ -238,7 +239,8 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
                     { py_reason(r, p, "legacy binding cleanup has no exact active handler triple"); return false; }
                     if (shared->unwind_slots) cleanup_parent = blocks[block].parent;
                 }
-                if (protected_depth < 0) return false;
+                if (protected_depth < 0)
+                { py_reason(r, p, "legacy protected block starts below its value stack"); return false; } /* R9 */
                 legacy_block *node = blocks + pc * 2;
                 if (node->initialized && (node->parent != block || node->depth != protected_depth))
                 {
@@ -285,7 +287,8 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
                     uint32_t cleanup_parent = node->parent;
                     if (shared && shared->unwind_slots)
                     {
-                        if (cleanup_parent == PY_NO_INDEX || !blocks[cleanup_parent].handler) return false;
+                        if (cleanup_parent == PY_NO_INDEX || !blocks[cleanup_parent].handler)
+                        { py_reason(r, p, "legacy shared cleanup has no enclosing handler block"); return false; } /* R9 */
                         cleanup_parent = blocks[cleanup_parent].parent;
                     }
                     if (!legacy_merge(states, count, node->target, node->depth + (shared ? 0 : 6),
@@ -340,12 +343,15 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
             }
             if ((p->flags & PY_JUMP) && !(p->flags & PY_SETUP))
             {
-                if (xxbyte_python_stack_effect(v->mode, &p->raw, 1, &effect) != XXBYTE_STATUS_OK
-                    || !legacy_merge(states, count, p->target, unwound >= 0 ? unwound : (int64_t)states[pc].depth + effect.net, block, v, r)) return false;
+                if (xxbyte_python_stack_effect(v->mode, &p->raw, 1, &effect) != XXBYTE_STATUS_OK)
+                { py_reason(r, p, "legacy raw jump stack effect unavailable"); return false; } /* R9 */
+                if (!legacy_merge(states, count, p->target, unwound >= 0 ? unwound : (int64_t)states[pc].depth + effect.net, block, v, r)) return false;
             }
             if (!(p->flags & PY_STOP) && (!(p->flags & PY_JUMP) || (p->flags & PY_COND) || (p->flags & PY_SETUP)))
             {
-                if (pc + 1 >= count || !legacy_merge(states, count, pc + 1, d, block, v, r)) return false;
+                if (pc + 1 >= count)
+                { py_reason(r, p, "legacy block-stack replay falls past the end of code"); return false; } /* R9 */
+                if (!legacy_merge(states, count, pc + 1, d, block, v, r)) return false;
             }
         }
         for (size_t i = 0; i < count; i++) pending |= states[i].pending;
@@ -396,7 +402,7 @@ static bool implicit_none(py_source *s, py_code *c, py_stmt *st)
         --s->work;
         if (nonjump(c->norm.ops + i) && c->norm.ops[i].target == origin) return false;
         if ((c->norm.ops[i].flags & PY_JUMP) && c->norm.ops[i].target == origin
-            && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && ++entries > 1) return false;
+            && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 14) && ++entries > 1) return false; /* R9: 3.14 too */
     }
     return true;
 }
@@ -1064,7 +1070,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     bool sequential_context = false, literal_tail = false;
     int composed = py_compose_try_bounds(s, c, region, end, loop, &protected_end, &normal_end, &join);
     if (composed < 0) goto refuse;
-    if (py_protected_loop_return(s, c, loop, protected_end, end))
+    if (py_protected_loop_return(s, c, loop, protected_end, end)
+        || py_k79_try_return(s, c, region, loop, protected_end, end)) /* K79: the same suffix in a natural for loop */
     {
         protected_end += 3;
         normal_end = join = protected_end;
@@ -1120,6 +1127,12 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             if ((ops[j].flags & PY_COND) && ops[j].target >= protected_end && ops[j].target < region->dispatch) split = true;
         if (split && restored_latches) protected_end = normal_end = region->dispatch, loop_control = PY_NO_INDEX;
         join = region->after <= end ? region->after : loop_control + 1;
+    }
+    else if (py_k79_else_latch(s, c, region, loop, protected_end, normal_end, end))
+    {
+        /* K79: the else suite ends at the threaded latch (3.11, try/except/else last in a loop body). */
+        loop_control = --normal_end;
+        join = region->after;
     }
     else if (normal_end > protected_end && nonjump(ops + normal_end - 1))
     {

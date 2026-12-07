@@ -7,6 +7,7 @@
 #include "xxdecompiler_python_static_attributes.h"
 #include "xxdecompiler_python_values.h"
 #include "xxdecompiler_python_source.h"
+#include "xxdecompiler_python_r9.h"
 #include "xxdecompiler_python_damaged.h"
 #include "xxdecompiler_python_syntax.h"
 #include "xxdecompiler_python_releases.h"
@@ -573,6 +574,7 @@ static bool print_expr_inner(py_source *s, xdc_writer *w, py_expr *e, unsigned d
         return wr(w, "}");
     case PE_CALL:
     {
+        if (s->current_code >= s->count || !py_r9_call(s, s->codes + s->current_code, e)) return false;
         /* Implicit first arguments are printed only by the proven decorator
          * and assertion idioms. A generic source call would insert NULL and
          * change both the protocol and the explicit argument count. */
@@ -1094,6 +1096,12 @@ static bool print_statements(py_source *s, xdc_writer *w, py_code *c, py_stmt *f
                 }
             }
             if (!py_legacy_comp65_expression(s, c, st)) return false;
+            if (py_r9_retained_string(s, c, st))
+            {
+                /* I13: 3.6-3.11 keep this string load only for an f-string statement. */
+                if (!wr(w, "f'''") || !fbody(s, w, st->a, depth + 1) || !wr(w, "'''\n")) return false;
+                break;
+            }
             if (!py_print_expr(s, w, st->a, 0) || !wr(w, "\n")) return false;
             break;
         default:

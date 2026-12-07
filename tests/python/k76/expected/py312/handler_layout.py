@@ -1,71 +1,21 @@
 # INCOMPLETE Python module; marked fallback bodies are not recovered source
 'Handler block placement, try-end markers and else/continuation ownership.\x0a\x0aCompile-only fixture: nothing here is executed by the tests.\x0a'
 def pop_until_live(queue):
-    # FALLBACK code object 1; creation site recovered; body unavailable
-    # try/except region, exit continuation or exact handler cleanup is not proven
-    ...
-    # CPython 3.12, first line 9; 98 code bytes
-    # 000000  RESUME 0
-    # 000002  NOP
-    # 000004  NOP
-    # 000006  LOAD_FAST 0 (queue)
-    # 000008  LOAD_ATTR 1 (NULL|self + pop)
-    # 000028  CALL 0
-    # 000036  STORE_FAST 1 (item)
-    # 000038  LOAD_FAST 1 (item)
-    # 000040  POP_JUMP_IF_NONE 2 (to 46)
-    # 000042  LOAD_FAST 1 (item)
-    # 000044  RETURN_VALUE
-    # 000046  JUMP_BACKWARD 22 (to 4)
-    # 000048  PUSH_EXC_INFO
-    # 000050  LOAD_GLOBAL 2 (KeyError)
-    # 000060  CHECK_EXC_MATCH
-    # 000062  POP_JUMP_IF_FALSE 13 (to 90)
-    # 000064  POP_TOP
-    # 000066  LOAD_GLOBAL 3 (NULL + KeyError)
-    # 000076  LOAD_CONST 1 (empty)
-    # 000078  CALL 1
-    # 000086  LOAD_CONST 0 (None)
-    # 000088  RAISE_VARARGS 2
-    # 000090  RERAISE 0
-    # 000092  COPY 3
-    # 000094  POP_EXCEPT
-    # 000096  RERAISE 1
-    # exception table: 8 encoded bytes (validated)
-    # exception bytes +0: 83 10 18 00 98 16 2e 03
+    while True:
+        try:
+            item = queue.pop()
+        except KeyError:
+            raise KeyError('empty') from None
+        if item is not None:
+            return item
 def drain(queue, effect):
-    # FALLBACK code object 2; creation site recovered; body unavailable
-    # try/except region, exit continuation or exact handler cleanup is not proven
-    ...
-    # CPython 3.12, first line 19; 90 code bytes
-    # 000000  RESUME 0
-    # 000002  NOP
-    # 000004  NOP
-    # 000006  LOAD_FAST 0 (queue)
-    # 000008  LOAD_ATTR 1 (NULL|self + get)
-    # 000028  CALL 0
-    # 000036  STORE_FAST 2 (item)
-    # 000038  LOAD_FAST 2 (item)
-    # 000040  POP_JUMP_IF_NONE 8 (to 58)
-    # 000042  PUSH_NULL
-    # 000044  LOAD_FAST 1 (effect)
-    # 000046  LOAD_FAST 2 (item)
-    # 000048  CALL 1
-    # 000056  POP_TOP
-    # 000058  JUMP_BACKWARD 28 (to 4)
-    # 000060  PUSH_EXC_INFO
-    # 000062  LOAD_GLOBAL 2 (LookupError)
-    # 000072  CHECK_EXC_MATCH
-    # 000074  POP_JUMP_IF_FALSE 3 (to 82)
-    # 000076  POP_TOP
-    # 000078  POP_EXCEPT
-    # 000080  RETURN_CONST 0 (None)
-    # 000082  RERAISE 0
-    # 000084  COPY 3
-    # 000086  POP_EXCEPT
-    # 000088  RERAISE 1
-    # exception table: 12 encoded bytes (validated)
-    # exception bytes +0: 83 10 1e 00 9e 09 2a 03 a9 01 2a 03
+    while True:
+        try:
+            item = queue.get()
+        except LookupError:
+            return None
+        if item is not None:
+            effect(item)
 def drain_else(queue, effect):
     while True:
         try:
@@ -208,7 +158,7 @@ def pages_else(view, show, prompt):
     # exception bytes +16: 03
 def pages_return(view, show, prompt):
     # FALLBACK code object 7; creation site recovered; body unavailable
-    # try/except region, exit continuation or exact handler cleanup is not proven
+    # try-end line marker would be respelled as a source pass
     ...
     # CPython 3.12, first line 80; 194 code bytes
     # 000000  RESUME 0

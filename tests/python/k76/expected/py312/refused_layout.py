@@ -57,7 +57,7 @@ def else_comprehension(items, first, second):
 class Pager:
     def __call__(self):
         # FALLBACK code object 3; creation site recovered; body unavailable
-        # try/except region, exit continuation or exact handler cleanup is not proven
+        # try-end line marker would be respelled as a source pass
         ...
         # CPython 3.12, first line 26; 278 code bytes
         # 000000  RESUME 0

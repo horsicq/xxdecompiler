@@ -30,7 +30,7 @@ from test_branches import write
 
 MINOR = sys.version_info[1]
 # try_else needs the 3.11 protected-region proof, which is outside K53.
-FIXTURE_RELEASES = {'try_else': (10, 12, 13)}
+FIXTURE_RELEASES = {'try_else': (10, 11, 12, 13)}  # K79: 3.11 recovers the else suite in front of the threaded latch
 
 
 def function(module, name):

@@ -41,8 +41,7 @@ EDITED = ('handler_layout', 'hole_closure', 'loop_exits')
 KNOWN_OPEN = {
     # 11: pages_else jumps 46->27/46->32 closed by R8 (py_r8_tree_review).
     # 14: loop_after_try 22->11, loop_in_handler 39->19, nested_forever 20->9 and 25->2, scan 57->6, poll 28->4
-    # closed by R8 (py_r8_forever_header); exc_end 2 +1 stays open.
-    14: {('loop_in_handler', ('exc_end', 2, 1))},
+    # closed by R8 (py_r8_forever_header); exc_end 2 +1 closed by R9's raw handler-loop return-marker proof.
 }
 
 

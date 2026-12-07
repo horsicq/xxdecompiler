@@ -637,6 +637,8 @@ bool py_k48_yes_arm(py_source *s, py_code *yes, size_t index, uint32_t pc, uint3
         *yes->result = saved;
         return false;
     }
+    /* R9: region facts are defined only for a reducible graph. */
+    if (!graph.normal.reducible) { xdc_graph_free(&graph.normal); return false; }
     size_t blocks = graph.normal.count;
     view->block_at = graph.block_at; view->block_count = blocks;
     view->block_first = (uint32_t *)xdc_arena_alloc(&s->arena, (blocks ? blocks : 1) * sizeof(uint32_t));

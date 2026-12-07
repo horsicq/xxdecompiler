@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_tail_k33.h"
+#include "xxdecompiler_python_k79.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 static py_expr *taken(py_source *s, const py_op *op, py_expr *value)
@@ -174,6 +175,7 @@ int py_loop_history(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_
      * The run is contiguous and contains no effectful or protected operation. */
     while (finish + 1 < end && none_exit(s, c, finish)) finish += 2;
     if (finish <= target || finish - normal < 4 || !none_exit(s, c, target)) return 0;
+    if (!py_k79_cloned_exits(s, c, test->first_op, body_first, tail_first, latch, normal, finish)) return -1; /* K79 */
     for (uint32_t j = test->first_op; j < body_first; j++)
         if ((ops[j].flags & PY_JUMP) && (ops[j].target < normal || ops[j].target >= finish)) return 0;
     py_code body = *c;

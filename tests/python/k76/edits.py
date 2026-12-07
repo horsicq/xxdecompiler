@@ -17,12 +17,15 @@ against the matching function of the recompiled output. A structured copy
 that does not compare equal is an accepted mismatch. Nothing is imported or
 executed.
 """
+import ctypes as _ctypes, sys as _sys  # I13: crashes end with their code, never a Windows dialog
+if _sys.platform == 'win32': _ctypes.windll.kernel32.SetErrorMode(_ctypes.windll.kernel32.SetErrorMode(0) | 0x0001 | 0x0002 | 0x8000)
 import argparse, ast, dis, importlib.util, json, marshal, opcode, subprocess, sys, time, types
 from pathlib import Path
 
 TESTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TESTS))
 import compare_code as oracle
+from sweep_batches import compare_copy, run_isolated
 import test_proof_gaps as H
 
 MINOR = sys.version_info[1]
@@ -258,7 +261,7 @@ def tree(code):
             yield from tree(c)
 
 
-def run_batch(driver, work, stem, name, text, muts, nested):
+def run_batch(driver, work, stem, name, text, muts, nested, timeout=600):
     """Copies of one function, copy i mutated by muts[i]; returns per-copy rows."""
     pieces = []
     for i in range(len(muts)):
@@ -293,7 +296,7 @@ def run_batch(driver, work, stem, name, text, muts, nested):
         pyc.write_bytes(importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(module))
     if out.exists():
         out.unlink()
-    proc = subprocess.run([str(driver), str(pyc), str(out)], capture_output=True, timeout=600,
+    proc = subprocess.run([str(driver), str(pyc), str(out)], capture_output=True, timeout=timeout,
                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
     rows = []
     if proc.returncode not in (0, 2):
@@ -302,9 +305,9 @@ def run_batch(driver, work, stem, name, text, muts, nested):
     labels = [c for c in tree(module)]
     assert len(labels) == len(unit['code_objects']), (len(labels), len(unit['code_objects']))
     outcome = {}
-    for c, o in zip(labels, unit['code_objects']):
+    for at, (c, o) in enumerate(zip(labels, unit['code_objects'])):
         if '__m' in c.co_name and not c.co_name.startswith('outer__m'):
-            outcome[c.co_name] = (o['outcome'], o['reason'], c)
+            outcome[c.co_name] = (o['outcome'], o['reason'], c, at)
     module_status = oracle.compare_paths(pyc, out, unit=unit)['status']
     try:
         candidate = compile(out.read_bytes(), '<k76>', 'exec', dont_inherit=True, optimize=0)
@@ -316,17 +319,21 @@ def run_batch(driver, work, stem, name, text, muts, nested):
         if not applied.get(i):
             continue
         key = '%s__m%d' % (name, i)
-        res, reason, orig = outcome[key]
+        res, reason, orig, at = outcome[key]
         status = res
+        detail = {}
         if res == 'structured':
             cand = cands.get(key) if cands else None
-            cmp = oracle.compare_objects(orig, cand) if cand is not None else dict(status='missing', reason='missing')
+            native = unit['code_objects'][at:at + sum(1 for _ in tree(orig))]
+            cmp = compare_copy(orig, cand, native) if cand is not None else dict(status='missing', reason='missing')
             status = 'verified' if cmp['status'] == 'verified' else 'MISMATCH'
             if status == 'MISMATCH':
                 reason = 'CMP: ' + str(cmp.get('reason'))
+            if cmp.get('recursive_mismatch'):
+                detail['opaque_child_difference'] = cmp['recursive_mismatch']
         elif res == 'failed':
             status = 'failed'
-        rows.append(dict(i=i, m=list(muts[i]), status=status, reason=reason))
+        rows.append(dict(i=i, m=list(muts[i]), status=status, reason=reason, **detail))
     return rows, module_status
 
 
@@ -354,20 +361,25 @@ def main():
             for at in range(0, len(muts), a.chunk):
                 part = muts[at:at + a.chunk]
                 stem = '%s_%s_%d%s' % (seed.stem, name, at, '_n' if a.nested else '')
-                rows, mstatus = run_batch(a.driver, work, stem, name, text, part, a.nested)
-                for r in rows:
-                    r.update(seed=seed.stem, function=name, release=TAG, module_status=mstatus)
-                    counts[r['status']] = counts.get(r['status'], 0) + 1
-                    if r['status'] in ('MISMATCH', 'failed', 'driver_failed'):
-                        print('!!', r, flush=True)
-                results.extend(rows)
+                run = lambda stem, name, text, part: run_batch(a.driver, work, stem, name, text, part, a.nested)
+                for rows, mstatus in run_isolated(run, stem, name, text, part):
+                    for r in rows:
+                        r.update(seed=seed.stem, function=name, release=TAG, module_status=mstatus)
+                        r['edit'] = at + r.get('i', 0)  # I13: index into muts, stable through batch splitting
+                        counts[r['status']] = counts.get(r['status'], 0) + 1
+                        if r['status'] in ('MISMATCH', 'failed', 'driver_failed', 'driver_timeout'):
+                            print('!!', r, flush=True)
+                    results.extend(rows)
             print(TAG, seed.stem, name, len(muts), counts, '%.0fs' % (time.time() - t0), flush=True)
     (work / ('summary%s.json' % ('_nested' if a.nested else ''))).write_text(json.dumps(results, indent=1) + chr(10))
     totals = {}
     for r in results:
         totals[r['status']] = totals.get(r['status'], 0) + 1
+        if r['status'] == 'verified' and r.get('opaque_child_difference'):
+            # I13: parent-only credit (an opaque child differs); kept visible beside 'verified'.
+            totals['verified_parent'] = totals.get('verified_parent', 0) + 1
     print(TAG, 'edits', len(results), totals, flush=True)
-    return 1 if any(r['status'] in ('MISMATCH', 'failed', 'driver_failed') for r in results) else 0
+    return 1 if any(r['status'] in ('MISMATCH', 'failed', 'driver_failed', 'driver_timeout') for r in results) else 0
 
 
 if __name__ == '__main__':

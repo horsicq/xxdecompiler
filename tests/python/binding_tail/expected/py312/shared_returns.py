@@ -1,7 +1,4 @@
 # INCOMPLETE Python module; marked fallback bodies are not recovered source
-# opaque compiler bindings only; imports and values are not recovered source
-if False:
-    import _ as backend
 # finally/with cleanup requires P8 pending-exit recovery
 ...
 # CPython 3.12, first line 1; 136 code bytes
@@ -67,7 +64,7 @@ if False:
 # FALLBACK detached definition; defaults, annotations, decorators and bases unknown
 def shared_arm(flag, item, value):
     # FALLBACK code object 1; creation site recovered; body unavailable
-    # detached imported call has a shared effectful tail before adjacent implicit returns
+    # shared constant assignment before adjacent implicit returns changes exit cloning
     ...
     # CPython 3.12, first line 12; 96 code bytes
     # 000000  RESUME 0

@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_protected_loops.h"
 #include "xxdecompiler_python_exception_tail.h"
 #include "xxdecompiler_python_k80.h"
+#include "xxdecompiler_python_k79.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 static bool jump(const py_op *p)
 {
@@ -274,7 +275,8 @@ int py_compose_try_bounds(py_source *s, py_code *c, const py_try_region *r, uint
             return 1;
         }
         if ((loop && r->dispatch > end && bound <= end)
-            || py_protected_loop_continuation(s, c, r, loop, bound, end))
+            || py_protected_loop_continuation(s, c, r, loop, bound, end)
+            || py_k79_forever_try(s, c, r, loop, bound, end)) /* K79: handlers directly behind `while True:` */
         {
             *protected_end = *normal_end = *join = bound;
             return 1;

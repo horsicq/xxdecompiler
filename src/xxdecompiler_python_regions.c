@@ -46,7 +46,9 @@
 #include "xxdecompiler_python_k72.h"
 #include "xxdecompiler_python_k76.h"
 #include "xxdecompiler_python_r8.h"
+#include "xxdecompiler_python_r9.h"
 #include "xxdecompiler_python_k77.h"
+#include "xxdecompiler_python_k79.h"
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -384,9 +386,11 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
         return c->class_body == class_body;
     if (c->result->reason[0])
         return false;
+    if (!py_r9_graph(c)) return false;
     if (!py_legacy_proof_prepare(s, c)) return false;
     c->class_body = class_body;
     c->state = 1;
+    py_k79_begin(s, c);
     if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
     {
         const char *name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
@@ -843,9 +847,11 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     if (!py_k76_block_order(s, c)) { c->state = 1; return false; } /* K76: handler blocks in source emission order */
     if (!py_k76_pass_markers(s, c)) { c->state = 1; return false; } /* K76: a try-end line marker is not a source pass */
     if (!py_r8_tree_review(s, c)) { c->state = 1; return false; } /* R8: table entries, 3.11 handler exits */
+    if (!py_k79_final(s, c)) { c->state = 1; return false; } /* K79: exits of loops around protected code */
     if (!py_k66_input(s, c)) { c->state = 1; return false; } /* K66: block-stack admission, after named guards */
     if (!py_r6_input(s, c)) { c->state = 1; return false; } /* R6: raw facts the wave-8 proofs relied on */
     if (!py_k78_input(s, c)) { c->state = 1; return false; }
+    if (!py_r9_tree(s, c)) { c->state = 1; return false; }
     return true;
 resource:
     py_tables_preflight_done(s, c);
@@ -2757,7 +2763,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 a->text = p->id == OP(POP_JUMP_IF_NONE) ? "is not" : "is";
                 /* K33: a 3.11 None test keeps its operand's origin so the rotated-loop proofs can compare the cloned latch test. */
                 /* K42: and on unprotected 3.12/3.13 (rotated None loops). */
-                if (py_k42_none_origin(c)) a->first_op = a->a->first_op;
+                if (py_k42_none_origin(c) || py_k79_none_origin(s, c, (uint32_t)pc, a->a->first_op)) a->first_op = a->a->first_op; /* K79: protected 3.12/3.13 */
                 truth = false;
             }
             if (truth && !top && c->exception_count && loop && loop->form == 3 && target == loop->latch)
