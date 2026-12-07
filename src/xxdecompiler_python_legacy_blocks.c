@@ -4,6 +4,8 @@
 #include "xxdecompiler_python_legacy_protected.h"
 #include "xxdecompiler_python_legacy_exits56.h"
 #include "xxdecompiler_python_k74.h"
+#include "xxdecompiler_python_k78.h"
+#include "xxdecompiler_python_legacy_tests.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
 /* CPython 3.6/3.7 loops that contain protected blocks (SETUP_EXCEPT,
@@ -110,13 +112,14 @@ bool py_legacy_protected_loops(py_norm *n, xdc_arena *arena, size_t *work, xxdec
              * The separate proof keeps their target and jump kinds exact;
              * the block-state solver still checks every runtime unwind. */
             if (!cycles || (guarded[i] && cycles > 1 && !py_legacy_protected_latches(n, scope, i, pop[i], work))) goto shape;
-            if (guarded[i] && p->target > pop[i] + 1u)
+            if (guarded[i] && p->target > pop[i] + 1u && !py_k78_protected_else(n, scope, pop, i, work))
             {
                 py_reason(r, p, "legacy protected loop else requires a paired source-suite boundary proof");
                 return false;
             }
             p->id = OP(NOP);
             p->flags = PY_LEGACY_LOOP;
+            if (guarded[i] && p->target > pop[i] + 1u) py_legacy_test_lines_norm(n);
         }
         else if (p->id == OP(POP_BLOCK))
         {

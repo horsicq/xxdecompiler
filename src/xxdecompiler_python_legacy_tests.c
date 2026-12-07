@@ -8,6 +8,10 @@
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TEST_CAP 64
 #define PY_LEGACY_TEST_LINES UINT32_C(0x100000)
+void py_legacy_test_lines_norm(const py_norm *n)
+{
+    if (n && n->ops && n->count) n->ops[0].flags |= PY_LEGACY_TEST_LINES;
+}
 void py_legacy_test_lines_mark(const py_code *c)
 {
     if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 9) && c->norm.count)

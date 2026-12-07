@@ -39,10 +39,10 @@ EDITED = ('handler_layout', 'hole_closure', 'loop_exits')
 # Accepted mismatching edits that the I10 base accepts too and K76 leaves open (see reports/K76.md).
 # The sweep must find exactly these: a new one fails the test, and so does a closed one still listed.
 KNOWN_OPEN = {
-    11: {('pages_else', ('jump', 46, 27)), ('pages_else', ('jump', 46, 32))},
-    14: {('loop_after_try', ('jump', 22, 11)), ('loop_in_handler', ('jump', 39, 19)), ('loop_in_handler', ('exc_end', 2, 1)),
-         ('nested_forever', ('jump', 20, 9)), ('nested_forever', ('jump', 25, 2)), ('scan', ('jump', 57, 6)),
-         ('poll', ('jump', 28, 4))},
+    # 11: pages_else jumps 46->27/46->32 closed by R8 (py_r8_tree_review).
+    # 14: loop_after_try 22->11, loop_in_handler 39->19, nested_forever 20->9 and 25->2, scan 57->6, poll 28->4
+    # closed by R8 (py_r8_forever_header); exc_end 2 +1 stays open.
+    14: {('loop_in_handler', ('exc_end', 2, 1))},
 }
 
 

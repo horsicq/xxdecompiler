@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_k70.h"
 #include "xxdecompiler_python_k74.h"
+#include "xxdecompiler_python_k77.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
@@ -91,7 +92,7 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
                 && n->ops[p->target].id != OP(POP_TOP)));
         if (!manager && !final) continue;
         if (py_legacy_cleanup_erased(n)) goto refuse;
-        if (!spend(s) || ++count > 64 || c->view.metadata.flags & (0x20u | 0x80u | 0x200u)) goto refuse;
+        if (!spend(s) || ++count > 64 || (c->view.metadata.flags & (0x20u | 0x80u | 0x200u) && !py_k77_suspended_plan(c))) goto refuse; /* K77 */
         uint32_t h = p->target, end = h;
         bool terminal = false;
         if (h <= pc + 1 || h >= n->count) goto refuse;
@@ -103,9 +104,11 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
         }
         else
         {
-            while (end < n->count && n->ops[end].raw.id != OP(END_FINALLY))
+            unsigned k77_open = 0; /* K77: try/except statements inside the suite */
+            while (end < n->count && (n->ops[end].raw.id != OP(END_FINALLY) || k77_open))
             {
                 if (!spend(s)) goto refuse;
+                if (py_k77_suite_try(c, end, &k77_open)) { ++end; continue; }
                 const py_legacy_cleanup *inner = py_legacy_cleanup_setup(n, end);
                 if (inner) { end = inner->end + 1; continue; }
                 /* A cleanup which changes the pending exit needs a separate

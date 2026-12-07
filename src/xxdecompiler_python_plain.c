@@ -9,6 +9,7 @@
 #include "xxdecompiler_python_flow314.h"
 #include "xxdecompiler_python_values314.h"
 #include "xxdecompiler_python_k67.h"
+#include "xxdecompiler_python_k80.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TEST_CAP 64
 
@@ -97,7 +98,8 @@ int py_plain_value_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uin
     py_expr **stack, size_t *top, py_loop *loop, unsigned depth, uint32_t *after)
 {
     const py_op *ops = c->norm.ops;
-    if ((!supported(c) && !py314_unprotected_input(s, c)) || depth >= 64 || *top < 2 || pc >= end || end > c->norm.count
+    if ((!supported(c) && !py314_unprotected_input(s, c) && !py_k80_plain_candidate(c))
+        || depth >= 64 || *top < 2 || pc >= end || end > c->norm.count
         || !pop_test(ops + pc)) return 0;
     /* A kept Boolean or comparison middle value is an existing expression
      * protocol, not a pending call/operator prefix for this tail proof. */
@@ -120,6 +122,7 @@ int py_plain_value_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uin
     }
     if (finish >= end || ops[finish].id != ops[target - 1].id || ops[finish].arg != ops[target - 1].arg) return 0;
     ++finish;
+    if (c->exception_count && !py_k80_plain_tail(s, c, pc, finish, loop)) return 0;
     uint32_t length = 0;
     while (length < target - pc - 2 && length < finish - target - 1)
     {

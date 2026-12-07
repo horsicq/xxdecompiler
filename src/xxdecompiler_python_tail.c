@@ -56,6 +56,9 @@ int py_tail_condition(py_source *s, py_code *c, size_t index, uint32_t pc,
 {
     uint32_t at = pc + 1;
     const py_op *p = c->norm.ops;
+    /* H12: the region tables exist only for a reducible graph (source.c);
+     * without them no loop or dominator fact can be checked, so do not fold. */
+    if (!c->block_at || !c->loops || !c->dominators || !c->block_count) return 0;
     for (unsigned terms = 0; terms < 64; terms++)
     {
         uint32_t test = at;

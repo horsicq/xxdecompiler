@@ -16,7 +16,7 @@ import compare_code as oracle
 from test_generators import invoke, write_pyc
 
 REFUSALS = {'multiple_three', 'ordinary_returns', 'while_continue',
-            'negative_nested_handler', 'negative_none_branch','protected_context_branch'}
+            'negative_nested_handler', 'protected_context_branch'}  # K80: negative_none_branch is now verified (bare return in a with suite)
 RELEASE_REFUSALS = {'py310': {'mixed_async_sync','mixed_sync_async'},
                     'py311': {'loop_break_join'}, 'py312': {'mixed_async_sync'}, 'py313': {'mixed_async_sync'}}
 

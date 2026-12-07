@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_protected_loops.h"
 #include "xxdecompiler_python_exception_tail.h"
+#include "xxdecompiler_python_k80.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 static bool jump(const py_op *p)
 {
@@ -251,6 +252,11 @@ int py_compose_try_bounds(py_source *s, py_code *c, const py_try_region *r, uint
         }
     if (continuation == PY_NO_INDEX)
     {
+        if (bound < end && py_k80_next_try(s, c, r, bound))
+        {
+            *protected_end = *normal_end = *join = bound;
+            return 3;
+        }
         if (bound == end && r->dispatch > end)
         {
             *protected_end = *normal_end = *join = bound;

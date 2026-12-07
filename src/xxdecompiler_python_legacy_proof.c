@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_history55.h"
 #include "xxdecompiler_python_legacy_tests.h"
+#include "xxdecompiler_python_k77.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
@@ -274,6 +275,7 @@ static bool not_suite(py_source *s, py_code *c, py_stmt *first, unsigned depth)
 bool py_legacy_proof_not(py_source *s, py_code *c)
 {
     if (c->view.mode != PY(6)) return true;
+    if (!py_k77_not_owned(s, c)) return false; /* K77 */
     int found = jump_not(s, c, c->return_value, false, 0);
     if (found > 0) py_reason(c->result, NULL, "3.6 Boolean test needs a jump-level not that its compiler evaluates as a value");
     if (!found && not_suite(s, c, c->first, 0))

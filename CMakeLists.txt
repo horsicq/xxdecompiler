@@ -149,6 +149,8 @@ if(XXDECOMPILER_ENABLE_PYTHON)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_r6.c src/xxdecompiler_python_r6.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k69.c src/xxdecompiler_python_k69.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k74.c src/xxdecompiler_python_k74.h)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_r8.c src/xxdecompiler_python_r8.h)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_python_k77.c src/xxdecompiler_python_k77.h)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_python.c src/xxdecompiler_python_input.c
         src/xxdecompiler_python_validate.c src/xxdecompiler_python_unit.c
         src/xxdecompiler_python_norm.c src/xxdecompiler_python_cfg.c src/xxdecompiler_python_flow.c
@@ -198,6 +200,8 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_k68_pool.c
         src/xxdecompiler_python_k72.c src/xxdecompiler_python_k72.h
         src/xxdecompiler_python_k76.c src/xxdecompiler_python_k76.h
+        src/xxdecompiler_python_k78.c src/xxdecompiler_python_k78.h
+        src/xxdecompiler_python_k80.c src/xxdecompiler_python_k80.h
         src/xxdecompiler_python_plain.c src/xxdecompiler_python_proof.c
         src/xxdecompiler_python_loadable.c src/xxdecompiler_python_damaged.c
         src/xxdecompiler_python_values.c

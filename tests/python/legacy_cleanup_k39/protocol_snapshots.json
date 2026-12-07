@@ -3,10 +3,10 @@
     "legacy_protocols/expected/py36/detached.py": {
       "input": "legacy_protocols/inputs/detached.py",
       "input_sha256": "040e40b187d128afc3d68d17e0e8dadf69e2da888137498138f4e11c032318b2",
-      "replacement": "legacy_cleanup_k39/compat/py36/detached.py",
+      "replacement": "k78/compat/py36/detached.py",
       "original_sha256": "24e7dac8bafa5d127f01f038bbbbaaff4399adb501f12f52f0fbb89da7958534",
-      "replacement_sha256": "fc6ca261cf55ecb64d7f927054b9de995c9bcbf5e6390c5136107e13da214bf0",
-      "purpose": "More specific K39 fallback diagnostic; no verification credit change"
+      "replacement_sha256": "e0fbdcc236f2bd82a578df38232d41cff002f138ac8d686cf1c1113d89c08e85",
+      "purpose": "K78 verified module gain from shared-cleanup None allocation; historical snapshots unchanged"
     },
     "legacy_protocols/expected/py36/protected_suspension.py": {
       "input": "legacy_protocols/inputs/protected_suspension.py",
@@ -19,10 +19,10 @@
     "legacy_protocols/expected/py37/detached.py": {
       "input": "legacy_protocols/inputs/detached.py",
       "input_sha256": "040e40b187d128afc3d68d17e0e8dadf69e2da888137498138f4e11c032318b2",
-      "replacement": "legacy_cleanup_k39/compat/py37/detached.py",
+      "replacement": "k78/compat/py37/detached.py",
       "original_sha256": "edc75274338d51478042aa5b72f6d57cae6110637fc3dc371509e908b815d2df",
-      "replacement_sha256": "d7c69b711944102d3d761b1e750adaa347c2e0810b36d814943a2530c0b394ff",
-      "purpose": "More specific K39 fallback diagnostic; no verification credit change"
+      "replacement_sha256": "e0fbdcc236f2bd82a578df38232d41cff002f138ac8d686cf1c1113d89c08e85",
+      "purpose": "K78 verified module gain from shared-cleanup None allocation; historical snapshots unchanged"
     },
     "legacy_protocols/expected/py37/protected_suspension.py": {
       "input": "legacy_protocols/inputs/protected_suspension.py",

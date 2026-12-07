@@ -24,12 +24,13 @@ def main():
     parser.add_argument('--driver', type=Path, required=True)
     parser.add_argument('--work', type=Path, required=True)
     parser.add_argument('--no-snapshots', action='store_true')
+    parser.add_argument('--update-snapshots', action='store_true', help='write the k65 fixture snapshots (I12)')
     args = parser.parse_args()
     args.work.mkdir(parents=True, exist_ok=True)
     tag = 'py%d%d' % sys.version_info[:2]
     rows = []
 
-    def check(label, root, children=(), refused=(), complete=False, reason=None):
+    def check(label, root, children=(), refused=(), complete=False, reason=None, opaque=()):
         pyc, output = args.work / (label + '.pyc'), args.work / (label + '.py')
         support.write_pyc(pyc, root)
         unit = support.run(args.driver, pyc, output)
@@ -51,25 +52,36 @@ def main():
             assert matches and all(o['outcome'] in ('fallback', 'failed') and o['reason'] for o in matches), (label, name, row)
             if reason:
                 assert any(reason in o['reason'] for o in matches), (label, reason, row)
+        # I12: an opaque-parent case must keep its parent a fallback.
+        for name in opaque:
+            matches = [o for o in unit['code_objects'] if o['qualified_name'].split('.')[-1] == name]
+            assert matches and all(o['outcome'] in ('fallback', 'failed') for o in matches), (label, name, row)
         if complete:
             assert unit['complete'] and result['status'] == 'verified', row
         return output
 
     # ---- fixtures with compiler-specific snapshots ----
-    for path in sorted((HERE / 'k65/sources').glob('*.py')):
+    for path in sorted((HERE / 'k65/sources').glob('*.py')) + sorted((HERE / 'k65/opaque_pending').glob('*.py')):
         root = compile(path.read_bytes(), str(path), 'exec', dont_inherit=True, optimize=0)
-        children = ('<listcomp>', '<setcomp>', '<dictcomp>') if path.stem == 'opaque_comprehensions' else ()
-        output = check(path.stem, root, children=children, complete=path.stem != 'opaque_comprehensions')
+        opaque_stems = ('opaque_comprehensions', 'opaque_pending_comprehensions')
+        children = ('<listcomp>', '<setcomp>', '<dictcomp>') if path.stem in opaque_stems else ()
+        # I12: the pending fixture keeps both parents fallbacks (pending exit changed in the finally suite).
+        opaque = ('drive_parts', 'keyword_parts') if path.stem == 'opaque_pending_comprehensions' else ()
+        output = check(path.stem, root, children=children, complete=path.stem not in opaque_stems, opaque=opaque)
+        snapshot = HERE / 'k65/expected' / tag / path.name
+        if args.update_snapshots:
+            snapshot.parent.mkdir(parents=True, exist_ok=True)
+            snapshot.write_bytes(output.read_bytes())
         if not args.no_snapshots:
-            assert output.read_bytes() == (HERE / 'k65/expected' / tag / path.name).read_bytes(), (tag, path)
+            assert output.read_bytes() == snapshot.read_bytes(), (tag, path)
 
     # ---- opaque-parent comprehension creation sites ----
     opaque = support.module('def outer(items, sep):\n'
                             '    found = [item.strip(sep) for item in items if item]\n'
-                            '    try:\n        yield found\n    finally:\n        sep += 1\n')
+                            '    try:\n        yield found\n    finally:\n        if sep:\n            return\n')
     parent = support.child(opaque, 'outer')
     comp = support.child(parent, '<listcomp>')
-    check('comp-control', opaque, children=('<listcomp>',))
+    check('comp-control', opaque, children=('<listcomp>',), opaque=('outer',))
     for label in ('qualname', 'locals-qualname', 'defaults-flag', 'closure-tuple-short', 'interior-entry'):
         changed = support.decode(parent)
         make = next(i for i, r in enumerate(changed) if r[0] == 'MAKE_FUNCTION')
@@ -92,14 +104,14 @@ def main():
                     r[2] += 2
             changed[:0] = [['LOAD_FAST', 0, None], ['POP_JUMP_IF_TRUE', 0, make + 2]]
         edited = support.recode(parent, changed, **extra)
-        check('comp-site-' + label, support.with_child(opaque, 'outer', edited), refused=('<listcomp>',))
+        check('comp-site-' + label, support.with_child(opaque, 'outer', edited), refused=('<listcomp>',), opaque=('outer',))
     for label, fields in (
             ('extra-stack', dict(co_stacksize=comp.co_stacksize + 1)),
             ('unused-constant', dict(co_consts=comp.co_consts + ('unused',))),
             ('input-name', dict(co_varnames=('_0',) + comp.co_varnames[1:])),
             ('generator-flag', dict(co_flags=comp.co_flags | 0x20))):
         edited = support.with_child(parent, '<listcomp>', support.changed(comp, **fields))
-        check('comp-child-' + label, support.with_child(opaque, 'outer', edited), refused=('<listcomp>',))
+        check('comp-child-' + label, support.with_child(opaque, 'outer', edited), refused=('<listcomp>',), opaque=('outer',))
 
     # Nested comprehension below a structured parent: CPython adds no
     # ".<locals>" below a comprehension scope.

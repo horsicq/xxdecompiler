@@ -7,6 +7,9 @@
 #include "xxdecompiler_python_k59.h"
 #include "xxdecompiler_python_k68.h"
 #include "xxdecompiler_python_k70.h"
+#include "xxdecompiler_python_k78.h"
+#include "xxdecompiler_python_legacy_tests.h"
+#include "xxdecompiler_python_legacy_proof.h"
 #include "xxdecompiler_python_tables.h"
 #include "xxdecompiler_python_allocation.h"
 #include "xxdecompiler_python_binding_provenance.h"
@@ -229,7 +232,7 @@ static bool literal(name_order *o, xxbyte_python_object object, unsigned depth)
  * __aenter__); the code generator allocates it where the exit is emitted. */
 static bool with_none(name_order *o)
 {
-    if (!py_k53_with_none_mode(o->c) || !o->check_constants || o->dead) return true; /* K53: also 3.10-3.13 */
+    if ((!py_k53_with_none_mode(o->c) && (o->legacy || !py_k78_handler_none(o->c))) || !o->check_constants || o->dead) return true;
     for (uint32_t i = 0; i < o->c->view.metadata.const_count; i++)
     {
         xxbyte_python_object value;
@@ -238,7 +241,11 @@ static bool with_none(name_order *o)
         --o->s->work;
         if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &value) != XXBYTE_STATUS_OK
             || xxbyte_python_object_info(o->s->file, value, &d) != XXBYTE_STATUS_OK) return false;
-        if (d.kind == XXBYTE_PYTHON_OBJECT_NONE) return ordered(o, i);
+        if (d.kind == XXBYTE_PYTHON_OBJECT_NONE)
+        {
+            if (py_k78_handler_none(o->c) && !o->constants[i]) py_legacy_test_lines_mark(o->c);
+            return ordered(o, i);
+        }
     }
     return false;
 }
@@ -654,6 +661,7 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
                 break;
             }
             if (!expr(o, st->a, depth + 1) || !expr(o, st->b, depth + 1) || !suite(o, st->body, depth + 1)) return false;
+            if (py_k78_cleanup_none(o->c) && !with_none(o)) return false;
             break;
         case PS_FINALLY:
         {
@@ -662,6 +670,7 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             o->pending_finally = st->orelse;
             if (!suite(o, st->body, depth + 1)) return false;
             o->pending_finally = saved;
+            if (py_k78_cleanup_none(o->c) && !with_none(o)) return false;
             if (!py_k70_finally_first(o->c) && !suite(o, st->orelse, depth + 1)) return false;
             break;
         }
@@ -678,7 +687,7 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
                 if (named) ++o->handler_depth, ++o->handler_loop;
                 bool handled = suite(o, h->body, depth + 1);
                 if (named) --o->handler_depth, --o->handler_loop;
-                if (!handled || (named && !with_none(o))) return false;
+                if (!handled || ((named || (h->name && py_k78_handler_none(o->c))) && !with_none(o))) return false;
                 if ((st->flags & 2) && h->name)
                     for (uint32_t i = 0; i < o->c->view.metadata.const_count; i++)
                     {
@@ -692,6 +701,7 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
                     }
             }
             if (((st->flags & 2) || o->c->view.mode < XXBYTE_PYTHON_MODE(3, 11)) && !suite(o, st->orelse, depth + 1)) return false;
+            if (st->finalbody && py_k78_cleanup_none(o->c) && !with_none(o)) return false;
             if (!py_k70_finally_first(o->c) && !suite(o, st->finalbody, depth + 1)) return false;
             break;
         case PS_DEF:
@@ -1071,11 +1081,12 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
 /* Preserve the established traversal, then try bounded allocation alternatives. */
 bool py_scope_order(py_source *s, py_code *c)
 {
+    if (!py_k78_cleanup_constants(s, c)) return false;
     c->table_legacy = scope_order(s, c, true, false) ? 2 : 1;
     if (c->table_legacy != 2 && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK
         && scope_order(s, c, true, true)
         && !(c->exception_count && (c->view.metadata.flags & 1u))) c->table_legacy = 2;
-    if (c->table_legacy == 2 && !c->table_gain) return true;
+    if (c->table_legacy == 2 && !c->table_gain) return py_legacy_proof_lines(s, c);
     size_t available = s->work, cap = available / 4;
     if (cap > 262144u) cap = 262144u;
     if (!cap) return false;
@@ -1099,5 +1110,5 @@ bool py_scope_order(py_source *s, py_code *c)
     bool limited = !s->work;
     s->work = available - (cap - s->work);
     if (limited) { c->table_failure = 4; c->table_expected = (uint32_t)cap; }
-    return ok && !limited;
+    return ok && !limited && py_legacy_proof_lines(s, c);
 }

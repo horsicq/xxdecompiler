@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_placement.h"
+#include "xxdecompiler_python_k78.h"
 #include <stdlib.h>
 #include <string.h>
 #ifdef PY_PROVENANCE_TRACE
@@ -852,6 +853,12 @@ static bool tail_items(pv *m, uint32_t owner, uint8_t role, const py_handler *h,
     case R_HANDLER:
     {
         if (!h || (st->flags & 2) || (h->name && !h->type)) return false;
+        if (!h->type && !h->name && !h->next && !st->orelse && !st->finalbody
+            && pos->open && py_k78_return_latch(m->s, c, pos->pc))
+        {
+            pos->open = false;
+            return true;
+        }
         if (!h->name)
         {
             if (!plain(m, pos, seek, OP(POP_EXCEPT), node) || !jump(m, pos, seek, false, L_END, owner, node, depth)) return false;

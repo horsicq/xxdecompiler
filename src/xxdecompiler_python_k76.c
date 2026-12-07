@@ -41,6 +41,8 @@ static bool k76_expr(k76_order *o, const py_expr *e, unsigned depth)
         if (!k76_expr(o, e->items[i], depth + 1)) return false;
     for (const py_comp_clause *cl = e->clauses; cl; cl = cl->next)
         if (!k76_expr(o, cl->target, depth + 1) || !k76_expr(o, cl->value, depth + 1)) return false;
+    /* R8: type parameters and deferred annotations are walked too. */
+    if (!k76_expr(o, e->type_params, depth + 1) || !k76_expr(o, e->deferred_annotations, depth + 1)) return false;
     return true;
 }
 static bool k76_place(k76_order *o, uint32_t low, uint32_t high)
@@ -81,6 +83,34 @@ static bool k76_if_leaves(k76_order *o, const py_stmt *st, unsigned depth)
     }
     return false;
 }
+static bool k76_suite(k76_order *o, const py_stmt *st, unsigned depth);
+/* R8: suites of a try statement whose own blocks have other emission rules
+ * (finally copies, except*), walked in emission order: protected suite,
+ * else suite, handler type headers and suites. A PS_FINALLY keeps its
+ * finally suite in orelse.
+ * I12 (R8 review): the finally suite is walked too. It is emitted more than
+ * once, so its blocks are ordered among themselves only (own cursor), not
+ * against the rest of the statement. */
+static bool k76_unordered_try(k76_order *o, const py_stmt *st, unsigned depth)
+{
+    if (!k76_suite(o, st->body, depth + 1)) return false;
+    if (st->kind != PS_FINALLY)
+    {
+        if (!k76_suite(o, st->orelse, depth + 1)) return false;
+        for (const py_handler *h = st->handlers; h; h = h->next)
+            if (!k76_header(o, h->type, NULL, NULL) || !k76_suite(o, h->body, depth + 1)) return false;
+    }
+    const py_stmt *final_suite = st->kind == PS_FINALLY ? st->orelse : st->finalbody;
+    if (final_suite)
+    {
+        uint32_t cursor = o->cursor;
+        o->cursor = PY_NO_INDEX;
+        bool ordered = k76_suite(o, final_suite, depth + 1);
+        o->cursor = cursor;
+        if (!ordered) return false;
+    }
+    return true;
+}
 static bool k76_suite(k76_order *o, const py_stmt *st, unsigned depth)
 {
     if (depth > 64) { o->failed = true; return false; }
@@ -88,12 +118,22 @@ static bool k76_suite(k76_order *o, const py_stmt *st, unsigned depth)
     {
         if (!o->s->work) { o->failed = true; return false; }
         --o->s->work;
-        if (st->kind == PS_FINALLY || (st->kind == PS_TRY && st->finalbody)) continue;
+        if (st->kind == PS_FINALLY || (st->kind == PS_TRY && st->finalbody))
+        {
+            /* R8: the copied finally suite is not ordered; the protected suites are. */
+            if (!k76_unordered_try(o, st, depth)) return false;
+            continue;
+        }
         if (st->kind == PS_TRY)
         {
             const struct py_try_region *r = py_table_statement_try(o->s, o->c, st);
             if (!o->s->work) { o->failed = true; return false; }
-            if (!r) continue; /* except* or an unrecorded protocol: not ordered here. */
+            if (!r)
+            {
+                /* except* or an unrecorded protocol: its own dispatch is not ordered (R8: its suites are). */
+                if (!k76_unordered_try(o, st, depth)) return false;
+                continue;
+            }
             if (!k76_suite(o, st->body, depth + 1) || !k76_suite(o, st->orelse, depth + 1)) return false;
             if (r->dispatch >= o->c->norm.count) { o->failed = true; return false; }
             if (!k76_place(o, r->dispatch, r->dispatch)) return false;

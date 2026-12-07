@@ -15,11 +15,14 @@
 #include "xxdecompiler_python_legacy_provenance.h"
 #include "xxdecompiler_python_legacy_else64.h"
 #include "xxdecompiler_python_k69.h"
+#include "xxdecompiler_python_k78.h"
 #include "xxdecompiler_python_k74.h"
+#include "xxdecompiler_python_k77.h"
 #include "xxdecompiler_python_k52.h"
 #include "xxdecompiler_python_k58.h"
 #include "xxdecompiler_python_k68.h"
 #include "xxdecompiler_python_table_proof.h"
+#include "xxdecompiler_python_k80.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_exception_preflight(const py_norm *n, xxdecompiler_unit_code_result *r)
@@ -768,6 +771,8 @@ static bool prepare_legacy(py_source *s, py_code *c)
             h->end = h->next;
             if (h->bare) bound = h->end = h->next = py_k69_handler_bound(s, c, r, h->first,
                 py_legacy_handler_bound(s, c, r, h->first, h->end));
+            if (h->bare) bound = h->end = h->next = py_k78_handler_bound(s, c, r, h->first, h->end);
+            if (bound == PY_NO_INDEX || !s->work) return false;
             if (h->bare && !py_r6_bare_reraiser(s, c, r, h)) return false; /* R6 */
             if (h->name)
             {
@@ -828,7 +833,7 @@ static bool prepare_legacy(py_source *s, py_code *c)
             if (h->bare)
                 for (size_t header = 0; header < c->block_count; header++)
                     if (c->loops[header * c->block_count + c->block_at[setup]] && !py_tail_bare_loop(s, c, r, h)
-                        && !py_k69_bare_loop(s, c, r, h))
+                        && !py_k69_bare_loop(s, c, r, h) && !py_k78_bare_loop(s, c, r, h))
                     {
                         py_reason(c->result, ops + setup, "legacy bare-handler loop boundary is not proven");
                         return false;
@@ -877,6 +882,7 @@ bool py_exception_prepare(py_source *s, py_code *c)
     memset(c->exc_skip, 0, c->norm.count);
     memset(c->exception_claimed, 0, c->exception_count);
     if (!py_cleanup_prepare(s, c)) return false;
+    if (!py_k80_legacy_exit_entries(s, c)) return false; /* K80 */
     if (!py_handler_line_gaps(s, c)) return false;
     for (size_t i = 1; i < c->exception_count; i++)
         if (c->exceptions[i].first < c->exceptions[i - 1].end)
@@ -914,7 +920,8 @@ bool py_exception_prepare(py_source *s, py_code *c)
                         && py_gen_unreachable(&c->norm, e->first, e->end)) && e->end > normal_end) normal_end = e->end;
             }
             r->protected_end = normal_end;
-            if (normal_end < r->dispatch && c->norm.ops[normal_end].id == OP(NOP) && r->handlers->bare && !r->handlers->following)
+            if (normal_end < r->dispatch && c->norm.ops[normal_end].id == OP(NOP) && r->handlers->bare && !r->handlers->following
+                && !py_k80_next_try(s, c, r, normal_end))
             {
                 py_reason(c->result, c->norm.ops + normal_end, "finally exit marker requires P8 pending-exit recovery");
                 return false;
@@ -1078,6 +1085,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (marker != PY_NO_INDEX) claim(c, marker, marker + 1);
         protected_end = tail;
     }
+    if (py_k80_return_end(s, c, protected_end, normal_end)) ++protected_end;
     bool cleanup_continuation = py_cleanup_continuation(c, protected_end);
     if (cleanup_continuation) normal_end = protected_end, join = protected_end;
     for (py_try_region *r = c->tries; r; r = r->next)
@@ -1095,7 +1103,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     uint32_t control = protected_end;
     while (control < normal_end && c->exc_skip[control]) ++control;
     if (composed == 1 || composed == 3) { /* Logical normal bound proven independently of handler placement. */ }
-    else if (loop && control < normal_end && nonjump(ops + control) && ops[control].target < region->first)
+    else if (loop && control < normal_end && nonjump(ops + control)
+        && (ops[control].target < region->first || py_k78_try_header(c, region, loop, control, normal_end)))
     {
         loop_control = control;
         normal_end = protected_end;
@@ -1296,6 +1305,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (!py_recover_range(s, &otherwise, index, protected_end, normal_end - normal_common, stack, &top, loop, depth + 1) || top) goto refuse;
     if (legacy_else_end > legacy_else_first)
         if (!py_recover_range(s, &otherwise, index, legacy_else_first, legacy_else_end, stack, &top, loop, depth + 1) || top) goto refuse;
+    if (!body.deferred_end && !legacy_tail_end) (void)py_k80_else_tail(s, c, &otherwise, protected_end, normal_end, join, &common, &tail_first, &tail_end); /* K80 */
     if ((c->view.mode == XXBYTE_PYTHON_MODE(3, 11) || c->view.mode == XXBYTE_PYTHON_MODE(3, 12)) && protected_end < normal_end
         && otherwise.first && otherwise.first->kind == PS_PASS && ops[protected_end].id == OP(NOP)
         && body.last && body.last->kind == PS_FOR
@@ -1414,9 +1424,15 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             }
         }
         else if (suite_end > h->first && nonjump(ops + suite_end - 1)
-            && (ops[suite_end - 1].target == join || py_k69_same_label(c, ops[suite_end - 1].target, join) || (py_cleanup_continuation(c, join)
+            && (ops[suite_end - 1].target == join || py_k69_same_label(c, ops[suite_end - 1].target, join)
+                || py_k77_same_exit(c, suite_end - 1, join) /* K77 */ || (py_cleanup_continuation(c, join)
                 && py_cleanup_continuation(c, ops[suite_end - 1].target))))
         {
+            if (py_k77_unthreaded_exit(s, c, suite_end - 1, join)) /* K77 */
+            {
+                py_reason(c->result, ops + suite_end - 1, "legacy handler exit names an unconditional jump that the peephole pass threads");
+                goto refuse;
+            }
             if (py_exception_loop_exit(c, loop, suite_end - 1))
                 c->exc_skip[suite_end - 1] = 0;
             else
@@ -1504,7 +1520,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     if (loop_control != PY_NO_INDEX)
     {
         if (!py_exception_loop_latch(c, loop, loop_control)) goto refuse;
-        if (region->after < end && !py_legacy_protected_loop_tail(c, loop, region->dispatch, region->after))
+        if (region->after < end && !py_legacy_protected_loop_tail(c, loop, region->dispatch, region->after)
+            && !py_k78_return_loop_tail(s, c, region, loop))
         {
             py_stmt *continued = py_add_stmt(s, &body, PS_CONTINUE, NULL, NULL);
             if (!continued) goto refuse;
@@ -1513,6 +1530,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             c->edges[loop_control] = (py_edge_annotation){PY_EDGE_CONTINUE, ops[loop_control].target, continued->identity};
         }
     }
+    if (!py_k78_handler_tails(s, c, st, region, loop)) goto refuse;
     /* The out-of-line handlers have already been recovered. They can occur
      * later in the enclosing physical instruction range. */
     for (exception_handler *h = region->handlers; h; h = h->following)

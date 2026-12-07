@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_k75.h"
+#include "xxdecompiler_python_k78.h"
 #include "xxdecompiler_python_tail_k33.h"
 #include "xxdecompiler_python_def_layout.h"
 #include "xxdecompiler_python_source.h"
@@ -8,6 +9,7 @@
 #include "xxdecompiler_python_tables.h"
 #include "xxdecompiler_python_exception_tail.h"
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_k80.h"
 #include "xxdecompiler_python_protected_loops.h"
 #include "xxdecompiler_python_k71.h"
 #include "xxdecompiler_python_open_spans.h"
@@ -43,6 +45,8 @@
 #include "xxdecompiler_python_r6.h"
 #include "xxdecompiler_python_k72.h"
 #include "xxdecompiler_python_k76.h"
+#include "xxdecompiler_python_r8.h"
+#include "xxdecompiler_python_k77.h"
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -838,8 +842,10 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     if (!py_table_tree_proof(s, c)) { c->state = 1; return false; }
     if (!py_k76_block_order(s, c)) { c->state = 1; return false; } /* K76: handler blocks in source emission order */
     if (!py_k76_pass_markers(s, c)) { c->state = 1; return false; } /* K76: a try-end line marker is not a source pass */
+    if (!py_r8_tree_review(s, c)) { c->state = 1; return false; } /* R8: table entries, 3.11 handler exits */
     if (!py_k66_input(s, c)) { c->state = 1; return false; } /* K66: block-stack admission, after named guards */
     if (!py_r6_input(s, c)) { c->state = 1; return false; } /* R6: raw facts the wave-8 proofs relied on */
+    if (!py_k78_input(s, c)) { c->state = 1; return false; }
     return true;
 resource:
     py_tables_preflight_done(s, c);
@@ -930,6 +936,20 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 continue;
             }
         }
+        if (!top && !kw && assert_target == PY_NO_INDEX && p->raw.id == OP(SETUP_LOOP) && py_k77_infinite_scope(c))
+        {
+            /* K77: a protected `while True:` owns the statements behind its SETUP_LOOP. No new local.
+             * I12: one dispatch: K78's route first (constant loop whose first statement is a try,
+             * with K77's POP_BLOCK fact), else K77's route with K78's raw header facts. */
+            arg = 0;
+            int legacy = py_k78_protected_loop(s, c, index, (uint32_t)pc, end, loop, depth, &arg);
+            if (legacy < 0) return false;
+            if (legacy) { pc = arg - 1; continue; }
+            legacy = py_legacy_infinite_loop(s, c, index, (uint32_t)pc, end, loop, depth, &arg);
+            if (legacy < 0 || (legacy && !py_k78_loop_facts(s, c, (uint32_t)pc, arg))) goto control;
+            if (legacy) { pc = arg - 1; continue; }
+            arg = p->arg;
+        }
         if (!top && !kw && assert_target == PY_NO_INDEX && (c->exception_count || s->open_spans))
         {
             /* K47: whole statement runs inside protected code. No new local: the frame is recursive. */
@@ -948,6 +968,9 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         if (!top && (c->tries || c->stars))
         {
             uint32_t after;
+            int legacy = py_k78_protected_loop(s, c, index, (uint32_t)pc, end, loop, depth, &after);
+            if (legacy < 0) return false;
+            if (legacy > 0) { pc = after - 1; continue; }
             int recovered = py_star_region(s, c, index, (uint32_t)pc, end, loop, depth + 1, &after);
             if (!recovered) recovered = py_exception_region(s, c, index, (uint32_t)pc, end, loop, depth + 1, &after);
             if (recovered < 0) return false;
@@ -1012,6 +1035,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
              * the loop marker and an empty body. They are one source loop. */
             if (latch != PY_NO_INDEX && (!loop || loop->form != 3 || latch != loop->latch))
             {
+                if (!py_r8_forever_header(s, c, (uint32_t)pc, body_first, latch)) goto control; /* R8 */
                 uint32_t region_end = latch + 1;
                 bool terminal_tail = false;
                 for (uint32_t j = body_first; j < region_end; j++)
@@ -1169,7 +1193,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             if (a->kind != PE_ITERATOR || top || p->target <= pc + 1 || p->target > end
                 || ((p->flags & PY_ASYNC_FOR) != 0) != ((a->flags & 1) != 0)
                 || (!natural_member(c, (uint32_t)pc, (uint32_t)pc) && !py_shape_for_terminal(s, c, (uint32_t)pc)
-                    && !py_protected_loop_for(s, c, (uint32_t)pc) && !py_k75_for_latch(s, c, (uint32_t)pc)))
+                    && !py_protected_loop_for(s, c, (uint32_t)pc) && !py_k75_for_latch(s, c, (uint32_t)pc)
+                    && !py_k77_for(s, c, (uint32_t)pc))) /* K77 */
                 goto control;
             uint32_t normal = p->target, after = normal;
             uint32_t legacy_exit = after;
@@ -1196,7 +1221,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     goto resource;
                 --s->work;
                 if (!dominated(c, (uint32_t)pc, i) && !c->owners[i] && !(c->norm.ops[i].flags & PY_GEN_SKIP)
-                    && !py_protected_loop_island(s, c, (uint32_t)pc, i))
+                    && !py_protected_loop_island(s, c, (uint32_t)pc, i)
+                    && !py_k77_for_member(s, c, (uint32_t)pc, i)) /* K77 */
                     goto control;
                 if (unconditional(c->norm.ops + i) && c->norm.ops[i].target > normal)
                 {
@@ -1263,7 +1289,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             if ((p->target == loop->header || (loop->form == 3 && pc == loop->latch))
                 && (natural_member(c, p->target, (uint32_t)pc) || loop->form == 2 || handler_continue(s, c, loop, (uint32_t)pc)
                     || py_protected_loop_handler(s, c, loop, (uint32_t)pc)
-                    || (loop->form == 1 && pc == loop->latch && py_k75_for_latch(s, c, loop->header))))
+                    || (loop->form == 1 && pc == loop->latch && py_k75_for_latch(s, c, loop->header))
+                    || (loop->form == 1 && py_k77_for_member(s, c, loop->header, (uint32_t)pc) && py_k77_for(s, c, loop->header)))) /* K77 */
             {
                 bool implicit = pc == loop->latch
                     && (loop->form == 3 ? p->target != loop->header : depth == loop->body_depth);
@@ -2417,6 +2444,11 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 plain = kw ? 0 : py_values_tail(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
                 if (!plain) plain = py_legacy_control_tail(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
                 if (!plain) plain = py_plain_value_tail(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
+                if (!plain)
+                {
+                    plain = py_k80_value_tail(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
+                    if (plain > 0) { pc = after - 1; continue; }
+                }
                 /* K42: py_plain_chain, then the negated/asserted chain. */
                 if (!plain) plain = py_k42_chain(s, c, index, (uint32_t)pc, end, stack, &top, loop, depth, &after);
                 if (!plain && top == 1)
@@ -2480,6 +2512,9 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             /* K40: a legacy loop-tail test threaded to the header ends at the latch. */
             uint32_t threaded = assert_target == PY_NO_INDEX && !keep
                 ? py_legacy_threaded_target(c, loop, (uint32_t)pc, end) : PY_NO_INDEX;
+            if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep) threaded = py_k77_threaded_target(s, c, loop, (uint32_t)pc, end); /* K77 */
+            if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep && top == 1 && p->target > end)
+                threaded = py_k80_crossed_exit(s, c, (uint32_t)pc, end); /* K80 */
             if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep && top == 1 && p->target == pc + 1
                 && p->id == OP(POP_JUMP_IF_FALSE) && py_legacy_empty_if(c))
             {
@@ -3026,6 +3061,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     !branch_join && !factored_join && join == target && yes_end == target && !top, branch_join && !top,
                     branch_stack, &yes_top, loop, depth + 1, &join))
                 goto control;
+            if (!top && yes_top == top && !branch_join && py_k80_with_return_arm(s, c, yes, index, body_start, yes_end, loop, depth + 1) < 0)
+                goto control; /* K80 */
             py_expr *yes_value = yes_top == top + 1 ? branch_stack[top] : NULL;
             memcpy(branch_stack, stack, top * sizeof(*stack));
             if (join != target && !subrange(s, no, index, target, join, branch_stack, &no_top, loop, depth))
@@ -3132,6 +3169,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !py_k67_forward_join(s, c, (uint32_t)original_pc, end,
                         branch_join ? yes->region_exit : join)
                     && !(!branch_join && py_legacy_threaded_join(s, c, (uint32_t)original_pc, join))
+                    && !(!branch_join && py_k77_threaded_join(s, c, (uint32_t)original_pc, join)) /* K77 */
                     && !(c->exception_count && (branch_join || has_terminal || (loop && join == loop->latch)
                             || py_cleanup_cloned_exit(s, c, body_start, yes_end))
                         && py_compose_join(s, c, (uint32_t)original_pc, end,
@@ -3145,6 +3183,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     goto control;
                 c->last->body = yes->first;
                 c->last->orelse = no->first;
+                py_k80_branch_deferred(s, c, yes, no, join, end); /* K80 */
                 /* The shared latch needs a source marker after this branch.
                  * Without it CPython threads the forward join into separate
                  * continues, regardless of nested-if versus elif spelling. */

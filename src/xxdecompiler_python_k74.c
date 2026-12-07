@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_k74.h"
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_releases.h"
+#include "xxdecompiler_python_r8.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
@@ -384,7 +385,8 @@ static bool widths(py_source *s, const py_code *c, bool replay)
             --s->work;
             if (j == pc || j == target || (q->raw.id != OP(JUMP_FORWARD) && q->raw.id != OP(JUMP_ABSOLUTE))
                 || !q->raw.operand_count || q->raw.operands[0].type != XXBYTE_OPERAND_BRANCH) continue;
-            witness = (uint64_t)q->raw.operands[0].value == offset || (uint64_t)q->raw.operands[0].value == final;
+            witness = (uint64_t)q->raw.operands[0].value == offset
+                || ((uint64_t)q->raw.operands[0].value == final && py_r8_late_witness(c, pc, target, j, final)); /* R8 */
         }
         if (!witness) return false;
     }
@@ -392,7 +394,7 @@ static bool widths(py_source *s, const py_code *c, bool replay)
 }
 bool py_k74_threaded(py_source *s, const py_code *c)
 {
-    if (widths(s, c, false)) return true;
+    if (widths(s, c, false)) return py_r8_width_history(s, c); /* R8 */
     py_reason(c->result, NULL, !s->work ? "legacy loop exit ownership work limit"
         : "legacy jump to an unconditional jump is not threaded although its final address fits");
     return false;

@@ -24,6 +24,8 @@ uint32_t py_legacy_while_latch(py_source *, const py_code *, const py_stmt *);
 /* Require a post-recovery physical-line proof for the peephole-dependent
  * legacy tests. The marker is private to the first normalized instruction. */
 void py_legacy_test_lines_mark(const py_code *);
+/* Same marker during legacy normalization, before a py_code view exists. */
+void py_legacy_test_lines_norm(const py_norm *);
 bool py_legacy_test_lines_used(const py_code *);
 void py_legacy_test_lines_restore(const py_code *, bool);
 #endif

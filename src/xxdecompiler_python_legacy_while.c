@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_placement.h"
 #include "xxdecompiler_python_k75.h"
+#include "xxdecompiler_python_k77.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 /* Marks a statement recovered by this file (py_stmt.flags of PS_WHILE). */
@@ -31,7 +32,7 @@ bool py_legacy_infinite_anchor(const py_code *c, uint32_t pop)
 int py_legacy_infinite_loop(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
     struct py_loop *outer, unsigned depth, uint32_t *after)
 {
-    if (!legacy(c) || pc >= end || end > c->norm.count || depth >= 64) return 0;
+    if ((!legacy(c) && !py_k77_infinite_scope(c)) || pc >= end || end > c->norm.count || depth >= 64) return 0; /* K77 */
     const py_op *ops = c->norm.ops;
     uint32_t header, latch, exit;
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 8))
@@ -45,7 +46,8 @@ int py_legacy_infinite_loop(py_source *s, py_code *c, size_t index, uint32_t pc,
             if (ops[j].raw.id == OP(SETUP_LOOP)) ++nesting;
             if (ops[j].raw.id == OP(POP_BLOCK) && !--nesting) pop = j;
         }
-        if (pop == PY_NO_INDEX || pop < pc + 2 || !(ops[pop].flags & PY_LEGACY_DEAD)
+        if (c->exception_count) pop = py_k77_loop_pop(s, c, pc, end); /* K77: other blocks close inside the body */
+        if (pop == PY_NO_INDEX || pop < pc + 2 || (!(ops[pop].flags & PY_LEGACY_DEAD) && !c->exception_count)
             || !py_legacy_infinite_anchor(c, pop) || ops[pop - 1].target != pc + 1 || pop + 1 > end) return 0;
         header = pc + 1; latch = pop - 1; exit = pop + 1;
     }
@@ -126,7 +128,7 @@ int py_legacy_infinite_loop(py_source *s, py_code *c, size_t index, uint32_t pc,
     c->edges[latch] = (py_edge_annotation){PY_EDGE_LATCH, header, loop->identity};
     /* Inaccessible jumps around such a loop are placed by the suite proof
      * whatever the number of tests. */
-    c->norm.ops[0].flags |= PY_LEGACY_RECOVERED | PY_LEGACY_MULTI;
+    c->norm.ops[0].flags |= c->exception_count ? PY_LEGACY_RECOVERED : PY_LEGACY_RECOVERED | PY_LEGACY_MULTI; /* K77: K63 owns protected dead code */
     *after = exit;
     return 1;
 }
