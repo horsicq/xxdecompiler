@@ -1,0 +1,8667 @@
+{
+ "both-arm-absolute": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target"
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "both-constant-test": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "3.7-3.9 AST optimizer folds a printed not of a constant"
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "both-not-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "both-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "call_keywords-tuple-callee": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "fallback",
+   "3.7-3.9 printed empty tuple compiles to a constant, not BUILD_TUPLE 0"
+  ]
+ ],
+ "chain_par-keep-into-keep": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "choose-arm-absolute": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "fallback",
+   "3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target"
+  ]
+ ],
+ "choose-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "choose-sense-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "dc-none-order": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "fallback",
+   "child definition cannot be represented faithfully"
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "fallback",
+   "legacy comprehension constant is not allocated in first-use order"
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "entry-enter-value": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "fallback",
+   "unreachable compiler block requires scope/exit provenance"
+  ]
+ ],
+ "fixture-exits": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "fixture-histories": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "fixture-value_chains": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "gf-filter-yield": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-keep-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-keep-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-keep-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-not-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-sense-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-sense-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-target-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-target-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "grouped-target-2": [
+  [
+   "<module>",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "validation 19, field 0: jump target is not an instruction boundary within code"
+  ],
+  [
+   "<module>: -> guarded",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> leading",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> choose",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ]
+ ],
+ "grouped-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "guarded-constant-test": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "guarded-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "h-none-after-int": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> h",
+   "fallback",
+   "constant first-use order retains optimizer history"
+  ]
+ ],
+ "host-exit-kind": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "fallback",
+   "discarded constant load has no expression-statement spelling"
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "host-join": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "host-join-absolute": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "fallback",
+   "3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target"
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "host-sense-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "host-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "fallback",
+   "conditional value follows an unfactored statement exit"
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "host-target-0": [
+  [
+   "<module>",
+   "fallback",
+   "source constant/expression/signature is not faithfully representable"
+  ],
+  [
+   "<module>: -> host",
+   "fallback",
+   "typed stack underflow or stacksize exceeded"
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "host-target-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "host-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "ident_or-flip": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "fallback",
+   "legacy negated identity/membership comparison would change the raw comparison operand"
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "identity-compare-not": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_test",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> identity",
+   "fallback",
+   "legacy negated identity/membership comparison would change the raw comparison operand"
+  ]
+ ],
+ "kw-dup-mapping": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "fallback",
+   "legacy BUILD_TUPLE 0/LOAD_METHOD value is printed twice (DUP_TOP copy)"
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "last-genexpr-order": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "fallback",
+   "constant first-use order retains optimizer history"
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "last-genexpr-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "last-genexpr-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "last-genexpr-yield": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "last-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "lasts-genexpr-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "lasts-genexpr-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "lasts-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "lc-none-order": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "fallback",
+   "child definition cannot be represented faithfully"
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "fallback",
+   "legacy comprehension constant is not allocated in first-use order"
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "leading-constant-test": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "fallback",
+   "3.7-3.9 AST optimizer folds a printed not of a constant"
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "leading-not-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "leading-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "listing-empty-tuple": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "fallback",
+   "3.7-3.9 printed empty tuple compiles to a constant, not BUILD_TUPLE 0"
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-empty-tuple": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "3.7-3.9 printed empty tuple compiles to a constant, not BUILD_TUPLE 0"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-keep-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-keep-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-keep-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-return-absolute": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-sense-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-sense-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-target-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-target-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "lookup-target-2": [
+  [
+   "<module>",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "validation 19, field 0: jump target is not an instruction boundary within code"
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> guarded",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> leading",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> choose",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ]
+ ],
+ "lookup-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "member-compare-not": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member",
+   "fallback",
+   "legacy negated identity/membership comparison would change the raw comparison operand"
+  ],
+  [
+   "<module>: -> member_test",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> identity",
+   "verified",
+   ""
+  ]
+ ],
+ "member_or-flip": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "fallback",
+   "legacy negated identity/membership comparison would change the raw comparison operand"
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "member_test-compare-not": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_test",
+   "fallback",
+   "legacy UNARY_NOT before a conditional jump is not a proven Boolean operand"
+  ],
+  [
+   "<module>: -> identity",
+   "verified",
+   ""
+  ]
+ ],
+ "meth-dup-method": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "fallback",
+   "legacy BUILD_TUPLE 0/LOAD_METHOD value is printed twice (DUP_TOP copy)"
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-keep-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-keep-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-keep-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-not-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-sense-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-sense-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-target-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-target-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "mixed-target-2": [
+  [
+   "<module>",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "validation 19, field 0: jump target is not an instruction boundary within code"
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> guarded",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> leading",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> choose",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ]
+ ],
+ "mixed-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-keep-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-keep-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-keep-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-sense-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-sense-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-target-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-target-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "named-target-2": [
+  [
+   "<module>",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "validation 19, field 0: jump target is not an instruction boundary within code"
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> guarded",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> leading",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> choose",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ]
+ ],
+ "named-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "nn-extra-not": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "fallback",
+   "legacy UNARY_NOT before a conditional jump is not a proven Boolean operand"
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "par_chain-keep-into-test": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "pick-keep-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick-keep-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick-return-absolute": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target"
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick-sense-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick-target-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick-target-1": [
+  [
+   "<module>",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "validation 19, field 0: jump target is not an instruction boundary within code"
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> guarded",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> leading",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> choose",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ]
+ ],
+ "pick-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> pick_more",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-keep-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-keep-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-keep-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-return-absolute": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-sense-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-sense-2": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-target-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-target-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "pick_more-target-2": [
+  [
+   "<module>",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> lookup",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "validation 19, field 0: jump target is not an instruction boundary within code"
+  ],
+  [
+   "<module>: -> named",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> mixed",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> grouped",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> guarded",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> leading",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> both",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ],
+  [
+   "<module>: -> choose",
+   "fallback",
+   "disassembly/raw syntax is not structured source"
+  ]
+ ],
+ "pick_more-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lookup",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> pick_more",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> named",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> mixed",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> grouped",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> guarded",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> leading",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> both",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> choose",
+   "verified",
+   ""
+  ]
+ ],
+ "render-exit-kind": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "verified",
+   ""
+  ]
+ ],
+ "render-join": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ]
+ ],
+ "render-join-absolute": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "fallback",
+   "3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target"
+  ]
+ ],
+ "render-method-attribute": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "fallback",
+   "legacy LOAD_METHOD value is printed other than as its method call's callee"
+  ]
+ ],
+ "render-sense-0": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "fallback",
+   "inverted identity/membership branch needs a proven positive region"
+  ]
+ ],
+ "render-sense-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "fallback",
+   "conditional value follows an unfactored statement exit"
+  ]
+ ],
+ "render-target-0": [
+  [
+   "<module>",
+   "fallback",
+   "source constant/expression/signature is not faithfully representable"
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "fallback",
+   "typed stack underflow or stacksize exceeded"
+  ]
+ ],
+ "render-target-1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "fallback",
+   "stack depth differs at control-flow join"
+  ]
+ ],
+ "render-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> host",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> listing: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> render",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ]
+ ],
+ "ret-jump-to-return": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "fallback",
+   "3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target"
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "sc-none-order": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ident_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> member_or",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> chain_par",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> par_chain",
+   "fallback",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  [
+   "<module>: -> lc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lc: -> <listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> sc",
+   "fallback",
+   "child definition cannot be represented faithfully"
+  ],
+  [
+   "<module>: -> sc: -> <setcomp>",
+   "fallback",
+   "legacy comprehension constant is not allocated in first-use order"
+  ],
+  [
+   "<module>: -> dc",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> dc: -> <dictcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> kw",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> meth",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> nn",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> ret",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> gf: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> entry",
+   "verified",
+   ""
+  ]
+ ],
+ "spin-latch": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "fallback",
+   "legacy loop block/exit shape is not safely representable"
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "spin-stack-+1": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "spin-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_bind-none-slot": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "fallback",
+   "a constant repeats in co_consts; the compiler allocates one slot per constant"
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_bind-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_bind-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_plain-none-slot": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "fallback",
+   "a constant repeats in co_consts; the compiler allocates one slot per constant"
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_plain-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_plain-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_plain",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_value-doc-slot": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "fallback",
+   "generator suspension/exception protocol shape is not proven"
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_value-none-slot": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "fallback",
+   "a constant repeats in co_consts; the compiler allocates one slot per constant"
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_value-stack": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "fallback",
+   "stacksize retains optimizer history; source shape is ambiguous"
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "wait_value-unused": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> spin",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> last: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> lasts: -> <genexpr>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_value",
+   "fallback",
+   "unused constant slot requires optimizer-history recovery"
+  ],
+  [
+   "<module>: -> wait_plain",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wait_bind",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> call_keywords",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-10": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-11": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-12": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-13": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-14": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-15": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-16": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-17": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-18": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-19": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-20": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "fallback",
+   "legacy widened Boolean jump chain has no proven flat or nested spelling"
+  ]
+ ],
+ "widened-chain4-21": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-22": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-chain4-23": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-10": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-11": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-12": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-13": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-14": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-15": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-16": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-17": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-18": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-19": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-20": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-21": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-22": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-flat-23": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-10": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-11": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-12": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-13": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-14": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-15": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-16": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-17": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-18": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-19": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-20": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-21": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-22": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-if-23": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-10": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-11": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-12": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-13": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-14": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-15": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-16": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-17": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-18": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-19": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-20": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-21": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-22": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-mixed-23": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-10": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-11": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-12": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-13": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-14": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-15": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-16": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-17": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-18": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-19": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-20": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-21": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-22": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-or-23": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-10": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-11": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-12": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-13": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-14": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-15": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-16": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-17": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-18": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-19": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-20": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-21": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-22": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ],
+ "widened-value-23": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "<module>: -> wide",
+   "verified",
+   ""
+  ]
+ ]
+}

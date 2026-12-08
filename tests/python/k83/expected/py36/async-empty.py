@@ -1,0 +1,5 @@
+'An asynchronous for loop whose body is pass: the try-body jump is the back edge.'
+async def f(rows):
+    async for row in rows:
+        pass
+    return None

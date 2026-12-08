@@ -1,0 +1,6122 @@
+{
+"orelse-else_bare-000-erased": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-005-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-008-saved-exception": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-009-saved-exception": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-014-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-016-erased": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-017-erased": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-022-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-025-saved-exception": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-026-saved-exception": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-031-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-033-erased": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_bare-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_bare-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-005-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-006-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-014-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-015-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-016-end-as-pop": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-022-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-023-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-031-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-032-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-033-end-as-pop": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-stack+1": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-stack-1": [
+"legacy handler transfer exceeds code/stack bounds",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-000-erased": [
+"legacy loop block/exit shape is not safely representable",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-005-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-009-match-operand": [
+"stack/creation-site shape is not safely representable",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-012-saved-exception": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-013-saved-exception": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-018-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-021-saved-exception": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-022-saved-exception": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-027-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-029-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_returning-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_returning-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-005-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-006-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-027-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-028-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-029-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-stack+1": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-stack-1": [
+"legacy handler transfer exceeds code/stack bounds",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"orelse-else_with-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-005-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-009-match-operand": [
+"stack/creation-site shape is not safely representable",
+"structured",
+"incomplete"
+],
+"orelse-else_with-012-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-013-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-016-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-020-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-023-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-024-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-029-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-031-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-039-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-041-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-042-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-043-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_with-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_with-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-005-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-006-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-016-pop-except-as-block": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-017-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-029-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-030-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-031-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-039-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-043-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_class-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-008-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-012-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-017-erased": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"sources-bound_class-022-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-027-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-028-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-030-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-flag1": [
+"input is not compiler output: code object at 62 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_class-flag2": [
+"input is not compiler output: code object at 62 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_class-flag20": [
+"input is not compiler output: class body at 62 has arguments or function flags",
+"fallback",
+"incomplete"
+],
+"sources-bound_class-k81-003-kind-STORE_GLOBAL": [
+"class plumbing does not match exact __module__/__qualname__ prologue",
+"fallback",
+"incomplete"
+],
+"sources-bound_class-k81-008-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-009-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-022-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-025-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-026-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-027-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-028-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-029-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-030-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_class-k81-032-kind-STORE_GLOBAL": [
+"legacy class body global declaration is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_class-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-008-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-013-erased": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-019-pop-before-return": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-019-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-023-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-024-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-026-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_closure-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_closure-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-004-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-005-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-021-kind-STORE_FAST": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-021-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-021-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-022-kind-DELETE_FAST": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-022-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-022-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-023-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-024-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-025-jump-kind": [
+"3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-k81-026-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_closure-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_global-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-008-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-013-erased": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_global-017-pop-before-return": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_global-017-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-021-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-022-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-024-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_global-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_global-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-004-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-005-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-019-kind-STORE_FAST": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-019-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-020-kind-DELETE_FAST": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-020-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-021-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-022-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-023-jump-kind": [
+"3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target",
+"structured",
+"incomplete"
+],
+"sources-bound_global-k81-024-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_global-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_global-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-002-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-006-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-010-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-015-erased": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-020-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-026-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-028-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_if_raise-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_if_raise-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-006-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-007-jump-kind": [
+"legacy source label requires an absolute threaded try exit",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-020-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-023-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-023-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-023-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-023-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-023-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-024-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-024-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-024-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-024-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-024-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-025-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-026-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-027-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-028-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-k81-029-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_if_raise-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_join-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-008-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_join-013-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-015-pop-before-return": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-015-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-019-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-020-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-024-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-029-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-034-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-039-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-040-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-042-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_join-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_join-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-004-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-005-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-015-return-as-raise": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-017-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-017-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-017-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-017-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-018-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-018-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-018-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-018-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-019-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-020-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-021-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-034-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-037-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-037-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-037-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-037-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-038-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-038-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-038-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-038-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-039-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-040-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-041-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_join-k81-042-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_join-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_join-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-005-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-010-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-011-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-011-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-011-unthreaded-032": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-011-unthreaded-034": [
+"legacy try normal exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-011-unthreaded-absolute-034": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-014-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-019-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-025-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-030-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-031-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-032-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-032-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-032-unthreaded-034": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-032-unthreaded-absolute-034": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-034-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-034-extra-POP_EXCEPT": [
+"unreachable instructions require metadata/dead-code recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-035-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_loop_raise-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_loop_raise-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-010-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-025-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-028-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-028-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-028-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-028-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-028-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-029-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-029-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-029-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-029-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-029-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-030-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-031-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-033-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-k81-035-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_raise-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-005-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-010-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-011-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-011-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-011-unthreaded-027": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-011-unthreaded-029": [
+"legacy try normal exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-011-unthreaded-absolute-029": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-014-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-019-erased": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-021-pop-before-return": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-021-return-as-pop": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-026-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-027-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-027-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-027-unthreaded-029": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-027-unthreaded-absolute-029": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-028-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-029-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-029-extra-POP_EXCEPT": [
+"unreachable instructions require metadata/dead-code recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-030-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_loop_return-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_loop_return-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-010-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-021-return-as-raise": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-023-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-023-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-023-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-023-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-023-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-024-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-024-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-024-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-024-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-024-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-025-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-026-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-028-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-k81-030-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_return-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-005-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-010-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-011-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-011-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-011-unthreaded-027": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-011-unthreaded-048": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-011-unthreaded-050": [
+"legacy try normal exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-011-unthreaded-absolute-050": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-014-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-019-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-021-pop-before-return": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-021-return-as-pop": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-026-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-027-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-027-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-027-unthreaded-048": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-027-unthreaded-050": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-027-unthreaded-absolute-050": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-030-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-035-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-041-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-046-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-047-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-048-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-048-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-048-unthreaded-050": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-048-unthreaded-absolute-050": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-049-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-050-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-050-extra-POP_EXCEPT": [
+"unreachable instructions require metadata/dead-code recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-051-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_loop_two-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_loop_two-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-010-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-021-return-as-raise": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-023-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-023-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-023-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-023-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-023-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-023-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-024-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-024-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-024-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-024-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-024-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-024-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-025-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-026-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-041-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-044-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-044-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-044-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-044-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-044-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-044-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-045-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-045-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-045-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-045-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-045-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-045-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-046-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-047-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-049-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-k81-051-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_loop_two-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-006-pop-before-return": [
+"legacy POP_BLOCK closes a try/except body above its block level",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-006-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-009-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-014-erased": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-021-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-026-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-027-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-031-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-034-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-035-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-042-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-044-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_mixed-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_mixed-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-021-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-024-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-024-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-024-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-025-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-025-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-025-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-026-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-027-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-028-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-042-pop-except-as-block": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-043-jump-kind": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-k81-044-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_mixed-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_return-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-008-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_return-013-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-015-pop-before-return": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-015-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-019-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-020-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-024-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-029-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-031-pop-before-return": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_return-031-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-035-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-036-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-038-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_return-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_return-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-004-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-005-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-015-return-as-raise": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-017-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-017-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-017-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-018-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-018-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-018-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-019-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-020-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-021-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-031-return-as-raise": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-033-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-033-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-033-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-034-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-034-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-034-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-035-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-036-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-037-jump-kind": [
+"3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target",
+"structured",
+"incomplete"
+],
+"sources-bound_return-k81-038-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_return-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_return-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_three-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-008-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_three-013-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-018-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-023-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-024-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-028-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_three-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-038-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-043-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-044-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-048-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-051-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-052-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-057-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-059-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_three-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_three-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-004-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-005-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-018-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-021-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-021-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-021-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-021-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-022-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-022-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-022-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-022-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-023-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-024-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-025-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-038-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-041-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-041-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-041-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-041-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-042-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-042-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-042-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-042-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-043-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-044-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-045-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-057-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-058-jump-kind": [
+"3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target",
+"structured",
+"incomplete"
+],
+"sources-bound_three-k81-059-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_three-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_three-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_while-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-003-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-008-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-009-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-009-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_while-009-unthreaded-025": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-009-unthreaded-038": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-009-unthreaded-040": [
+"legacy try normal exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_while-009-unthreaded-absolute-040": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-bound_while-012-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_while-017-erased": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_while-019-pop-before-return": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-019-return-as-pop": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-023-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-024-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-025-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-025-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_while-025-unthreaded-038": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_while-025-unthreaded-040": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_while-025-unthreaded-absolute-040": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-bound_while-028-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-031-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-032-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-037-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-038-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-038-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-bound_while-038-unthreaded-040": [
+"legacy handler exit names an unconditional jump that the peephole pass threads",
+"structured",
+"incomplete"
+],
+"sources-bound_while-038-unthreaded-absolute-040": [
+"legacy handler exit names an unconditional jump that the peephole pass threads",
+"structured",
+"incomplete"
+],
+"sources-bound_while-039-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-040-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-040-extra-POP_EXCEPT": [
+"unreachable instructions require metadata/dead-code recovery",
+"structured",
+"incomplete"
+],
+"sources-bound_while-041-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_while-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-bound_while-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-008-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-019-return-as-raise": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-021-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-021-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-021-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-021-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-021-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-022-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-022-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-022-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-022-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-022-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-023-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-024-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-037-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-039-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-bound_while-k81-041-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-bound_while-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-005-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-009-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-014-erased": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-016-pop-before-return": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-016-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-020-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-021-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-025-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-028-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-029-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-034-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-036-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-else_bound_return-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-else_bound_return-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-005-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-006-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-016-return-as-raise": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-018-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-018-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-018-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-018-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-019-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-019-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-019-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-019-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-020-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-021-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-022-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-034-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-035-jump-kind": [
+"unreachable instructions require metadata/dead-code recovery",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-k81-036-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_bound_return-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-else_loop-000-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-005-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-009-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-else_loop-014-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-019-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-024-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-029-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-032-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-033-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-038-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-040-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-041-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-050-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-050-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-else_loop-051-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-else_loop-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-else_loop-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-005-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-006-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-019-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-022-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-022-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-022-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-022-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-023-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-023-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-023-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-023-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-024-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-025-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-026-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-038-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-039-jump-kind": [
+"unreachable instructions require metadata/dead-code recovery",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-040-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-else_loop-k81-051-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_loop-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-else_return-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-003-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-007-match-operand": [
+"stack/creation-site shape is not safely representable",
+"structured",
+"incomplete"
+],
+"sources-else_return-010-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-011-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-016-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-021-erased": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-else_return-027-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-032-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-035-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-else_return-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-else_return-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-002-kind-STORE_GLOBAL": [
+"metadata-only local requires dead-scope recovery",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-002-kind-STORE_NAME": [
+"metadata-only local requires dead-scope recovery",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-003-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-004-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-027-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-030-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-030-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-030-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-030-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-031-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-031-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-031-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-031-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-032-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-033-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-034-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-else_return-k81-035-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-else_return-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-else_return-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-finally_return-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-008-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-013-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-014-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-019-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-027-pop-before-return": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-finally_return-027-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-031-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-032-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-034-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-finally_return-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-finally_return-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-004-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-005-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-019-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-025-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-027-return-as-raise": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-029-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-029-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-029-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-029-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-029-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-030-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-030-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-030-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-030-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-030-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-031-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-032-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-033-jump-kind": [
+"3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target",
+"structured",
+"incomplete"
+],
+"sources-finally_return-k81-034-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-finally_return-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-finally_return-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-label_bound-002-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-006-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-010-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-015-erased": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-label_bound-020-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-026-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-028-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_bound-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_bound-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-006-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-007-jump-kind": [
+"legacy source label requires an absolute threaded try exit",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-020-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-023-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-023-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-023-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-023-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-023-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-024-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-024-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-024-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-024-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-024-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-025-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-026-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-027-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-028-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_bound-k81-029-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_bound-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_bound-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-label_loop-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-007-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-011-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-015-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-020-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-025-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-030-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-031-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-034-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-034-extra-POP_EXCEPT": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_loop-034-unthreaded-038": [
+"legacy forward loop-latch edge has unproven continue spelling",
+"structured",
+"incomplete"
+],
+"sources-label_loop-034-unthreaded-absolute-038": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_loop-038-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-038-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-label_loop-039-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_loop-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_loop-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-011-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-012-jump-kind": [
+"try/except region, exit continuation or exact handler cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-025-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-028-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-028-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-028-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-028-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-028-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-028-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-029-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-029-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-029-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-029-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-029-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-029-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-030-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-031-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-032-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-033-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_loop-k81-039-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_loop-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-label_raise-002-erased": [
+"legacy loop block/exit shape is not safely representable",
+"structured",
+"incomplete"
+],
+"sources-label_raise-006-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_raise-010-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_raise-013-saved-exception": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_raise-014-saved-exception": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_raise-017-erased": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"sources-label_raise-019-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_raise-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_raise-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_raise-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_raise-k81-006-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-label_raise-k81-007-jump-kind": [
+"legacy source label requires an absolute threaded try exit",
+"structured",
+"incomplete"
+],
+"sources-label_raise-k81-017-pop-except-as-block": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_raise-k81-018-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_raise-k81-019-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_raise-k81-020-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_raise-stack+1": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"sources-label_raise-stack-1": [
+"legacy handler transfer exceeds code/stack bounds",
+"structured",
+"incomplete"
+],
+"sources-label_raise-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-label_return-002-erased": [
+"legacy loop block/exit shape is not safely representable",
+"structured",
+"incomplete"
+],
+"sources-label_return-006-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_return-010-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_return-013-saved-exception": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"sources-label_return-014-saved-exception": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"sources-label_return-017-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_return-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_return-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_return-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_return-k81-006-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-label_return-k81-007-jump-kind": [
+"legacy source label requires an absolute threaded try exit",
+"structured",
+"incomplete"
+],
+"sources-label_return-k81-017-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_return-k81-018-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_return-stack+1": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"sources-label_return-stack-1": [
+"legacy handler transfer exceeds code/stack bounds",
+"structured",
+"incomplete"
+],
+"sources-label_return-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-label_three-002-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-006-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-010-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-label_three-015-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-017-pop-before-return": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-017-return-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-021-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-022-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-026-match-operand": [
+"stack/creation-site shape is not safely representable",
+"structured",
+"incomplete"
+],
+"sources-label_three-029-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-030-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-035-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-039-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-044-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-049-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-054-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-055-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-057-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_three-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_three-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-006-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-007-jump-kind": [
+"legacy source label requires an absolute threaded try exit",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-017-return-as-raise": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-019-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-019-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-019-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-019-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-019-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-019-name-4": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-020-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-020-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-020-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-020-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-020-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-020-name-4": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-021-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-022-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-023-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-035-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-036-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-049-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-052-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-052-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-052-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-052-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-052-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-052-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-053-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-053-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-053-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-053-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-053-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-053-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-054-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-055-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-056-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-057-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_three-k81-058-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_three-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_three-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-002-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-006-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-010-match-operand": [
+"stack/creation-site shape is not safely representable",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-013-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-014-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-017-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-021-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-026-erased": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-031-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-036-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-037-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-039-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_two_raise-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-label_two_raise-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-006-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-007-jump-kind": [
+"legacy source label requires an absolute threaded try exit",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-017-pop-except-as-block": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-018-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-031-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-034-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-034-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-034-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-034-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-034-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-035-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-035-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-035-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-035-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-035-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-036-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-037-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-038-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-039-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-k81-040-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-label_two_raise-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-005-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-010-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-011-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-011-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-011-unthreaded-035": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-011-unthreaded-037": [
+"legacy try normal exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-011-unthreaded-absolute-037": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-014-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-019-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-028-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-034-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-035-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-035-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-035-unthreaded-037": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-035-unthreaded-absolute-037": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-036-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-037-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-037-extra-POP_EXCEPT": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-038-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-loop_if_raise-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-loop_if_raise-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-010-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-028-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-031-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-031-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-031-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-031-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-031-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-031-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-031-name-4": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-032-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-032-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-032-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-032-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-032-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-032-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-032-name-4": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-033-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-034-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-036-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-k81-038-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-005-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-010-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-014-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-019-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-028-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-034-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-036-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-041-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-041-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-042-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-loop_if_raise_more-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-loop_if_raise_more-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-010-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-011-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-028-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-031-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-031-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-031-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-031-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-031-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-031-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-031-name-4": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-032-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-032-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-032-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-032-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-032-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-032-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-032-name-4": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-033-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-034-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-035-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-036-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-k81-042-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-loop_if_raise_more-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-000-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-005-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-010-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-015-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-019-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-024-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-029-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-034-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-035-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-037-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-042-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-042-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-043-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-048-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-048-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-049-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-nested_loops-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-nested_loops-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-015-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-016-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-029-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-032-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-032-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-032-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-032-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-032-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-032-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-032-name-4": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-032-name-5": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-033-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-033-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-033-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-033-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-033-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-033-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-033-name-4": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-033-name-5": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-034-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-035-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-036-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-037-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-043-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-k81-049-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-nested_loops-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-005-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-010-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-011-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-011-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-011-unthreaded-031": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-011-unthreaded-042": [
+"legacy try normal exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-011-unthreaded-absolute-042": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-014-match-operand": [
+"finally cleanup requires P8 pending-exit recovery",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-019-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-024-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-029-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-030-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-031-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-031-extra-POP_EXCEPT": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-031-unthreaded-042": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-031-unthreaded-absolute-042": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-034-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-037-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-038-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-041-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-042-extra-POP_BLOCK": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-042-extra-POP_EXCEPT": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-043-erased": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-plain_return_loop-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-plain_return_loop-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-010-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-024-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-027-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-027-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-027-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-027-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-027-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-028-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-028-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-028-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-028-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-028-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-029-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-030-pop-except-as-block": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-041-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-k81-043-pop-block-as-except": [
+"legacy loop and protected block interleaving is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-plain_return_loop-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-002-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-006-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-010-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-015-erased": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-020-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-026-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-028-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-wide_exit-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-wide_exit-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-006-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-007-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-020-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-023-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-023-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-023-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-023-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-023-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-023-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-024-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-024-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-024-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-024-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-024-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-024-name-3": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-025-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-026-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-027-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-028-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-k81-029-jump-kind": [
+"3.6/3.7 forward JUMP_ABSOLUTE has no threaded jump to the same target",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-wide_exit-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-008-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-013-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-015-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-021-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-023-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-024-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-030-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-035-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-036-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-038-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-with_if_raise-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-with_if_raise-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-004-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-005-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-021-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-025-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-030-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-033-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-033-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-033-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-033-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-033-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-034-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-034-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-034-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-034-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-034-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-035-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-036-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-037-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-k81-038-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_if_raise-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"sources-with_raise-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-004-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-008-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-013-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-015-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-021-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-023-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-024-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-025-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-028-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-034-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-036-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-flag1": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-with_raise-flag2": [
+"input is not compiler output: code object at 56 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"sources-with_raise-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-004-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-005-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-021-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-025-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-028-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-031-kind-STORE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-031-kind-STORE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-031-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-031-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-031-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-032-kind-DELETE_GLOBAL": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-032-kind-DELETE_NAME": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-032-name-0": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-032-name-1": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-032-name-2": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-033-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-034-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-035-jump-kind": [
+"legacy bound handler closes a block it did not open or its exit is not the compiler's jump spelling",
+"structured",
+"incomplete"
+],
+"sources-with_raise-k81-036-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"sources-with_raise-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"sources-with_raise-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+]
+}

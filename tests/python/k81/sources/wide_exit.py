@@ -1,0 +1,40 @@
+# Copyright (c) 2026 hors<horsicq@gmail.com>
+# SPDX-License-Identifier: MIT
+def f(x, y, p, q):
+    if x:
+        try:
+            p()
+        except KeyError as e:
+            raise ValueError(e)
+    else:
+        q(0, x, y)
+        q(1, x, y)
+        q(2, x, y)
+        q(3, x, y)
+        q(4, x, y)
+        q(5, x, y)
+        q(6, x, y)
+        q(7, x, y)
+        q(8, x, y)
+        q(9, x, y)
+        q(10, x, y)
+        q(11, x, y)
+        q(12, x, y)
+        q(13, x, y)
+        q(14, x, y)
+        q(15, x, y)
+        q(16, x, y)
+        q(17, x, y)
+        q(18, x, y)
+        q(19, x, y)
+        q(20, x, y)
+        q(21, x, y)
+        q(22, x, y)
+        q(23, x, y)
+        q(24, x, y)
+        q(25, x, y)
+        q(26, x, y)
+        q(27, x, y)
+        q(28, x, y)
+        q(29, x, y)
+    q(x)

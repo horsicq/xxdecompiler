@@ -1,0 +1,417 @@
+{
+"orelse-else_bare-000-erased": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-005-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-008-saved-exception": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-009-saved-exception": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-014-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-016-erased": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-017-erased": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-022-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-025-saved-exception": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-026-saved-exception": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-031-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-033-erased": [
+"unreachable compiler block requires scope/exit provenance",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-flag1": [
+"input is not compiler output: code object at 60 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_bare-flag2": [
+"input is not compiler output: code object at 60 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_bare-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-005-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-006-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-014-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-015-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-016-end-as-pop": [
+"legacy bare handler lacks the unmatched reraise in front of its continuation",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-022-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-023-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-031-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-032-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-k81-033-end-as-pop": [
+"legacy bare handler lacks the unmatched reraise in front of its continuation",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-stack+1": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-stack-1": [
+"legacy handler transfer exceeds code/stack bounds",
+"structured",
+"incomplete"
+],
+"orelse-else_bare-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-000-erased": [
+"stacksize retains optimizer history; source shape is ambiguous",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-005-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-009-match-operand": [
+"stack/creation-site shape is not safely representable",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-012-saved-exception": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-013-saved-exception": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-014-erased": [
+"return retains an unproven stack or handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-019-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-022-saved-exception": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-023-saved-exception": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-028-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-030-erased": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-flag1": [
+"input is not compiler output: code object at 60 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_returning-flag2": [
+"input is not compiler output: code object at 60 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_returning-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-005-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-006-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-014-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-028-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-029-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-k81-030-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-stack+1": [
+"exception stacksize retains unproven optimizer history",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-stack-1": [
+"legacy handler transfer exceeds code/stack bounds",
+"structured",
+"incomplete"
+],
+"orelse-else_returning-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+],
+"orelse-else_with-000-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-005-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-009-match-operand": [
+"stack/creation-site shape is not safely representable",
+"structured",
+"incomplete"
+],
+"orelse-else_with-012-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-013-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-016-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-020-match-operand": [
+"legacy handler header or cleanup is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-023-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-024-saved-exception": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-029-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-031-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-033-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-039-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-040-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-041-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-042-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-043-erased": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-flag1": [
+"input is not compiler output: code object at 60 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_with-flag2": [
+"input is not compiler output: code object at 60 has only one of CO_OPTIMIZED and CO_NEWLOCALS",
+"fallback",
+"incomplete"
+],
+"orelse-else_with-flag20": [
+"generator suspension/exception protocol shape is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-005-pop-block-as-except": [
+"POP_EXCEPT does not restore an exact legacy handler state",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-006-jump-kind": [
+"legacy try normal exit is not JUMP_FORWARD",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-016-pop-except-as-block": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-017-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-029-pop-except-as-block": [
+"POP_BLOCK without a matching protected block",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-030-jump-kind": [
+"control-flow region over exception-protected (try/except) code is not recovered",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-031-end-as-pop": [
+"legacy block stack or value depth differs at join",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-039-pop-block-as-except": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-k81-043-end-as-pop": [
+"legacy shared cleanup entry, pending exit or suite boundary is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-stack+1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-stack-1": [
+"legacy shared cleanup compiler stacksize is not proven",
+"structured",
+"incomplete"
+],
+"orelse-else_with-unused-constant": [
+"unused constant slot requires optimizer-history recovery",
+"structured",
+"incomplete"
+]
+}
