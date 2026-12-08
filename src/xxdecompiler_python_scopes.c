@@ -786,7 +786,10 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
         {
             unsigned saved_loop = o->with_loop, saved_handlers = o->handler_loop; /* K53 */
             o->with_loop = 0; o->handler_loop = 0;
-            bool body = expr(o, st->b, depth + 1) && expr(o, st->a, depth + 1) && suite(o, st->body, depth + 1);
+            bool body = expr(o, st->b, depth + 1) && expr(o, st->a, depth + 1)
+                /* K83: the 3.6/3.7 async-for handler loads StopAsyncIteration behind the target. */
+                && (!(st->flags & 1) || o->c->view.mode > XXBYTE_PYTHON_MODE(3, 7) || note(o, "StopAsyncIteration"))
+                && suite(o, st->body, depth + 1);
             o->with_loop = saved_loop; o->handler_loop = saved_handlers;
             if (!body || !suite(o, st->orelse, depth + 1)) return false;
             break;

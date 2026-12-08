@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_tables.h"
 #include "xxdecompiler_python_fold36.h"
+#include "xxdecompiler_python_k84.h" /* K84 */
 #include <stdlib.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -95,7 +96,8 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     if (!seen || !names) goto resource;
     memset(seen, 0, (size_t)n + 1);
     memset(names, 0, (size_t)c->view.metadata.name_count + 1);
-    if (index != s->root && !class_body && n) seen[0] = 1;
+    bool comprehension = py_k84_comprehension(s, c); /* K84: no reserved slot; None in first-use order */
+    if (index != s->root && !class_body && n && !comprehension) seen[0] = 1;
     if (c->gen_dead_constant && n > 1) seen[1] = 1;
     py_fold36_seed(s, c, seen);
     for (uint32_t pc = 0; pc < c->norm.count; pc++)
@@ -104,7 +106,10 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
         if (!tick(s)) goto resource;
         if (op->raw.operand_count && op->raw.operands[0].type == XXBYTE_OPERAND_INDEX
             && op->raw.operands[0].kind == XXBYTE_INDEX_NAME && op->arg < c->view.metadata.name_count) names[op->arg] = 1;
-        if (op->id != OP(LOAD_CONST) && op->id != OP(KW_NAMES)) continue;
+        /* K84: the suspension's skipped LOAD_CONST None is a first use too. */
+        bool suspension = py_k84_suspension_none(c, op) && op->arg < n;
+        if (op->id != OP(LOAD_CONST) && op->id != OP(KW_NAMES) && !suspension) continue;
+        if (!suspension)
         {
             int history = py_fold36_pool(s, c, pc, seen);
             if (history < 0) return false;
@@ -114,15 +119,27 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
         xxbyte_python_object_desc d;
         if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], op->arg, &loaded) != XXBYTE_STATUS_OK
             || xxbyte_python_object_info(s->file, loaded, &d) != XXBYTE_STATUS_OK || !mark(s, c, loaded, seen, 0)) goto resource;
+        /* I14: the 3.6 compiler loads a non-empty tuple constant only as a call's keyword names, an import
+         * fromlist or constant map keys. A tuple display is a peephole fold, appended once per load and never
+         * shared, so a value tuple whose slot another load also names cannot be recreated by any source. */
+        if (c->view.mode == XXBYTE_PYTHON_MODE(3, 6) && op->id == OP(LOAD_CONST) && d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && d.count
+            && !(pc + 1 < c->norm.count && (op[1].raw.id == OP(CALL_FUNCTION_KW) || op[1].raw.id == OP(IMPORT_NAME)
+                || op[1].raw.id == OP(BUILD_CONST_KEY_MAP))))
+            for (uint32_t other = 0; other < c->norm.count; other++)
+            {
+                if (!tick(s)) goto resource;
+                if (other != pc && c->norm.ops[other].id == OP(LOAD_CONST) && c->norm.ops[other].arg == op->arg)
+                { py_reason(c->result, op, "3.6 folded tuple value shares its constant slot with another load"); return false; }
+            }
         while (prefix < n && (seen[prefix] || c->pool_index->kinds[prefix] == XXBYTE_PYTHON_OBJECT_CODE
-                || c->pool_index->kinds[prefix] == XXBYTE_PYTHON_OBJECT_NONE)) ++prefix;
+                || (c->pool_index->kinds[prefix] == XXBYTE_PYTHON_OBJECT_NONE && !comprehension))) ++prefix;
         if ((d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && !(expanded && d.count))
             || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET || d.kind == XXBYTE_PYTHON_OBJECT_CODE) continue;
         for (uint32_t slot = prefix; slot < op->arg; slot++)
         {
             if (!tick(s)) goto resource;
             xxbyte_python_object_kind kind = c->pool_index->kinds[slot];
-            if (seen[slot] || kind == XXBYTE_PYTHON_OBJECT_CODE || kind == XXBYTE_PYTHON_OBJECT_NONE) continue;
+            if (seen[slot] || kind == XXBYTE_PYTHON_OBJECT_CODE || (kind == XXBYTE_PYTHON_OBJECT_NONE && !comprehension)) continue;
             if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && kind == XXBYTE_PYTHON_OBJECT_TRUE)
             { seen[slot] = 1; continue; }
             if (py_tables_constant(s, c, pc, slot)) continue;

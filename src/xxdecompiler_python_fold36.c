@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_legacy_history.h"
+#include "xxdecompiler_python_k84.h" /* K84 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define FOLD_STACK 8u
@@ -286,6 +287,8 @@ static uint32_t new_node(fold_ctx *x, unsigned kind, unsigned op, uint32_t slot,
 static bool skipped_kind(const fold_ctx *x, uint32_t slot)
 {
     xxbyte_python_object_kind kind = x->f->descs[slot].kind;
+    /* K84: a comprehension has no reserved None slot; its None is in first-use order. */
+    if (kind == XXBYTE_PYTHON_OBJECT_NONE && py_k84_comprehension_scope(x->s, x->c)) return false;
     return kind == XXBYTE_PYTHON_OBJECT_CODE || kind == XXBYTE_PYTHON_OBJECT_NONE || kind == XXBYTE_PYTHON_OBJECT_TRUE;
 }
 static bool first_use(fold_ctx *x, uint32_t slot)
@@ -534,7 +537,7 @@ static int simulate(fold_ctx *x, uint32_t base, uint32_t *fail)
     f->node_count = f->child_count = 0;
     memset(x->seen, 0, f->slots + 1);
     memset(f->roots, 0, c->norm.count * sizeof(*f->roots));
-    if ((c->view.metadata.flags & 1u) && f->slots) x->seen[0] = 1;
+    if ((c->view.metadata.flags & 1u) && f->slots && !py_k84_comprehension_scope(x->s, c)) x->seen[0] = 1; /* K84 */
     for (uint32_t pc = 0; pc < c->norm.count; pc++)
     {
         const py_op *op = c->norm.ops + pc;

@@ -286,7 +286,7 @@ static bool loop_body(py_source *s, py_code *c, size_t index, py_expr *e, uint32
         }
     }
     *after = stop;
-    if (ops[header].flags & PY_ASYNC_FOR) c->owners[(*after)++] = e->identity;
+    if ((ops[header].flags & PY_ASYNC_FOR) && c->view.mode >= XXBYTE_PYTHON_MODE(3, 8)) c->owners[(*after)++] = e->identity; /* K83 */
     if (stop < c->norm.count && ops[stop].id == OP(END_FOR))
     {
         c->owners[(*after)++] = e->identity;

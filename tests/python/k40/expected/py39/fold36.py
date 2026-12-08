@@ -32,7 +32,6 @@ def shared(value):
     c = -3600
     return a, b, c
 def tail_not(owner, when):
-    if when == 'MIDNIGHT' or when.startswith('W'):
-        if not owner.utc:
-            when = -1
+    if (when == 'MIDNIGHT' or when.startswith('W')) and not owner.utc:
+        when = -1
     return when

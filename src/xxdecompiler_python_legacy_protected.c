@@ -7,6 +7,7 @@
 #include "xxdecompiler_python_legacy_latch.h"
 #include "xxdecompiler_python_k69.h"
 #include "xxdecompiler_python_k74.h"
+#include "xxdecompiler_python_k82.h" /* K82 */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
 bool py_legacy_protected_uniform(const py_code *c, uint32_t first, uint32_t end)
@@ -163,7 +164,7 @@ bool py_legacy_protected_trim(py_source *s, const py_code *c, py_code *suite, co
     const py_try_region *r, uint32_t end)
 {
     if (!py_legacy_protected_loop_tail(c, loop, r->dispatch, r->after)
-        && !py_legacy_protected_else(s, c, r, loop, end)) return true;
+        && !py_legacy_protected_else(s, c, r, loop, end) && !py_k82_threaded_try(s, c, r, loop, end)) return true; /* K82 */
     if (!trim(s, suite, &suite->first, loop->header, 0))
     {
         py_reason(c->result, NULL, "legacy threaded handler tail requires exact terminal jump ownership");

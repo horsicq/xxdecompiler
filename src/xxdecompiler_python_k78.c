@@ -7,6 +7,7 @@
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_legacy_tests.h"
 #include "xxdecompiler_python_k77.h"
+#include "xxdecompiler_python_k82.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
 static bool raw_triple(const py_norm *, uint32_t, bool);
@@ -247,6 +248,12 @@ int py_k78_protected_loop(py_source *s, py_code *c, size_t index, uint32_t pc, u
         if (ops[pc].raw.id != OP(SETUP_LOOP) || !(ops[pc].flags & PY_LEGACY_LOOP)) return 0;
         header = pc + 1;
         exit = ops[pc].target;
+        if (exit > end) /* K82: SETUP_LOOP threaded through the suite end jump behind its POP_BLOCK */
+        {
+            uint32_t threaded = py_k82_threaded_pop(s, c, pc, end);
+            if (threaded == PY_NO_INDEX) return s->work ? 0 : -1;
+            exit = threaded + 1;
+        }
         if (exit <= header + 2 || exit > end || ops[exit - 1].raw.id != OP(POP_BLOCK)
             || !(ops[exit - 1].flags & PY_LEGACY_LOOP)) return 0;
         pop = exit - 1;

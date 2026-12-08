@@ -23,9 +23,8 @@ def nested_tail(rows):
     return total
 def and_tail(pairs, seen):
     for (key, value) in pairs:
-        if key not in seen:
-            if value is not None:
-                seen[key] = value
+        if key not in seen and value is not None:
+            seen[key] = value
     return seen
 def tail_after_statement(lines, out):
     for line in lines:

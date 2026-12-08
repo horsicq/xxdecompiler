@@ -478,6 +478,7 @@ int py_legacy_proof_loop(py_source *s, py_code *c, size_t index, uint32_t first,
     {
         if (!s->work) goto refuse;
         --s->work;
+        if (c->view.mode >= PY(6) && (c->norm.ops[j].flags & PY_GEN_SKIP)) continue; /* K83: hidden async-for protocol blocks */
         if (c->norm.ops[j].raw.id == OP(SETUP_LOOP)) ++nesting;
         if (nesting == 1 && c->norm.ops[j].raw.id == OP(BREAK_LOOP)) exits = true;
         if (c->norm.ops[j].raw.id == OP(POP_BLOCK) && !--nesting) pop = j;

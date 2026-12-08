@@ -17,6 +17,21 @@ static bool varint(const uint8_t *bytes, size_t size, size_t *at, uint32_t *valu
     *value = x;
     return true;
 }
+/* I14: the raw handler (target, depth/lasti word) that covers one code unit; false when none does. */
+static bool raw_handler(const xxbyte_python_code_view *v, uint32_t unit, uint32_t *target, uint32_t *dl)
+{
+    size_t at = 0;
+    while (at < v->exception_table_size)
+    {
+        uint32_t start, length, t, d;
+        if (!varint(v->exception_table, v->exception_table_size, &at, &start)
+            || !varint(v->exception_table, v->exception_table_size, &at, &length)
+            || !varint(v->exception_table, v->exception_table_size, &at, &t)
+            || !varint(v->exception_table, v->exception_table_size, &at, &d)) return false;
+        if (unit >= start && unit - start < length) { *target = t; *dl = d; return true; }
+    }
+    return false;
+}
 bool py_exception_entries(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a,
     py_exception **entries, size_t *count, xxdecompiler_unit_code_result *r)
 {
@@ -56,6 +71,23 @@ bool py_exception_entries(const xxbyte_python_code_view *v, const py_norm *n, xd
         }
         ++*count;
     }
+    /* I14: 3.14 NOT_TAKEN cannot raise, and normalization aliases it to the next instruction, so a handler of its own
+     * vanishes from the graph. Between a branch and a next instruction that share one handler, the assembler gives
+     * the marker that handler or none (other neighbourhoods also occur, e.g. finally copies, and are not judged). */
+    if (v->mode == XXBYTE_PYTHON_MODE(3, 14) && *count)
+        for (uint32_t unit = 1; unit + 1 < n->units; unit++)
+        {
+            uint32_t t, d, bt, bd, nt, nd, branch;
+            if (strcmp(xxbyte_python_opname(v->mode, v->code[unit * 2u]), "NOT_TAKEN") || n->offsets[unit] == PY_NO_INDEX
+                || !n->offsets[unit] || n->offsets[unit] >= n->count || !raw_handler(v, unit, &t, &d)) continue;
+            branch = (uint32_t)(n->ops[n->offsets[unit] - 1].offset / 2u);
+            if (!raw_handler(v, branch, &bt, &bd) || !raw_handler(v, unit + 1, &nt, &nd) || bt != nt || bd != nd) continue;
+            if (t != bt || d != bd)
+            {
+                py_reason(r, NULL, "3.14 NOT_TAKEN marker has a handler its branch and successor do not share");
+                return false;
+            }
+        }
     return true;
 }
 bool py_graphs(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a, py_cfg *g, xxdecompiler_unit_code_result *r)

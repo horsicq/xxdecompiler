@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_legacy_history.h"
+#include "xxdecompiler_python_k83.h"
 #include "xxdecompiler_python_history55.h"
 #include "xxdecompiler_python_history62.h"
 #include "xxdecompiler_python_legacy_placement.h"
@@ -10,6 +11,7 @@
 #include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_k75.h"
 #include <string.h>
+#include "xxdecompiler_python_k82.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_legacy_constant_match(py_source *s, xxbyte_python_object a, xxbyte_python_object b)
 {
@@ -178,7 +180,10 @@ bool py_legacy_history_preflight(py_source *s, py_code *c)
         --s->work;
         if (p->raw.id == OP(BUILD_TUPLE_UNPACK_WITH_CALL))
             why = "legacy compiler history crosses an unproven unpack-with-call spelling";
-        if (p->id == OP(BUILD_TUPLE) && !p->arg)
+        /* K84: 3.6 spells every empty tuple, an implicit positional pack
+         * included, as BUILD_TUPLE 0 (no AST constant folding, and the
+         * peephole pass folds only non-empty constant tuples). */
+        if (p->id == OP(BUILD_TUPLE) && !p->arg && c->view.mode != XXBYTE_PYTHON_MODE(3, 6))
             why = "legacy empty positional tuple needs expanded-call compiler-history recovery";
     }
     if (!why) return true;
@@ -196,6 +201,7 @@ static bool none_tail(py_source *s, const py_code *c, uint32_t at)
 }
 bool py_legacy_dead_blocks(py_source *s, py_code *c, const py_cfg *g)
 {
+    py_k83_dead_async_latches(s, c, g); /* K83 */
     if (!legacy(c) || g->exception_count) return true;
     unsigned tests = 0;
     /* These spelling protocols are being recovered by the release/scope
@@ -216,7 +222,8 @@ bool py_legacy_dead_blocks(py_source *s, py_code *c, const py_cfg *g)
         /* K40: the POP_BLOCK of a constant-test loop is compiler machinery,
          * alone or followed only by the implicit exit that no break reaches. */
         if (py_legacy_infinite_anchor(c, first)
-            && (end == first + 1 || (end == c->norm.count && none_tail(s, c, first + 1))))
+            && (end == first + 1 || (end == c->norm.count && none_tail(s, c, first + 1))
+                || (end == first + 2 && py_k82_threaded_end(&c->norm, c->norm.ops[first - 1].target - 1, first)))) /* K82 */
         {
             for (uint32_t j = first; j < end; j++) c->norm.ops[j].flags |= PY_LEGACY_DEAD;
             c->norm.ops[0].flags |= PY_LEGACY_RECOVERED;
@@ -352,7 +359,10 @@ bool py_legacy_iterator_prefix(const xxbyte_python_code_view *v, const py_norm *
     if (v->mode < XXBYTE_PYTHON_MODE(3, 6) || v->mode > XXBYTE_PYTHON_MODE(3, 7)) return false;
     for (size_t i = 0; i < count; ++i)
         if (values[i].type != PY_ITERATOR || values[i].effect >= n->count
-            || n->ops[values[i].effect].id != OP(GET_ITER)) return false;
+            || (n->ops[values[i].effect].id != OP(GET_ITER)
+                /* K83: the iterator of a proven 3.6/3.7 async-for (hidden protocol behind it) */
+                && !(n->ops[values[i].effect].id == OP(GET_AITER) && values[i].effect + 1 < n->count
+                    && (n->ops[values[i].effect + 1].flags & PY_GEN_SKIP)))) return false;
     return true;
 }
 bool py_legacy_loop_boundary(py_source *s, const py_code *c, uint32_t header, uint32_t normal, uint32_t end, uint32_t *exit)

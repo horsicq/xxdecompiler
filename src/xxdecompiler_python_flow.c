@@ -7,6 +7,7 @@
 #include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_history55.h"
 #include "xxdecompiler_python_k74.h"
+#include "xxdecompiler_python_k83.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 typedef struct flow
@@ -139,6 +140,9 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
                         {
                             size_t peak = depth + (v->mode >= XXBYTE_PYTHON_MODE(3, 12) ? 2 : 1) + ((p->flags & PY_ASYNC_FOR) != 0);
                             if ((p->flags & PY_ASYNC_FOR) && v->mode == XXBYTE_PYTHON_MODE(3, 10)) peak = depth + 6;
+                            /* K83: the 3.7 StopAsyncIteration handler enters six slots above the
+                             * iterator depth and loads two more (DUP_TOP, LOAD_GLOBAL). */
+                            if ((p->flags & PY_ASYNC_FOR) && v->mode == XXBYTE_PYTHON_MODE(3, 7)) peak = depth + 8;
                             if (peak > maximum) maximum = peak;
                         }
                     }
@@ -259,7 +263,7 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
                             s[next - (v->mode == XXBYTE_PYTHON_MODE(3, 14) ? 1 : 2)].type = PY_NULL_VALUE;
                         if (next >= 2 && (p->flags & PY_METHOD))
                             s[next - 2].type = PY_METHOD_VALUE;
-                        if (next && p->id == OP(GET_ITER))
+                        if (next && (p->id == OP(GET_ITER) || (p->id == OP(GET_AITER) && v->mode <= XXBYTE_PYTHON_MODE(3, 7)))) /* K83 */
                             s[next - 1].type = PY_ITERATOR;
                         if (next >= 2 && (p->id == OP(BEFORE_WITH) || p->id == OP(BEFORE_ASYNC_WITH) || p->id == OP(SETUP_WITH)))
                             s[next - 2].type = PY_WITH_EXIT;
@@ -329,7 +333,8 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
     }
     if (!g->exception_count && (n->generator || !(v->metadata.flags & (0x20u | 0x80u | 0x200u)))
         && (maximum > (size_t)v->metadata.stacksize || (maximum < (size_t)v->metadata.stacksize
-            && !(v->mode == XXBYTE_PYTHON_MODE(3, 13) && maximum == 0 && v->metadata.stacksize == 1))))
+            && !(v->mode == XXBYTE_PYTHON_MODE(3, 13) && maximum == 0 && v->metadata.stacksize == 1)))
+        && !py_k83_async_stacksize(v, n, a, &f.work)) /* K83 */
     {
         py_reason(r, NULL, "stacksize retains optimizer history; source shape is ambiguous");
         return false;

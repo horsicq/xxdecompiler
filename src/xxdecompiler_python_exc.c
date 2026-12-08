@@ -18,12 +18,14 @@
 #include "xxdecompiler_python_k78.h"
 #include "xxdecompiler_python_k74.h"
 #include "xxdecompiler_python_k77.h"
+#include "xxdecompiler_python_k81.h"
 #include "xxdecompiler_python_k52.h"
 #include "xxdecompiler_python_k58.h"
 #include "xxdecompiler_python_k68.h"
 #include "xxdecompiler_python_table_proof.h"
 #include "xxdecompiler_python_k80.h"
 #include "xxdecompiler_python_k79.h"
+#include "xxdecompiler_python_k82.h" /* K82 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_exception_preflight(const py_norm *n, xxdecompiler_unit_code_result *r)
@@ -296,7 +298,10 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
                 }
                 if (p->id == OP(POP_EXCEPT))
                 {
-                    if (block == PY_NO_INDEX || !blocks[block].handler || d < (int64_t)blocks[block].depth + 3)
+                    /* I14: 3.6/3.7 close a handler at its saved-exception triple exactly;
+                     * a value above it (a statement result popped later) is not compiler output. */
+                    if (block == PY_NO_INDEX || !blocks[block].handler || d < (int64_t)blocks[block].depth + 3
+                        || (v->mode <= XXBYTE_PYTHON_MODE(3, 7) && d != (int64_t)blocks[block].depth + 3))
                     {
                         py_reason(r, p, "POP_EXCEPT does not restore an exact legacy handler state");
                         return false;
@@ -343,7 +348,9 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
             }
             if ((p->flags & PY_JUMP) && !(p->flags & PY_SETUP))
             {
-                if (xxbyte_python_stack_effect(v->mode, &p->raw, 1, &effect) != XXBYTE_STATUS_OK)
+                /* K83: a 3.6/3.7 async-for step leaves through its cleanup without the iterator. */
+                if ((p->flags & PY_ASYNC_FOR) && v->mode <= XXBYTE_PYTHON_MODE(3, 7)) memset(&effect, 0, sizeof(effect)), effect.net = -1;
+                else if (xxbyte_python_stack_effect(v->mode, &p->raw, 1, &effect) != XXBYTE_STATUS_OK)
                 { py_reason(r, p, "legacy raw jump stack effect unavailable"); return false; } /* R9 */
                 if (!legacy_merge(states, count, p->target, unwound >= 0 ? unwound : (int64_t)states[pc].depth + effect.net, block, v, r)) return false;
             }
@@ -798,6 +805,13 @@ static bool prepare_legacy(py_source *s, py_code *c)
                     h->pop = c->view.mode == XXBYTE_PYTHON_MODE(3, 6) ? binding->body_end + 1 : binding->end + 1;
                     h->tail = h->end - 1;
                 }
+                else if (binding && py_k81_binding(s, c, h->first, h->end, h->name, &h->pop)) /* K81 */
+                {
+                    claim(c, h->first, h->first + 1);
+                    ++h->first;
+                    claim(c, binding->body_end, h->end - 1);
+                    h->tail = h->end - 1;
+                }
                 else
                 {
                 uint32_t restore = h->first < h->end ? ops[h->first].target : PY_NO_INDEX;
@@ -1137,6 +1151,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     else if (normal_end > protected_end && nonjump(ops + normal_end - 1))
     {
         uint32_t legacy_label = py_k69_label(s, c, region, normal_end);
+        if (legacy_label == PY_NO_INDEX) legacy_label = py_k81_label(s, c, region, normal_end); /* K81 */
         if (legacy_label == PY_NO_INDEX - 1)
         {
             py_reason(c->result, ops + normal_end - 1, "legacy source label requires an absolute threaded try exit");
@@ -1155,6 +1170,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (!legacy_join) legacy_join = py_legacy_exits56_else(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_legacy_else64(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_k69_else(s, c, region, join, end);
+        if (!legacy_join) legacy_join = py_k81_else(s, c, region, join, end); /* K81 */
         if (join < region->after || (join > end && join != c->region_exit)) goto refuse;
         claim(c, normal_end - 1, normal_end);
         --normal_end;
@@ -1166,6 +1182,14 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         }
         else if (legacy_join)
         {
+            /* I14: a loop the else suite opens ends inside the suite (K81 class 6: a moved SETUP_LOOP operand). */
+            if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 8))
+                for (uint32_t j = join; j < legacy_join; j++)
+                    if (ops[j].raw.id == OP(SETUP_LOOP) && ops[j].target > legacy_join)
+                    {
+                        py_reason(c->result, ops + j, "legacy else-suite loop ends behind the suite");
+                        goto refuse;
+                    }
             legacy_else_first = join;
             legacy_else_end = legacy_join;
             join = legacy_else_end;
@@ -1249,11 +1273,14 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                 common = 0;
         }
     if (!py_tail_bare_cleanup_body(s, c, region, protected_end)) goto refuse;
+    uint32_t k82_else; /* K82 */
     if (py_legacy_protected_else(s, c, region, loop, end))
     {
         legacy_else_first = region->after;
         legacy_else_end = join = loop->latch;
     }
+    else if ((k82_else = py_k82_protected_else(s, c, region, loop, end)) != 0) /* K82 */
+        legacy_else_first = region->after, legacy_else_end = join = k82_else;
     uint32_t body_first = region->first;
     if (!explicit_prologue && c->view.mode >= XXBYTE_PYTHON_MODE(3, 11)
         && first + 1 < body_first && ops[first + 1].id == OP(NOP)) body_first = first + 1;
@@ -1424,6 +1451,12 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             out->type = stack[0];
         }
         out->name = h->name;
+        const char *k81 = py_k81_exit(s, c, region, h, join); /* K81 */
+        if (k81)
+        {
+            py_reason(c->result, ops + h->first, k81);
+            goto refuse;
+        }
         uint32_t suite_end = py_legacy_bare_suite_end(c, h);
         if (common && h->pop != PY_NO_INDEX && h->pop != PY_NO_INDEX - 1 && h->tail < h->end)
         {
@@ -1438,7 +1471,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         }
         else if (suite_end > h->first && nonjump(ops + suite_end - 1)
             && (ops[suite_end - 1].target == join || py_k69_same_label(c, ops[suite_end - 1].target, join)
-                || py_k77_same_exit(c, suite_end - 1, join) /* K77 */ || (py_cleanup_continuation(c, join)
+                || py_k77_same_exit(c, suite_end - 1, join) /* K77 */
+                || py_k81_same_label(c, region, ops[suite_end - 1].target, join) /* K81 */ || (py_cleanup_continuation(c, join)
                 && py_cleanup_continuation(c, ops[suite_end - 1].target))))
         {
             if (py_k77_unthreaded_exit(s, c, suite_end - 1, join)) /* K77 */
@@ -1534,7 +1568,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     {
         if (!py_exception_loop_latch(c, loop, loop_control)) goto refuse;
         if (region->after < end && !py_legacy_protected_loop_tail(c, loop, region->dispatch, region->after)
-            && !py_k78_return_loop_tail(s, c, region, loop))
+            && !py_k78_return_loop_tail(s, c, region, loop) && !py_k82_threaded_try(s, c, region, loop, end)) /* K82 */
         {
             py_stmt *continued = py_add_stmt(s, &body, PS_CONTINUE, NULL, NULL);
             if (!continued) goto refuse;

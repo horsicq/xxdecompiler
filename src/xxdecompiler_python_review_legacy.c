@@ -42,13 +42,19 @@ bool py_review_legacy_interfaces(py_source *s)
 }
 bool py_review_legacy_input(py_source *s, py_code *c)
 {
-    if (!legacy(c) || c->exception_count || c->norm.generator || !c->norm.count) return true;
+    if (!legacy(c) || !c->norm.count) return true;
     const py_op *ops = c->norm.ops;
+    /* I14: also with exception regions and in generators. 3.6-3.9 append
+     * LOAD_CONST None; RETURN_VALUE to a final block without a return, and the
+     * peephole pass removes code behind a return in its basic block, so the
+     * last instruction is always RETURN_VALUE (compile-only scan of the
+     * 3.6-3.9 standard libraries: no code object ends in RAISE_VARARGS). */
     if (ops[c->norm.count - 1].raw.id == OP(RAISE_VARARGS))
     {
         py_reason(c->result, ops + c->norm.count - 1, "legacy terminal raise lacks the compiler's implicit None epilogue");
         return false;
     }
+    if (c->exception_count || c->norm.generator) return true;
     /* A 255 byte disables the old peephole pass. Such histories retain
      * their existing source-line proof instead of assuming threading ran. */
     for (size_t i = 0; i < c->view.line_table_size; i++)

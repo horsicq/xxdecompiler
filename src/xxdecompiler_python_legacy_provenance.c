@@ -360,11 +360,12 @@ static bool header(pv *m, uint32_t node, uint32_t *pc)
     if (body == PY_NO_INDEX || m->nodes[body].first == PY_NO_INDEX) return false;
     if (loop->st->kind == PS_FOR)
     {
-        if (loop->st->flags & 1) return false;
+        if ((loop->st->flags & 1) && c->view.mode > PY(7)) return false; /* K83: 3.6/3.7 async for steps at GET_ANEXT */
         for (uint32_t at = m->nodes[body].first; at-- > 0 && loop->first != PY_NO_INDEX && at >= loop->first;)
         {
             if (!tick(m)) return false;
-            if (c->norm.ops[at].raw.id != OP(FOR_ITER)) continue;
+            if (c->norm.ops[at].raw.id != OP(FOR_ITER)
+                && !((loop->st->flags & 1) && c->norm.ops[at].raw.id == OP(GET_ANEXT) && c->norm.ops[at].id == OP(FOR_ITER))) continue;
             *pc = at;
             return true;
         }
@@ -831,11 +832,15 @@ static bool tail_items(pv *m, uint32_t owner, uint8_t role, const py_handler *h,
         return true;
     case R_LOOP_BODY:
     {
-        if (st->kind == PS_FOR && (st->flags & 1)) return false;
+        if (st->kind == PS_FOR && (st->flags & 1) && mode > PY(7)) return false;
         if (!jump(m, pos, seek, true, L_HEADER, owner, node, depth)) return false;
         bool constant = constant_loop(m, owner, &test);
         if (m->limit) return false;
         if (!constant) pos->open = false;
+        /* K83: the five-instruction StopAsyncIteration cleanup of a 3.6/3.7 async for. */
+        if (st->kind == PS_FOR && (st->flags & 1)
+            && (!plain(m, pos, seek, OP(POP_TOP), node) || !plain(m, pos, seek, OP(POP_TOP), node) || !plain(m, pos, seek, OP(POP_TOP), node)
+                || !plain(m, pos, seek, OP(POP_EXCEPT), node) || !plain(m, pos, seek, OP(POP_TOP), node))) return false;
         if (mode <= PY(7) && !plain(m, pos, seek, OP(POP_BLOCK), node)) return false;
         if (st->orelse) { *done = true; return true; }
         if (mode <= PY(7) || (pos->open && breaks(m, st->body, 0))) pos->open = false;

@@ -9,6 +9,7 @@
 #include "xxdecompiler_python_creation.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_fold36.h"
+#include "xxdecompiler_python_k84.h" /* K84 */
 #include "xxdecompiler_python_legacy_defaults.h"
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_legacy_protected.h"
@@ -158,7 +159,17 @@ static bool py_analyze_codes(py_source *s)
         xdc_arena_init(&scratch, 64u * 1024u * 1024u);
         bool ok = py_graphs(&graph_view, &c->norm, &scratch, &graph, c->result);
         if (ok)
-            ok = py_dataflow(&c->view, &c->norm, &graph, &scratch, c->result);
+            ok = py_dataflow(&c->view, &c->norm, &graph, &scratch, c->result) || py_k84_compiler_stacksize(s, c, &graph); /* K84 */
+        /* I14: a 3.6 constant-fold history raises the compiler's stack depth at
+         * the folded expression; the raw handler replays prove co_stacksize
+         * without it, so protected code the literal-aware replay models must
+         * pass it (outside its model the earlier proofs stand). */
+        if (ok && graph.exception_count && py_fold36_active(s, c) && py_legacy_literal_handler_modelled(&c->view, &c->norm)
+            && !py_legacy_literal_handler_stacksize(&c->view, &c->norm, &scratch))
+        {
+            py_reason(c->result, NULL, "3.6 fold history in protected code has no literal-aware stack proof");
+            ok = false;
+        }
         if (ok && graph.exception_count)
             ok = py_handler_graphs(&c->norm, &graph, c->result);
         if (ok) ok = py_legacy_dead_blocks(s, c, &graph);

@@ -4,14 +4,12 @@ def conjunction_entry(a, b, c):
             record(a)
     return c
 def identity_terms(a, b, c, d, e):
-    if a is b or c:
-        if d or e:
-            record(a)
+    if (a is b or c) and (d or e):
+        record(a)
     return b
 def membership_terms(items, key, ready, enabled, changed):
-    if key in items or ready:
-        if enabled or changed:
-            record(key)
+    if (key in items or ready) and (enabled or changed):
+        record(key)
     return ready
 def called_terms(a, b, c):
     if probe(a):

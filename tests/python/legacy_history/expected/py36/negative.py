@@ -18,11 +18,10 @@ def empty_cycle(trigger):
         trigger()
         raise RuntimeError
 def expanded_call(flag, factory, keywords):
-    # FALLBACK code object 5; creation site recovered; body unavailable
-    # legacy empty positional tuple needs expanded-call compiler-history recovery
-    ...
-    # CPython 3.6, first line 25; 22 code bytes
-    # 000000  LOAD_FAST 0 (flag) | 000002  POP_JUMP_IF_FALSE 14 (to 14) | 000004  LOAD_FAST 1 (factory) | 000006  BUILD_TUPLE 0 | 000008  LOAD_FAST 2 (keywords) | 000010  CALL_FUNCTION_EX 1 | 000012  RETURN_VALUE | 000014  LOAD_GLOBAL 0 (ValueError) | 000016  RAISE_VARARGS 1 | 000018  LOAD_CONST 0 (None) | 000020  RETURN_VALUE | 
+    if flag:
+        return factory(**keywords)
+    else:
+        raise ValueError
 def wide_folded_table():
     # FALLBACK code object 6; creation site recovered; body unavailable
     # legacy single-line statement would add a 255 line-table byte and undo peephole constant folding

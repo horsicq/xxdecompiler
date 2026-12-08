@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_legacy_tests.h"
 #include <string.h>
+#include "xxdecompiler_python_k82.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
 #define K77_SPAN 16384u
@@ -232,6 +233,7 @@ uint32_t py_k77_loop_pop(py_source *s, const py_code *c, uint32_t setup, uint32_
     if (!py_k77_infinite_scope(c) || setup >= c->norm.count) return PY_NO_INDEX;
     const py_op *ops = c->norm.ops;
     uint32_t exit = ops[setup].target;
+    if (exit > end) return py_k82_threaded_pop(s, c, setup, end); /* K82 */
     if (ops[setup].raw.id != OP(SETUP_LOOP) || exit <= setup + 2 || exit > end || exit > c->norm.count
         || ops[exit - 1].raw.id != OP(POP_BLOCK)) return PY_NO_INDEX;
     const py_op *latch = ops + exit - 2;

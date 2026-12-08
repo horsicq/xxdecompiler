@@ -7,6 +7,7 @@
 #include "xxdecompiler_python_precedence.h"
 #include "xxdecompiler_python_syntax.h"
 #include "xxdecompiler_python_proof.h"
+#include "xxdecompiler_python_k83.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
@@ -186,6 +187,7 @@ bool py_gen_prepare(py_source *s, py_code *c, xxbyte_python_code_view *graph_vie
         refusal = p;
         if (!s->work) goto limit;
         --s->work;
+        if (p->id == OP(GET_AITER) && py_k83_aiter_await(s, c, (uint32_t)i)) { hidden[i + 1] = hidden[i + 2] = 1; i += 2; continue; } /* K83 */
         if (p->id != OP(GET_YIELD_FROM_ITER) && p->id != OP(GET_AWAITABLE) && p->id != OP(GET_ANEXT)) continue;
         bool anext = p->id == OP(GET_ANEXT), await = p->id == OP(GET_AWAITABLE) || anext;
         if ((await && (flags == 0x20u || (!anext && p->arg > 2))) || (!await && flags != 0x20u)
@@ -239,6 +241,7 @@ bool py_gen_prepare(py_source *s, py_code *c, xxbyte_python_code_view *graph_vie
         if (anext)
         {
             uint32_t finish = async_end[i];
+            bool legacy_async = false; /* K83 */
             if (mode >= XXBYTE_PYTHON_MODE(3, 8) && mode <= XXBYTE_PYTHON_MODE(3, 10))
             {
                 if (!i || ops[i - 1].id != OP(SETUP_FINALLY) || end + 1 >= wrapper || ops[end + 1].id != OP(POP_BLOCK)) goto invalid;
@@ -247,7 +250,12 @@ bool py_gen_prepare(py_source *s, py_code *c, xxbyte_python_code_view *graph_vie
                 for (size_t j = end + 2; j < finish; j++)
                     if ((ops[j].flags & PY_JUMP) && ops[j].target == i - 1) ops[j].target = (uint32_t)i;
             }
-            if (finish == PY_NO_INDEX || finish <= end || ops[finish].id != OP(END_ASYNC_FOR)) goto invalid;
+            else if (mode <= XXBYTE_PYTHON_MODE(3, 7)) /* K83: legacy async-for protocol */
+            {
+                if (!py_k83_legacy_anext(s, c, (uint32_t)i, (uint32_t)wrapper, hidden, &finish) || finish >= wrapper) goto invalid;
+                legacy_async = true;
+            }
+            if (!legacy_async && (finish == PY_NO_INDEX || finish <= end || ops[finish].id != OP(END_ASYNC_FOR))) goto invalid;
             if (mode >= XXBYTE_PYTHON_MODE(3, 11))
                 for (size_t j = i; j <= end; j++)
                     if (ops[j].raw.id != OP(YIELD_VALUE) && (async_end[j] != finish || async_depth[j] != async_depth[i])) goto invalid;
@@ -255,7 +263,7 @@ bool py_gen_prepare(py_source *s, py_code *c, xxbyte_python_code_view *graph_vie
             if (mode >= XXBYTE_PYTHON_MODE(3, 11)) p->arg = async_depth[i];
             p->target = finish;
             p->flags |= PY_ASYNC_FOR | PY_JUMP | PY_COND;
-            hidden[finish] = 1;
+            if (!legacy_async) hidden[finish] = 1;
         }
         for (size_t j = i + 1; j <= end; j++) hidden[j] = 1;
         yielded |= !await;
@@ -497,7 +505,7 @@ py_expr *py_gen_call(py_source *s, const py_code *parent, py_expr *call)
     size_t qual_length = strlen(qualname);
     if (qual_length > s->work) return NULL;
     s->work -= qual_length;
-    if (parent == s->codes + s->root)
+    if (parent == s->codes + s->root || parent->norm.ops == s->codes[s->root].norm.ops) /* K84: range copies share ops */
     {
         if (strcmp(qualname, "<genexpr>")) return NULL;
     }

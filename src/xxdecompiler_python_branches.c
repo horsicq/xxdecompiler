@@ -11,6 +11,7 @@
 #include "xxdecompiler_python_k53.h"
 #include "xxdecompiler_python_flow314.h"
 #include "xxdecompiler_python_k67.h"
+#include "xxdecompiler_python_k84.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define MAX_TESTS 64
@@ -204,7 +205,7 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
             if (!s->work) return -1;
             --s->work;
             if (ops[j].raw.id == OP(BUILD_TUPLE_UNPACK_WITH_CALL)
-                || (ops[j].raw.id == OP(COMPARE_OP) && ops[j].raw_arg >= 6)) return 0;
+                || (ops[j].raw.id == OP(COMPARE_OP) && ops[j].raw_arg >= 10)) return 0;
         }
     /* Retain the established nested-if spelling of already recovered two-term
      * groups. The larger decision reducer is needed only past that contract. */
@@ -288,7 +289,11 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
     bool last_not = !latch && count >= 3 && stub == PY_NO_INDEX && ops[tests[count - 1].test].id == OP(POP_JUMP_IF_TRUE)
         && py_k53_last_not(c, tests[count - 1].test, ops[tests[count - 1].test].target, end)
         && k48_negations(s, c, tests, count, count - 1);
-    if ((!latch && count < 3 && !terminal_pair314 && !(positive_pair314 && count == 2))
+    /* K84: the same last term on 3.7-3.9 (pairs included: "not a and not b"). */
+    bool k84_last = !latch && !boundary && !last_not && count >= 2 && stub == PY_NO_INDEX
+        && py_k84_last_not(c, tests[count - 1].test, ops[tests[count - 1].test].target, end);
+    last_not |= k84_last;
+    if ((!latch && count < 3 && !terminal_pair314 && !(positive_pair314 && count == 2) && !k84_last)
         || (ops[tests[count - 1].test].id == OP(POP_JUMP_IF_TRUE) && stub == PY_NO_INDEX && !last_not)) return 0;
     if (c->exception_count && !(latch
             ? py_protected_flow_loop(s, c, tests[0].first, end, tests[count - 1].test, stub, loop->header)
@@ -366,8 +371,11 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
             if (a->yes == b->first && a->no == b->no) text = "and";
             else if (a->no == b->first && a->yes == b->yes) text = "or";
             /* K48: a negated left operand swaps its exits. */
-            else if (k48_negations(s, c, tests, count, a->tree) && a->no == b->first && a->yes == b->no) text = "and", negate = true;
-            else if (k48_negations(s, c, tests, count, a->tree) && a->yes == b->first && a->no == b->yes) text = "or", negate = true;
+            /* K84: and the 3.7-3.9 jump compiler. */
+            else if ((k48_negations(s, c, tests, count, a->tree) || py_k84_jump_not(c, a->tree < count ? tests[a->tree].test : 0,
+                         a->tree < count, a->tree < count && tests[a->tree].invert_none)) && a->no == b->first && a->yes == b->no) text = "and", negate = true;
+            else if ((k48_negations(s, c, tests, count, a->tree) || py_k84_jump_not(c, a->tree < count ? tests[a->tree].test : 0,
+                         a->tree < count, a->tree < count && tests[a->tree].invert_none)) && a->yes == b->first && a->no == b->yes) text = "or", negate = true;
             if (!text) continue;
             trees[nodes] = (branch_tree){a->tree, b->tree, text, negate};
             a->tree = nodes++;

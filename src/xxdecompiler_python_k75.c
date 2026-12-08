@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_k75.h"
 #include "xxdecompiler_python_legacy_while.h"
 #include "xxdecompiler_python_legacy_history.h"
+#include "xxdecompiler_python_k83.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 static bool plain_jump(const py_op *p)
@@ -27,7 +28,7 @@ bool py_k75_dead_latch(py_source *s, const py_code *c, const py_cfg *g, uint32_t
      * names an unconditional jump; such a latch was edited. */
     if (plain_jump(header) && (header->raw.id == OP(JUMP_ABSOLUTE) || header->raw.id == OP(JUMP_FORWARD))) return false;
     if (header->id == OP(FOR_ITER))
-        return !(header->flags & PY_ASYNC_FOR) && header->target == latch + 1
+        return ((!(header->flags & PY_ASYNC_FOR) && header->target == latch + 1) || py_k83_async_latch(s, c, jump->target, latch)) /* K83 */
             && g->flow_reachable[g->block_at[jump->target]] && g->blocks[g->block_at[jump->target]].first == jump->target;
     /* 3.8 and 3.9 keep no loop block: the header is the latch target, which
      * must itself be reachable; py_k75_dead_header names it for recovery. */
@@ -54,6 +55,8 @@ bool py_k75_dead_header(py_source *s, const py_code *c, uint32_t pc, uint32_t en
 bool py_k75_for_latch(py_source *s, const py_code *c, uint32_t header)
 {
     const py_op *ops = c->norm.ops;
+    if (!s->work) return false;
+    if (py_k83_async_latch(s, c, header, PY_NO_INDEX)) return true; /* K83 */
     if (!s->work || c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9)
         || c->exception_count || header >= c->norm.count || ops[header].id != OP(FOR_ITER)
         || (ops[header].flags & PY_ASYNC_FOR) || ops[header].target < header + 3 || ops[header].target > c->norm.count) return false;

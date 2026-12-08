@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_legacy_tests.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_proof.h"
+#include "xxdecompiler_python_k82.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 /* Original ownership, not a protection-cleared private view. A newly recovered
  * parent must not expose structured protected descendants before R1 is merged. */
@@ -51,7 +52,7 @@ static bool plain_scope(py_source *s, const py_code *c)
 bool py_legacy_empty_arm57(py_source *s, py_code *c, py_code *yes, py_expr *test,
     uint32_t pc, uint32_t body, uint32_t target, uint32_t yes_end, uint32_t join, const py_loop *loop)
 {
-    if (!py_legacy_control_ready(c) || loop || yes->first || c->expression_base
+    if (!py_legacy_control_ready(c) || !py_k82_empty_arm_loop(c, loop, pc, body, join) /* K82 */ || yes->first
         || pc >= c->norm.count || body != pc + 1 || target != body + 1 || yes_end != body
         || join <= target || join >= c->norm.count || c->norm.ops[pc].raw.id != OP(POP_JUMP_IF_FALSE)
         || c->norm.ops[pc].id != OP(POP_JUMP_IF_FALSE) || c->norm.ops[pc].target != target

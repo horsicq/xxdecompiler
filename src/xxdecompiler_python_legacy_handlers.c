@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_legacy_protected.h"
 #include "xxdecompiler_python_legacy_exits56.h"
 #include "xxdecompiler_python_legacy_comp65.h"
+#include "xxdecompiler_python_k82.h" /* K82 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
@@ -228,6 +229,7 @@ bool py_legacy_handler_statements(py_source *s, py_code *c)
 {
     if (c->view.mode < PY(6) || c->view.mode > PY(9)) return true;
     if (!py_legacy_protected_statements(s, c)) return false;
+    if (!py_k82_constant_whiles(s, c)) return false; /* K82 */
     if (!py_legacy_exits56_finish(s, c)) return false;
     bool extended = py_legacy_cleanup_regions(&c->norm) || py_legacy_cleanup_extended(&c->norm);
     for (uint32_t pc = 0; !extended && pc < c->norm.count; ++pc)
@@ -247,13 +249,21 @@ bool py_legacy_handler_statements(py_source *s, py_code *c)
 /* The folded scalar tuple's erased evaluation belongs to the compiler graph,
  * rather than the runtime saved-exception triple. Keep both models exact.
  * The width pass has already bounded the unfolded stream below 255 bytes. */
-bool py_legacy_literal_handler_stacksize(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *arena)
+/* I14: the shapes the literal-aware replay below models (small 3.6 forward
+ * code with literal peaks); outside them it proves nothing either way. */
+bool py_legacy_literal_handler_modelled(const xxbyte_python_code_view *v, const py_norm *n)
 {
     if (v->mode != PY(6) || !n->legacy_literal_peaks || n->count > 120 || v->metadata.const_count > 255
         || v->metadata.flags & (0x20u | 0x80u | 0x200u)) return false;
     for (uint32_t i = 0; i < n->count; ++i)
         if (n->ops[i].raw.size != 2 || n->ops[i].raw.id == OP(SETUP_LOOP)
             || ((n->ops[i].flags & PY_JUMP) && n->ops[i].target <= i)) return false;
+    return true;
+}
+
+bool py_legacy_literal_handler_stacksize(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *arena)
+{
+    if (!py_legacy_literal_handler_modelled(v, n)) return false;
     py_norm replay = *n;
     replay.legacy_handler_literal_replay = true;
     return py_legacy_handler_stacksize(v, &replay, arena);

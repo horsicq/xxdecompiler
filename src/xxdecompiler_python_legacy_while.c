@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_legacy_placement.h"
 #include "xxdecompiler_python_k75.h"
 #include "xxdecompiler_python_k77.h"
+#include "xxdecompiler_python_k82.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 /* Marks a statement recovered by this file (py_stmt.flags of PS_WHILE). */
@@ -27,7 +28,8 @@ bool py_legacy_infinite_anchor(const py_code *c, uint32_t pop)
     /* K75: `while 1: pass` returns to the latch itself. */
     if (!plain_jump(latch) || latch->target > pop - 1 || !latch->target) return false;
     const py_op *setup = ops + latch->target - 1;
-    return setup->raw.id == OP(SETUP_LOOP) && setup->target == pop + 1;
+    return setup->raw.id == OP(SETUP_LOOP)
+        && (setup->target == pop + 1 || py_k82_threaded_end(&c->norm, latch->target - 1, pop)); /* K82 */
 }
 int py_legacy_infinite_loop(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
     struct py_loop *outer, unsigned depth, uint32_t *after)

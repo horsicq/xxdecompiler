@@ -10,6 +10,7 @@
 #include "xxdecompiler_python_exception_tail.h"
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_k80.h"
+#include "xxdecompiler_python_k82.h"
 #include "xxdecompiler_python_protected_loops.h"
 #include "xxdecompiler_python_k71.h"
 #include "xxdecompiler_python_open_spans.h"
@@ -49,6 +50,9 @@
 #include "xxdecompiler_python_r9.h"
 #include "xxdecompiler_python_k77.h"
 #include "xxdecompiler_python_k79.h"
+#include "xxdecompiler_python_k81.h"
+#include "xxdecompiler_python_k83.h" /* K83 */
+#include "xxdecompiler_python_k84.h"
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -1188,6 +1192,11 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         case OP(GET_AITER):
         case OP(GET_ITER):
             NEED(1);
+            if (py_k83_aiter_unawaited(c, (uint32_t)pc)) /* K83 */
+            {
+                py_reason(c->result, p, "generator suspension/exception protocol shape is not proven");
+                return false;
+            }
             a = POP();
             PUSH(c->genexpr && a->kind == PE_ITERATOR ? a : binary(s, PE_ITERATOR, a, NULL));
             if (p->id == OP(GET_AITER)) stack[top - 1]->flags |= 1;
@@ -1206,7 +1215,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             uint32_t legacy_exit = after;
             bool legacy_boundary = py_legacy_loop_boundary(s, c, (uint32_t)pc, normal, end, &legacy_exit);
             if (legacy_boundary) c->owners[after++] = PY_NO_INDEX;
-            if (p->flags & PY_ASYNC_FOR) c->owners[after++] = PY_NO_INDEX;
+            if ((p->flags & PY_ASYNC_FOR) && c->view.mode >= XXBYTE_PYTHON_MODE(3, 8)) c->owners[after++] = PY_NO_INDEX; /* K83: 3.6/3.7 have no END_ASYNC_FOR */
             if (after < c->norm.count && c->norm.ops[after].id == OP(END_FOR))
             {
                 c->owners[after++] = PY_NO_INDEX;
@@ -1228,7 +1237,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 --s->work;
                 if (!dominated(c, (uint32_t)pc, i) && !c->owners[i] && !(c->norm.ops[i].flags & PY_GEN_SKIP)
                     && !py_protected_loop_island(s, c, (uint32_t)pc, i)
-                    && !py_k77_for_member(s, c, (uint32_t)pc, i)) /* K77 */
+                    && !py_k77_for_member(s, c, (uint32_t)pc, i) /* K77 */
+                    && !py_k81_handler_exit(s, c, (uint32_t)pc, i)) /* K81 */
                     goto control;
                 if (unconditional(c->norm.ops + i) && c->norm.ops[i].target > normal)
                 {
@@ -1306,6 +1316,15 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
             else if (p->target == loop->exit)
             {
+                /* I14: 3.8/3.9 compile every break to JUMP_ABSOLUTE and the
+                 * peephole pass never respells an absolute jump relative, so a
+                 * JUMP_FORWARD to the loop exit has no break spelling. */
+                if ((c->view.mode == XXBYTE_PYTHON_MODE(3, 8) || c->view.mode == XXBYTE_PYTHON_MODE(3, 9))
+                    && p->raw.id != OP(JUMP_ABSOLUTE))
+                {
+                    py_reason(c->result, p, "3.8/3.9 break is not spelled JUMP_ABSOLUTE");
+                    return false;
+                }
                 c->edges[pc].kind = PY_EDGE_BREAK;
                 if (!stmt(s, c, PS_BREAK, NULL, NULL))
                     goto resource;
@@ -2563,6 +2582,13 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             a = POP();
             uint32_t target = threaded != PY_NO_INDEX ? threaded : p->target;
             uint32_t body_start = (uint32_t)pc + 1;
+            if (!keep && !duplicate && assert_target == PY_NO_INDEX && threaded == PY_NO_INDEX)
+            {
+                /* K84: a 3.6-3.9 and/or value whose left operands pop into the alternative. */
+                int chained = py_k84_value_chain(s, c, index, (uint32_t)pc, end, a, stack, top, loop, depth, &e);
+                if (chained < 0) { if (!s->work) goto resource; goto control; } /* I14: keep the work-limit reason */
+                if (chained > 0) { PUSH(e); pc = (size_t)chained - 1; break; }
+            }
             int legacy_chain = py_legacy_chain_test(s, c, index, (uint32_t)pc, end,
                 stack, &top, &a, &body_start, &target, loop, depth);
             if (!legacy_chain && !top) legacy_chain = py_legacy_while_test(s, c, index, (uint32_t)pc, end,
@@ -2836,6 +2862,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     || c->norm.ops[target - 1].id == OP(JUMP_IF_FALSE_OR_POP)) && c->norm.ops[target - 1].target > target
                 && c->norm.ops[target - 1].target <= end)
             {
+                /* K84: only an opposite-sense jump reaches the alternative; a same-sense one has no spelling. */
+                if (truth == (c->norm.ops[target - 1].id == OP(JUMP_IF_TRUE_OR_POP))) goto control;
                 py_code left, right;
                 part_code(&left, c);
                 part_code(&right, c);
@@ -3120,7 +3148,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                             && !py_shape_raised_exit(s, prior)
                             && !py_plain_value_entry(s, c, a->first_op, (uint32_t)original_pc, join)
                             && !py_k53_loop_exit_entry(s, c, prior, a->first_op, (uint32_t)original_pc, join) /* K53 */
-                            && !py_values_entry(s, c, prior, a->first_op, (uint32_t)original_pc, join));
+                            && !py_values_entry(s, c, prior, a->first_op, (uint32_t)original_pc, join)
+                            && !py_k84_value_entry(s, c, a->first_op, (uint32_t)original_pc, join)); /* K84 */
                         for (uint32_t j = 0; j < a->first_op && j < original_pc; j++)
                         {
                             if (!s->work) goto resource;
@@ -3176,6 +3205,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                         branch_join ? yes->region_exit : join)
                     && !(!branch_join && py_legacy_threaded_join(s, c, (uint32_t)original_pc, join))
                     && !(!branch_join && py_k77_threaded_join(s, c, (uint32_t)original_pc, join)) /* K77 */
+                    && !py_k82_break_join(s, c, (uint32_t)original_pc, end, branch_join ? yes->region_exit : join, loop) /* K82 */
+                    && !py_k82_infinite_arm(s, c, yes) /* K82 */
                     && !(c->exception_count && (branch_join || has_terminal || (loop && join == loop->latch)
                             || py_cleanup_cloned_exit(s, c, body_start, yes_end))
                         && py_compose_join(s, c, (uint32_t)original_pc, end,

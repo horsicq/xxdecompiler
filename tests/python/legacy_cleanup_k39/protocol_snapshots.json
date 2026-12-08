@@ -13,7 +13,7 @@
       "input_sha256": "ec0b0fbb5dba43a560b6265cad47e194bee0981193692adf44d8a92dc8c506e4",
       "replacement": "legacy_cleanup_k39/compat/py36/protected_suspension.py",
       "original_sha256": "6b0d0ae93e5ea0011bc6f8f1709e821a51f10f3ceaefceb74fd24f9ea4cf4ca3",
-      "replacement_sha256": "10c1821b4a7640485d89b41f0e5201b6df0117165b0863c74ef94e49374b2d69",
+      "replacement_sha256": "a51a94102e32f424aac8594a486cf8c067da3839b05b4ae3645ad142f31e1b22",
       "purpose": "More specific K39 fallback diagnostic; no verification credit change"
     },
     "legacy_protocols/expected/py37/detached.py": {
@@ -29,7 +29,7 @@
       "input_sha256": "ec0b0fbb5dba43a560b6265cad47e194bee0981193692adf44d8a92dc8c506e4",
       "replacement": "legacy_cleanup_k39/compat/py37/protected_suspension.py",
       "original_sha256": "1b6ac9150e0f73836deecc7de248a28772dbf27531b56d408d10c20b97b3c889",
-      "replacement_sha256": "e5efa2be45d3aad687d65262eb6b3b5c93cb7062a57ed5a07c9a001741ca6b41",
+      "replacement_sha256": "a51a94102e32f424aac8594a486cf8c067da3839b05b4ae3645ad142f31e1b22",
       "purpose": "More specific K39 fallback diagnostic; no verification credit change"
     },
     "legacy_protocols/expected/py38/async_iteration.py": {

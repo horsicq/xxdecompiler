@@ -222,6 +222,25 @@ bool py_release_call(py_source *s, py_code *c, const py_op *p, py_expr **stack, 
         *kw = stack[--*top];
     }
     size_t argc = p->id == OP(CALL_FUNCTION_EX) ? 1 + (p->raw_arg & 1) : p->arg;
+    /* I14: 3.7-3.9 compile a call of an attribute with positional arguments
+     * only to LOAD_METHOD/CALL_METHOD; LOAD_ATTR/CALL_FUNCTION calls a callee
+     * that is not an attribute, so it never prints as one (a value graph that
+     * joins an attribute into a later CALL_FUNCTION would print x.y()).
+     * A decorator applies its attribute with CALL_FUNCTION 1 to the new
+     * function (not a lambda) or class, as the CALL case recovers it. */
+    if (c->view.mode >= PY(7) && c->view.mode <= PY(9) && p->raw.id == OP(CALL_FUNCTION) && *top > argc)
+    {
+        const py_expr *callee = stack[*top - argc - 1], *only = argc == 1 ? stack[*top - 1] : NULL;
+        const char *name = only && only->kind == PE_FUNCTION
+            ? py_text(s, s->codes[only->code].view.members[XXBYTE_PYTHON_CODE_NAME], false) : NULL;
+        bool decorator = only && (only->kind == PE_CLASS || (name && strcmp(name, "<lambda>")));
+        if (!decorator && callee && callee->kind == PE_ATTR && callee->creation_op < c->norm.count
+            && c->norm.ops[callee->creation_op].raw.id == OP(LOAD_ATTR))
+        {
+            py_reason(c->result, p, "3.7-3.9 positional attribute call is not spelled LOAD_METHOD/CALL_METHOD");
+            return false;
+        }
+    }
     if (c->view.mode < PY(10) && p->id == OP(CALL_FUNCTION_EX) && *top >= argc)
     {
         py_expr *positional = stack[*top - argc];

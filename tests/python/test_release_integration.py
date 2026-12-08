@@ -37,13 +37,23 @@ def cases(minor):
     finish = [('LOAD_CONST', 0), 'RETURN_VALUE']
     rows = setup + ['test:', ('LOAD_NAME', 0), ('POP_JUMP_IF_FALSE', 'normal'),
                     ('LOAD_NAME', 1), ('POP_JUMP_IF_FALSE', 'body')]
-    rows += ['BREAK_LOOP'] if old else [('JUMP_FORWARD', 'end')]
-    rows += ['body:', ('LOAD_NAME', 2), ('POP_JUMP_IF_FALSE', 'assign'),
-             ('JUMP_ABSOLUTE', 'test'),
-             'assign:', ('LOAD_NAME', 3), ('STORE_NAME', 4), ('JUMP_ABSOLUTE', 'test'),
-             'normal:'] + pop + [('LOAD_NAME', 5), ('STORE_NAME', 4), 'end:'] + finish
+    # I14: 3.8/3.9 compile a break to JUMP_ABSOLUTE (checked with compile-only
+    # dis of this loop on 3.8.20 and 3.9.25) and the peephole pass never
+    # respells an absolute jump relative. The case used the synthetic relative
+    # spelling JUMP_FORWARD until I13; it now uses the compiler's spelling,
+    # and the relative one is a required refusal below.
+    head = rows
+    tail = ['body:', ('LOAD_NAME', 2), ('POP_JUMP_IF_FALSE', 'assign'),
+            ('JUMP_ABSOLUTE', 'test'),
+            'assign:', ('LOAD_NAME', 3), ('STORE_NAME', 4), ('JUMP_ABSOLUTE', 'test'),
+            'normal:'] + pop + [('LOAD_NAME', 5), ('STORE_NAME', 4), 'end:'] + finish
+    rows = head + (['BREAK_LOOP'] if old else [('JUMP_ABSOLUTE', 'end')]) + tail
     yield 'while-break-continue-else', Code(minor, labeled(minor, rows),
              names=('condition', 'stop', 'skip', 'value', 'answer', 'otherwise')), True, ('while condition:', 'break', 'continue', 'else:')
+    if not old:
+        rows = head + [('JUMP_FORWARD', 'end')] + tail
+        yield 'while-relative-break', Code(minor, labeled(minor, rows),
+                 names=('condition', 'stop', 'skip', 'value', 'answer', 'otherwise')), False, ()
     if old:
         # A plain continue uses JUMP_ABSOLUTE. Keep the former synthetic
         # CONTINUE_LOOP spelling as an explicit negative provenance probe.
@@ -53,11 +63,17 @@ def cases(minor):
                  names=('condition', 'stop', 'skip', 'value', 'answer', 'otherwise')), False, ()
     rows = setup + [('LOAD_NAME', 0), 'GET_ITER', 'head:', ('FOR_ITER', 'normal'), ('STORE_NAME', 1),
                     ('LOAD_NAME', 2), ('POP_JUMP_IF_FALSE', 'body')]
-    rows += ['BREAK_LOOP'] if old else ['POP_TOP', ('JUMP_FORWARD', 'end')]
-    rows += ['body:', ('LOAD_NAME', 1), ('STORE_NAME', 3), ('JUMP_ABSOLUTE', 'head'), 'normal:']
-    rows += pop + [('LOAD_NAME', 4), ('STORE_NAME', 3), 'end:'] + finish
+    head = rows
+    tail = ['body:', ('LOAD_NAME', 1), ('STORE_NAME', 3), ('JUMP_ABSOLUTE', 'head'), 'normal:']
+    tail += pop + [('LOAD_NAME', 4), ('STORE_NAME', 3), 'end:'] + finish
+    # I14: the compiler's 3.8/3.9 spelling is POP_TOP; JUMP_ABSOLUTE (was JUMP_FORWARD).
+    rows = head + (['BREAK_LOOP'] if old else ['POP_TOP', ('JUMP_ABSOLUTE', 'end')]) + tail
     yield 'for-break-else', Code(minor, labeled(minor, rows),
              names=('items', 'item', 'stop', 'answer', 'otherwise'), stack=2), True, ('for item in items:', 'break', 'else:')
+    if not old:
+        rows = head + ['POP_TOP', ('JUMP_FORWARD', 'end')] + tail
+        yield 'for-relative-break', Code(minor, labeled(minor, rows),
+                 names=('items', 'item', 'stop', 'answer', 'otherwise'), stack=2), False, ()
     rows = [('LOAD_NAME', 0), ('POP_JUMP_IF_FALSE', 'other'), ('LOAD_NAME', 1), ('STORE_NAME', 2),
             ('JUMP_FORWARD', 'end'), 'other:', ('LOAD_NAME', 3), ('STORE_NAME', 2), 'end:'] + finish
     yield 'branch-lines', Code(minor, labeled(minor, rows), names=('condition', 'left', 'answer', 'right')), True, ('if condition:', 'else:')

@@ -11,5 +11,6 @@ bool py_legacy_handler_tuple_stack(py_source *, py_code *, uint32_t, xxbyte_pyth
 bool py_legacy_handler_header_copy(py_source *, const py_code *, uint32_t);
 bool py_legacy_handler_statements(py_source *, py_code *);
 bool py_legacy_literal_handler_stacksize(const xxbyte_python_code_view *, const py_norm *, xdc_arena *);
+bool py_legacy_literal_handler_modelled(const xxbyte_python_code_view *, const py_norm *);
 bool py_legacy_dead_handler_epilogues(py_source *, py_code *, const py_cfg *);
 #endif
