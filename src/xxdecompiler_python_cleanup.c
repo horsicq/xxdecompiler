@@ -12,6 +12,7 @@
 #include "xxdecompiler_python_k58.h"
 #include "xxdecompiler_python_k66.h"
 #include "xxdecompiler_python_table_proof.h"
+#include "xxdecompiler_python_f1.h" /* F1 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
@@ -1066,6 +1067,127 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
             if (e->target == r->dispatch && e->first <= begin && begin < e->end) protected_marker = true;
         }
         if (protected_marker) body.first->kind = PS_CONTINUE;
+    }
+    /* F1: the 3.10 compiler ends the normal exit of a with statement with a
+     * relative jump to the join. A normal exit that jumps back to the loop
+     * header itself is the unwinding of a `continue` that ends the body; the
+     * NOP before the exit is that statement's line marker, not a pass. */
+    else if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && r->with && !r->asynchronous && loop && body.last
+        && body.last != body.first && body.last->kind == PS_PASS && r->body_end > begin + 1
+        && c->norm.ops[r->body_end - 1].id == OP(NOP) && r->normal_tail < c->norm.count
+        && (c->norm.ops[r->normal_tail].flags & (PY_JUMP | PY_COND | PY_SETUP)) == PY_JUMP
+        && c->norm.ops[r->normal_tail].target == loop->header && r->normal_tail > loop->header
+        && py_cleanup_shared_backedge(s, c, r->first, r->normal_tail, r->after))
+    {
+        bool protected_marker = false;
+        for (size_t i = 0; i < c->exception_count; ++i)
+        {
+            if (!spend(s)) goto refuse;
+            const py_exception *e = c->exceptions + i;
+            if (e->target == r->dispatch && e->first <= r->body_end - 1 && r->body_end - 1 < e->end) protected_marker = true;
+        }
+        if (protected_marker) body.last->kind = PS_CONTINUE;
+    }
+    /* F1 finish: from 3.11 a jump of a with body that leaves the body
+     * jumps to the marker that ends it (the trailing statement's line
+     * marker) when there is one: a jump that skips an unprotected marker
+     * nothing enters, straight to the with exit, is not compiler output.
+     * Printed, the marker lands inside the jumping statement and the code
+     * differs. (Lines alone cannot tell: `with a as obj.value: pass` and the
+     * exit marker of a loop that ends the body are unprotected and entered by
+     * nothing in compiler output.) */
+    if (r->with && c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && r->body_end > begin + 1 && r->body_end <= c->norm.count
+        && c->norm.ops[r->body_end - 1].id == OP(NOP) && !(c->norm.ops[r->body_end - 1].flags & PY_GEN_SKIP)
+        && r->dispatch < c->norm.count)
+    {
+        uint32_t marker = r->body_end - 1;
+        const py_op *before = c->norm.ops + marker - 1;
+        bool covered = false, entered = false, skipped = false;
+        for (size_t i = 0; i < c->exception_count && !covered; ++i)
+        {
+            if (!spend(s)) goto refuse;
+            const py_exception *e = c->exceptions + i;
+            covered = e->target == r->dispatch && e->first <= marker && marker < e->end;
+        }
+        for (uint32_t j = 0; !covered && !entered && j < c->norm.count; ++j)
+        {
+            const py_op *q = c->norm.ops + j;
+            if (!(q->flags & (PY_JUMP | PY_SETUP))) continue;
+            if (!spend(s)) goto refuse;
+            entered = q->target == marker;
+            if (j >= begin && j < marker && q->target == r->body_end) skipped = true;
+        }
+        if (!covered && !entered && skipped && !(before->flags & PY_STOP)
+            && (before->flags & (PY_JUMP | PY_COND | PY_SETUP)) != PY_JUMP)
+        {
+            py_reason(c->result, c->norm.ops + marker, "with body ends in an unprotected line marker that no jump enters");
+            goto refuse;
+        }
+    }
+    /* F1: from 3.11 a statement without code that ends a try/finally body
+     * (`pass`, or a `continue` whose unwinding is the finally copy that
+     * follows) leaves its line marker between the protected range and the
+     * normal finally copy. A `pass` that starts the finally suite also starts
+     * the handler copy, so that form is left to the existing rules. */
+    if (!r->with && c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && !r->return_constant && !r->graph_pending && !top
+        && r->body_end > begin && r->body_end < r->normal_tail && r->normal_tail < c->norm.count
+        && c->norm.ops[r->body_end].id == OP(NOP) && !(c->norm.ops[r->body_end].flags & PY_GEN_SKIP)
+        && r->dispatch < c->norm.count)
+    {
+        uint32_t copy = r->dispatch;
+        bool marker = true;
+        if (c->norm.ops[copy].id == OP(PUSH_EXC_INFO) && copy + 1 < c->norm.count) ++copy;
+        if (c->norm.ops[copy].id == OP(NOP)) marker = false;
+        /* F1 finish: a body that is one try statement without finally is
+         * printed fused with this finally. A marker on a later line there
+         * is the exit of that try (its line edited, or a one-line `try:`
+         * followed by `pass`, which compiles to the same code); a printed
+         * pass would split the statement and add the inner try's marker. */
+        if (body.first && body.first == body.last && body.first->kind == PS_TRY && !body.first->finalbody
+            && (body.first->flags & 1)) marker = false;
+        for (size_t i = 0; marker && i < c->exception_count; ++i)
+        {
+            if (!spend(s)) goto refuse;
+            const py_exception *e = c->exceptions + i;
+            if (e->target == r->dispatch && e->first <= r->body_end && r->body_end < e->end) marker = false;
+        }
+        if (marker)
+        {
+            int later = py_f1_later_line(s, c, begin, r->body_end);
+            /* F1 finish: a return or break of the body leaves its finally
+             * copy inside the range; those lines are not body lines. */
+            if (!later) later = py_f1_later_body_line(s, c, begin, r->body_end, copy);
+            if (later < 0 || (later && !py_add_stmt(s, &body, PS_PASS, NULL, NULL))) goto refuse;
+        }
+    }
+    /* F1: the same marker inside the protected range is not compiler output
+     * (the compiler ends the range before it); printing it as pass would
+     * move it out of the range. */
+    else if (!r->with && c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && body.last && body.last != body.first
+        && body.last->kind == PS_PASS && r->body_end > begin + 1 && c->norm.ops[r->body_end - 1].id == OP(NOP)
+        && !(c->norm.ops[r->body_end - 1].flags & PY_GEN_SKIP))
+    {
+        bool inside = false;
+        for (size_t i = 0; i < c->exception_count; ++i)
+        {
+            if (!spend(s)) goto refuse;
+            const py_exception *e = c->exceptions + i;
+            if (e->target == r->dispatch && e->first <= r->body_end - 1 && r->body_end - 1 < e->end) inside = true;
+        }
+        int later = inside ? py_f1_later_line(s, c, begin, r->body_end - 1) : 0;
+        if (later < 0) goto refuse;
+        if (later)
+        {
+            py_reason(c->result, c->norm.ops + r->body_end - 1, "try/finally body ends in a protected line marker the compiler leaves unprotected");
+            goto refuse;
+        }
+    }
+    if (!r->with && c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && !r->return_constant && !r->graph_pending && !top
+        && !(body.last && body.last->kind == PS_PASS))
+    {
+        int marker = py_f1_finally_pass(s, c, begin, r->body_end, r->dispatch); /* F1: a pass that joins the arms before the finally copy */
+        if (marker == 2) py_reason(c->result, c->norm.ops + first, "try/finally body has no line to tell a trailing pass at its join");
+        if (marker < 0 || marker == 2 || (marker && !py_add_stmt(s, &body, PS_PASS, NULL, NULL))) goto refuse;
     }
     if (r->return_constant)
     {

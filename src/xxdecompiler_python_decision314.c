@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_branches.h"
 #include "xxdecompiler_python_skeleton.h"
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_f1.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 static bool test(const py_op *p)
@@ -110,6 +111,7 @@ int py314_decision_while(py_source *s, py_code *c, size_t index, uint32_t pc, ui
     st->body = inside->first; st->orelse = otherwise->first;
     c->owners[latch] = st->identity;
     c->edges[latch] = (py_edge_annotation){PY_EDGE_LATCH, first, st->identity};
+    if (py_f1_while_continue(s, c, inside, st, latch) < 0) return -1; /* F1 */
     *after = finish;
     return 1;
 }

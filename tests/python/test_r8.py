@@ -44,8 +44,9 @@ WIDTH_36 = [(WIDTH, 'plain_30', [], 'verified'), (WIDTH, 'plain_43', [], 'refuse
             (WIDTH, 'plain_45', [], 'refused'), (WIDTH, 'plain_46', [], 'verified')]
 WIDTH_38 = [(WIDTH, 'plain_30', [], 'verified'), (WIDTH, 'plain_43', [], 'verified'), (WIDTH, 'plain_44', [], 'refused'),
             (WIDTH, 'plain_45', [], 'refused'), (WIDTH, 'plain_46', [], 'refused')]
-# 3.6 does not judge width history (R8 report): plain_45 stays an open mismatch there.
-WIDTH_36_ONLY = [w for w in WIDTH_36 if w[1] != 'plain_45']
+# F1 finish: 3.6 judges width history too (negated jump tests modelled, folded code
+# left unjudged); plain_45 was accepted with a mismatch there and is now refused.
+WIDTH_36_ONLY = WIDTH_36
 # (seed, function, edits, unedited expectation)
 CASES = {
     6: [(LOOPS, 'checked_tail', [('jump', 8, 13)], 'verified')] + WIDTH_36_ONLY,

@@ -208,6 +208,7 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_k83.c src/xxdecompiler_python_k83.h
         src/xxdecompiler_python_k82.c src/xxdecompiler_python_k82.h
         src/xxdecompiler_python_k84.c src/xxdecompiler_python_k84.h
+        src/xxdecompiler_python_f1.c src/xxdecompiler_python_f1.h
         src/xxdecompiler_python_plain.c src/xxdecompiler_python_proof.c
         src/xxdecompiler_python_loadable.c src/xxdecompiler_python_damaged.c
         src/xxdecompiler_python_values.c

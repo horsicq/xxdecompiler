@@ -53,6 +53,7 @@
 #include "xxdecompiler_python_k81.h"
 #include "xxdecompiler_python_k83.h" /* K83 */
 #include "xxdecompiler_python_k84.h"
+#include "xxdecompiler_python_f1.h" /* F1 */
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -856,6 +857,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     if (!py_r6_input(s, c)) { c->state = 1; return false; } /* R6: raw facts the wave-8 proofs relied on */
     if (!py_k78_input(s, c)) { c->state = 1; return false; }
     if (!py_r9_tree(s, c)) { c->state = 1; return false; }
+    if (!py_f1_review(s, c)) { c->state = 1; return false; } /* F1: an entered latch is a printed continue */
     return true;
 resource:
     py_tables_preflight_done(s, c);
@@ -1310,6 +1312,13 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             {
                 bool implicit = pc == loop->latch
                     && (loop->form == 3 ? p->target != loop->header : depth == loop->body_depth);
+                if (implicit && loop->form == 1 && !c->genexpr && !(c->last && c->last->kind == PS_IF && (c->last->flags & 1u)))
+                {
+                    /* F1: a for latch that another jump enters is an explicit continue. */
+                    int entered = py_f1_entered_latch(s, c, (uint32_t)pc);
+                    if (entered < 0) goto resource;
+                    if (entered == 1) implicit = false;
+                }
                 c->edges[pc].kind = implicit ? PY_EDGE_LATCH : PY_EDGE_CONTINUE;
                 if (!implicit && !stmt(s, c, PS_CONTINUE, NULL, NULL))
                     goto resource;
@@ -1323,6 +1332,19 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && p->raw.id != OP(JUMP_ABSOLUTE))
                 {
                     py_reason(c->result, p, "3.8/3.9 break is not spelled JUMP_ABSOLUTE");
+                    return false;
+                }
+                /* F1 finish: a break leaves the loop. An exit that is itself
+                 * an unconditional jump to a jump back to this loop's header
+                 * (its latch or a continue) is no exit; the compiler never
+                 * places one there. */
+                if (loop->exit < c->norm.count
+                    && (c->norm.ops[loop->exit].flags & (PY_JUMP | PY_COND | PY_SETUP)) == PY_JUMP
+                    && c->norm.ops[loop->exit].target < c->norm.count && c->norm.ops[loop->exit].target != loop->exit
+                    && (c->norm.ops[c->norm.ops[loop->exit].target].flags & (PY_JUMP | PY_COND | PY_SETUP)) == PY_JUMP
+                    && c->norm.ops[c->norm.ops[loop->exit].target].target == loop->header)
+                {
+                    py_reason(c->result, p, "break target jumps back into its own loop");
                     return false;
                 }
                 c->edges[pc].kind = PY_EDGE_BREAK;
@@ -1901,7 +1923,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 && ((e->flags & 8) || c->view.mode <= XXBYTE_PYTHON_MODE(3, 10)))
             {
                 a = e->items[0];
-                if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && a->kind == PE_FUNCTION)
+                if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 10) && a->kind == PE_FUNCTION) /* F1: 3.10 too; a lambda is never decorated */
                 {
                     const char *name = py_text(s, s->codes[a->code].view.members[XXBYTE_PYTHON_CODE_NAME], false);
                     if (!name) goto child_failure;

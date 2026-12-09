@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_r8.h"
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_fold36.h"
 #include <string.h>
 
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -155,13 +156,63 @@ static int r8_layout(py_source *s, const py_code *c, const uint32_t *first, uint
     }
     return 1;
 }
+/* F1 finish, 3.6 only: the peephole pass of 3.6 also deletes the UNARY_NOT
+ * of a negated jump test (UNARY_NOT; POP_JUMP_IF_FALSE becomes
+ * POP_JUMP_IF_TRUE), bytes the recovered tree does not show; recompiling the
+ * printed `not` test deletes them again. A POP_JUMP_IF_TRUE that is not such
+ * a test is the compiler's own: an assert test (it jumps over the raise of
+ * AssertionError; `if not x: raise AssertionError` compiles alike and is
+ * printed as the assert) or a converted JUMP_IF_TRUE_OR_POP of an `or` (it lands
+ * behind another conditional jump). Two dead bytes are modelled in front of
+ * every other one. Code with constant folds (a 3.6 folding history or a
+ * loaded tuple constant) is not modelled and not judged. 1 modelled, 0 not
+ * modelled, -1 work limit (reason set). */
+static int r8_peephole36(py_source *s, const py_code *c, const uint32_t *first, uint32_t *dead)
+{
+    const py_norm *n = &c->norm;
+    if (py_fold36_active(s, c)) return 0;
+    for (uint32_t i = 0; i < n->count; ++i)
+    {
+        const py_op *p = n->ops + i;
+        if (!r8_work(s, c)) return -1;
+        if (p->raw.id == OP(LOAD_CONST))
+        {
+            xxbyte_python_object object;
+            xxbyte_python_object_desc d;
+            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], p->arg, &object) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return 0;
+            if (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET) return 0;
+            continue;
+        }
+        if (p->raw.id != OP(POP_JUMP_IF_TRUE) || !i || first[i] == PY_NO_INDEX) continue;
+        uint32_t x = first[i];
+        if (x <= i + 1)
+        {
+            dead[i - 1] += 2u; /* a backward filter test of a loop or comprehension */
+            continue;
+        }
+        if ((n->ops[x - 1].flags & PY_COND) || n->ops[x - 1].raw.id == OP(POP_JUMP_IF_FALSE) || n->ops[x - 1].raw.id == OP(POP_JUMP_IF_TRUE))
+            continue; /* or */
+        if (n->ops[x - 1].raw.id == OP(RAISE_VARARGS) && n->ops[i + 1].raw.id == OP(LOAD_GLOBAL))
+        {
+            xxbyte_python_object name;
+            const char *text = xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_NAMES], n->ops[i + 1].arg, &name)
+                == XXBYTE_STATUS_OK ? py_text(s, name, false) : NULL;
+            if (!text) return 0;
+            if (!strcmp(text, "AssertionError")) continue; /* assert */
+        }
+        dead[i - 1] += 2u;
+    }
+    return 1;
+}
 bool py_r8_width_history(py_source *s, const py_code *c)
 {
     const py_norm *n = &c->norm;
-    /* 3.6 is not judged: its pass also deletes bytes the recovered tree
-     * does not show (negated jumps inside conditions, unmodelled folds), and
-     * every model tried lost strictly verified objects (R8 report). */
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 7) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9) || !n->count) return true;
+    /* 3.6: its pass also deletes bytes the recovered tree does not show
+     * (negated jump tests, folds). R8 left 3.6 unjudged; F1 finish judges it
+     * with the negated tests modelled and folded code left unjudged
+     * (r8_peephole36). */
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9) || !n->count) return true;
     /* A return inside a protected suite or handler also has a dead cleanup
      * behind it that the pass deletes; such code is not judged. */
     if (c->exception_count || n->count > UINT32_MAX / 4u) return true;
@@ -261,6 +312,12 @@ bool py_r8_width_history(py_source *s, const py_code *c)
         return false;
     }
     if (found == -2) return true;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 6))
+    {
+        int modelled = r8_peephole36(s, c, first, dead);
+        if (modelled < 0) return false;
+        if (!modelled) return true;
+    }
     for (uint32_t i = 0; i < n->count; ++i) dead[i] += printed[i] ? 2u : 0u;
     int recompiled = r8_layout(s, c, first, size, at, dead);
     if (recompiled != 0) return recompiled > 0;

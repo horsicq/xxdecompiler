@@ -4,6 +4,7 @@
  * rather than the cloned bottom decision used by earlier releases. */
 #include "xxdecompiler_python_loops314.h"
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_f1.h"
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_k72.h"
 #include <string.h>
@@ -152,6 +153,7 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
     for (uint32_t k = 0; k < count; k++) c->owners[tests[k]] = st->identity;
     c->owners[latch] = st->identity;
     c->edges[latch] = (py_edge_annotation){PY_EDGE_LATCH, first, st->identity};
+    if (py_f1_while_continue(s, c, part, st, latch) < 0) return -1; /* F1 */
     *after = finish;
     return 1;
 }

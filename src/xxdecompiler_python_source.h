@@ -276,6 +276,7 @@ typedef struct py_source
     const xdc_writer *line_writer;
     size_t counted_bytes, counted_lines;
     struct py_frozen62 *frozen62;
+    struct py_f1_lines *f1_lines; /* F1: the last decoded line table (one code object, arena-owned), or NULL. */
     xxdecompiler_unit_result *result;
     const xxdecompiler_unit_options *options;
 } py_source;

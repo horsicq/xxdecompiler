@@ -46,7 +46,8 @@ def expected():
              ('fstring_braces', 'verified' if MINOR in (12, 13) else 'safe'),
              ('folded_string', 'safe' if MINOR <= 11 else 'refused'),
              ('plain_sequence', 'verified'),
-             ('masked_sequence', 'refused' if MINOR in (12, 13) else 'safe')]
+             # F1: the continue behind the with statement is recovered on 3.12/3.13 (was refused by R9).
+             ('masked_sequence', 'verified' if MINOR in (12, 13) else 'safe')]
     if 10 <= MINOR <= 13:
         cases += [('positional_helper', 'refused' if MINOR <= 11 else 'safe'), ('positional_defaults', 'safe')]
     cases = [(SEED, name, ('none',), want) for name, want in cases]

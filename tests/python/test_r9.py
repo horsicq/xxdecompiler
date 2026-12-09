@@ -123,7 +123,8 @@ def main():
     if MINOR in (12, 13):
         check(controls, 'with_loop')
         check(controls, 'forever_manager')
-        check('py314c/fixtures/manager_latches.py', 'sequence', want='refused')
+        # F1: the continue behind the with statement is recovered (R9 refused the object).
+        check('py314c/fixtures/manager_latches.py', 'sequence')
     if MINOR >= 7: check(controls, 'double_negation')  # 3.6 refuses it by an older, unrelated proof
     check(controls, 'constant_line')
     if MINOR == 14:
