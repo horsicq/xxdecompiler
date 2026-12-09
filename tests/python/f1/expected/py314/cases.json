@@ -1,0 +1,1012 @@
+{
+ "edits-controls-getter_loop": {
+  "reasons": {
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 9,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 9,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 3,
+   "entered loop latch has a line of its own but no printed continue": 1,
+   "entered loop latch has no line of its own (the compiler threads such a jump to the loop header)": 1,
+   "irreducible normal-flow graph": 1,
+   "return retains an unproven stack or handler state": 3,
+   "source traversal would change name/local/constant table order": 1,
+   "stack depth differs at control-flow join": 73,
+   "typed stack underflow or stacksize exceeded": 6,
+   "unreachable compiler block requires scope/exit provenance": 12,
+   "unused constant slot requires optimizer-history recovery": 1
+  },
+  "statuses": {
+   "failed": 6,
+   "fallback": 114,
+   "verified": 6
+  }
+ },
+ "edits-finally_marker-call_pass_finally": {
+  "reasons": {
+   "cleanup suite or pending exit is not representable": 2,
+   "control-flow region over exception-protected (try/except) code is not recovered": 5,
+   "exception entry has no exact protocol claim": 2,
+   "exception stacksize retains unproven optimizer history": 2,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 3,
+   "exception unwind depth exceeds incoming stack": 17,
+   "finally copy effects, execution count or pending exit are not proven": 15,
+   "finally protection is not a forward compiler region": 9,
+   "incompatible stack types at control-flow join": 11,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "return retains an unproven stack or handler state": 3,
+   "source constant/expression/signature is not faithfully representable": 1,
+   "stack depth differs at control-flow join": 30,
+   "try/finally body ends in a protected line marker the compiler leaves unprotected": 1,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unreachable compiler block requires scope/exit provenance": 6
+  },
+  "statuses": {
+   "fallback": 113,
+   "verified": 1
+  }
+ },
+ "edits-finally_marker-if_continue_finally": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 1,
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 3,
+   "cleanup suite or pending exit is not representable": 2,
+   "control-flow region over exception-protected (try/except) code is not recovered": 7,
+   "exception entry has no exact protocol claim": 2,
+   "exception stacksize retains unproven optimizer history": 2,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 3,
+   "exception unwind depth exceeds incoming stack": 18,
+   "finally copy effects, execution count or pending exit are not proven": 18,
+   "finally protection is not a forward compiler region": 9,
+   "incompatible stack types at control-flow join": 13,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "irreducible normal-flow graph": 1,
+   "return retains an unproven stack or handler state": 3,
+   "source constant/expression/signature is not faithfully representable": 1,
+   "stack depth differs at control-flow join": 53,
+   "try/finally body ends in a protected line marker the compiler leaves unprotected": 1,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unreachable compiler block requires scope/exit provenance": 8
+  },
+  "statuses": {
+   "fallback": 151,
+   "verified": 2
+  }
+ },
+ "edits-finally_marker-nested_pass_after": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 3,
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 2,
+   "cleanup suite or pending exit is not representable": 1,
+   "control-flow region over exception-protected (try/except) code is not recovered": 2,
+   "exception entry has no exact protocol claim": 7,
+   "exception protocol allocation/shape limit": 1,
+   "exception stacksize retains unproven optimizer history": 1,
+   "exception table covers the setup marker of a recovered try": 3,
+   "exception table differs from the active handler restoration stack": 13,
+   "exception table differs from the recovered source protection stack (input 31/0/0, source none, node 21)": 1,
+   "exception table differs from the recovered source protection stack (input none, source 15/0/0, node 9)": 1,
+   "exception table retains a popped handler on its exit": 3,
+   "exception table splits a restoration epilogue": 7,
+   "exception table splits adjacent identical handler entries": 5,
+   "exception unwind depth exceeds incoming stack": 20,
+   "finally copy effects, execution count or pending exit are not proven": 51,
+   "finally protection is not a forward compiler region": 9,
+   "folded protected prologue has unproven NOP coverage": 1,
+   "incompatible stack types at control-flow join": 19,
+   "instruction inside a live exception handler has no unwind entry": 3,
+   "instruction inside a protected body has no unwind entry": 8,
+   "instruction inside a protected body unwinds to an enclosing handler": 19,
+   "protected exit retains an ambiguous empty else block": 1,
+   "source traversal would change name/local/constant table order": 1,
+   "stack depth differs at control-flow join": 54,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 2,
+   "typed stack underflow or stacksize exceeded": 4,
+   "unreachable compiler block requires scope/exit provenance": 6,
+   "unreachable instructions require metadata/dead-code recovery": 1,
+   "unused constant slot requires optimizer-history recovery": 1
+  },
+  "statuses": {
+   "fallback": 250,
+   "verified": 1
+  }
+ },
+ "edits-finally_marker-no_loop_pass_finally": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 1,
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 1,
+   "cleanup suite or pending exit is not representable": 1,
+   "control-flow region over exception-protected (try/except) code is not recovered": 2,
+   "exception entry has no exact protocol claim": 1,
+   "exception table differs from the recovered source protection stack (input none, source 18/0/0, node 9)": 1,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 6,
+   "exception unwind depth exceeds incoming stack": 9,
+   "finally copy effects, execution count or pending exit are not proven": 14,
+   "finally protection is not a forward compiler region": 9,
+   "incompatible stack types at control-flow join": 12,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "source constant/expression/signature is not faithfully representable": 2,
+   "stack depth differs at control-flow join": 24,
+   "try/finally body ends in a protected line marker the compiler leaves unprotected": 1,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unreachable compiler block requires scope/exit provenance": 1
+  },
+  "statuses": {
+   "fallback": 91,
+   "verified": 2
+  }
+ },
+ "edits-finally_marker-try_in_finally_body": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 3,
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 3,
+   "cleanup suite or pending exit is not representable": 2,
+   "control-flow region over exception-protected (try/except) code is not recovered": 8,
+   "exception entry has no exact protocol claim": 8,
+   "exception protocol allocation/shape limit": 1,
+   "exception stacksize retains unproven optimizer history": 1,
+   "exception table covers the setup marker of a recovered try": 3,
+   "exception table differs from the active handler restoration stack": 8,
+   "exception table differs from the recovered source protection stack (input 34/1/0, source none, node 21)": 1,
+   "exception table retains a popped handler on its exit": 3,
+   "exception table splits a restoration epilogue": 7,
+   "exception table splits adjacent identical handler entries": 5,
+   "exception unwind depth exceeds incoming stack": 39,
+   "finally copy effects, execution count or pending exit are not proven": 54,
+   "finally protection is not a forward compiler region": 9,
+   "finally suite crosses an unprotected effectful continuation": 2,
+   "folded protected prologue has unproven NOP coverage": 1,
+   "incompatible stack types at control-flow join": 23,
+   "instruction inside a live exception handler has no unwind entry": 3,
+   "instruction inside a protected body has no unwind entry": 9,
+   "instruction inside a protected body unwinds to an enclosing handler": 15,
+   "opcode protocol not implemented in P3 recovery": 1,
+   "protected exit retains an ambiguous empty else block": 1,
+   "return retains an unproven stack or handler state": 3,
+   "stack depth differs at control-flow join": 93,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 2,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unreachable compiler block requires scope/exit provenance": 11,
+   "unreachable instructions require metadata/dead-code recovery": 1
+  },
+  "statuses": {
+   "fallback": 322,
+   "verified": 1
+  }
+ },
+ "edits-latch_try-if_else": {
+  "reasons": {
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 3,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 1,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 3,
+   "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
+   "irreducible normal-flow graph": 3,
+   "return retains an unproven stack or handler state": 3,
+   "stack depth differs at control-flow join": 36,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unreachable compiler block requires scope/exit provenance": 12
+  },
+  "statuses": {
+   "failed": 2,
+   "fallback": 62,
+   "verified": 4
+  }
+ },
+ "edits-latch_try-nested_inner": {
+  "reasons": {
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 5,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 3,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 5,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 3,
+   "irreducible normal-flow graph": 1,
+   "return retains an unproven stack or handler state": 3,
+   "stack depth differs at control-flow join": 72,
+   "typed stack underflow or stacksize exceeded": 1,
+   "unreachable compiler block requires scope/exit provenance": 15
+  },
+  "statuses": {
+   "failed": 1,
+   "fallback": 107,
+   "verified": 4
+  }
+ },
+ "edits-latch_try-try_else": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 1,
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 3,
+   "control-flow region over exception-protected (try/except) code is not recovered": 7,
+   "exception protocol allocation/shape limit": 1,
+   "exception stacksize retains unproven optimizer history": 1,
+   "exception table covers the setup marker of a recovered try": 1,
+   "exception table retains a popped handler on its exit": 1,
+   "exception table splits a restoration epilogue": 4,
+   "exception table splits adjacent identical handler entries": 4,
+   "exception unwind depth exceeds incoming stack": 18,
+   "finally/with or unproven exception unwinding protocol requires P8": 3,
+   "incompatible stack types at control-flow join": 12,
+   "instruction inside a live exception handler has no unwind entry": 2,
+   "instruction inside a protected body has no unwind entry": 11,
+   "instruction inside a protected body unwinds to an enclosing handler": 7,
+   "opcode protocol not implemented in P3 recovery": 1,
+   "out-of-line handler continuation crosses the enclosing region": 2,
+   "return retains an unproven stack or handler state": 3,
+   "stack depth differs at control-flow join": 62,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 2,
+   "typed stack underflow or stacksize exceeded": 1,
+   "uninterruptible backward jump is not a send-loop or protected-exit edge": 1,
+   "unreachable compiler block requires scope/exit provenance": 6,
+   "unreachable instructions require metadata/dead-code recovery": 2
+  },
+  "statuses": {
+   "fallback": 156,
+   "verified": 8
+  }
+ },
+ "edits-latch_try-with_plain": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 1,
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 3,
+   "3.14 with suppression shares a loop backedge": 4,
+   "context manager acquisition, suppression or cleanup copies are not proven": 19,
+   "exception graph invalid ordered entry": 13,
+   "exception stacksize retains unproven optimizer history": 5,
+   "exception table changes protection inside the manager exit call": 3,
+   "exception table retains a popped handler on its exit": 1,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 2,
+   "exception unwind depth exceeds incoming stack": 38,
+   "incompatible stack types at control-flow join": 4,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "normalizer jump target is not a boundary": 15,
+   "return retains an unproven stack or handler state": 3,
+   "stack depth differs at control-flow join": 78,
+   "typed stack underflow or stacksize exceeded": 1,
+   "uninterruptible backward jump is not a send-loop or protected-exit edge": 1,
+   "unreachable compiler block requires scope/exit provenance": 5
+  },
+  "statuses": {
+   "fallback": 200,
+   "verified": 3
+  }
+ },
+ "edits-threaded_try-settle": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 1,
+   "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 17,
+   "control-flow region over exception-protected (try/except) code is not recovered": 19,
+   "exception entry has no exact protocol claim": 2,
+   "exception protocol allocation/shape limit": 1,
+   "exception stacksize retains unproven optimizer history": 14,
+   "exception table covers the setup marker of a recovered try": 1,
+   "exception table retains a popped handler on its exit": 1,
+   "exception table splits a restoration epilogue": 4,
+   "exception table splits adjacent identical handler entries": 4,
+   "exception unwind depth exceeds incoming stack": 30,
+   "finally/with or unproven exception unwinding protocol requires P8": 3,
+   "incompatible stack types at control-flow join": 16,
+   "instruction inside a live exception handler has no unwind entry": 2,
+   "instruction inside a protected body has no unwind entry": 18,
+   "instruction inside a protected body unwinds to an enclosing handler": 7,
+   "opcode protocol not implemented in P3 recovery": 1,
+   "out-of-line handler continuation crosses the enclosing region": 4,
+   "return retains an unproven stack or handler state": 3,
+   "stack depth differs at control-flow join": 104,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 2,
+   "typed stack underflow or stacksize exceeded": 17,
+   "uninterruptible backward jump is not a send-loop or protected-exit edge": 1,
+   "unreachable compiler block requires scope/exit provenance": 13,
+   "unreachable instructions require metadata/dead-code recovery": 3
+  },
+  "statuses": {
+   "fallback": 288,
+   "verified": 12
+  }
+ },
+ "fixture-closure_call": {
+  "closure_arg": [
+   "verified",
+   ""
+  ],
+  "closure_arg_loop": [
+   "verified",
+   ""
+  ],
+  "closure_arg_loop_global": [
+   "verified",
+   ""
+  ],
+  "closure_arg_loop_method": [
+   "verified",
+   ""
+  ],
+  "closure_arg_loop_two": [
+   "verified",
+   ""
+  ],
+  "closure_arg_loop_value": [
+   "verified",
+   ""
+  ],
+  "closure_def_loop": [
+   "verified",
+   ""
+  ],
+  "lambda_continue": [
+   "verified",
+   ""
+  ],
+  "lambda_no_continue": [
+   "verified",
+   ""
+  ],
+  "lambda_plain": [
+   "verified",
+   ""
+  ]
+ },
+ "fixture-controls": {
+  "else_if": [
+   "refused",
+   "3.14 borrowed-load flags disagree with the recovered statement layout (offset 74)"
+  ],
+  "else_if_pass": [
+   "refused",
+   "3.14 borrowed-load flags disagree with the recovered statement layout (offset 74)"
+  ],
+  "genexpr_filter": [
+   "refused",
+   "stack/creation-site shape is not safely representable"
+  ],
+  "getter_loop": [
+   "verified",
+   ""
+  ],
+  "listcomp_filter": [
+   "refused",
+   "3.14 borrowed-load flags disagree with the recovered statement layout (offset 20)"
+  ],
+  "listcomp_in_loop": [
+   "refused",
+   "3.14 borrowed-load flags disagree with the recovered statement layout (offset 30)"
+  ],
+  "try_if": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "try_if_else": [
+   "refused",
+   "protected suite has unproven line-dependent loop-jump coverage"
+  ],
+  "whichmodule": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ]
+ },
+ "fixture-finally_marker": {
+  "call_continue_finally": [
+   "verified",
+   ""
+  ],
+  "call_pass_finally": [
+   "verified",
+   ""
+  ],
+  "if_break_finally": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "if_continue_finally": [
+   "verified",
+   ""
+  ],
+  "if_continue_finally_more": [
+   "verified",
+   ""
+  ],
+  "if_pass_finally": [
+   "verified",
+   ""
+  ],
+  "nested_pass": [
+   "verified",
+   ""
+  ],
+  "nested_pass_after": [
+   "verified",
+   ""
+  ],
+  "nested_raise": [
+   "refused",
+   "finally copy effects, execution count or pending exit are not proven"
+  ],
+  "no_loop_pass_finally": [
+   "verified",
+   ""
+  ],
+  "pass_in_finally": [
+   "refused",
+   "finally copy effects, execution count or pending exit are not proven"
+  ],
+  "plain_finally": [
+   "verified",
+   ""
+  ],
+  "try_in_finally_body": [
+   "verified",
+   ""
+  ]
+ },
+ "fixture-fused_marker": {
+  "fused": [
+   "refused",
+   "finally copy effects, execution count or pending exit are not proven"
+  ],
+  "fused_else": [
+   "verified",
+   ""
+  ],
+  "nested_else_pass": [
+   "verified",
+   ""
+  ],
+  "nested_try_pass": [
+   "refused",
+   "finally copy effects, execution count or pending exit are not proven"
+  ],
+  "one_line_try_pass": [
+   "refused",
+   "finally copy effects, execution count or pending exit are not proven"
+  ],
+  "raise_arm_pass": [
+   "verified",
+   ""
+  ],
+  "return_arm": [
+   "refused",
+   "finally suite crosses an unprotected effectful continuation"
+  ],
+  "return_arm_pass": [
+   "refused",
+   "finally suite crosses an unprotected effectful continuation"
+  ],
+  "two_jumps": [
+   "refused",
+   "finally suite crosses an unprotected effectful continuation"
+  ],
+  "two_jumps_pass": [
+   "refused",
+   "finally suite crosses an unprotected effectful continuation"
+  ]
+ },
+ "fixture-latch_shapes": {
+  "Holder": [
+   "verified",
+   ""
+  ],
+  "assign_cond": [
+   "verified",
+   ""
+  ],
+  "async_loop": [
+   "verified",
+   ""
+  ],
+  "async_try": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "async_with_after": [
+   "refused",
+   "3.14 with suppression shares a loop backedge"
+  ],
+  "break_arm": [
+   "verified",
+   ""
+  ],
+  "break_in_try_after": [
+   "verified",
+   ""
+  ],
+  "call_continue": [
+   "verified",
+   ""
+  ],
+  "continue_arm": [
+   "verified",
+   ""
+  ],
+  "del_last": [
+   "verified",
+   ""
+  ],
+  "elif_no_continue": [
+   "verified",
+   ""
+  ],
+  "for_enumerate": [
+   "verified",
+   ""
+  ],
+  "for_in_while": [
+   "verified",
+   ""
+  ],
+  "for_tuple": [
+   "verified",
+   ""
+  ],
+  "gen_loop": [
+   "verified",
+   ""
+  ],
+  "if_chain": [
+   "verified",
+   ""
+  ],
+  "if_deep": [
+   "verified",
+   ""
+  ],
+  "if_deep_inner": [
+   "verified",
+   ""
+  ],
+  "if_else_first_c": [
+   "verified",
+   ""
+  ],
+  "if_else_inner_c": [
+   "verified",
+   ""
+  ],
+  "if_is_none": [
+   "verified",
+   ""
+  ],
+  "if_not": [
+   "verified",
+   ""
+  ],
+  "if_walrus": [
+   "verified",
+   ""
+  ],
+  "lambda_body": [
+   "verified",
+   ""
+  ],
+  "loop_break_no_continue": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target"
+  ],
+  "match_case_c": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  "match_no_continue": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  "match_seq_c": [
+   "refused",
+   "match pattern leaves unconsumed pattern values"
+  ],
+  "module_like": [
+   "verified",
+   ""
+  ],
+  "only_continue": [
+   "verified",
+   ""
+  ],
+  "raise_arm": [
+   "verified",
+   ""
+  ],
+  "return_arm": [
+   "verified",
+   ""
+  ],
+  "try_break_handler": [
+   "verified",
+   ""
+  ],
+  "try_else_only": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "try_handler_c": [
+   "verified",
+   ""
+  ],
+  "try_in_else_after": [
+   "refused",
+   "outside jump enters the exit jump of a recovered try"
+  ],
+  "try_in_else_c": [
+   "refused",
+   "source traversal would change name/local/constant table order"
+  ],
+  "try_in_finally_body": [
+   "verified",
+   ""
+  ],
+  "try_in_handler_c": [
+   "verified",
+   ""
+  ],
+  "try_in_if_after": [
+   "refused",
+   "outside jump enters the exit jump of a recovered try"
+  ],
+  "try_in_loop_after": [
+   "verified",
+   ""
+  ],
+  "try_in_with_after": [
+   "verified",
+   ""
+  ],
+  "try_loop_else": [
+   "verified",
+   ""
+  ],
+  "try_nested_c": [
+   "verified",
+   ""
+  ],
+  "try_nested_inner_c": [
+   "refused",
+   "exception table differs on a restored clause-end jump"
+  ],
+  "try_no_continue": [
+   "verified",
+   ""
+  ],
+  "try_raise_body": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "try_return_handler": [
+   "refused",
+   "effectful continuation after restoring exception state is not factored"
+  ],
+  "try_with_after": [
+   "refused",
+   "3.14 with suppression shares a loop backedge"
+  ],
+  "while_and_c": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target"
+  ],
+  "while_cmp_c": [
+   "verified",
+   ""
+  ],
+  "while_else_c": [
+   "verified",
+   ""
+  ],
+  "while_if_c": [
+   "verified",
+   ""
+  ],
+  "while_if_n": [
+   "verified",
+   ""
+  ],
+  "while_nested_c": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target"
+  ],
+  "while_not_c": [
+   "verified",
+   ""
+  ],
+  "while_one_if": [
+   "refused",
+   "source traversal would change name/local/constant table order"
+  ],
+  "while_plain": [
+   "verified",
+   ""
+  ],
+  "while_true_break": [
+   "verified",
+   ""
+  ],
+  "while_true_nested": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit"
+  ],
+  "while_true_try_else": [
+   "verified",
+   ""
+  ],
+  "while_try_c": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "while_try_n": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "with_as_after": [
+   "verified",
+   ""
+  ],
+  "with_call_after": [
+   "verified",
+   ""
+  ],
+  "with_call_continue": [
+   "refused",
+   "exception table differs from the recovered source protection stack (input 24/3/1, source none, node 9)"
+  ],
+  "with_in_if_after": [
+   "verified",
+   ""
+  ],
+  "with_mid": [
+   "verified",
+   ""
+  ],
+  "with_no_continue_try": [
+   "verified",
+   ""
+  ],
+  "with_only_continue": [
+   "verified",
+   ""
+  ],
+  "with_try_after": [
+   "verified",
+   ""
+  ],
+  "with_two_after": [
+   "verified",
+   ""
+  ],
+  "with_x": [
+   "refused",
+   "exception table differs from the recovered source protection stack (input 27/3/1, source none, node 9)"
+  ],
+  "with_y": [
+   "refused",
+   "exception table differs from the recovered source protection stack (input none, source 27/3/1, node 0)"
+  ],
+  "with_z": [
+   "verified",
+   ""
+  ]
+ },
+ "fixture-latch_try": {
+  "assert_last": [
+   "refused",
+   "assertion shares a line-dependent optimized loop latch"
+  ],
+  "async_for": [
+   "verified",
+   ""
+  ],
+  "boolop": [
+   "verified",
+   ""
+  ],
+  "comp_if": [
+   "verified",
+   ""
+  ],
+  "control_if": [
+   "verified",
+   ""
+  ],
+  "control_no_continue": [
+   "verified",
+   ""
+  ],
+  "except_body_continue": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "except_continue": [
+   "verified",
+   ""
+  ],
+  "for_else": [
+   "verified",
+   ""
+  ],
+  "if_and": [
+   "verified",
+   ""
+  ],
+  "if_arms_jump": [
+   "verified",
+   ""
+  ],
+  "if_arms_return": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: terminal/stack layout"
+  ],
+  "if_elif": [
+   "verified",
+   ""
+  ],
+  "if_else": [
+   "verified",
+   ""
+  ],
+  "if_nested": [
+   "verified",
+   ""
+  ],
+  "if_nested_else": [
+   "verified",
+   ""
+  ],
+  "if_or": [
+   "verified",
+   ""
+  ],
+  "if_plain": [
+   "verified",
+   ""
+  ],
+  "in_finally": [
+   "refused",
+   "finally/with cleanup requires P8 pending-exit recovery"
+  ],
+  "in_handler": [
+   "verified",
+   ""
+  ],
+  "in_try": [
+   "verified",
+   ""
+  ],
+  "in_with": [
+   "refused",
+   "exception table differs from the recovered source protection stack (input 27/3/1, source none, node 9)"
+  ],
+  "loop_break": [
+   "verified",
+   ""
+  ],
+  "match_default": [
+   "verified",
+   ""
+  ],
+  "match_in_if": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  "match_plain": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+  ],
+  "mid_continue": [
+   "verified",
+   ""
+  ],
+  "nested_both": [
+   "verified",
+   ""
+  ],
+  "nested_inner": [
+   "verified",
+   ""
+  ],
+  "nested_outer": [
+   "verified",
+   ""
+  ],
+  "nested_outer_if": [
+   "verified",
+   ""
+  ],
+  "nested_while": [
+   "verified",
+   ""
+  ],
+  "ternary": [
+   "verified",
+   ""
+  ],
+  "try_bare": [
+   "refused",
+   "bare-handler loop exit scheduling requires provenance"
+  ],
+  "try_else": [
+   "verified",
+   ""
+  ],
+  "try_except_finally": [
+   "verified",
+   ""
+  ],
+  "try_finally": [
+   "verified",
+   ""
+  ],
+  "try_in_if": [
+   "verified",
+   ""
+  ],
+  "try_in_if_else": [
+   "verified",
+   ""
+  ],
+  "try_named": [
+   "verified",
+   ""
+  ],
+  "try_plain": [
+   "verified",
+   ""
+  ],
+  "try_then_more": [
+   "verified",
+   ""
+  ],
+  "try_two": [
+   "verified",
+   ""
+  ],
+  "two_continues": [
+   "verified",
+   ""
+  ],
+  "while_if": [
+   "verified",
+   ""
+  ],
+  "while_true_if": [
+   "verified",
+   ""
+  ],
+  "while_true_try": [
+   "verified",
+   ""
+  ],
+  "while_try": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "with_named": [
+   "verified",
+   ""
+  ],
+  "with_plain": [
+   "verified",
+   ""
+  ]
+ },
+ "fixture-threaded_try": {
+  "attempt": [
+   "refused",
+   "exception stacksize retains unproven optimizer history"
+  ],
+  "classify": [
+   "refused",
+   "bare-handler loop exit scheduling requires provenance"
+  ],
+  "drain": [
+   "refused",
+   "bare-handler loop exit scheduling requires provenance"
+  ],
+  "keep_going": [
+   "verified",
+   ""
+  ],
+  "settle": [
+   "verified",
+   ""
+  ],
+  "worker": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ]
+ }
+}
