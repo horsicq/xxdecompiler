@@ -13,6 +13,8 @@
 #include "xxdecompiler_python_k66.h"
 #include "xxdecompiler_python_table_proof.h"
 #include "xxdecompiler_python_f1.h" /* F1 */
+#include "xxdecompiler_python_k87.h" /* K87 */
+#include "xxdecompiler_python_k86.h" /* K86 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
@@ -393,6 +395,8 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         if (begin > r->body_end || py_k52_with_final_exit(s, c, begin, dispatch, h, r->depth))
             r->body_end = begin, final_cleanup_end = finish;
     }
+    bool k87_terminal = !r->body_end && !r->copies && py_k87_with_terminal(s, c, r->first, r->body_first, h, tail); /* K87 */
+    if (k87_terminal) r->body_end = h, final_cleanup_end = tail;
     if (!r->body_end) return false;
     /* K66: a constant returned behind an earlier 3.10 copy is a return inside the suite. */
     for (cleanup_copy *m = r->copies; legacy && m; m = m->next)
@@ -442,7 +446,8 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         py_reason(c->result, ops + tail, "3.14 with suppression shares a loop backedge");
         return false;
     }
-    if (py_cleanup_shared_backedge(s, c, r->first, final_cleanup_end, tail))
+    if (k87_terminal) {} /* K87: suppression resumes at tail, already r->after */
+    else if (py_cleanup_shared_backedge(s, c, r->first, final_cleanup_end, tail))
     {
         for (cleanup_copy *m = r->copies; m; m = m->next)
         {
@@ -540,6 +545,13 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         && final_cleanup_end + 1 < h && ops[final_cleanup_end + 1].id == OP(RETURN_VALUE))
     {
         if (legacy && !py_k66_with_return_marker(s, c, r->body_end, final_cleanup_end)) return false;
+        r->return_constant = true;
+        r->after = tail;
+        if (r->body_end && ops[r->body_end - 1].id == OP(NOP)) claim(c, r->body_end - 1, r->body_end);
+    }
+    else if (py_k87_with_constant_resume(s, c, r->first, h, final_cleanup_end, tail)
+        && (!legacy || py_k87_with_marker_ok(s, c, r->body_end, final_cleanup_end))) /* K87 */
+    {
         r->return_constant = true;
         r->after = tail;
         if (r->body_end && ops[r->body_end - 1].id == OP(NOP)) claim(c, r->body_end - 1, r->body_end);
@@ -867,11 +879,13 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
             return false;
         }
     }
+    if (!legacy && !py_k86_unwind_marker(s, c, r)) return false; /* K86 */
     r->after = r->exception_only ? (r->body_end < dispatch ? r->body_end : r->handler_end) : r->normal_tail;
     if (r->body_end < c->norm.count && ops[r->body_end].id == OP(NOP)
         && r->normal_tail + 1 < c->norm.count && ops[r->normal_tail].id == OP(LOAD_CONST)
         && !none_at(s, c, r->normal_tail) && ops[r->normal_tail + 1].id == OP(RETURN_VALUE))
         r->return_constant = true, r->after = r->normal_tail + 2;
+    if (!py_k86_copy_return(s, c, r)) return false; /* K86 */
     if (!r->exception_only && r->after < c->norm.count && jump(ops + r->after) && ops[r->after].target > dispatch)
     {
         claim(c, r->after, r->after + 1);
@@ -1157,6 +1171,8 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
             /* F1 finish: a return or break of the body leaves its finally
              * copy inside the range; those lines are not body lines. */
             if (!later) later = py_f1_later_body_line(s, c, begin, r->body_end, copy);
+            /* K86: the compiler keeps no line-less POP_BLOCK; the structure tells a statement where lines cannot. */
+            if (!later) later = py_k86_marker_pass(s, c, begin, r->body_end, body.last);
             if (later < 0 || (later && !py_add_stmt(s, &body, PS_PASS, NULL, NULL))) goto refuse;
         }
     }
@@ -1186,6 +1202,7 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
         && !(body.last && body.last->kind == PS_PASS))
     {
         int marker = py_f1_finally_pass(s, c, begin, r->body_end, r->dispatch); /* F1: a pass that joins the arms before the finally copy */
+        if (!marker) marker = py_k86_finally_join310(s, c, begin, r->body_end); /* K86 */
         if (marker == 2) py_reason(c->result, c->norm.ops + first, "try/finally body has no line to tell a trailing pass at its join");
         if (marker < 0 || marker == 2 || (marker && !py_add_stmt(s, &body, PS_PASS, NULL, NULL))) goto refuse;
     }
@@ -1219,7 +1236,8 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
             goto refuse;
         }
     }
-    if (!r->with && c->view.mode < XXBYTE_PYTHON_MODE(3, 11) && legacy_else(s, body.first, 0))
+    if (!r->with && c->view.mode < XXBYTE_PYTHON_MODE(3, 11) && legacy_else(s, body.first, 0)
+        && !py_k87_finally_else(s, c, body.first)) /* K87 */
     {
         py_reason(c->result, c->norm.ops + first, "legacy else/finally continuation requires additional exit provenance");
         goto refuse;
@@ -1259,6 +1277,7 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
         if (top) goto refuse;
         st->orelse = cleanup.first;
         if (body.first && body.first == body.last && body.first->kind == PS_TRY && !body.first->finalbody
+            && cleanup.first /* K87: an empty final suite (finally: pass) keeps its own try statement */
             && (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || (body.first->flags & 1)))
         {
             st->kind = PS_TRY;
@@ -1268,6 +1287,7 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
             st->orelse = body.first->orelse;
             st->finalbody = cleanup.first;
         }
+        py_k87_keep_owners(s, c, r->cleanup_first, r->cleanup_end); /* K87 */
         claim(c, r->cleanup_first, r->cleanup_end);
         for (cleanup_copy *m = r->copies; m; m = m->next)
             for (uint32_t pc = m->first; pc < m->end; pc++) c->owners[pc] = st->identity;

@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_exception_tail.h"
 #include "xxdecompiler_python_cleanup.h"
 #include "xxdecompiler_python_k69.h"
+#include "xxdecompiler_python_k87.h" /* K87 */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TAIL_LIMIT 256u
 #define COPY_LIMIT 64u
@@ -51,7 +52,8 @@ static bool loop_target(const py_code *c, uint32_t first, uint32_t target)
 }
 bool py_tail_bare_loop(py_source *s, const py_code *c, const py_try_region *r, const exception_handler *h)
 {
-    if (!supported(c) || !(c->view.metadata.flags & 1u) || !c->block_count
+    uint32_t k87_join = supported(c) ? py_k87_bare_while_join(s, c, r) : PY_NO_INDEX; /* K87 */
+    if (!supported(c) || (!(c->view.metadata.flags & 1u) && k87_join == PY_NO_INDEX) || !c->block_count
         || !c->loops || !c->block_first || !h->bare || h->first >= h->end || h->end > c->norm.count
         || h->effectful_tail || h->pop == PY_NO_INDEX - 1
         || py_tail_cleanup_overlap(s, c, h->first, h->end)) return false;
@@ -63,7 +65,7 @@ bool py_tail_bare_loop(py_source *s, const py_code *c, const py_try_region *r, c
         if (!spend(s)) return false;
         if (!c->loops[header * c->block_count + c->block_at[r->first]]) continue;
         enclosing = true;
-        if (c->norm.ops[c->block_first[header]].id != OP(FOR_ITER)) return false;
+        if (c->norm.ops[c->block_first[header]].id != OP(FOR_ITER) && k87_join == PY_NO_INDEX) return false;
     }
     if (!enclosing) return false;
     for (uint32_t pc = r->first; pc < r->protected_end; pc++)
@@ -78,7 +80,7 @@ bool py_tail_bare_loop(py_source *s, const py_code *c, const py_try_region *r, c
         const py_op *p = c->norm.ops + pc;
         if (p->id == OP(SETUP_FINALLY) || p->id == OP(PUSH_EXC_INFO)) return false;
         if (!(p->flags & PY_JUMP) || (p->target >= h->first && p->target < h->end)) continue;
-        if (!jump(p) || (p->target != r->after && !loop_target(c, r->first, p->target))) return false;
+        if (!jump(p) || (p->target != r->after && p->target != k87_join && !loop_target(c, r->first, p->target))) return false;
     }
     return true;
 }
@@ -348,7 +350,7 @@ bool py_tail_bare_cleanup_body(py_source *s, const py_code *c, const py_try_regi
             if (!spend(s)) return false;
             if (c->exceptions[e].first <= pc && pc < c->exceptions[e].end) covered = true;
         }
-        if (!covered)
+        if (!covered && !py_k87_setup_in_suite(s, c, pc, r->first, end)) /* K87 */
         {
             py_reason(c->result, p, "bare-handler protected suite contains an unproven unprotected continuation");
             return false;

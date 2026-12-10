@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_placement.h"
 #include "xxdecompiler_python_k78.h"
+#include "xxdecompiler_python_k87.h" /* K87 */
 #include <stdlib.h>
 #include <string.h>
 #ifdef PY_PROVENANCE_TRACE
@@ -65,6 +66,13 @@ typedef struct pv
     uint32_t extend, extend_to; /* try statement whose handler exit lies behind its end: it has an else suite */
     bool limit;
     bool handlers_only; /* stop a handler tail in front of the finally entry of its statement */
+    /* K87: where the last successful run stopped climbing (the next suite end
+     * of its chain), keyed by the run's start. */
+    bool resume;
+    uint32_t resume_start_node, resume_start_owner, resume_node, resume_owner;
+    const py_handler *resume_start_handler, *resume_handler;
+    uint8_t resume_role;
+    pv_pos resume_pos;
 } pv;
 static bool legacy(const py_code *c)
 {
@@ -107,7 +115,8 @@ bool py_legacy_provenance_dead(py_source *s, py_code *c, const py_cfg *g)
         --s->work;
         if (!candidate(c, g, block)) continue;
         any = true;
-        for (uint32_t pc = g->blocks[block].first; pc < g->blocks[block].end; ++pc)
+        uint32_t split = py_k87_dead_split(s, c, g->blocks[block].first, g->blocks[block].end); /* K87: dead source behind */
+        for (uint32_t pc = g->blocks[block].first; pc < split; ++pc)
         {
             if (!s->work) return false;
             --s->work;
@@ -135,7 +144,9 @@ bool py_legacy_provenance_dead(py_source *s, py_code *c, const py_cfg *g)
     for (size_t block = 0; block < g->normal.count; ++block)
     {
         if (!candidate(c, g, block)) continue;
-        for (uint32_t pc = g->blocks[block].first; pc < g->blocks[block].end; ++pc)
+        uint32_t split = py_k87_dead_split(s, c, g->blocks[block].first, g->blocks[block].end); /* K87 */
+        py_k87_dead_source_note(s, c, split, g->blocks[block].end);
+        for (uint32_t pc = g->blocks[block].first; pc < split; ++pc)
             if (!(n->ops[pc].flags & PY_LEGACY_DEAD))
             {
                 n->ops[pc].flags |= PY_LEGACY_DEAD;
@@ -245,7 +256,7 @@ static bool build(pv *m)
     for (uint32_t pc = 0; pc < c->norm.count; ++pc)
     {
         if (!tick(m)) return false;
-        uint32_t owner = c->owners[pc];
+        uint32_t owner = py_k87_owner(c, pc);
         const pv_id *id = owner && owner != PY_NO_INDEX ? find(m, owner) : NULL;
         if (!id) continue;
         pv_node *node = m->nodes + id->node;
@@ -346,7 +357,7 @@ static bool constant_loop(pv *m, uint32_t node, uint32_t *test)
     for (uint32_t pc = loop->first; loop->first != PY_NO_INDEX && pc <= loop->last; ++pc)
     {
         if (!tick(m)) return false;
-        const pv_id *id = c->owners[pc] && c->owners[pc] != PY_NO_INDEX ? find(m, c->owners[pc]) : NULL;
+        const pv_id *id = py_k87_owner(c, pc) && py_k87_owner(c, pc) != PY_NO_INDEX ? find(m, py_k87_owner(c, pc)) : NULL;
         if (id && id->node == node && id->part == 1) { *test = pc; return false; }
     }
     return !m->limit;
@@ -402,7 +413,7 @@ static bool handler_start(pv *m, const py_stmt *st, const py_handler *h, uint32_
         for (uint32_t at = pc + 1; at < count; ++at)
         {
             if (!tick(m)) return false;
-            const pv_id *id = c->owners[at] && c->owners[at] != PY_NO_INDEX ? find(m, c->owners[at]) : NULL;
+            const pv_id *id = py_k87_owner(c, at) && py_k87_owner(c, at) != PY_NO_INDEX ? find(m, py_k87_owner(c, at)) : NULL;
             if (id && id->tag == h) { last = at; continue; }
             if (ops[at].raw.id == OP(JUMP_IF_NOT_EXC_MATCH)
                 || (ops[at].raw.id == OP(POP_JUMP_IF_FALSE) && ops[at - 1].raw.id == OP(COMPARE_OP) && ops[at - 1].raw_arg == 10))
@@ -494,7 +505,7 @@ static bool after(pv *m, uint32_t node, pv_pos *pos, unsigned depth)
             {
                 if (!tick(m)) return false;
                 const py_op *op = c->norm.ops + at;
-                const pv_id *id = c->owners[at] && c->owners[at] != PY_NO_INDEX ? find(m, c->owners[at]) : NULL;
+                const pv_id *id = py_k87_owner(c, at) && py_k87_owner(c, at) != PY_NO_INDEX ? find(m, py_k87_owner(c, at)) : NULL;
                 if (!id || id->node != node) continue;
                 if (st->kind == PS_RETURN ? op->raw.id == OP(RETURN_VALUE) : st->kind == PS_RAISE ? op->raw.id == OP(RAISE_VARARGS)
                         : plain_jump(op) || op->raw.id == OP(BREAK_LOOP) || op->raw.id == OP(CONTINUE_LOOP)) break;
@@ -859,7 +870,7 @@ static bool tail_items(pv *m, uint32_t owner, uint8_t role, const py_handler *h,
     {
         if (!h || (st->flags & 2) || (h->name && !h->type)) return false;
         if (!h->type && !h->name && !h->next && !st->orelse && !st->finalbody
-            && pos->open && py_k78_return_latch(m->s, c, pos->pc))
+            && pos->open && (py_k78_return_latch(m->s, c, pos->pc) || py_k87_return_latch(m->s, c, pos->pc))) /* K87 */
         {
             pos->open = false;
             return true;
@@ -1092,10 +1103,38 @@ static int climb(pv *m, const pv_start *start, uint32_t run)
         return PV_FAIL;
     }
     TRACE("run %u: from node %d at %u open %d\n", run, (int)node, pos.pc, pos.open);
+    /* K87: a later run behind the same suite end (a statement whose last
+     * statement is a nested try: each level leaves its own dead END_FINALLY)
+     * continues the chain where the previous run settled; the instructions in
+     * between were explained by that run. */
+    bool resumed = m->resume && m->resume_start_node == start->node && m->resume_start_owner == start->owner
+        && m->resume_start_handler == start->handler && m->resume_pos.pc > pos.pc && m->resume_pos.pc < run;
+    if (resumed)
+    {
+        pos = m->resume_pos;
+        node = m->resume_node;
+        owner = m->resume_owner;
+        role = m->resume_role;
+        handler = m->resume_handler;
+        TRACE("  resume at node %d pc %u\n", (int)node, pos.pc);
+    }
+    m->resume = false;
     for (unsigned depth = 0; depth <= 4u * PV_DEPTH; ++depth)
     {
         if (!tick(m)) return PV_FAIL;
-        if (settled(m, pos.pc, run)) return PV_OK;
+        if (settled(m, pos.pc, run))
+        {
+            m->resume = true; /* K87 */
+            m->resume_start_node = start->node;
+            m->resume_start_owner = start->owner;
+            m->resume_start_handler = start->handler;
+            m->resume_pos = pos;
+            m->resume_node = node;
+            m->resume_owner = owner;
+            m->resume_role = role;
+            m->resume_handler = handler;
+            return PV_OK;
+        }
         if (node != PY_NO_INDEX && m->nodes[node].next != PY_NO_INDEX)
         {
             /* Reachable source cannot follow here: only an else suite can. */
@@ -1114,6 +1153,26 @@ static int climb(pv *m, const pv_start *start, uint32_t run)
         if (done)
         {
             if (settled(m, pos.pc, run)) return PV_OK;
+            /* K87: the try suite of a finally statement ends at the finally
+             * entry. A finally suite that cannot reach its end leaves its
+             * END_FINALLY behind it unreachable: the live instructions up to
+             * the run are the finally suite, the run continues behind it. */
+            const py_stmt *fin = owner == PY_NO_INDEX ? NULL : m->nodes[owner].st;
+            if (role == R_FIN_BODY && fin && fin->kind == PS_FINALLY && fin->orelse && pos.pc < run
+                && m->c->norm.ops[run].raw.id == OP(END_FINALLY) && falls(m, fin->orelse, 0) == 0)
+            {
+                bool entry = false, live = true;
+                for (uint32_t at = 0; at < pos.pc && tick(m); ++at)
+                    entry = entry || (m->c->norm.ops[at].raw.id == OP(SETUP_FINALLY) && m->c->norm.ops[at].target == pos.pc);
+                for (uint32_t at = pos.pc; at < run && live && tick(m); ++at) live = !dead(m, at);
+                uint32_t last = last_in(m, fin->orelse);
+                if (m->limit || !entry || !live || last == PY_NO_INDEX) return PV_FAIL;
+                pos = (pv_pos){run, false};
+                node = last;
+                role = R_FIN_FINAL;
+                handler = NULL;
+                continue;
+            }
             /* Inside an unreachable run the next suite can only be a handler
              * without statements. */
             const py_stmt *st = owner == PY_NO_INDEX ? NULL : m->nodes[owner].st;
@@ -1142,7 +1201,7 @@ static bool anchor(pv *m, uint32_t run, pv_start *start)
     for (uint32_t pc = run; pc-- > 0 && !id;)
     {
         if (!tick(m)) return false;
-        if (c->owners[pc] && c->owners[pc] != PY_NO_INDEX && !(id = find(m, c->owners[pc]))) return false;
+        if (py_k87_owner(c, pc) && py_k87_owner(c, pc) != PY_NO_INDEX && !(id = find(m, py_k87_owner(c, pc)))) return false;
     }
     if (!id) return false;
     uint32_t node = id->node;
@@ -1196,9 +1255,9 @@ static void dump(const pv *m)
             (int)m->nodes[i].parent, (int)m->nodes[i].prev, (int)m->nodes[i].next, (int)m->nodes[i].first, (int)m->nodes[i].last);
     for (uint32_t pc = 0; pc < m->c->norm.count; ++pc)
     {
-        const pv_id *id = m->c->owners[pc] && m->c->owners[pc] != PY_NO_INDEX ? find(m, m->c->owners[pc]) : NULL;
+        const pv_id *id = py_k87_owner(m->c, pc) && py_k87_owner(m->c, pc) != PY_NO_INDEX ? find(m, py_k87_owner(m->c, pc)) : NULL;
         TRACE("%4u %-22s arg %-4u target %-5d owner %-10u node %d part %d%s%s%s\n", pc, m->c->norm.ops[pc].raw.mnemonic, m->c->norm.ops[pc].raw_arg,
-            (int)m->c->norm.ops[pc].target, m->c->owners[pc], id ? (int)id->node : -1, id ? (int)id->part : -1,
+            (int)m->c->norm.ops[pc].target, py_k87_owner(m->c, pc), id ? (int)id->node : -1, id ? (int)id->part : -1,
             id && id->tag ? " handler" : "", m->pending[pc] ? " PENDING" : dead(m, pc) ? " dead" : "", m->marks[pc] ? " line" : "");
     }
 }
@@ -1207,6 +1266,11 @@ bool py_legacy_provenance_finish(py_source *s, py_code *c)
 {
     py_legacy_cleanup_facts *f = py_legacy_cleanup_facts_at(&c->norm);
     if (!legacy(c) || !f) return true;
+    if (!py_k87_dead_source_owned(c)) /* K87 */
+    {
+        py_reason(c->result, NULL, "unreachable source instructions are not owned by a recovered statement");
+        return false;
+    }
     size_t count = c->norm.count;
     /* Instructions that the older epilogue proofs marked get the same
      * provenance proof: one model owns every inaccessible instruction. */
@@ -1259,6 +1323,7 @@ bool py_legacy_provenance_finish(py_source *s, py_code *c)
         if (rebuild)
         {
             memset(m.explained, 0, count);
+            m.resume = false; /* K87 */
             if (!build(&m)) { ok = false; break; }
 #ifdef PY_PROVENANCE_TRACE
             if (getenv("PY_PROVENANCE_TRACE")) dump(&m);

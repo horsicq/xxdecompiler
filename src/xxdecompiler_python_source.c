@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_legacy_handlers.h"
+#include "xxdecompiler_python_k87.h" /* K87 */
 #include <string.h>
 static bool local_layout(py_source *s, py_code *c)
 {
@@ -183,6 +184,7 @@ static bool py_analyze_codes(py_source *s)
         if (ok)
             for (size_t j = 0; j < graph.normal.count; j++)
                 if (!graph.flow_reachable[j] && !(c->norm.ops[graph.blocks[j].first].flags & PY_LEGACY_DEAD)
+                    && !py_k87_dead_source(c, graph.blocks[j].first) /* K87 */
                     && !py_gen_unreachable(&c->norm, graph.blocks[j].first, graph.blocks[j].end)
                     && !py_star_orphan(c, graph.blocks[j].first, graph.blocks[j].end))
                 {

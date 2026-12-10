@@ -26,6 +26,7 @@
 #include "xxdecompiler_python_k80.h"
 #include "xxdecompiler_python_k79.h"
 #include "xxdecompiler_python_k82.h" /* K82 */
+#include "xxdecompiler_python_k87.h" /* K87 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_exception_preflight(const py_norm *n, xxdecompiler_unit_code_result *r)
@@ -765,7 +766,7 @@ static bool prepare_legacy(py_source *s, py_code *c)
                 claim(c, match, pc);
             }
             bool pending = py_tail_cleanup_overlap(s, c, pc, h->next);
-            if (h->bare && pending)
+            if (h->bare && pending && !py_k87_finally_handler(s, c, pc, h->next)) /* K87 */
             {
                 py_reason(c->result, ops + pc, "bare handler crosses an unproven pending cleanup state");
                 return false;
@@ -785,6 +786,7 @@ static bool prepare_legacy(py_source *s, py_code *c)
             if (h->bare) bound = h->end = h->next = py_k69_handler_bound(s, c, r, h->first,
                 py_legacy_handler_bound(s, c, r, h->first, h->end));
             if (h->bare) bound = h->end = h->next = py_k78_handler_bound(s, c, r, h->first, h->end);
+            if (h->bare && bound != PY_NO_INDEX) bound = h->end = h->next = py_k87_handler_return_end(s, c, r, h->first, h->end); /* K87 */
             if (bound == PY_NO_INDEX || !s->work) return false;
             if (h->bare && !py_r6_bare_reraiser(s, c, r, h)) return false; /* R6 */
             if (h->name)
@@ -1141,6 +1143,11 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             if ((ops[j].flags & PY_COND) && ops[j].target >= protected_end && ops[j].target < region->dispatch) split = true;
         if (split && restored_latches) protected_end = normal_end = region->dispatch, loop_control = PY_NO_INDEX;
         join = region->after <= end ? region->after : loop_control + 1;
+    }
+    else if (loop && control == protected_end && py_k87_break_gap(s, c, region, loop, control, normal_end)) /* K87 */
+    {
+        protected_end = normal_end = region->dispatch;
+        join = region->after;
     }
     else if (py_k79_else_latch(s, c, region, loop, protected_end, normal_end, end))
     {

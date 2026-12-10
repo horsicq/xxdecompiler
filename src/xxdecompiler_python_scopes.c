@@ -34,6 +34,7 @@ typedef struct name_order
     bool k53_handlers; /* K53: named-handler cleanup None is modelled */
     py_k68_pool *pool;
     bool folded_result;
+    bool pattern; /* K86: walking a match pattern (no expression can replace a literal there) */
 } name_order;
 static bool pool_entry(py_source *s, xxbyte_python_object object)
 {
@@ -446,6 +447,11 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
         if (!o->legacy && o->check_constants && !o->dead && !(e->flags & 0x800) && o->c->table_seeds)
         {
             if (!py_tables_bridge(o->s, o->c, e, o->constants)) return false;
+            if (e->kind != PE_CONST && o->pattern)
+            {
+                py_reason(o->c->result, NULL, "retained scalar constant has no spelling inside a match pattern"); /* K86 */
+                return false;
+            }
             if (e->kind != PE_CONST) return expr(o, e, depth + 1);
         }
         bool saved = o->atomic_constant;
@@ -802,7 +808,13 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             }
             if (!expr(o, st->a, depth + 1)) return false;
             for (py_stmt *cs = st->body; cs; cs = cs->next)
-                if (!expr(o, cs->a, depth + 1) || !expr(o, cs->b, depth + 1) || !suite(o, cs->body, depth + 1)) return false;
+            {
+                bool saved = o->pattern, ok;
+                o->pattern = true; /* K86 */
+                ok = expr(o, cs->a, depth + 1);
+                o->pattern = saved;
+                if (!ok || !expr(o, cs->b, depth + 1) || !suite(o, cs->body, depth + 1)) return false;
+            }
             break;
         case PS_IF: case PS_WHILE:
         {

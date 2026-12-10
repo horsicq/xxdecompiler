@@ -92,6 +92,7 @@ def if_plain(jobs, run, log):
     for job in jobs:
         if job:
             run(job)
+        continue
     return None
 def if_else(jobs, run, log):
     for job in jobs:
@@ -143,11 +144,13 @@ def if_and(jobs, run, log):
     for job in jobs:
         if job and run:
             log(job)
+        continue
     return None
 def if_or(jobs, run, log):
     for job in jobs:
         if job or run:
             log(job)
+        continue
     return None
 def while_try(jobs, run, log):
     # FALLBACK code object 22; creation site recovered; body unavailable
@@ -217,6 +220,7 @@ def nested_inner(jobs, run, log):
         for part in job:
             if part:
                 run(part)
+            continue
         log(job)
     return None
 def nested_outer(jobs, run, log):
@@ -234,6 +238,7 @@ def nested_while(jobs, run, log):
     for job in jobs:
         while job:
             run(job)
+        continue
     return None
 def nested_both(jobs, run, log):
     for job in jobs:
@@ -523,18 +528,21 @@ def two_continues(jobs, run, log):
             continue
         if run:
             log(job)
+        continue
     return None
 def async_for(jobs, run, log):
     async def inner():
         async for job in jobs:
             if job:
                 run(job)
+            continue
         return None
     return inner
 def comp_if(jobs, run, log):
     for job in jobs:
         if [x for x in job if x]:
             run(job)
+        continue
     return None
 def ternary(jobs, run, log):
     for job in jobs:

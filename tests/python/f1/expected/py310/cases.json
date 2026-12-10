@@ -1,10 +1,10 @@
 {
  "edits-controls-getter_loop": {
   "reasons": {
+   "3.10/3.12 copy a short return block into every jump to it": 2,
    "control-flow region is not a recovered branch/loop shape: backward conditional edge": 4,
    "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 9,
    "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 2,
-   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
    "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
    "control-flow region is not a recovered branch/loop shape: loop-body condition/latch": 1,
    "irreducible normal-flow graph": 1,
@@ -22,7 +22,8 @@
  },
  "edits-finally_marker-call_pass_finally": {
   "reasons": {
-   "control-flow region over exception-protected (try/except) code is not recovered": 4,
+   "3.10/3.12 copy a short return block into every jump to it": 1,
+   "control-flow region over exception-protected (try/except) code is not recovered": 3,
    "exception stacksize retains unproven optimizer history": 4,
    "legacy block stack or value depth differs at join": 45,
    "legacy raw stack effect underflow": 1
@@ -34,7 +35,8 @@
  },
  "edits-finally_marker-if_continue_finally": {
   "reasons": {
-   "control-flow region over exception-protected (try/except) code is not recovered": 6,
+   "3.10/3.12 copy a short return block into every jump to it": 1,
+   "control-flow region over exception-protected (try/except) code is not recovered": 5,
    "exception stacksize retains unproven optimizer history": 4,
    "legacy block stack or value depth differs at join": 71,
    "legacy raw stack effect underflow": 1
@@ -58,8 +60,9 @@
  },
  "edits-latch_try-if_else": {
   "reasons": {
+   "3.10/3.12 copy a short return block into every jump to it": 2,
    "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 1,
-   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 3,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 1,
    "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
    "irreducible normal-flow graph": 3,
    "return retains an unproven stack or handler state": 1,
@@ -75,8 +78,9 @@
  },
  "edits-latch_try-try_else": {
   "reasons": {
+   "3.10/3.12 copy a short return block into every jump to it": 2,
    "POP_EXCEPT does not restore an exact legacy handler state": 2,
-   "control-flow region over exception-protected (try/except) code is not recovered": 7,
+   "control-flow region over exception-protected (try/except) code is not recovered": 5,
    "exception stacksize retains unproven optimizer history": 2,
    "legacy block stack or value depth differs at join": 97,
    "legacy raw stack effect underflow": 2,
@@ -89,8 +93,9 @@
  },
  "edits-threaded_try-settle": {
   "reasons": {
+   "3.10/3.12 copy a short return block into every jump to it": 3,
    "POP_EXCEPT does not restore an exact legacy handler state": 2,
-   "control-flow region over exception-protected (try/except) code is not recovered": 36,
+   "control-flow region over exception-protected (try/except) code is not recovered": 33,
    "exception stacksize retains unproven optimizer history": 2,
    "irreducible normal-flow graph": 1,
    "legacy block stack or value depth differs at join": 171,

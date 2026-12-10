@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_norm.h"
+#include "xxdecompiler_python_k86.h" /* K86 */
 #include <string.h>
 static bool varint(const uint8_t *bytes, size_t size, size_t *at, uint32_t *value)
 {
@@ -88,7 +89,7 @@ bool py_exception_entries(const xxbyte_python_code_view *v, const py_norm *n, xd
                 return false;
             }
         }
-    return true;
+    return py_k86_not_taken(v, n, r) && py_k86_else_zone(v, n, *entries, *count, r) && py_k86_entry_resume(v, r); /* K86 */
 }
 bool py_graphs(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a, py_cfg *g, xxdecompiler_unit_code_result *r)
 {

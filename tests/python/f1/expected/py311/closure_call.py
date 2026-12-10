@@ -35,6 +35,7 @@ def lambda_continue(jobs, run, log):
     for job in jobs:
         if job:
             run(lambda : job)
+        continue
     return None
 def lambda_plain(jobs, run, log):
     for job in jobs:

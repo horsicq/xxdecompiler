@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_tables.h"
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_k84.h" /* K84 */
+#include "xxdecompiler_python_k86.h" /* K86 */
 #include <stdlib.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -133,7 +134,9 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
             }
         while (prefix < n && (seen[prefix] || c->pool_index->kinds[prefix] == XXBYTE_PYTHON_OBJECT_CODE
                 || (c->pool_index->kinds[prefix] == XXBYTE_PYTHON_OBJECT_NONE && !comprehension))) ++prefix;
-        if ((d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && !(expanded && d.count))
+        int ordered = d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && d.count ? py_k86_ordered_tuple(s, c, pc) : 0; /* K86 */
+        if (ordered < 0) goto resource;
+        if ((d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && !(expanded && d.count) && !ordered)
             || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET || d.kind == XXBYTE_PYTHON_OBJECT_CODE) continue;
         for (uint32_t slot = prefix; slot < op->arg; slot++)
         {
@@ -162,7 +165,7 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
         if (!tick(s)) goto resource;
         if (!names[slot]) { py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery"); return false; }
     }
-    return true;
+    return py_k86_pool_elements(s, c); /* K86 */
 resource:
     py_reason(c->result, NULL, "source node/allocation/work limit");
     return false;

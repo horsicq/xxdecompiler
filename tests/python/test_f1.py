@@ -88,7 +88,9 @@ REQUIRED_EDITS = (
 F1_REASONS = {
     'entered loop latch has a line of its own but no printed continue': range(12, 15),
     'entered loop latch has no line of its own (the compiler threads such a jump to the loop header)': range(12, 15),
-    'try/finally body ends in a protected line marker the compiler leaves unprotected': range(11, 15),
+    # K86: on F1's fixtures K86's 'line marker before a finally copy is protected by the try it leaves' now
+    # refuses these edits first (same status, earlier fact), so this reason is no longer required on 3.11-3.14.
+    'try/finally body ends in a protected line marker the compiler leaves unprotected': range(11, 11),
     'try/finally body has no line to tell a trailing pass at its join': range(10, 11),
 }
 

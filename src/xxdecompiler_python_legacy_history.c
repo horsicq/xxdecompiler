@@ -12,6 +12,7 @@
 #include "xxdecompiler_python_k75.h"
 #include <string.h>
 #include "xxdecompiler_python_k82.h"
+#include "xxdecompiler_python_k87.h" /* K87 */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_legacy_constant_match(py_source *s, xxbyte_python_object a, xxbyte_python_object b)
 {
@@ -383,7 +384,8 @@ bool py_legacy_loop_boundary(py_source *s, const py_code *c, uint32_t header, ui
             || p->raw.id == OP(SETUP_FINALLY) || p->raw.id == OP(SETUP_WITH)
             || p->raw.id == OP(SETUP_ASYNC_WITH))
         {
-            if (nesting) --nesting;
+            if (py_k87_closed_setup(s, c, j, normal)) {} /* K87: a try suite that always leaves has no POP_BLOCK */
+            else if (nesting) --nesting;
             else
             {
                 if (p->raw.id != OP(SETUP_LOOP) || j >= header || p->target <= normal

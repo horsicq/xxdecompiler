@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
+#include "xxdecompiler_python_k86.h" /* K86 */
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_legacy_tests.h"
 #include "xxdecompiler_python_damaged.h"
@@ -325,10 +326,12 @@ bool py_proof_code(py_source *s, py_code *c)
 {
     if (!py_r4_decisions(s, c) || !py_r4_cleanup(s, c) || !py_r4_locals(s, c)) return false;
     if (!py_k58_input(s, c)) return false;
+    if (!py_k86_exit_copy310(s, c)) return false; /* K86 */
     for (uint32_t pc = 0; pc < c->norm.count; pc++)
     {
         if (!work(s)) return false;
         if (!py_k71_input_op(c, pc)) return false;
+        if (!py_k86_input_op(s, c, pc)) return false; /* K86 */
         if (!py_proof_test(c, pc))
         {
             py_reason(c->result, c->norm.ops + pc, "None test consumes an erased truth conversion");

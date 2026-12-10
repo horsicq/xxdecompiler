@@ -653,11 +653,13 @@ def if_not(jobs, run, log):
     for job in jobs:
         if not job:
             run(job)
+        continue
     return None
 def if_is_none(jobs, run, log):
     for job in jobs:
         if job is None:
             run(job)
+        continue
     return None
 def if_chain(jobs, run, log):
     for job in jobs:
@@ -665,11 +667,13 @@ def if_chain(jobs, run, log):
             run(job)
         if log:
             log(job)
+        continue
     return None
 def if_deep(jobs, run, log):
     for job in jobs:
         if (job and run) and log:
             log(job)
+        continue
     return None
 def if_deep_inner(jobs, run, log):
     for job in jobs:
@@ -685,6 +689,7 @@ def if_else_inner_c(jobs, run, log):
             continue
         if log:
             log(job)
+        continue
     return None
 def if_else_first_c(jobs, run, log):
     for job in jobs:
@@ -698,6 +703,7 @@ def if_walrus(jobs, run, log):
     for job in jobs:
         if (held := run(job)):
             log(held)
+        continue
     return None
 def assign_cond(jobs, run, log):
     for job in jobs:
@@ -707,21 +713,25 @@ def for_tuple(jobs, run, log):
     for (a, b) in jobs:
         if a:
             run(b)
+        continue
     return None
 def for_enumerate(jobs, run, log):
     for (index, job) in enumerate(jobs):
         if index:
             run(job)
+        continue
     return None
 def gen_loop(jobs, run, log):
     for job in jobs:
         if job:
             (yield job)
+        continue
     return None
 async def async_loop(jobs, run, log):
     async for job in jobs:
         if job:
             await run(job)
+        continue
     return None
 async def async_with_after(jobs, run, log):
     for job in jobs:
@@ -738,11 +748,13 @@ def lambda_body(jobs, run, log):
     for job in jobs:
         if job:
             run(lambda : job)
+        continue
     return None
 def del_last(jobs, run, log):
     for job in jobs:
         if job:
             del job
+        continue
     return None
 def return_arm(jobs, run, log):
     for job in jobs:
@@ -776,11 +788,13 @@ def module_like(jobs, run, log):
     for job in jobs:
         if job:
             import os
+        continue
     return None
 class Holder:
     for job in ():
         if job:
             job()
+        continue
 def try_in_if_after(jobs, run, log):
     for job in jobs:
         if job:

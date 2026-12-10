@@ -801,7 +801,7 @@ static bool print_recovered_body(py_source *s, xdc_writer *w, size_t index, unsi
     if (!py_proof_descendant_globals(s, w, c)) return false;
     (void)emitted;
     if (!print_statements(s, w, c, first, depth, py_print_implicit_returns(s, c))) return false;
-    if (index == s->root && c->last && c->last->kind == PS_PASS)
+    if (index == s->root && c->last && c->last->kind == PS_PASS && !(c->last->flags & 4u)) /* K87: 4 = K87 shared-exit pass, already listed */
         return wr(w, "pass\n");
     return true;
 }

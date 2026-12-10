@@ -53,7 +53,10 @@
 #include "xxdecompiler_python_k81.h"
 #include "xxdecompiler_python_k83.h" /* K83 */
 #include "xxdecompiler_python_k84.h"
+#include "xxdecompiler_python_k87.h"
 #include "xxdecompiler_python_f1.h" /* F1 */
+#include "xxdecompiler_python_k86.h" /* K86 */
+#include "xxdecompiler_python_k85.h" /* K85 */
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -583,6 +586,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                 return false;
             }
         }
+        if (!py_k86_pool_elements(s, c)) return false; /* K86 */
     }
     else
     {
@@ -858,6 +862,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     if (!py_k78_input(s, c)) { c->state = 1; return false; }
     if (!py_r9_tree(s, c)) { c->state = 1; return false; }
     if (!py_f1_review(s, c)) { c->state = 1; return false; } /* F1: an entered latch is a printed continue */
+    if (!py_k85_review(s, c)) { c->state = 1; return false; } /* K85: jumps aimed at a loop header or latch */
     return true;
 resource:
     py_tables_preflight_done(s, c);
@@ -996,7 +1001,9 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         if (c->seen_return)
         {
             if (c->owners[pc]) continue;
-            py_reason(c->result, p, "unreachable instructions require metadata/dead-code recovery");
+            py_reason(c->result, p, py_k87_dead_source(c, (uint32_t)pc) /* K87: dead source no statement placed */
+                ? "unreachable compiler block requires scope/exit provenance"
+                : "unreachable instructions require metadata/dead-code recovery");
             return false;
         }
         {
@@ -1211,7 +1218,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 || ((p->flags & PY_ASYNC_FOR) != 0) != ((a->flags & 1) != 0)
                 || (!natural_member(c, (uint32_t)pc, (uint32_t)pc) && !py_shape_for_terminal(s, c, (uint32_t)pc)
                     && !py_protected_loop_for(s, c, (uint32_t)pc) && !py_k75_for_latch(s, c, (uint32_t)pc)
-                    && !py_k77_for(s, c, (uint32_t)pc))) /* K77 */
+                    && !py_k77_for(s, c, (uint32_t)pc) && !py_k87_for_latch(s, c, (uint32_t)pc))) /* K77, K87 */
                 goto control;
             uint32_t normal = p->target, after = normal;
             uint32_t legacy_exit = after;
@@ -1318,6 +1325,11 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     int entered = py_f1_entered_latch(s, c, (uint32_t)pc);
                     if (entered < 0) goto resource;
                     if (entered == 1) implicit = false;
+                    else if (!entered && (entered = py_k86_latch311(s, c, (uint32_t)pc)) != 0) /* K86 */
+                    {
+                        if (entered < 0) goto resource;
+                        implicit = false;
+                    }
                 }
                 c->edges[pc].kind = implicit ? PY_EDGE_LATCH : PY_EDGE_CONTINUE;
                 if (!implicit && !stmt(s, c, PS_CONTINUE, NULL, NULL))
@@ -2375,6 +2387,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                         if (!constant || constant <= first_other)
                             break;
                     }
+                    if (!py_k86_cloned_exit(s, c, (uint32_t)pc, finish)) goto shape; /* K86 */
                     if (loop->clone_first != PY_NO_INDEX)
                     {
                         if (loop->clone_end - loop->clone_first != finish - pc)
@@ -2429,6 +2442,11 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             {
                 if (!is_none(s, a) && !(class_body && classcell && a->kind == PE_CLOSURE && !strcmp(a->text, "__class__")))
                     goto shape;
+                if (index == s->root && !top && !(c->last && c->last->kind == PS_PASS) && py_k87_root_shared_exit(s, c, (uint32_t)pc))
+                {
+                    if (!stmt(s, c, PS_PASS, NULL, NULL)) goto resource;
+                    c->last->flags |= 4u; /* K87: a listed statement, printed once */
+                }
             }
             else
             {
@@ -2560,6 +2578,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             uint32_t threaded = assert_target == PY_NO_INDEX && !keep
                 ? py_legacy_threaded_target(c, loop, (uint32_t)pc, end) : PY_NO_INDEX;
             if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep) threaded = py_k77_threaded_target(s, c, loop, (uint32_t)pc, end); /* K77 */
+            if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep) threaded = py_k87_threaded_target(s, c, (uint32_t)pc, end); /* K87 */
             if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep && top == 1 && p->target > end)
                 threaded = py_k80_crossed_exit(s, c, (uint32_t)pc, end); /* K80 */
             if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep && top == 1 && p->target == pc + 1
@@ -3229,10 +3248,12 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !(!branch_join && py_k77_threaded_join(s, c, (uint32_t)original_pc, join)) /* K77 */
                     && !py_k82_break_join(s, c, (uint32_t)original_pc, end, branch_join ? yes->region_exit : join, loop) /* K82 */
                     && !py_k82_infinite_arm(s, c, yes) /* K82 */
+                    && !py_k87_break_arm_join(s, c, (uint32_t)original_pc, end, branch_join ? yes->region_exit : join, loop) /* K87 */
                     && !(c->exception_count && (branch_join || has_terminal || (loop && join == loop->latch)
                             || py_cleanup_cloned_exit(s, c, body_start, yes_end))
                         && py_compose_join(s, c, (uint32_t)original_pc, end,
                             branch_join ? yes->region_exit : join))
+                    && !(branch_join && py_k87_protected_join(s, c, (uint32_t)original_pc, end, yes->region_exit)) /* K87 */
                     && !py_legacy_control_join(s, c, (uint32_t)original_pc, end,
                         branch_join ? yes->region_exit : join))
                     goto control;

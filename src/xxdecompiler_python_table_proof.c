@@ -470,7 +470,9 @@ static bool return_context(py_source *s, const py_stmt *st, const py_expr *e, bo
         if (!s->work) return false;
         --s->work;
         if (st->kind == PS_RETURN && st->a == e) *found |= protected;
-        bool block = st->kind == PS_TRY || st->kind == PS_FINALLY || st->kind == PS_WITH;
+        /* K86: a for body unwinds its iterator before a literal return value
+         * (POP_TOP, LOAD_CONST) but behind any other value (load, ROT_TWO/SWAP). */
+        bool block = st->kind == PS_TRY || st->kind == PS_FINALLY || st->kind == PS_WITH || st->kind == PS_FOR;
         if (!return_context(s, st->body, e, protected || block, depth + 1, found)
             || !return_context(s, st->orelse, e, protected || st->kind == PS_FINALLY, depth + 1, found)
             || !return_context(s, st->finalbody, e, true, depth + 1, found)) return false;

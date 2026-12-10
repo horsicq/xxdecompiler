@@ -12,6 +12,7 @@
 #include "xxdecompiler_python_flow314.h"
 #include "xxdecompiler_python_k67.h"
 #include "xxdecompiler_python_k84.h"
+#include "xxdecompiler_python_k87.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define MAX_TESTS 64
@@ -199,14 +200,17 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
     /* K40: the legacy reducer is no longer limited to the first statement of
      * a loop-free body without stack duplication. The region proof below
      * (forward edges only, one outside exit, no alternate entry) is local. */
+    bool k87_guard = false; /* K87: exception match elsewhere; the decision span must prove itself */
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10))
         for (size_t j = 0; j < c->norm.count; j++)
         {
             if (!s->work) return -1;
             --s->work;
-            if (ops[j].raw.id == OP(BUILD_TUPLE_UNPACK_WITH_CALL)
-                || (ops[j].raw.id == OP(COMPARE_OP) && ops[j].raw_arg >= 10)) return 0;
+            if (ops[j].raw.id == OP(BUILD_TUPLE_UNPACK_WITH_CALL)) return 0;
+            if (ops[j].raw.id == OP(COMPARE_OP) && ops[j].raw_arg >= 10) k87_guard = true;
         }
+    if (k87_guard && (latch || !c->exception_count)) return 0;
+    bool k87_span = false;
     /* Retain the established nested-if spelling of already recovered two-term
      * groups. The larger decision reducer is needed only past that contract. */
     bool positive_pair314 = !latch && py314_positive_pair(s, c, pc, *value);
@@ -298,7 +302,9 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
     if (c->exception_count && !(latch
             ? py_protected_flow_loop(s, c, tests[0].first, end, tests[count - 1].test, stub, loop->header)
             : (py_protected_flow_uniform(s, c, tests[0].first, at)
-                || py_k67_decision(s, c, tests[0].first, at)))) return 0;
+                || py_k67_decision(s, c, tests[0].first, at)
+                || (k87_span = py_k87_legacy_decision(s, c, tests[0].first, at))))) return 0; /* K87 */
+    if (k87_guard && !k87_span) return 0; /* K87 */
     /* A third exit or an alternate entry cannot be expressed as this Boolean
      * tree. Prove the complete graph before recovering or claiming operands. */
     for (unsigned i = 0; i < count; ++i)
@@ -373,9 +379,13 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
             /* K48: a negated left operand swaps its exits. */
             /* K84: and the 3.7-3.9 jump compiler. */
             else if ((k48_negations(s, c, tests, count, a->tree) || py_k84_jump_not(c, a->tree < count ? tests[a->tree].test : 0,
-                         a->tree < count, a->tree < count && tests[a->tree].invert_none)) && a->no == b->first && a->yes == b->no) text = "and", negate = true;
+                         a->tree < count, a->tree < count && tests[a->tree].invert_none)
+                    || (k87_span && py_k87_jump_not(c, a->tree < count ? tests[a->tree].test : 0, /* K87 */
+                         a->tree < count, a->tree < count && tests[a->tree].invert_none))) && a->no == b->first && a->yes == b->no) text = "and", negate = true;
             else if ((k48_negations(s, c, tests, count, a->tree) || py_k84_jump_not(c, a->tree < count ? tests[a->tree].test : 0,
-                         a->tree < count, a->tree < count && tests[a->tree].invert_none)) && a->yes == b->first && a->no == b->yes) text = "or", negate = true;
+                         a->tree < count, a->tree < count && tests[a->tree].invert_none)
+                    || (k87_span && py_k87_jump_not(c, a->tree < count ? tests[a->tree].test : 0, /* K87 */
+                         a->tree < count, a->tree < count && tests[a->tree].invert_none))) && a->yes == b->first && a->no == b->yes) text = "or", negate = true;
             if (!text) continue;
             trees[nodes] = (branch_tree){a->tree, b->tree, text, negate};
             a->tree = nodes++;
