@@ -1,0 +1,35 @@
+'K87 fixture: statements behind a loop that never ends (compile only).'
+def serve(queue):
+    while 1:
+        try:
+            queue.pop()
+        except IndexError:
+            queue.clear()
+    print('stopped')
+    return None
+def watch(lock, log):
+    while 1:
+        with lock:
+            log.append(1)
+    log.clear()
+def drain(items, log):
+    while 1:
+        for item in items:
+            log.append(item)
+    log.append(None)
+    return log
+def classify(value, log):
+    if value == 1:
+        log.append('one')
+    elif value == 2:
+        log.append('two')
+    else:
+        log.append('other')
+    return log
+def first_line(lines, log):
+    while 1:
+        line = lines.pop()
+        if line:
+            log.append(line)
+    log.clear()
+    return None

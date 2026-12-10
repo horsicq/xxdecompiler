@@ -1,0 +1,193 @@
+{
+ "edits-markers-classify": {
+  "reasons": {
+   "3.14 loads a small int with LOAD_SMALL_INT, never LOAD_CONST": 5,
+   "match pattern leaves unconsumed pattern values": 13,
+   "unused constant slot requires optimizer-history recovery": 9
+  },
+  "statuses": {
+   "fallback": 27
+  }
+ },
+ "edits-markers-count_small": {
+  "reasons": {},
+  "statuses": {
+   "verified": 3
+  }
+ },
+ "edits-markers-drain": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 2,
+   "3.14 loop latch skips the loop's line marker": 3,
+   "exception entry has no exact protocol claim": 1,
+   "exception table protects the function's entry RESUME": 2,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 5,
+   "exception unwind depth exceeds incoming stack": 11,
+   "finally copy effects, execution count or pending exit are not proven": 16,
+   "finally protection is not a forward compiler region": 9,
+   "incompatible stack types at control-flow join": 16,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "stack depth differs at control-flow join": 5,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unreachable compiler block requires scope/exit provenance": 1
+  },
+  "statuses": {
+   "fallback": 77,
+   "verified": 8
+  }
+ },
+ "edits-markers-first_match": {
+  "reasons": {
+   "source traversal would change name/local/constant table order": 1,
+   "unused constant slot requires optimizer-history recovery": 1
+  },
+  "statuses": {
+   "fallback": 2,
+   "verified": 3
+  }
+ },
+ "edits-markers-guarded_quit": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 6,
+   "cleanup suite or pending exit is not representable": 1,
+   "control-flow region over exception-protected (try/except) code is not recovered": 2,
+   "exception entry has no exact protocol claim": 5,
+   "exception protocol allocation/shape limit": 2,
+   "exception table covers the setup marker of a recovered try": 2,
+   "exception table differs from the active handler restoration stack": 5,
+   "exception table differs from the recovered source protection stack (input 37/0/0, source 26/0/0, node 11)": 1,
+   "exception table differs from the recovered source protection stack (input none, source 37/0/0, node 0)": 1,
+   "exception table protects the function's entry RESUME": 4,
+   "exception table retains a popped handler on its exit": 4,
+   "exception table splits a restoration epilogue": 7,
+   "exception table splits adjacent identical handler entries": 8,
+   "exception unwind depth exceeds incoming stack": 19,
+   "finally copy effects, execution count or pending exit are not proven": 24,
+   "finally protection is not a forward compiler region": 8,
+   "finally suite crosses an unprotected effectful continuation": 1,
+   "finally/with or unproven exception unwinding protocol requires P8": 3,
+   "incompatible stack types at control-flow join": 33,
+   "instruction inside a live exception handler has no unwind entry": 3,
+   "instruction inside a protected body has no unwind entry": 8,
+   "instruction inside a protected body unwinds to an enclosing handler": 34,
+   "source traversal would change name/local/constant table order": 1,
+   "stack depth differs at control-flow join": 25,
+   "typed stack underflow or stacksize exceeded": 4,
+   "unreachable compiler block requires scope/exit provenance": 4,
+   "unreachable instructions require metadata/dead-code recovery": 1,
+   "unused constant slot requires optimizer-history recovery": 1
+  },
+  "statuses": {
+   "fallback": 217,
+   "verified": 11
+  }
+ },
+ "edits-markers-pick": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: terminal/stack layout": 3
+  },
+  "statuses": {
+   "fallback": 3
+  }
+ },
+ "edits-markers-run_ready": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker of an unprotected branch has a handler that is not a try's": 2,
+   "exception entry has no exact protocol claim": 1,
+   "exception table differs from the recovered source protection stack (input 37/3/0, source none, node 0)": 2,
+   "exception table protects the function's entry RESUME": 1,
+   "exception table splits adjacent identical handler entries": 3,
+   "exception unwind depth exceeds incoming stack": 20,
+   "incompatible stack types at control-flow join": 8,
+   "inlined comprehension save/restore protocol is not proven": 5,
+   "instruction inside a protected body has no unwind entry": 2,
+   "stack depth differs at control-flow join": 5
+  },
+  "statuses": {
+   "fallback": 49,
+   "verified": 3
+  }
+ },
+ "edits-markers-settle": {
+  "reasons": {
+   "exception stacksize retains unproven optimizer history": 1,
+   "exception table protects the function's entry RESUME": 2,
+   "exception unwind depth exceeds incoming stack": 9,
+   "finally copy effects, execution count or pending exit are not proven": 16,
+   "finally protection is not a forward compiler region": 9,
+   "finally suite crosses an unprotected effectful continuation": 30,
+   "incompatible stack types at control-flow join": 13,
+   "stack depth differs at control-flow join": 1,
+   "typed stack underflow or stacksize exceeded": 4,
+   "unreachable compiler block requires scope/exit provenance": 1
+  },
+  "statuses": {
+   "fallback": 86
+  }
+ },
+ "edits-markers-two_exits": {
+  "reasons": {
+   "3.14 NOT_TAKEN marker has a handler its branch and successor do not share": 2,
+   "cleanup suite or pending exit is not representable": 2,
+   "exception entry has no exact protocol claim": 1,
+   "exception table differs from the recovered source protection stack (input none, source 26/0/0, node 11)": 1,
+   "exception table protects the function's entry RESUME": 2,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 8,
+   "exception unwind depth exceeds incoming stack": 11,
+   "finally copy effects, execution count or pending exit are not proven": 22,
+   "finally protection is not a forward compiler region": 9,
+   "incompatible stack types at control-flow join": 18,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "source constant/expression/signature is not faithfully representable": 1,
+   "source traversal would change name/local/constant table order": 3,
+   "stack depth differs at control-flow join": 7,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unreachable compiler block requires scope/exit provenance": 1,
+   "unused constant slot requires optimizer-history recovery": 6
+  },
+  "statuses": {
+   "fallback": 100,
+   "verified": 7
+  }
+ },
+ "fixture-markers": {
+  "classify": [
+   "refused",
+   "match pattern leaves unconsumed pattern values"
+  ],
+  "count_small": [
+   "verified",
+   ""
+  ],
+  "drain": [
+   "verified",
+   ""
+  ],
+  "first_match": [
+   "verified",
+   ""
+  ],
+  "guarded_quit": [
+   "verified",
+   ""
+  ],
+  "pick": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: terminal/stack layout"
+  ],
+  "run_ready": [
+   "verified",
+   ""
+  ],
+  "settle": [
+   "refused",
+   "finally suite crosses an unprotected effectful continuation"
+  ],
+  "two_exits": [
+   "verified",
+   ""
+  ]
+ }
+}

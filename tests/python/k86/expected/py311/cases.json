@@ -1,0 +1,210 @@
+{
+ "edits-markers-classify": {
+  "reasons": {
+   "constant first-use order retains optimizer history": 14,
+   "match pattern stack operation is not modelled faithfully": 18,
+   "retained scalar constant has no spelling inside a match pattern": 12,
+   "source traversal visits constant slot 3 before slot 2; continuation allocation order is unproven": 2,
+   "source traversal visits constant slot 4 before slot 2; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 5 before slot 2; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 6 before slot 2; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 6 before slot 5; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 7 before slot 2; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 7 before slot 5; continuation allocation order is unproven": 1,
+   "unused constant slot requires optimizer-history recovery": 7
+  },
+  "statuses": {
+   "fallback": 59,
+   "verified": 11
+  }
+ },
+ "edits-markers-count_small": {
+  "reasons": {
+   "retained scalar history has an unused trailing constant that compilation trims": 3,
+   "source traversal visits constant slot 3 before slot 2; continuation allocation order is unproven": 1
+  },
+  "statuses": {
+   "fallback": 4,
+   "verified": 8
+  }
+ },
+ "edits-markers-drain": {
+  "reasons": {
+   "3.11 copies only the implicit return None behind a finally copy": 1,
+   "cleanup suite or pending exit is not representable": 1,
+   "exception entry has no exact protocol claim": 1,
+   "exception stacksize retains unproven optimizer history": 1,
+   "exception table protects the function's entry RESUME": 2,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 2,
+   "exception unwind depth exceeds incoming stack": 10,
+   "finally copy effects, execution count or pending exit are not proven": 14,
+   "finally protection is not a forward compiler region": 10,
+   "incompatible stack types at control-flow join": 19,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "source constant/expression/signature is not faithfully representable": 1,
+   "stack depth differs at control-flow join": 1,
+   "typed stack underflow or stacksize exceeded": 4,
+   "unreachable compiler block requires scope/exit provenance": 1
+  },
+  "statuses": {
+   "fallback": 72,
+   "verified": 7
+  }
+ },
+ "edits-markers-first_match": {
+  "reasons": {
+   "retained scalar history has an unused trailing constant that compilation trims": 2,
+   "retained scalar spelling would move a literal return across protection": 2
+  },
+  "statuses": {
+   "fallback": 4,
+   "verified": 3
+  }
+ },
+ "edits-markers-guarded_quit": {
+  "reasons": {
+   "3.11 copies only the implicit return None behind a finally copy": 2,
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 7,
+   "cleanup suite or pending exit is not representable": 1,
+   "constant first-use order retains optimizer history": 2,
+   "control-flow region over exception-protected (try/except) code is not recovered": 1,
+   "exception entry has no exact protocol claim": 6,
+   "exception protocol allocation/shape limit": 2,
+   "exception table covers the setup marker of a recovered try": 2,
+   "exception table differs from the active handler restoration stack": 4,
+   "exception table protects the function's entry RESUME": 4,
+   "exception table retains a popped handler on its exit": 3,
+   "exception table splits a restoration epilogue": 7,
+   "exception table splits adjacent identical handler entries": 5,
+   "exception unwind depth exceeds incoming stack": 17,
+   "finally copy effects, execution count or pending exit are not proven": 24,
+   "finally protection is not a forward compiler region": 9,
+   "finally suite crosses an unprotected effectful continuation": 3,
+   "finally/with or unproven exception unwinding protocol requires P8": 1,
+   "handler restoration is covered by its own unwind entry": 2,
+   "incompatible stack types at control-flow join": 43,
+   "instruction inside a live exception handler has no unwind entry": 3,
+   "instruction inside a protected body has no unwind entry": 9,
+   "instruction inside a protected body unwinds to an enclosing handler": 42,
+   "retained scalar history has an unused trailing constant that compilation trims": 2,
+   "stack depth differs at control-flow join": 23,
+   "typed stack underflow or stacksize exceeded": 4,
+   "unreachable compiler block requires scope/exit provenance": 4,
+   "unreachable instructions require metadata/dead-code recovery": 1
+  },
+  "statuses": {
+   "fallback": 233,
+   "verified": 7
+  }
+ },
+ "edits-markers-pick": {
+  "reasons": {
+   "3.11 clones only the implicit return None as a loop exit": 10,
+   "retained scalar spelling would move a literal return across protection": 2
+  },
+  "statuses": {
+   "fallback": 12,
+   "verified": 3
+  }
+ },
+ "edits-markers-run_ready": {
+  "reasons": {
+   "unused constant slot requires optimizer-history recovery": 1
+  },
+  "statuses": {
+   "fallback": 1,
+   "verified": 3
+  }
+ },
+ "edits-markers-settle": {
+  "reasons": {
+   "cleanup suite or pending exit is not representable": 1,
+   "exception entry has no exact protocol claim": 1,
+   "exception stacksize retains unproven optimizer history": 1,
+   "exception table protects the function's entry RESUME": 2,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 2,
+   "exception unwind depth exceeds incoming stack": 9,
+   "finally copy effects, execution count or pending exit are not proven": 18,
+   "finally protection is not a forward compiler region": 10,
+   "incompatible stack types at control-flow join": 14,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "instruction inside a protected body has no unwind entry": 1,
+   "line marker before a finally copy is protected by the try it leaves": 3,
+   "retained scalar history has an unused trailing constant that compilation trims": 1,
+   "retained scalar spelling would move a literal return across protection": 3,
+   "source constant/expression/signature is not faithfully representable": 1,
+   "stack depth differs at control-flow join": 1,
+   "typed stack underflow or stacksize exceeded": 4,
+   "unreachable compiler block requires scope/exit provenance": 1
+  },
+  "statuses": {
+   "fallback": 77,
+   "verified": 15
+  }
+ },
+ "edits-markers-two_exits": {
+  "reasons": {
+   "3.11 copies only the implicit return None behind a finally copy": 3,
+   "cleanup suite or pending exit is not representable": 1,
+   "constant first-use order retains optimizer history": 6,
+   "exception entry has no exact protocol claim": 1,
+   "exception stacksize retains unproven optimizer history": 1,
+   "exception table protects the function's entry RESUME": 2,
+   "exception table splits a restoration epilogue": 3,
+   "exception table splits adjacent identical handler entries": 2,
+   "exception unwind depth exceeds incoming stack": 9,
+   "finally copy effects, execution count or pending exit are not proven": 18,
+   "finally protection is not a forward compiler region": 10,
+   "incompatible stack types at control-flow join": 19,
+   "instruction inside a live exception handler has no unwind entry": 1,
+   "source constant/expression/signature is not faithfully representable": 1,
+   "stack depth differs at control-flow join": 1,
+   "typed stack underflow or stacksize exceeded": 4,
+   "unreachable compiler block requires scope/exit provenance": 1
+  },
+  "statuses": {
+   "fallback": 83,
+   "verified": 7
+  }
+ },
+ "fixture-markers": {
+  "classify": [
+   "verified",
+   ""
+  ],
+  "count_small": [
+   "verified",
+   ""
+  ],
+  "drain": [
+   "verified",
+   ""
+  ],
+  "first_match": [
+   "verified",
+   ""
+  ],
+  "guarded_quit": [
+   "verified",
+   ""
+  ],
+  "pick": [
+   "refused",
+   "3.11 clones only the implicit return None as a loop exit"
+  ],
+  "run_ready": [
+   "verified",
+   ""
+  ],
+  "settle": [
+   "verified",
+   ""
+  ],
+  "two_exits": [
+   "verified",
+   ""
+  ]
+ }
+}

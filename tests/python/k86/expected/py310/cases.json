@@ -1,0 +1,140 @@
+{
+ "edits-markers-classify": {
+  "reasons": {
+   "constant first-use order retains optimizer history": 14,
+   "match pattern stack operation is not modelled faithfully": 18,
+   "retained scalar constant has no spelling inside a match pattern": 12,
+   "source traversal visits constant slot 3 before slot 2; continuation allocation order is unproven": 2,
+   "source traversal visits constant slot 4 before slot 2; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 5 before slot 2; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 6 before slot 2; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 6 before slot 5; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 7 before slot 2; continuation allocation order is unproven": 1,
+   "source traversal visits constant slot 7 before slot 5; continuation allocation order is unproven": 1,
+   "unused constant slot requires optimizer-history recovery": 7
+  },
+  "statuses": {
+   "fallback": 59,
+   "verified": 6
+  }
+ },
+ "edits-markers-count_small": {
+  "reasons": {
+   "retained scalar history has an unused trailing constant that compilation trims": 3,
+   "source traversal visits constant slot 3 before slot 2; continuation allocation order is unproven": 1
+  },
+  "statuses": {
+   "fallback": 4,
+   "verified": 7
+  }
+ },
+ "edits-markers-drain": {
+  "reasons": {
+   "control-flow region over exception-protected (try/except) code is not recovered": 6,
+   "finally copy effects, execution count or pending exit are not proven": 4
+  },
+  "statuses": {
+   "fallback": 10
+  }
+ },
+ "edits-markers-first_match": {
+  "reasons": {
+   "retained scalar history has an unused trailing constant that compilation trims": 2,
+   "retained scalar spelling would move a literal return across protection": 2
+  },
+  "statuses": {
+   "fallback": 4,
+   "verified": 2
+  }
+ },
+ "edits-markers-guarded_quit": {
+  "reasons": {
+   "constant first-use order retains optimizer history": 2,
+   "legacy else/finally continuation requires additional exit provenance": 2,
+   "retained scalar history has an unused trailing constant that compilation trims": 2
+  },
+  "statuses": {
+   "fallback": 6,
+   "verified": 4
+  }
+ },
+ "edits-markers-pick": {
+  "reasons": {
+   "retained scalar history has an unused trailing constant that compilation trims": 1,
+   "retained scalar spelling would move a literal return across protection": 5,
+   "source traversal visits constant slot 2 before slot 1; continuation allocation order is unproven": 2,
+   "source traversal visits constant slot 3 before slot 1; continuation allocation order is unproven": 1
+  },
+  "statuses": {
+   "fallback": 9,
+   "verified": 5
+  }
+ },
+ "edits-markers-run_ready": {
+  "reasons": {
+   "unused constant slot requires optimizer-history recovery": 3
+  },
+  "statuses": {
+   "fallback": 3,
+   "verified": 3
+  }
+ },
+ "edits-markers-settle": {
+  "reasons": {
+   "retained scalar history has an unused trailing constant that compilation trims": 2,
+   "retained scalar spelling would move a literal return across protection": 2
+  },
+  "statuses": {
+   "fallback": 4,
+   "verified": 2
+  }
+ },
+ "edits-markers-two_exits": {
+  "reasons": {
+   "constant first-use order retains optimizer history": 6,
+   "finally copy effects, execution count or pending exit are not proven": 12
+  },
+  "statuses": {
+   "fallback": 18,
+   "verified": 11
+  }
+ },
+ "fixture-markers": {
+  "classify": [
+   "verified",
+   ""
+  ],
+  "count_small": [
+   "verified",
+   ""
+  ],
+  "drain": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "first_match": [
+   "verified",
+   ""
+  ],
+  "guarded_quit": [
+   "verified",
+   ""
+  ],
+  "pick": [
+   "verified",
+   ""
+  ],
+  "run_ready": [
+   "verified",
+   ""
+  ],
+  "settle": [
+   "verified",
+   ""
+  ],
+  "two_exits": [
+   "verified",
+   ""
+  ]
+ }
+}

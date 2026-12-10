@@ -1,0 +1,548 @@
+{
+ "edits-loop_jumps-defer_each": {
+  "reasons": {
+   "3.10/3.11 conditional jump aims at a for loop header (the compiler aims it at the latch or a continue)": 1,
+   "control-flow region is not a recovered branch/loop shape: backward conditional edge": 2,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 1,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 2,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "irreducible normal-flow graph": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 40
+  },
+  "statuses": {
+   "fallback": 50,
+   "verified": 1
+  }
+ },
+ "edits-loop_jumps-drain": {
+  "reasons": {
+   "3.10/3.11 backward jump to a while statement's entry test without a printed continue (the loop's own latch repeats the test at its end)": 1,
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 4,
+   "control-flow region over exception-protected (try/except) code is not recovered": 12,
+   "exception protocol allocation/shape limit": 1,
+   "incompatible stack types at control-flow join": 2,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 94,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 6,
+   "unreachable compiler block requires scope/exit provenance": 9
+  },
+  "statuses": {
+   "MISMATCH": 1,
+   "fallback": 130,
+   "verified": 2
+  }
+ },
+ "edits-loop_jumps-drain_else": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 9,
+   "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 2,
+   "irreducible normal-flow graph": 3,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 44,
+   "typed stack underflow or stacksize exceeded": 5,
+   "unreachable compiler block requires scope/exit provenance": 14
+  },
+  "statuses": {
+   "failed": 5,
+   "fallback": 73
+  }
+ },
+ "edits-loop_jumps-drain_skip": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward conditional edge": 3,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 6,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 5,
+   "irreducible normal-flow graph": 1,
+   "return retains an unproven stack or handler state": 2,
+   "stack depth differs at control-flow join": 35,
+   "unreachable compiler block requires scope/exit provenance": 14
+  },
+  "statuses": {
+   "MISMATCH": 1,
+   "fallback": 66
+  }
+ },
+ "edits-loop_jumps-guarded": {
+  "reasons": {
+   "control-flow region over exception-protected (try/except) code is not recovered": 11,
+   "finally copy effects, execution count or pending exit are not proven": 4,
+   "stack depth differs at control-flow join": 48,
+   "the only jump into a finally statement's normal copy leaves no line marker (the compiler gives that entry the jump's line)": 1
+  },
+  "statuses": {
+   "fallback": 64,
+   "verified": 2
+  }
+ },
+ "edits-loop_jumps-guarded_nested": {
+  "reasons": {
+   "exception table retains a non-raising terminal marker": 2,
+   "finally copy effects, execution count or pending exit are not proven": 2,
+   "line marker before a finally copy is protected by the try it leaves": 7,
+   "stack depth differs at control-flow join": 48,
+   "unreachable compiler block requires scope/exit provenance": 9
+  },
+  "statuses": {
+   "fallback": 68
+  }
+ },
+ "edits-loop_jumps-guarded_pass": {
+  "reasons": {
+   "a finally statement's entry marker carries a line its jumps do not give it (a statement without code is missing)": 1,
+   "control-flow region over exception-protected (try/except) code is not recovered": 12,
+   "finally copy effects, execution count or pending exit are not proven": 4,
+   "stack depth differs at control-flow join": 48
+  },
+  "statuses": {
+   "fallback": 65,
+   "verified": 3
+  }
+ },
+ "edits-loop_jumps-inner_while": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward conditional edge": 9,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 1,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 4,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "irreducible normal-flow graph": 3,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 43
+  },
+  "statuses": {
+   "fallback": 63
+  }
+ },
+ "edits-loop_jumps-keep_both": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward conditional edge": 7,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 1,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 4,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "irreducible normal-flow graph": 2,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 43
+  },
+  "statuses": {
+   "fallback": 60,
+   "verified": 3
+  }
+ },
+ "edits-loop_jumps-keep_marked": {
+  "reasons": {
+   "3.10/3.11 conditional jump aims at a for loop header (the compiler aims it at the latch or a continue)": 1,
+   "control-flow region is not a recovered branch/loop shape: backward conditional edge": 2,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 1,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 2,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "irreducible normal-flow graph": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 41
+  },
+  "statuses": {
+   "fallback": 51,
+   "verified": 1
+  }
+ },
+ "edits-loop_jumps-keep_marked_continue": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 6,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
+   "control-flow region is not a recovered branch/loop shape: loop-body condition/latch": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 53,
+   "typed stack underflow or stacksize exceeded": 3,
+   "unreachable compiler block requires scope/exit provenance": 6
+  },
+  "statuses": {
+   "failed": 3,
+   "fallback": 70,
+   "verified": 1
+  }
+ },
+ "edits-loop_jumps-keep_nested": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward conditional edge": 4,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 9,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 3,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
+   "irreducible normal-flow graph": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 78,
+   "typed stack underflow or stacksize exceeded": 3,
+   "unreachable compiler block requires scope/exit provenance": 8
+  },
+  "statuses": {
+   "failed": 3,
+   "fallback": 107,
+   "verified": 4
+  }
+ },
+ "edits-loop_jumps-keep_two_continues": {
+  "reasons": {
+   "3.10/3.11 conditional jump aims at a for loop header (the compiler aims it at the latch or a continue)": 1,
+   "control-flow region is not a recovered branch/loop shape: backward conditional edge": 10,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 9,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 7,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
+   "irreducible normal-flow graph": 2,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 100,
+   "typed stack underflow or stacksize exceeded": 3,
+   "unreachable compiler block requires scope/exit provenance": 9
+  },
+  "statuses": {
+   "failed": 3,
+   "fallback": 142,
+   "verified": 5
+  }
+ },
+ "edits-loop_jumps-lookup_each": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward conditional edge": 4,
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 9,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 2,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
+   "control-flow region is not a recovered branch/loop shape: loop-body condition/latch": 1,
+   "irreducible normal-flow graph": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 124,
+   "typed stack underflow or stacksize exceeded": 7,
+   "unreachable compiler block requires scope/exit provenance": 8
+  },
+  "statuses": {
+   "failed": 7,
+   "fallback": 153,
+   "verified": 4
+  }
+ },
+ "edits-loop_jumps-nested_quiet": {
+  "reasons": {
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 2,
+   "a finally statement's entry marker carries a line its jumps do not give it (a statement without code is missing)": 2,
+   "exception protocol allocation/shape limit": 1,
+   "finally copy effects, execution count or pending exit are not proven": 10,
+   "incompatible stack types at control-flow join": 6,
+   "stack depth differs at control-flow join": 107,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 1,
+   "unreachable compiler block requires scope/exit provenance": 4
+  },
+  "statuses": {
+   "fallback": 133
+  }
+ },
+ "edits-loop_jumps-nested_report": {
+  "reasons": {
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 18,
+   "a finally statement's entry marker carries a line its jumps do not give it (a statement without code is missing)": 2,
+   "control-flow region over exception-protected (try/except) code is not recovered": 2,
+   "exception protocol allocation/shape limit": 1,
+   "finally copy effects, execution count or pending exit are not proven": 12,
+   "incompatible stack types at control-flow join": 6,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 166,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 4,
+   "unreachable compiler block requires scope/exit provenance": 13
+  },
+  "statuses": {
+   "fallback": 225
+  }
+ },
+ "edits-loop_jumps-try_nested_skip": {
+  "reasons": {
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 11,
+   "control-flow region over exception-protected (try/except) code is not recovered": 30,
+   "exception protocol allocation/shape limit": 2,
+   "exception table differs from the recovered source protection stack (input 26/1/0, source none, node 15)": 1,
+   "incompatible stack types at control-flow join": 4,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 236,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 5,
+   "two exits of one try statement reach the same code through different jumps (the compiler aims both at the statement after it)": 1,
+   "unreachable compiler block requires scope/exit provenance": 10
+  },
+  "statuses": {
+   "fallback": 301,
+   "verified": 2
+  }
+ },
+ "edits-loop_jumps-try_quiet": {
+  "reasons": {
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 42,
+   "control-flow region over exception-protected (try/except) code is not recovered": 27,
+   "exception protocol allocation/shape limit": 1,
+   "incompatible stack types at control-flow join": 2,
+   "irreducible normal-flow graph": 1,
+   "outside jump enters the exit jump of a recovered try": 2,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 156,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 10,
+   "unreachable compiler block requires scope/exit provenance": 2
+  },
+  "statuses": {
+   "fallback": 244,
+   "verified": 1
+  }
+ },
+ "edits-loop_jumps-try_skip": {
+  "reasons": {
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 6,
+   "control-flow region over exception-protected (try/except) code is not recovered": 23,
+   "exception protocol allocation/shape limit": 1,
+   "incompatible stack types at control-flow join": 4,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 177,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 7,
+   "typed stack underflow or stacksize exceeded": 3,
+   "unreachable compiler block requires scope/exit provenance": 11
+  },
+  "statuses": {
+   "MISMATCH": 1,
+   "fallback": 233,
+   "verified": 3
+  }
+ },
+ "edits-loop_jumps-try_skip_else": {
+  "reasons": {
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 6,
+   "control-flow region over exception-protected (try/except) code is not recovered": 23,
+   "exception protocol allocation/shape limit": 1,
+   "incompatible stack types at control-flow join": 4,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 177,
+   "try/except region, exit continuation or exact handler cleanup is not proven": 7,
+   "typed stack underflow or stacksize exceeded": 3,
+   "unreachable compiler block requires scope/exit provenance": 11
+  },
+  "statuses": {
+   "MISMATCH": 1,
+   "fallback": 233,
+   "verified": 3
+  }
+ },
+ "edits-loop_jumps-with_branch": {
+  "reasons": {
+   "3.10/3.11 with statement's normal exit skips the code its cleanup handler falls into": 1,
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 35,
+   "context manager acquisition, suppression or cleanup copies are not proven": 6,
+   "control-flow region over exception-protected (try/except) code is not recovered": 12,
+   "incompatible stack types at control-flow join": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 181,
+   "typed stack underflow or stacksize exceeded": 3,
+   "unreachable compiler block requires scope/exit provenance": 9
+  },
+  "statuses": {
+   "fallback": 249,
+   "verified": 2
+  }
+ },
+ "edits-loop_jumps-with_each": {
+  "reasons": {
+   "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 21,
+   "context manager acquisition, suppression or cleanup copies are not proven": 7,
+   "control-flow region over exception-protected (try/except) code is not recovered": 3,
+   "exception table differs from the recovered source protection stack (input 24/2/1, source none, node 9)": 1,
+   "exception table retains a non-raising terminal marker": 1,
+   "incompatible stack types at control-flow join": 4,
+   "manager marker and following continue have different compiler cleanup jumps": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 138,
+   "unreachable compiler block requires scope/exit provenance": 2
+  },
+  "statuses": {
+   "fallback": 179
+  }
+ },
+ "edits-loop_match-dispatch": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 3,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 3,
+   "incompatible stack types at control-flow join": 1,
+   "irreducible normal-flow graph": 3,
+   "match pattern leaves unconsumed pattern values": 2,
+   "match pattern stack operation is not modelled faithfully": 8,
+   "match subject/capture/guard protocol does not match a bounded compiler shape": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 107,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unreachable compiler block requires scope/exit provenance": 7
+  },
+  "statuses": {
+   "failed": 2,
+   "fallback": 136,
+   "verified": 1
+  }
+ },
+ "edits-loop_match-dispatch_guard": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 4,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 1,
+   "incompatible stack types at control-flow join": 2,
+   "irreducible normal-flow graph": 3,
+   "match pattern leaves unconsumed pattern values": 2,
+   "match pattern stack operation is not modelled faithfully": 26,
+   "match subject/capture/guard protocol does not match a bounded compiler shape": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 192,
+   "typed stack underflow or stacksize exceeded": 5,
+   "unreachable compiler block requires scope/exit provenance": 19
+  },
+  "statuses": {
+   "MISMATCH": 2,
+   "failed": 5,
+   "fallback": 251,
+   "verified": 1
+  }
+ },
+ "edits-loop_match-dispatch_open": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 14,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 3,
+   "incompatible stack types at control-flow join": 1,
+   "match pattern leaves unconsumed pattern values": 2,
+   "match pattern stack operation is not modelled faithfully": 3,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 131,
+   "typed stack underflow or stacksize exceeded": 2,
+   "unconditional jump to the next instruction (the compiler removes it)": 1,
+   "unreachable compiler block requires scope/exit provenance": 15
+  },
+  "statuses": {
+   "failed": 2,
+   "fallback": 171
+  }
+ },
+ "edits-loop_match-dispatch_skip": {
+  "reasons": {
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 8,
+   "control-flow region is not a recovered branch/loop shape: for-body latch/exit": 2,
+   "incompatible stack types at control-flow join": 1,
+   "irreducible normal-flow graph": 1,
+   "match pattern leaves unconsumed pattern values": 2,
+   "match pattern stack operation is not modelled faithfully": 8,
+   "match subject/capture/guard protocol does not match a bounded compiler shape": 1,
+   "return retains an unproven stack or handler state": 1,
+   "stack depth differs at control-flow join": 130,
+   "typed stack underflow or stacksize exceeded": 4,
+   "unreachable compiler block requires scope/exit provenance": 9
+  },
+  "statuses": {
+   "MISMATCH": 2,
+   "failed": 4,
+   "fallback": 163
+  }
+ },
+ "fixture-loop_jumps": {
+  "defer_each": [
+   "verified",
+   ""
+  ],
+  "drain": [
+   "verified",
+   ""
+  ],
+  "drain_else": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target"
+  ],
+  "drain_skip": [
+   "refused",
+   "control-flow region is not a recovered branch/loop shape: backward jump/continue target"
+  ],
+  "guarded": [
+   "verified",
+   ""
+  ],
+  "guarded_nested": [
+   "refused",
+   "exception table retains a non-raising terminal marker"
+  ],
+  "guarded_pass": [
+   "verified",
+   ""
+  ],
+  "inner_while": [
+   "verified",
+   ""
+  ],
+  "keep_both": [
+   "verified",
+   ""
+  ],
+  "keep_marked": [
+   "verified",
+   ""
+  ],
+  "keep_marked_continue": [
+   "verified",
+   ""
+  ],
+  "keep_nested": [
+   "verified",
+   ""
+  ],
+  "keep_two_continues": [
+   "verified",
+   ""
+  ],
+  "lookup_each": [
+   "verified",
+   ""
+  ],
+  "nested_quiet": [
+   "verified",
+   ""
+  ],
+  "nested_report": [
+   "verified",
+   ""
+  ],
+  "try_nested_skip": [
+   "verified",
+   ""
+  ],
+  "try_quiet": [
+   "refused",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "try_skip": [
+   "verified",
+   ""
+  ],
+  "try_skip_else": [
+   "verified",
+   ""
+  ],
+  "with_branch": [
+   "verified",
+   ""
+  ],
+  "with_each": [
+   "refused",
+   "manager marker and following continue have different compiler cleanup jumps"
+  ]
+ },
+ "fixture-loop_match": {
+  "dispatch": [
+   "refused",
+   "match pattern stack operation is not modelled faithfully"
+  ],
+  "dispatch_guard": [
+   "refused",
+   "match pattern stack operation is not modelled faithfully"
+  ],
+  "dispatch_open": [
+   "verified",
+   ""
+  ],
+  "dispatch_skip": [
+   "verified",
+   ""
+  ]
+ }
+}
