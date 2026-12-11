@@ -19,7 +19,7 @@
  },
  "edits-loop_jumps-drain": {
   "reasons": {
-   "control-flow region over exception-protected (try/except) code is not recovered": 4,
+   "control-flow region over exception-protected (try/except) code is not recovered": 3,
    "exception stacksize retains unproven optimizer history": 1,
    "forward jump to an unconditional jump is neither a break nor a threaded jump": 1,
    "legacy block stack or value depth differs at join": 67,
@@ -30,8 +30,8 @@
    "protected exit jump spelled as a break lacks the compiler's dead suite exit": 1
   },
   "statuses": {
-   "fallback": 119,
-   "verified": 1
+   "fallback": 118,
+   "verified": 2
   }
  },
  "edits-loop_jumps-drain_else": {
@@ -272,10 +272,12 @@
  },
  "edits-loop_jumps-try_quiet": {
   "reasons": {
-   "control-flow region over exception-protected (try/except) code is not recovered": 36,
+   "3.8/3.9 forward JUMP_ABSOLUTE is neither a break, a with exit nor a threaded jump": 1,
+   "control-flow region over exception-protected (try/except) code is not recovered": 32,
    "exception stacksize retains unproven optimizer history": 1,
    "legacy block stack or value depth differs at join": 157,
    "legacy handler header or cleanup is not proven": 3,
+   "legacy handler latch may be a threaded else exit without explicit continue cleanup": 3,
    "legacy raw stack effect underflow": 2,
    "legacy shared cleanup entry, pending exit or suite boundary is not proven": 17,
    "unreachable compiler block requires scope/exit provenance": 3
@@ -320,7 +322,7 @@
  },
  "edits-loop_jumps-with_branch": {
   "reasons": {
-   "control-flow region over exception-protected (try/except) code is not recovered": 15,
+   "control-flow region over exception-protected (try/except) code is not recovered": 14,
    "legacy block stack or value depth differs at join": 33,
    "legacy jump to an unconditional jump is not threaded although its final address fits": 1,
    "legacy raw stack effect underflow": 2,
@@ -328,8 +330,8 @@
    "unreachable compiler block requires scope/exit provenance": 2
   },
   "statuses": {
-   "fallback": 110,
-   "verified": 2
+   "fallback": 109,
+   "verified": 3
   }
  },
  "edits-loop_jumps-with_each": {
@@ -411,7 +413,7 @@
   ],
   "try_quiet": [
    "refused",
-   "control-flow region over exception-protected (try/except) code is not recovered"
+   "legacy handler latch may be a threaded else exit without explicit continue cleanup"
   ],
   "try_skip": [
    "refused",

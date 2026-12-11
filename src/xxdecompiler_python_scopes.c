@@ -390,6 +390,11 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
     if (!e) return true;
     if (depth > 100 || !o->s->work) return false;
     --o->s->work;
+    if (o->pattern && e->kind == PE_CONDITIONAL) /* K95: a fold an earlier pass left in a pattern */
+    {
+        py_reason(o->c->result, NULL, "retained scalar constant has no spelling inside a match pattern");
+        return false;
+    }
     if (!py_tables_call(o->s, o->c, e)) return false;
     py_table_visitor visitor = {o, table_expression, table_constant};
     int history = o->legacy ? 0 : py_tables_expression(o->s, o->c, e, depth, &visitor);

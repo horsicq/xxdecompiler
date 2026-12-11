@@ -20,6 +20,7 @@
 #include "xxdecompiler_python_lines314.h"
 #include "xxdecompiler_python_flow314.h"
 #include "xxdecompiler_python_k91.h"
+#include "xxdecompiler_python_k94.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -394,6 +395,7 @@ static long run(model *m, uint32_t *first)
             ++deviations;
         }
     }
+    deviations += py_k94_fusion(c, m->load, m->half, m->mi, m->group, n, first); /* K94 */
     return deviations;
 }
 
@@ -431,7 +433,8 @@ static bool place_cut(model *m, try_site *t, size_t k)
         if (m->c->owners[i] != PY_NO_INDEX && lookup(&w, m->c->owners[i]) && m->c->owners[i] != t->st->identity) first = i;
     if (first == NONE) return false;
     size_t i = first;
-    while (i < m->n && (m->c->owners[i] == PY_NO_INDEX || !m->c->owners[i] || lookup(&w, m->c->owners[i])))
+    while (i < m->n && (m->c->owners[i] == PY_NO_INDEX || !m->c->owners[i] || lookup(&w, m->c->owners[i])
+        || py_k94_machinery(m->c, m->group, i))) /* K94 */
     {
         if (!m->s->work) return false;
         --m->s->work;
@@ -440,6 +443,7 @@ static bool place_cut(model *m, try_site *t, size_t k)
     if (i >= m->n || i == 0) return true;
     if (m->c->owners[i - 1] != PY_NO_INDEX && m->c->owners[i - 1] && lookup(&w, m->c->owners[i - 1])
         && py_k91_small_exit(m->s, m->c, (uint32_t)i)) { m->leader[i] = 1; return true; } /* K91: copied into the suite's block */
+    if (py_k94_no_fallthrough(m->c, (uint32_t)first, (uint32_t)i)) return true; /* K94 */
     m->cut[i] = 1;
     m->leader[i] = 1;
     const py_op *p = m->c->norm.ops + i - 1;
@@ -560,6 +564,7 @@ static int line_groups(model *m, bool single_line)
     }
     for (size_t i = 0; i < m->n; i++)
         m->group[i] = single_line ? 1u : c->owners[i] == PY_NO_INDEX ? 0u : lookup(&lines, c->owners[i]);
+    if (single_line) py_k94_gen_groups(c, m->group, m->n); /* K94 */
     /* Local loads and stores claimed as machinery or by an identity outside
      * the printed tree (a comprehension target) print with their statement. */
     if (!single_line) py_k91_closure_groups(c, m->load, m->group, m->n); /* K91 */
@@ -624,6 +629,9 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14)) return true;
     if (!single_line && empty_handler_tail(s, c->first, 0))
         return refuse(c, "3.14 empty handler before else and continuation has unproven cloned-exit line layout", NONE);
+    if (single_line && c->genexpr) py_k94_gen_lines(s, c); /* K94 */
+    if (!py_k94_loop_exit_ranges(s, c)) /* K94 */
+        return refuse(c, "3.14 exception range separates a loop exit or branch marker from its pair", NONE);
     size_t n = c->norm.count;
     bool any = false;
     for (size_t i = 0; i < n; i++)
@@ -745,6 +753,8 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
     if (deviations && !single_line && !c->release314->layout_lines && py314_line_prepare(s, c))
         return py314_borrow_check(s, c, false);
     if (deviations && !single_line && !c->release314->layout_reads && py314_read_lines(s, c))
+        return py314_borrow_check(s, c, false);
+    if (deviations && !single_line && !c->release314->k94_store_lines && py_k94_store_lines(s, c)) /* K94 */
         return py314_borrow_check(s, c, false);
     if (deviations)
         return refuse(c, "3.14 borrowed-load flags disagree with the recovered statement layout", first);

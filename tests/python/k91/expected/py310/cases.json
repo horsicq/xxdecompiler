@@ -12,8 +12,8 @@
   ],
   [
    "set_folder",
-   "fallback",
-   "source traversal visits constant slot 4 before slot 3; continuation allocation order is unproven"
+   "verified",
+   ""
   ],
   [
    "ensure",

@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_k75.h"
 #include "xxdecompiler_python_k77.h"
 #include "xxdecompiler_python_k82.h"
+#include "xxdecompiler_python_k93.h" /* K93 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 /* Marks a statement recovered by this file (py_stmt.flags of PS_WHILE). */
@@ -34,7 +35,7 @@ bool py_legacy_infinite_anchor(const py_code *c, uint32_t pop)
 int py_legacy_infinite_loop(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
     struct py_loop *outer, unsigned depth, uint32_t *after)
 {
-    if ((!legacy(c) && !py_k77_infinite_scope(c)) || pc >= end || end > c->norm.count || depth >= 64) return 0; /* K77 */
+    if ((!legacy(c) && !py_k77_infinite_scope(c) && !py_k93_infinite_scope(c)) || pc >= end || end > c->norm.count || depth >= 64) return 0; /* K77, K93 */
     const py_op *ops = c->norm.ops;
     uint32_t header, latch, exit;
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 8))
@@ -67,9 +68,10 @@ int py_legacy_infinite_loop(py_source *s, py_code *c, size_t index, uint32_t pc,
             /* After a final break the latch itself is inaccessible. */
             if (plain_jump(ops + j) && ops[j].target == header
                 && (c->loops[(size_t)c->block_at[header] * c->block_count + c->block_at[j]]
-                    || (ops[j].flags & PY_LEGACY_DEAD))) latch = j;
+                    || (ops[j].flags & PY_LEGACY_DEAD) || py_k93_dead_latch(s, c, header, j))) latch = j; /* K93 */
         }
         if (latch == PY_NO_INDEX) return 0;
+        if (py_k93_infinite_scope(c) && !py_k93_infinite_body(s, c, outer, header, latch)) return 0; /* K93 */
         exit = latch + 1;
         /* A conditional edge that leaves the body is a tested loop, a
          * threaded break or a comprehension; none is this shape. */

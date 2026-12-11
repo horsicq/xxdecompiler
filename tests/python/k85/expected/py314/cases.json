@@ -415,8 +415,8 @@
    ""
   ],
   "drain": [
-   "refused",
-   "control-flow region over exception-protected (try/except) code is not recovered"
+   "verified",
+   ""
   ],
   "drain_else": [
    "verified",

@@ -7,29 +7,11 @@ def drop_entry(table, index):
         return None
     raise ValueError('no row at position %d' % index)
 def set_folder(box, folder):
-    # FALLBACK code object 2; creation site recovered; body unavailable
-    # source traversal visits constant slot 4 before slot 3; continuation allocation order is unproven
-    ...
-    # CPython 3.12, first line 14; 66 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_FAST 1 (folder)
-    # 000004  LOAD_CONST 1 (inbox)
-    # 000006  COMPARE_OP 40 (==)
-    # 000010  POP_JUMP_IF_TRUE 5 (to 22)
-    # 000012  LOAD_FAST 1 (folder)
-    # 000014  LOAD_CONST 2 (sent)
-    # 000016  COMPARE_OP 40 (==)
-    # 000020  POP_JUMP_IF_FALSE 8 (to 38)
-    # 000022  LOAD_FAST 1 (folder)
-    # 000024  LOAD_FAST 0 (box)
-    # 000026  STORE_ATTR 0 (folder)
-    # 000036  RETURN_CONST 4 (None)
-    # 000038  LOAD_GLOBAL 3 (NULL + ValueError)
-    # 000048  LOAD_CONST 3 (folder must be 'inbox' or 'sent': %s)
-    # 000050  LOAD_FAST 1 (folder)
-    # 000052  BINARY_OP 6 (%)
-    # 000056  CALL 1
-    # 000064  RAISE_VARARGS 1
+    'Accept one of two folders.'
+    if folder == 'inbox' or folder == 'sent':
+        box.folder = folder
+    else:
+        raise ValueError('folder must be \'inbox\' or \'sent\': %s' % folder)
 def ensure(path, fs):
     if not fs.exists(path):
         fs.make(path)

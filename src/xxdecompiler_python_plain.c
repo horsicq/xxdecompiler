@@ -10,6 +10,7 @@
 #include "xxdecompiler_python_values314.h"
 #include "xxdecompiler_python_k67.h"
 #include "xxdecompiler_python_k80.h"
+#include "xxdecompiler_python_k95.h" /* K95 */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TEST_CAP 64
 
@@ -68,6 +69,7 @@ static bool expression_op(const py_op *p)
     case OP(BINARY_OP): case OP(BINARY_SUBSCR): case OP(UNARY_NOT): case OP(UNARY_NEGATIVE):
     case OP(UNARY_POSITIVE): case OP(UNARY_INVERT): case OP(TO_BOOL): case OP(COMPARE_OP):
     case OP(IS_OP): case OP(CONTAINS_OP): case OP(BUILD_TUPLE):
+    case OP(BUILD_SLICE): case OP(BINARY_SLICE): /* K95: slices in a cloned decision */
         return true;
     default: return false;
     }
@@ -264,7 +266,7 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
     }
     if (final == PY_NO_INDEX || final + 1 >= cleanup || !jump(ops + final + 1)) return 0;
     uint32_t body = ops[final + 1].target, failure = ops[final].target;
-    if (body <= cleanup + 1 || body >= failure || failure >= end) return 0;
+    if (body <= cleanup + 1 || body >= failure || (failure >= end && !py_k95_chain_end(c, failure, end))) return 0; /* K95 */
     uint32_t copy = cleanup + 1, length = 0;
     bool stub = jump(ops + copy) && ops[copy].target == failure && copy + 1 == body;
     /* K48: inside a loop the failure block can itself be the latch; the
@@ -292,7 +294,7 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
     {
         length = body - copy;
         /* K48: a copied raise suffix ends the frame as well. */
-        if (length > end - failure || !length
+        if (length > (failure < end ? end : c->norm.count) - failure || !length /* K95: failure may be the end */
             || (ops[body - 1].id != OP(RETURN_VALUE) && ops[body - 1].id != OP(RAISE_VARARGS))) return 0;
         for (uint32_t j = 0; j < length; ++j)
         {
@@ -345,7 +347,7 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
      * final two-op continuation, never an enclosing or loop continuation. */
     if (!loop && end == c->norm.count && !stub && length == 2 && failure + 2 == end
         && ops[failure].id == OP(LOAD_CONST) && ops[failure + 1].id == OP(RETURN_VALUE)
-        && compiler_none_exit(c, ops + failure))
+        && compiler_none_exit(c, ops + failure) && py_k95_chain_falloff(c, failure)) /* K95 */
     {
         xxbyte_python_object object;
         xxbyte_python_object_desc d;

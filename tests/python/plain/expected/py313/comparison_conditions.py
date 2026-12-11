@@ -17,6 +17,5 @@ def comparison_member(a, b, c, emit):
 def implicit_action(a, b, c, emit):
     if a < b < c:
         emit(a)
-        return None
 def retained_comparison_value(a, b, c):
     return a < b < c

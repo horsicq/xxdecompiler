@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_precedence.h"
 #include "xxdecompiler_python_k42.h"
+#include "xxdecompiler_python_k95.h" /* K95 */
 static bool returns_at_end(py_source *s, const py_stmt *st)
 {
     if (!st) return false;
@@ -33,8 +34,8 @@ static bool terminal_tree(py_source *s, const py_code *c, const py_stmt *first, 
                 && (!py_clone_map(s, c) || !py_clone_implicit_return(s, c, st->next))
                 && (!returns_at_end(s, st->body) || (st->orelse && !returns_at_end(s, st->orelse)))) return false;
             /* K42: redirected exit copies prove the compiler's implicit exit. */
-            if ((c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && depth && !py_clone_map(s, c))
-                || !st->a || (st->a->kind == PE_BOOL && !py_clone_map(s, c)) || st->a->kind == PE_COMPARE_CHAIN
+            if ((c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && depth && !py_clone_map(s, c) && !py_k95_copies(s, c)) /* K95 */
+                || !st->a || (st->a->kind == PE_BOOL && !py_clone_map(s, c)) || (st->a->kind == PE_COMPARE_CHAIN && !py_k95_chain_implicit(c)) /* K95 */
                 || !terminal_tree(s, c, st->body, depth + 1)
                 || !terminal_tree(s, c, st->orelse, depth + 1)) return false;
             if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && !py_clone_map(s, c)
@@ -43,6 +44,9 @@ static bool terminal_tree(py_source *s, const py_code *c, const py_stmt *first, 
             break;
         case PS_EXPR: case PS_ASSIGN: case PS_DELETE: case PS_RETURN:
         case PS_RAISE: case PS_DEF: case PS_IMPORT: case PS_ANNOTATE:
+            break;
+        case PS_ASSERT: /* K95 */
+            if (!py_k95_chain_implicit(c)) return false;
             break;
         case PS_FOR: case PS_WHILE:
             /* K42: a loop whose exit was a redirected implicit-exit copy. */

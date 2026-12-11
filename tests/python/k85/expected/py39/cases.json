@@ -20,7 +20,7 @@
  "edits-loop_jumps-drain": {
   "reasons": {
    "POP_EXCEPT does not restore an exact legacy handler state": 2,
-   "control-flow region over exception-protected (try/except) code is not recovered": 4,
+   "control-flow region over exception-protected (try/except) code is not recovered": 3,
    "exception stacksize retains unproven optimizer history": 2,
    "forward jump to an unconditional jump is neither a break nor a threaded jump": 1,
    "legacy block stack or value depth differs at join": 73,
@@ -30,8 +30,8 @@
    "protected exit jump spelled as a break lacks the compiler's dead suite exit": 1
   },
   "statuses": {
-   "fallback": 112,
-   "verified": 1
+   "fallback": 111,
+   "verified": 2
   }
  },
  "edits-loop_jumps-drain_else": {
@@ -272,11 +272,13 @@
  },
  "edits-loop_jumps-try_quiet": {
   "reasons": {
+   "3.8/3.9 forward JUMP_ABSOLUTE is neither a break, a with exit nor a threaded jump": 1,
    "POP_EXCEPT does not restore an exact legacy handler state": 2,
-   "control-flow region over exception-protected (try/except) code is not recovered": 36,
+   "control-flow region over exception-protected (try/except) code is not recovered": 32,
    "exception stacksize retains unproven optimizer history": 2,
    "legacy block stack or value depth differs at join": 163,
    "legacy handler header or cleanup is not proven": 2,
+   "legacy handler latch may be a threaded else exit without explicit continue cleanup": 3,
    "legacy raw stack effect underflow": 2,
    "unreachable compiler block requires scope/exit provenance": 3
   },
@@ -421,7 +423,7 @@
   ],
   "try_quiet": [
    "refused",
-   "control-flow region over exception-protected (try/except) code is not recovered"
+   "legacy handler latch may be a threaded else exit without explicit continue cleanup"
   ],
   "try_skip": [
    "refused",

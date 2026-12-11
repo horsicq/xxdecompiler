@@ -15,50 +15,16 @@ def arm_before_protected_arm(first, second, effect):
     effect(4)
     return None
 def decision_after_try(first, second, effect):
-    # FALLBACK code object 2; creation site recovered; body unavailable
-    # source traversal visits constant slot 5 before slot 4; continuation allocation order is unproven
-    ...
-    # CPython 3.10, first line 27; 80 code bytes
-    # 000000  SETUP_FINALLY 6 (to 14)
-    # 000002  LOAD_FAST 2 (effect)
-    # 000004  LOAD_CONST 1 (0)
-    # 000006  CALL_FUNCTION 1
-    # 000008  POP_TOP
-    # 000010  POP_BLOCK
-    # 000012  JUMP_FORWARD 13 (to 40)
-    # 000014  DUP_TOP
-    # 000016  LOAD_GLOBAL 0 (ValueError)
-    # 000018  JUMP_IF_NOT_EXC_MATCH 19 (to 38)
-    # 000020  POP_TOP
-    # 000022  POP_TOP
-    # 000024  POP_TOP
-    # 000026  LOAD_FAST 2 (effect)
-    # 000028  LOAD_CONST 2 (1)
-    # 000030  CALL_FUNCTION 1
-    # 000032  POP_TOP
-    # 000034  POP_EXCEPT
-    # 000036  JUMP_FORWARD 1 (to 40)
-    # 000038  RERAISE 0
-    # 000040  LOAD_FAST 0 (first)
-    # 000042  POP_JUMP_IF_FALSE 30 (to 60)
-    # 000044  LOAD_FAST 1 (second)
-    # 000046  POP_JUMP_IF_TRUE 30 (to 60)
-    # 000048  LOAD_FAST 2 (effect)
-    # 000050  LOAD_CONST 3 (2)
-    # 000052  CALL_FUNCTION 1
-    # 000054  POP_TOP
-    # 000056  LOAD_CONST 5 (4)
-    # 000058  RETURN_VALUE
-    # 000060  LOAD_FAST 0 (first)
-    # 000062  POP_JUMP_IF_TRUE 38 (to 76)
-    # 000064  LOAD_FAST 1 (second)
-    # 000066  POP_JUMP_IF_TRUE 38 (to 76)
-    # 000068  LOAD_FAST 2 (effect)
-    # 000070  LOAD_CONST 4 (3)
-    # 000072  CALL_FUNCTION 1
-    # 000074  POP_TOP
-    # 000076  LOAD_CONST 5 (4)
-    # 000078  RETURN_VALUE
+    try:
+        effect(0)
+    except ValueError:
+        effect(1)
+    if first and not second:
+        effect(2)
+    elif not first:
+        if not second:
+            effect(3)
+    return 4
 def assertion_after_try(first, second, effect):
     try:
         effect(0)

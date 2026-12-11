@@ -28,6 +28,7 @@
 #include "xxdecompiler_python_k82.h" /* K82 */
 #include "xxdecompiler_python_k87.h" /* K87 */
 #include "xxdecompiler_python_k92.h" /* K92 */
+#include "xxdecompiler_python_k93.h" /* K93 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_exception_preflight(const py_norm *n, xxdecompiler_unit_code_result *r)
@@ -1597,6 +1598,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     {
         if (!py_exception_loop_latch(c, loop, loop_control)) goto refuse;
         if (region->after < end && !py_legacy_protected_loop_tail(c, loop, region->dispatch, region->after)
+            && !py_k93_loop_tail(s, c, loop, region->dispatch, region->after) /* K93 */
             && !py_k78_return_loop_tail(s, c, region, loop) && !py_k82_threaded_try(s, c, region, loop, end)) /* K82 */
         {
             py_stmt *continued = py_add_stmt(s, &body, PS_CONTINUE, NULL, NULL);

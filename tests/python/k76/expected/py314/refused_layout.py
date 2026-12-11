@@ -1,64 +1,14 @@
 # INCOMPLETE Python module; marked fallback bodies are not recovered source
 'Compiler-made counterparts that differ from handler_layout.py in one layout fact.\x0a\x0aEach function compiles to the same ordinary instructions and exception-table\x0arows as a spelling the reducers would choose, except for the fact named in\x0aits comment. Compile-only fixture: nothing here is executed by the tests.\x0a'
 def else_comprehension(items, first, second):
-    # FALLBACK code object 1; creation site recovered; body unavailable
-    # 3.14 borrowed-load flags disagree with the recovered statement layout (offset 20)
-    ...
-    # CPython 3.14, first line 13; 138 code bytes
-    # 000000  RESUME 0
-    # 000002  NOP
-    # 000004  LOAD_FAST_BORROW 1 (first)
-    # 000006  PUSH_NULL
-    # 000008  LOAD_SMALL_INT 0
-    # 000010  CALL 1
-    # 000018  POP_TOP
-    # 000020  LOAD_FAST_BORROW 0 (items)
-    # 000022  GET_ITER
-    # 000024  LOAD_FAST_AND_CLEAR 3 (item)
-    # 000026  SWAP 2
-    # 000028  BUILD_LIST 0
-    # 000030  SWAP 2
-    # 000032  FOR_ITER 14 (to 64)
-    # 000036  STORE_FAST_LOAD_FAST 51 (item, item)
-    # 000038  TO_BOOL
-    # 000046  POP_JUMP_IF_TRUE 3 (to 56)
-    # 000050  NOT_TAKEN
-    # 000052  JUMP_BACKWARD 12 (to 32)
-    # 000056  LOAD_FAST_BORROW 3 (item)
-    # 000058  LIST_APPEND 2
-    # 000060  JUMP_BACKWARD 16 (to 32)
-    # 000064  END_FOR
-    # 000066  POP_ITER
-    # 000068  STORE_FAST 4 (kept)
-    # 000070  STORE_FAST 3 (item)
-    # 000072  LOAD_SMALL_INT 9
-    # 000074  RETURN_VALUE
-    # 000076  SWAP 2
-    # 000078  POP_TOP
-    # 000080  SWAP 2
-    # 000082  STORE_FAST 3 (item)
-    # 000084  RERAISE 0
-    # 000086  PUSH_EXC_INFO
-    # 000088  LOAD_GLOBAL 0 (ValueError)
-    # 000098  CHECK_EXC_MATCH
-    # 000100  POP_JUMP_IF_FALSE 13 (to 130)
-    # 000104  NOT_TAKEN
-    # 000106  POP_TOP
-    # 000108  LOAD_FAST 2 (second)
-    # 000110  PUSH_NULL
-    # 000112  LOAD_SMALL_INT 1
-    # 000114  CALL 1
-    # 000122  POP_TOP
-    # 000124  POP_EXCEPT
-    # 000126  LOAD_SMALL_INT 9
-    # 000128  RETURN_VALUE
-    # 000130  RERAISE 0
-    # 000132  COPY 3
-    # 000134  POP_EXCEPT
-    # 000136  RERAISE 1
-    # exception table: 23 encoded bytes (validated)
-    # exception bytes +0: 82 08 2b 00 8e 09 26 04 9c 06 26 04 ab 13 41 02
-    # exception bytes +16: 03 c1 01 01 41 02 03
+    try:
+        first(0)
+    except ValueError:
+        second(1)
+        return 9
+    else:
+        kept = [item for item in items if item]
+        return 9
 class Pager:
     def __call__(self):
         # FALLBACK code object 3; creation site recovered; body unavailable

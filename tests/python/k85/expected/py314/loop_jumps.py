@@ -49,38 +49,11 @@ def lookup_each(self, names):
         self.table[found.group('key')] = None
     return None
 def drain(queue, handle):
-    # FALLBACK code object 9; creation site recovered; body unavailable
-    # control-flow region over exception-protected (try/except) code is not recovered
-    ...
-    # CPython 3.14, first line 62; 80 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_FAST_BORROW 0 (queue)
-    # 000004  TO_BOOL
-    # 000012  POP_JUMP_IF_FALSE 12 (to 40)
-    # 000016  NOT_TAKEN
-    # 000018  NOP
-    # 000020  LOAD_FAST_BORROW 1 (handle)
-    # 000022  PUSH_NULL
-    # 000024  LOAD_FAST_BORROW 0 (queue)
-    # 000026  CALL 1
-    # 000034  POP_TOP
-    # 000036  JUMP_BACKWARD 19 (to 2)
-    # 000040  LOAD_CONST 0 (None)
-    # 000042  RETURN_VALUE
-    # 000044  PUSH_EXC_INFO
-    # 000046  LOAD_GLOBAL 0 (LookupError)
-    # 000056  CHECK_EXC_MATCH
-    # 000058  POP_JUMP_IF_FALSE 5 (to 72)
-    # 000062  NOT_TAKEN
-    # 000064  POP_TOP
-    # 000066  POP_EXCEPT
-    # 000068  JUMP_BACKWARD 35 (to 2)
-    # 000072  RERAISE 0
-    # 000074  COPY 3
-    # 000076  POP_EXCEPT
-    # 000078  RERAISE 1
-    # exception table: 12 encoded bytes (validated)
-    # exception bytes +0: 8a 08 16 00 96 0b 25 03 a4 01 25 03
+    while queue:
+        try:
+            handle(queue)
+        except LookupError:
+            continue
 def drain_skip(queue, handle, note):
     # FALLBACK code object 10; creation site recovered; body unavailable
     # control-flow region is not a recovered branch/loop shape: backward jump/continue target

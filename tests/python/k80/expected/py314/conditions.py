@@ -172,52 +172,10 @@ def comparison_with_comprehension(a, b, c, values, use):
         use(a)
     return [value + 1 for value in values]
 def comprehension_in_try(values, use):
-    # FALLBACK code object 8; creation site recovered; body unavailable
-    # 3.14 borrowed-load flags disagree with the recovered statement layout (offset 4)
-    ...
-    # CPython 3.14, first line 69; 98 code bytes
-    # 000000  RESUME 0
-    # 000002  NOP
-    # 000004  LOAD_FAST_BORROW 0 (values)
-    # 000006  GET_ITER
-    # 000008  LOAD_FAST_AND_CLEAR 2 (value)
-    # 000010  SWAP 2
-    # 000012  BUILD_LIST 0
-    # 000014  SWAP 2
-    # 000016  FOR_ITER 10 (to 40)
-    # 000020  STORE_FAST_LOAD_FAST 33 (value, use)
-    # 000022  PUSH_NULL
-    # 000024  LOAD_FAST_BORROW 2 (value)
-    # 000026  CALL 1
-    # 000034  LIST_APPEND 2
-    # 000036  JUMP_BACKWARD 12 (to 16)
-    # 000040  END_FOR
-    # 000042  POP_ITER
-    # 000044  SWAP 2
-    # 000046  STORE_FAST 2 (value)
-    # 000048  RETURN_VALUE
-    # 000050  SWAP 2
-    # 000052  POP_TOP
-    # 000054  SWAP 2
-    # 000056  STORE_FAST 2 (value)
-    # 000058  RERAISE 0
-    # 000060  PUSH_EXC_INFO
-    # 000062  LOAD_GLOBAL 0 (ValueError)
-    # 000072  CHECK_EXC_MATCH
-    # 000074  POP_JUMP_IF_FALSE 6 (to 90)
-    # 000078  NOT_TAKEN
-    # 000080  POP_TOP
-    # 000082  BUILD_LIST 0
-    # 000084  SWAP 2
-    # 000086  POP_EXCEPT
-    # 000088  RETURN_VALUE
-    # 000090  RERAISE 0
-    # 000092  COPY 3
-    # 000094  POP_EXCEPT
-    # 000096  RERAISE 1
-    # exception table: 24 encoded bytes (validated)
-    # exception bytes +0: 82 04 1e 00 86 10 19 04 96 02 1e 00 99 05 1e 00
-    # exception bytes +16: 9e 0d 2e 03 ad 01 2e 03
+    try:
+        return [use(value) for value in values]
+    except ValueError:
+        return []
 def call_after_comprehension(values, flag, use):
     saved = [value + 1 for value in values]
     return use(saved if flag else None)

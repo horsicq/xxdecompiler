@@ -735,8 +735,8 @@
    "control-flow region over exception-protected (try/except) code is not recovered"
   ],
   "while_try_n": [
-   "refused",
-   "control-flow region over exception-protected (try/except) code is not recovered"
+   "verified",
+   ""
   ],
   "with_as_after": [
    "verified",

@@ -150,6 +150,10 @@ typedef struct py314_state
     size_t value_join_count;
     struct py_k68_handler_exit_record *k68_handler_exits;
     struct py_k91_break *k91_breaks; /* K91: comprehension targets printed on a clause line of their own. */
+    bool k94_store_lines; /* K94: store/load line plan tried. */
+    bool k94_gen_lines; /* K94: generator expression clauses printed on lines of their own. */
+    unsigned k94_machinery; /* K94: try cuts walked past unprinted operations in these line groups. */
+    uint32_t k94_groups[4];
 } py314_state;
 typedef struct py_code
 {
@@ -246,6 +250,8 @@ typedef struct py_source
     const void *context;
     py_k42_clone *k42_clones;
     size_t k42_clone_count;
+    const py_op **k95_copies; /* K95: 3.10/3.11 code objects whose None exits are all implicit copies */
+    size_t k95_copy_count;
     const xxbyte_python_file *file;
     xdc_arena arena;
     py_code *codes;

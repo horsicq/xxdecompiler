@@ -215,6 +215,9 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_k86.c src/xxdecompiler_python_k86.h
         src/xxdecompiler_python_k85.c src/xxdecompiler_python_k85.h src/xxdecompiler_python_k85_succ.c
         src/xxdecompiler_python_k92.c src/xxdecompiler_python_k92.h
+        src/xxdecompiler_python_k93.c src/xxdecompiler_python_k93.h
+        src/xxdecompiler_python_k95.c src/xxdecompiler_python_k95.h
+        src/xxdecompiler_python_k94.c src/xxdecompiler_python_k94.h
         src/xxdecompiler_python_plain.c src/xxdecompiler_python_proof.c
         src/xxdecompiler_python_loadable.c src/xxdecompiler_python_damaged.c
         src/xxdecompiler_python_values.c

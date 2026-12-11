@@ -7,6 +7,7 @@
 #include "xxdecompiler_python_legacy_provenance.h"
 #include "xxdecompiler_python_k77.h"
 #include "xxdecompiler_python_k83.h"
+#include "xxdecompiler_python_k93.h" /* K93 */
 #include "xxdecompiler_python_k70.h"
 #include "xxdecompiler_python_k84.h"
 #include <string.h>
@@ -217,7 +218,8 @@ static bool legacy_guard(py_source *s, py_code *c, bool detached)
     if (!enabled) return true;
     if (c->norm.generator && c->exception_count && !py_k70_async_only(s, c)
         && !py_k77_suspension(s, c) /* K77 */
-        && !py_k83_suspension_except(s, c)) /* K83 */
+        && !py_k83_suspension_except(s, c) /* K83 */
+        && !py_k93_suspension_except(s, c)) /* K93 */
     {
         py_reason(c->result, NULL, "legacy suspension across an exception-protected region lacks a resume/exit proof");
         return false;

@@ -8,6 +8,7 @@
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_k72.h"
 #include "xxdecompiler_python_k91.h"
+#include "xxdecompiler_python_k94.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TEST_CAP 32u
@@ -70,7 +71,7 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
     if (ops[latch].id != OP(JUMP_BACKWARD) || ops[latch].raw.id != OP(JUMP_BACKWARD)
         || (ops[latch].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[latch].target != first) return 0;
     if ((c->exception_count || c->view.exception_table_size) && !py_k91_generator_loop(c, first, latch) /* K91 */
-        && !py_k72_protected_loop(s, c, first, latch)) return 0;
+        && !py_k72_protected_loop(s, c, first, latch) && !py_k94_loop_tries(s, c, first, pc + 1, latch, exit)) return 0; /* K94 */
     uint32_t header = c->block_at[first], tail = c->block_at[latch];
     if (!c->dominators[(size_t)tail * c->block_count + header]
         || !c->loops[(size_t)header * c->block_count + tail]) return 0;
@@ -121,7 +122,8 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
             for (uint32_t k = 0; k + 1 < count; k++) if (j == tests[k] && p->target == starts[k + 1]) known = true;
             if (!known) return 0;
         }
-        if ((j < first || j >= exit) && p->target >= body && p->target < exit) return 0;
+        if ((j < first || j >= exit) && p->target >= body && p->target < exit
+            && !py_k94_loop_entry(c, body, latch, j, p->target)) return 0; /* K94 */
         if (j >= body && j < latch && p->target > exit)
         {
             if ((p->flags & (PY_JUMP | PY_COND)) != PY_JUMP || p->id != OP(JUMP_FORWARD)

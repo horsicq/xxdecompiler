@@ -204,70 +204,20 @@ def pages(view, show, prompt):
     # exception bytes +0: 85 3c 41 2e 00 c1 2e 0b 41 3d 03 c1 3c 01 41 3d
     # exception bytes +16: 03
 def pages_else(view, show, prompt):
-    # FALLBACK code object 6; creation site recovered; body unavailable
-    # 3.14 borrowed-load flags disagree with the recovered statement layout (offset 72)
-    ...
-    # CPython 3.14, first line 64; 256 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_SMALL_INT 0
-    # 000004  STORE_FAST 3 (line)
-    # 000006  NOP
-    # 000008  NOP
-    # 000010  LOAD_GLOBAL 1 (range + NULL)
-    # 000020  LOAD_FAST_BORROW_LOAD_FAST_BORROW 51 (line, line)
-    # 000022  LOAD_FAST_BORROW 0 (view)
-    # 000024  LOAD_ATTR 2 (size)
-    # 000044  BINARY_OP 0 (+)
-    # 000056  CALL 2
-    # 000064  GET_ITER
-    # 000066  FOR_ITER 28 (to 126)
-    # 000070  STORE_FAST 4 (index)
-    # 000072  LOAD_FAST_BORROW 1 (show)
-    # 000074  PUSH_NULL
-    # 000076  LOAD_FAST_BORROW 0 (view)
-    # 000078  LOAD_ATTR 4 (lines)
-    # 000098  LOAD_FAST_BORROW 4 (index)
-    # 000100  BINARY_OP 26 ([])
-    # 000112  CALL 1
-    # 000120  POP_TOP
-    # 000122  JUMP_BACKWARD 30 (to 66)
-    # 000126  END_FOR
-    # 000128  POP_ITER
-    # 000130  LOAD_FAST_BORROW_LOAD_FAST_BORROW 48 (line, view)
-    # 000132  LOAD_ATTR 2 (size)
-    # 000152  BINARY_OP 13 (+=)
-    # 000164  STORE_FAST 3 (line)
-    # 000166  LOAD_FAST_BORROW 1 (show)
-    # 000168  PUSH_NULL
-    # 000170  LOAD_FAST_BORROW 2 (prompt)
-    # 000172  CALL 1
-    # 000180  TO_BOOL
-    # 000188  POP_JUMP_IF_FALSE 2 (to 196)
-    # 000192  NOT_TAKEN
-    # 000194  JUMP_FORWARD 2 (to 200)
-    # 000196  JUMP_BACKWARD 97 (to 6)
-    # 000200  LOAD_FAST_BORROW 1 (show)
-    # 000202  PUSH_NULL
-    # 000204  LOAD_FAST_BORROW 3 (line)
-    # 000206  CALL 1
-    # 000214  POP_TOP
-    # 000216  LOAD_SMALL_INT 5
-    # 000218  RETURN_VALUE
-    # 000220  PUSH_EXC_INFO
-    # 000222  LOAD_GLOBAL 6 (IndexError)
-    # 000232  CHECK_EXC_MATCH
-    # 000234  POP_JUMP_IF_FALSE 5 (to 248)
-    # 000238  NOT_TAKEN
-    # 000240  POP_TOP
-    # 000242  POP_EXCEPT
-    # 000244  JUMP_BACKWARD 24 (to 200)
-    # 000248  RERAISE 0
-    # 000250  COPY 3
-    # 000252  POP_EXCEPT
-    # 000254  RERAISE 1
-    # exception table: 17 encoded bytes (validated)
-    # exception bytes +0: 85 3c 41 2e 00 c1 2e 0b 41 3d 03 c1 3c 01 41 3d
-    # exception bytes +16: 03
+    line = 0
+    while True:
+        try:
+            for index in range(line, line + view.size):
+                show(view.lines[index])
+        except IndexError:
+            break
+        else:
+            line += view.size
+            if show(prompt):
+                break
+            continue
+    show(line)
+    return 5
 def pages_return(view, show, prompt):
     # FALLBACK code object 7; creation site recovered; body unavailable
     # control-flow region over exception-protected (try/except) code is not recovered
@@ -329,68 +279,15 @@ def pages_return(view, show, prompt):
     # exception bytes +0: 85 3c 41 25 00 c1 25 0b 41 34 03 c1 33 01 41 34
     # exception bytes +16: 03
 def rows(view, show, starts):
-    # FALLBACK code object 8; creation site recovered; body unavailable
-    # 3.14 borrowed-load flags disagree with the recovered statement layout (offset 76)
-    ...
-    # CPython 3.14, first line 93; 218 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_FAST_BORROW 2 (starts)
-    # 000004  GET_ITER
-    # 000006  FOR_ITER 81 (to 172)
-    # 000010  STORE_FAST 3 (line)
-    # 000012  NOP
-    # 000014  LOAD_GLOBAL 1 (range + NULL)
-    # 000024  LOAD_FAST_BORROW_LOAD_FAST_BORROW 51 (line, line)
-    # 000026  LOAD_FAST_BORROW 0 (view)
-    # 000028  LOAD_ATTR 2 (size)
-    # 000048  BINARY_OP 0 (+)
-    # 000060  CALL 2
-    # 000068  GET_ITER
-    # 000070  FOR_ITER 28 (to 130)
-    # 000074  STORE_FAST 4 (index)
-    # 000076  LOAD_FAST_BORROW 1 (show)
-    # 000078  PUSH_NULL
-    # 000080  LOAD_FAST_BORROW 0 (view)
-    # 000082  LOAD_ATTR 4 (lines)
-    # 000102  LOAD_FAST_BORROW 4 (index)
-    # 000104  BINARY_OP 26 ([])
-    # 000116  CALL 1
-    # 000124  POP_TOP
-    # 000126  JUMP_BACKWARD 30 (to 70)
-    # 000130  END_FOR
-    # 000132  POP_ITER
-    # 000134  LOAD_FAST 1 (show)
-    # 000136  PUSH_NULL
-    # 000138  LOAD_FAST 3 (line)
-    # 000140  CALL 1
-    # 000148  TO_BOOL
-    # 000156  POP_JUMP_IF_TRUE 3 (to 166)
-    # 000160  NOT_TAKEN
-    # 000162  JUMP_BACKWARD 80 (to 6)
-    # 000166  POP_TOP
-    # 000168  LOAD_CONST 0 (None)
-    # 000170  RETURN_VALUE
-    # 000172  END_FOR
-    # 000174  POP_ITER
-    # 000176  LOAD_CONST 0 (None)
-    # 000178  RETURN_VALUE
-    # 000180  PUSH_EXC_INFO
-    # 000182  LOAD_GLOBAL 6 (IndexError)
-    # 000192  CHECK_EXC_MATCH
-    # 000194  POP_JUMP_IF_FALSE 6 (to 210)
-    # 000198  NOT_TAKEN
-    # 000200  POP_TOP
-    # 000202  POP_EXCEPT
-    # 000204  POP_TOP
-    # 000206  LOAD_CONST 0 (None)
-    # 000208  RETURN_VALUE
-    # 000210  RERAISE 0
-    # 000212  COPY 3
-    # 000214  POP_EXCEPT
-    # 000216  RERAISE 1
-    # exception table: 17 encoded bytes (validated)
-    # exception bytes +0: 87 3c 41 1a 02 c1 1a 0b 41 2a 05 c1 29 01 41 2a
-    # exception bytes +16: 05
+    for line in starts:
+        try:
+            for index in range(line, line + view.size):
+                show(view.lines[index])
+        except IndexError:
+            return None
+        if not show(line):
+            continue
+        return None
 def source_pass_after_try(view, show):
     try:
         show(view)

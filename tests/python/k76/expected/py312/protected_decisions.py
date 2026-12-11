@@ -56,55 +56,16 @@ def arm_before_protected_arm(first, second, effect):
     # exception table: 15 encoded bytes (validated)
     # exception bytes +0: 9f 08 30 00 b0 11 41 04 03 c1 03 01 41 04 03
 def decision_after_try(first, second, effect):
-    # FALLBACK code object 2; creation site recovered; body unavailable
-    # source traversal visits constant slot 5 before slot 4; continuation allocation order is unproven
-    ...
-    # CPython 3.12, first line 27; 118 code bytes
-    # 000000  RESUME 0
-    # 000002  NOP
-    # 000004  PUSH_NULL
-    # 000006  LOAD_FAST 2 (effect)
-    # 000008  LOAD_CONST 1 (0)
-    # 000010  CALL 1
-    # 000018  POP_TOP
-    # 000020  LOAD_FAST 0 (first)
-    # 000022  POP_JUMP_IF_FALSE 11 (to 46)
-    # 000024  LOAD_FAST 1 (second)
-    # 000026  POP_JUMP_IF_TRUE 9 (to 46)
-    # 000028  PUSH_NULL
-    # 000030  LOAD_FAST 2 (effect)
-    # 000032  LOAD_CONST 3 (2)
-    # 000034  CALL 1
-    # 000042  POP_TOP
-    # 000044  RETURN_CONST 5 (4)
-    # 000046  LOAD_FAST 0 (first)
-    # 000048  POP_JUMP_IF_TRUE 10 (to 70)
-    # 000050  LOAD_FAST 1 (second)
-    # 000052  POP_JUMP_IF_TRUE 8 (to 70)
-    # 000054  PUSH_NULL
-    # 000056  LOAD_FAST 2 (effect)
-    # 000058  LOAD_CONST 4 (3)
-    # 000060  CALL 1
-    # 000068  POP_TOP
-    # 000070  RETURN_CONST 5 (4)
-    # 000072  PUSH_EXC_INFO
-    # 000074  LOAD_GLOBAL 0 (ValueError)
-    # 000084  CHECK_EXC_MATCH
-    # 000086  POP_JUMP_IF_FALSE 11 (to 110)
-    # 000088  POP_TOP
-    # 000090  PUSH_NULL
-    # 000092  LOAD_FAST 2 (effect)
-    # 000094  LOAD_CONST 2 (1)
-    # 000096  CALL 1
-    # 000104  POP_TOP
-    # 000106  POP_EXCEPT
-    # 000108  JUMP_BACKWARD 45 (to 20)
-    # 000110  RERAISE 0
-    # 000112  COPY 3
-    # 000114  POP_EXCEPT
-    # 000116  RERAISE 1
-    # exception table: 12 encoded bytes (validated)
-    # exception bytes +0: 82 08 24 00 a4 11 38 03 b7 01 38 03
+    try:
+        effect(0)
+    except ValueError:
+        effect(1)
+    if first and not second:
+        effect(2)
+    elif not first:
+        if not second:
+            effect(3)
+    return 4
 def assertion_after_try(first, second, effect):
     try:
         effect(0)

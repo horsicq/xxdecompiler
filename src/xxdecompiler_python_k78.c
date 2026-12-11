@@ -8,12 +8,19 @@
 #include "xxdecompiler_python_legacy_tests.h"
 #include "xxdecompiler_python_k77.h"
 #include "xxdecompiler_python_k82.h"
+#include "xxdecompiler_python_k93.h" /* K93 */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
 static bool raw_triple(const py_norm *, uint32_t, bool);
 static bool legacy(const py_code *c)
 {
     return c->view.mode >= PY(6) && c->view.mode <= PY(8) && !c->norm.generator;
+}
+/* K93: the protected constant loop whose first statement is a try (and the
+ * try header / handler tail facts of that route) on 3.9 as well. */
+static bool legacy_loop(const py_code *c)
+{
+    return c->view.mode >= PY(6) && c->view.mode <= PY(9) && !c->norm.generator;
 }
 static bool jump(const py_op *p)
 {
@@ -23,7 +30,7 @@ static bool jump(const py_op *p)
 bool py_k78_try_header(const py_code *c, const py_try_region *r, const py_loop *loop,
     uint32_t control, uint32_t normal_end)
 {
-    if (!legacy(c) || !loop || loop->form != 2 || loop->header != r->first
+    if (!legacy_loop(c) /* K93 */ || !loop || loop->form != 2 || loop->header != r->first
         || normal_end != r->dispatch || !control || control + 1 != normal_end
         || normal_end >= c->norm.count || r->protected_end > control) return false;
     const py_op *ops = c->norm.ops;
@@ -150,7 +157,7 @@ bool py_k78_return_loop_tail(py_source *s, const py_code *c, const py_try_region
 }
 bool py_k78_handler_tails(py_source *s, py_code *c, py_stmt *st, const py_try_region *r, const py_loop *loop)
 {
-    if (c->view.mode != PY(8) || !loop || loop->form != 2 || loop->header != r->first) return true;
+    if ((c->view.mode != PY(8) && c->view.mode != PY(9)) || !loop || loop->form != 2 || loop->header != r->first) return true; /* K93: 3.9 */
     const py_op *ops = c->norm.ops;
     py_handler *out = st->handlers;
     for (const exception_handler *h = r->handlers; h; h = h->following)
@@ -240,7 +247,8 @@ static bool raw_headers(const py_norm *n, uint32_t first, uint32_t end, size_t *
 int py_k78_protected_loop(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
     py_loop *outer, unsigned depth, uint32_t *after)
 {
-    if (!legacy(c) || !c->exception_count || pc >= end || end > c->norm.count || depth >= 64) return 0;
+    if (!legacy_loop(c) /* K93 */ || !c->exception_count || pc >= end || end > c->norm.count || depth >= 64) return 0;
+    if (c->view.mode == PY(9) && !py_k93_threaded_tests(s, c)) return 0; /* K93 */
     const py_op *ops = c->norm.ops;
     uint32_t header = pc, latch = PY_NO_INDEX, exit = PY_NO_INDEX, pop = PY_NO_INDEX;
     if (c->view.mode <= PY(7))

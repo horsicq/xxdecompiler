@@ -9,7 +9,6 @@ def pick(a, b, c):
 def item(items, index):
     if 0 <= index < len(items):
         return items[index]
-    return None
 def clamp_code(code):
     value = ord(code)
     if 55296 <= value <= 57343:

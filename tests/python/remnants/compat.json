@@ -110,5 +110,71 @@
       "structured",
       "structured"
     ]
+  },
+  "compose/expected/py310/function_module_exit_try.py": {
+    "snapshot": "K95/py310/function_module_exit_try.py",
+    "status": "verified",
+    "original_sha256": "28c93d7d0d05b307c0a018484ecc7afb5420a87ad9f226b62df7b36cf93e59ac",
+    "replacement_sha256": "b4662753e2af27ce938509c32d71cd46355109cb1499abc7a5b60060309bd8d9",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "compose/expected/py312/function_module_exit_try.py": {
+    "snapshot": "K95/py312/function_module_exit_try.py",
+    "status": "verified",
+    "original_sha256": "bb38f33c80e4780181c7a2cb772d7d126852de4c68cbd0ec0f40b00e7bd61efc",
+    "replacement_sha256": "b4662753e2af27ce938509c32d71cd46355109cb1499abc7a5b60060309bd8d9",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "compose/expected/py313/function_module_exit_try.py": {
+    "snapshot": "K95/py313/function_module_exit_try.py",
+    "status": "verified",
+    "original_sha256": "3b94cdcce0e2ed43c231976b63899212538c51a17b7c96340f77c1ccf310efe9",
+    "replacement_sha256": "b4662753e2af27ce938509c32d71cd46355109cb1499abc7a5b60060309bd8d9",
+    "before_outcomes": [
+      "structured",
+      "fallback"
+    ],
+    "after_outcomes": [
+      "structured",
+      "structured"
+    ]
+  },
+  "fixtures/expected/py310/statements/assert.py": {
+    "snapshot": "K95/py310/statements/assert.py",
+    "status": "verified",
+    "original_sha256": "250b131578781fe31cb6c72938967f360bcf7a325fd5425a7e08c4106fe13838",
+    "replacement_sha256": "b6063f2644380b9dc942edec2cbec7827526529306ddbdab16d85eb12ab79392"
+  },
+  "fixtures/expected/py311/statements/assert.py": {
+    "snapshot": "K95/py311/statements/assert.py",
+    "status": "verified",
+    "original_sha256": "250b131578781fe31cb6c72938967f360bcf7a325fd5425a7e08c4106fe13838",
+    "replacement_sha256": "b6063f2644380b9dc942edec2cbec7827526529306ddbdab16d85eb12ab79392"
+  },
+  "fixtures/expected/py312/statements/assert.py": {
+    "snapshot": "K95/py312/statements/assert.py",
+    "status": "verified",
+    "original_sha256": "250b131578781fe31cb6c72938967f360bcf7a325fd5425a7e08c4106fe13838",
+    "replacement_sha256": "b6063f2644380b9dc942edec2cbec7827526529306ddbdab16d85eb12ab79392"
+  },
+  "fixtures/expected/py313/statements/assert.py": {
+    "snapshot": "K95/py313/statements/assert.py",
+    "status": "verified",
+    "original_sha256": "250b131578781fe31cb6c72938967f360bcf7a325fd5425a7e08c4106fe13838",
+    "replacement_sha256": "b6063f2644380b9dc942edec2cbec7827526529306ddbdab16d85eb12ab79392"
   }
 }
