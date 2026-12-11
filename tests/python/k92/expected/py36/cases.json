@@ -1,0 +1,453 @@
+{
+ "finally_branches": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_b": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "fb_c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_d": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_e": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_f": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "fb_g2": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "finally_returns": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "b": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "d": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "gen": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "handled": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "in_loop": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "in_with": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "mid_return": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "nested": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "returns_in_final": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "two": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "handler_returns": {
+  "<lambda>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "closure_name": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "do_longlist": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "global_name": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "in_finally_try": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "in_loop": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "in_try": [
+   "fallback",
+   "fallback",
+   "legacy handler header or cleanup is not proven"
+  ],
+  "in_with": [
+   "fallback",
+   "fallback",
+   "return retains an unproven stack or handler state"
+  ],
+  "two_returns": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "typed_then_named": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "with_else": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "named_else_latch": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "foo": [
+   "fallback",
+   "fallback",
+   "unreachable compiler block requires scope/exit provenance"
+  ],
+  "foo2": [
+   "fallback",
+   "fallback",
+   "unreachable compiler block requires scope/exit provenance"
+  ],
+  "foo3": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "named_handlers": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "b": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "d": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "e": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "inner": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "n_f1": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "n_f2": [
+   "fallback",
+   "fallback",
+   "legacy CONTINUE_LOOP does not unwind proven blocks of its loop"
+  ],
+  "n_f3": [
+   "fallback",
+   "fallback",
+   "legacy loop break still owns a protected or saved handler block"
+  ],
+  "n_f4": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "n_f5": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "n_f6": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "n_f7": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "protected_arms": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "elif_arm": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fileno": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "finally_arm": [
+   "fallback",
+   "fallback",
+   "unreachable instructions require metadata/dead-code recovery"
+  ],
+  "handler_completes": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "in_loop": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "raises": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "threaded_exits": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "close": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "close2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "close3": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "do_add": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "do_add2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "t_a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "t_b": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "t_c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "t_d": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "t_e": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "with_returns": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_d": [
+   "fallback",
+   "fallback",
+   "legacy loop and protected block interleaving is not proven"
+  ],
+  "v_e": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_f": [
+   "fallback",
+   "fallback",
+   "legacy loop and protected block interleaving is not proven"
+  ],
+  "v_g": [
+   "fallback",
+   "fallback",
+   "legacy loop and protected block interleaving is not proven"
+  ],
+  "v_h": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_k": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_m": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_n": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_p": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_q": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "w_a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "w_b": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "w_c": [
+   "structured",
+   "verified",
+   ""
+  ]
+ }
+}

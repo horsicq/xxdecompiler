@@ -1,0 +1,453 @@
+{
+ "finally_branches": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_b": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "fb_c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_d": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_e": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fb_f": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "fb_g2": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "finally_returns": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "b": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "d": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "gen": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "handled": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "in_loop": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "in_with": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "mid_return": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "nested": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "returns_in_final": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "two": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "handler_returns": {
+  "<lambda>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "closure_name": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "do_longlist": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "global_name": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "in_finally_try": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "in_loop": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "in_try": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "in_with": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "two_returns": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "typed_then_named": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "with_else": [
+   "fallback",
+   "fallback",
+   "legacy handler header or cleanup is not proven"
+  ]
+ },
+ "named_else_latch": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "foo": [
+   "fallback",
+   "fallback",
+   "legacy handler latch may be a threaded else exit without explicit continue cleanup"
+  ],
+  "foo2": [
+   "fallback",
+   "fallback",
+   "legacy handler latch may be a threaded else exit without explicit continue cleanup"
+  ],
+  "foo3": [
+   "fallback",
+   "fallback",
+   "legacy handler latch may be a threaded else exit without explicit continue cleanup"
+  ]
+ },
+ "named_handlers": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "b": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "d": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "e": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "inner": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "n_f1": [
+   "fallback",
+   "fallback",
+   "legacy handler latch may be a threaded else exit without explicit continue cleanup"
+  ],
+  "n_f2": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "n_f3": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "n_f4": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "n_f5": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "n_f6": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "n_f7": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "protected_arms": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "elif_arm": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "fileno": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "finally_arm": [
+   "fallback",
+   "fallback",
+   "unreachable instructions require metadata/dead-code recovery"
+  ],
+  "handler_completes": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "in_loop": [
+   "fallback",
+   "fallback",
+   "try/except region, exit continuation or exact handler cleanup is not proven"
+  ],
+  "raises": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "threaded_exits": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "close": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "close2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "close3": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "do_add": [
+   "fallback",
+   "fallback",
+   "legacy try normal exit is not JUMP_FORWARD"
+  ],
+  "do_add2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "t_a": [
+   "fallback",
+   "fallback",
+   "legacy try normal exit is not JUMP_FORWARD"
+  ],
+  "t_b": [
+   "fallback",
+   "fallback",
+   "legacy handler header or cleanup is not proven"
+  ],
+  "t_c": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "t_d": [
+   "fallback",
+   "fallback",
+   "legacy try normal exit is not JUMP_FORWARD"
+  ],
+  "t_e": [
+   "fallback",
+   "fallback",
+   "legacy try normal exit is not JUMP_FORWARD"
+  ]
+ },
+ "with_returns": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_c": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "v_d": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "v_e": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "v_f": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "v_g": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "v_h": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "v_k": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "v_m": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "v_n": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "v_p": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "v_q": [
+   "fallback",
+   "fallback",
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+  ],
+  "w_a": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "w_b": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "w_c": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ]
+ }
+}
