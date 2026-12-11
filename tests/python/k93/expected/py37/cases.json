@@ -1,0 +1,188 @@
+{
+ "generator_loops": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "gen2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "gen_except_only": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "gen_finally": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "gen_with": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "keys": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "m3": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "m5": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "m6": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "m7": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "mdiff": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "infinite_loops": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "clear": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "clear2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "drain": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "drain_finally": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "drain_return": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "q0": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "q1": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "q2": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "threaded_latch": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f1": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f2": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f3": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f4": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f5": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f6": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f7": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "f8": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "tail_finally_arm": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "tail_test": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "tail_test_else": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "tail_test_finally": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "tail_test_in_try": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "tail_test_while": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "tail_with": [
+   "structured",
+   "verified",
+   ""
+  ]
+ }
+}
