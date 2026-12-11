@@ -92,9 +92,12 @@ def main():
             v = next(v for v in c.co_consts if type(v) is int and v > 255)
             return c.replace(co_consts=c.co_consts+(v,))
         check('fold_duplicate_constant', rebuild(fold_code, 'folded_limits', duplicate), 'folded_limits')
-        for value in (4294967294, 4294967295):
-            boundary = compile('def bound(obj):\n    "Integer bound."\n    obj.value = (1 << 32) - %d\n' % (4294967296-value), 'k59/integer-bound', 'exec', dont_inherit=True, optimize=0)
-            check('integer_%d'%value, boundary, 'bound' if value == 4294967295 else None)
+        # K91's late fold respelling spells 4294967295 as '4294967294 + 1' (verified);
+        # its operands stop at 32 bits, so the first refused bound is now 2**33 - 1.
+        for value in (4294967294, 4294967295, 8589934591):
+            shift = 32 if value < 4294967296 else 33
+            boundary = compile('def bound(obj):\n    "Integer bound."\n    obj.value = (1 << %d) - %d\n' % (shift, (1 << shift)-value), 'k59/integer-bound', 'exec', dont_inherit=True, optimize=0)
+            check('integer_%d'%value, boundary, 'bound' if value == 8589934591 else None)
         for count in (32, 33):
             source = 'def fold_attempts(obj):\n    "Bounded integer allocations."\n'
             for i in range(count):
@@ -122,13 +125,14 @@ def main():
         first = next(i for i,v in enumerate(c.co_consts) if v is False)
         second = next(i for i,v in enumerate(c.co_consts) if v == 'not ready')
         check('constant_order', rebuild(code, name, lambda c: swap_constants(c, first, second)), name)
-        for count in (32, 33):
+        # K91's tail merge (K91_DEPTH 48) recovers chains past the K59 bound of 32.
+        for count in (32, 33, 48, 49):
             source = 'def boundary(obj):\n    "Bounded terminal alternatives."\n'
             for i in range(count):
                 source += '    %s obj.p%d:\n        obj.f%d()\n' % ('if' if not i else 'elif', i, i)
             source += "    else:\n        raise ValueError('end')\n"
             boundary = compile(source, 'k59/boundary', 'exec', dont_inherit=True, optimize=0)
-            check('boundary_%d'%count, boundary, 'boundary' if count == 33 else None)
+            check('boundary_%d'%count, boundary, 'boundary' if count == 49 else None)
     else:
         entry_source = ('def incoming(enabled, value, rows):\n'
                         '    for i in range(len(rows)):\n'

@@ -412,6 +412,8 @@ static bool print_expr_inner(py_source *s, xdc_writer *w, py_expr *e, unsigned d
     }
     case PE_RENDERED:
         return py27_source_active(s) && e->text && *e->text && wr(w, e->text);
+    case PE_K91_LITERAL: /* K91 */
+        return !py27_source_active(s) && e->text && *e->text && wr(w, e->text);
     case PE_NAME:
         if (py27_source_active(s))
             return (py27_identifier(e->text, s->codes[s->current_code].view.metadata.flags)

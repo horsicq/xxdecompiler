@@ -8,6 +8,7 @@
 #include "xxdecompiler_python_history55.h"
 #include "xxdecompiler_python_k74.h"
 #include "xxdecompiler_python_k83.h"
+#include "xxdecompiler_python_k89.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 typedef struct flow
@@ -140,6 +141,10 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
                         {
                             size_t peak = depth + (v->mode >= XXBYTE_PYTHON_MODE(3, 12) ? 2 : 1) + ((p->flags & PY_ASYNC_FOR) != 0);
                             if ((p->flags & PY_ASYNC_FOR) && v->mode == XXBYTE_PYTHON_MODE(3, 10)) peak = depth + 6;
+                            /* K89: the 3.8/3.9 END_ASYNC_FOR handler (SETUP_FINALLY) enters six slots above the iterator depth
+                             * (only for a loop whose latch the compiler placed in front of END_ASYNC_FOR). */
+                            if ((p->flags & PY_ASYNC_FOR) && (v->mode == XXBYTE_PYTHON_MODE(3, 8) || v->mode == XXBYTE_PYTHON_MODE(3, 9))
+                                && py_k89_async_latch(n, i)) peak = depth + 6;
                             /* K83: the 3.7 StopAsyncIteration handler enters six slots above the
                              * iterator depth and loads two more (DUP_TOP, LOAD_GLOBAL). */
                             if ((p->flags & PY_ASYNC_FOR) && v->mode == XXBYTE_PYTHON_MODE(3, 7)) peak = depth + 8;

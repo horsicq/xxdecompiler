@@ -118,7 +118,7 @@ def main():
         write_pyc(pyc, code)
         unit = run(args.driver, pyc, output)
         result = verdict(code, unit, output)
-        gap = MINOR == 9 and name in ('finally_raise', 'binding_raise')
+        gap = MINOR == 9 and name == 'finally_raise'  # K92: 3.9 binding_raise (named-handler restore) now verifies
         if gap:
             target = entry(unit, 'f')
             # K63 admits the unreachable unbinding copy of binding_raise; the handler proof still refuses that body.

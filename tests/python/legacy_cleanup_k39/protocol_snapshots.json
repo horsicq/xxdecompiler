@@ -37,7 +37,7 @@
       "input_sha256": "c42c5999861694df3e167293b776281b3eec15be12d141c7e594ee48b9afc1db",
       "replacement": "legacy_cleanup_k39/compat/py38/async_iteration.py",
       "original_sha256": "b00d313544479637004344b5738eb10066d95dc37d7401389d59490c28e57e4d",
-      "replacement_sha256": "fab68f8af85f609750b8ef7bac6958c94dfff6ecf1be6447a976510e394792e9",
+      "replacement_sha256": "8ac6af34c5f1cc680969b2c0d9c3497c5b6efd355841fe5cc9f8642331ea3db0",
       "purpose": "More specific K39 fallback diagnostic; no verification credit change"
     },
     "legacy_protocols/expected/py38/detached.py": {

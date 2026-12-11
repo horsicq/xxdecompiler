@@ -60,8 +60,12 @@ def main():
  for fixture in sorted((HERE/'k69/sources').glob('*.py')):
   if MINOR==9 and fixture.stem!='bare_join':continue
   code=compile(fixture.read_bytes(),fixture.name,'exec',dont_inherit=True,optimize=0)
-  if fixture.stem in ('opaque_children','opaque_module'):
-   out=check(fixture.stem,code,False,True,True)
+  if fixture.stem in ('opaque_children','opaque_module','opaque_continue'):
+   # K89: on 3.6-3.8 the statement behind f's raise is source (the compiler keeps it): both fixtures are controls there.
+   # I16: opaque_continue (compiled source, dead statement behind `continue`) keeps the opaque-parent publication
+   # check on 3.6-3.8: f must refuse while both generator children are published structured.
+   control=MINOR<=8 and fixture.stem!='opaque_continue'
+   out=check(fixture.stem,code,control,not control,True)
    records[-1]['kind']='publication control'
    gens=[o for o in records[-1]['unit']['code_objects'] if o['qualified_name'].split('.')[-1]=='<genexpr>']
    assert len(gens)==2 and all(o['outcome']=='structured' for o in gens),records[-1]
@@ -69,6 +73,7 @@ def main():
    if a.update_snapshots:snapshot.write_bytes(out.read_bytes())
    if snapshot.exists():assert snapshot.read_bytes()==out.read_bytes(),('snapshot',snapshot)
    elif not a.explore:raise AssertionError(('missing snapshot',snapshot))
+   if fixture.stem=='opaque_continue':continue  # I16: no edited copies of the new compiled fixture
    c=child(code,'f');fresh=decode(c);make=next(i for i,row in enumerate(fresh) if row[0]=='MAKE_FUNCTION');assert fresh[make][1]&8
    fresh[make][1]^=8
    check(fixture.stem+'-closure-attribute',with_child(code,'f',changed(c,co_code=assemble(fresh))),False,True)

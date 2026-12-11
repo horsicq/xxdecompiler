@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_tables.h"
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_k84.h" /* K84 */
+#include "xxdecompiler_python_k91.h"
 #include "xxdecompiler_python_k86.h" /* K86 */
 #include <stdlib.h>
 #include <string.h>
@@ -108,7 +109,7 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
         if (op->raw.operand_count && op->raw.operands[0].type == XXBYTE_OPERAND_INDEX
             && op->raw.operands[0].kind == XXBYTE_INDEX_NAME && op->arg < c->view.metadata.name_count) names[op->arg] = 1;
         /* K84: the suspension's skipped LOAD_CONST None is a first use too. */
-        bool suspension = py_k84_suspension_none(c, op) && op->arg < n;
+        bool suspension = (py_k84_suspension_none(c, op) || py_k91_suspension_none(c, op)) && op->arg < n; /* K91: 3.14 SEND */
         if (op->id != OP(LOAD_CONST) && op->id != OP(KW_NAMES) && !suspension) continue;
         if (!suspension)
         {

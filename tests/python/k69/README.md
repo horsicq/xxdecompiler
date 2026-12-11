@@ -6,6 +6,10 @@ a bare for-loop tail, and a try whose exits thread through an enclosing arm.
 
 The additional publication probes preserve two different generator children
 under opaque function/module ancestors and retain a structured capturing parent.
+Since K89 recovers the statement behind `raise` on 3.6-3.8, `opaque_children` and
+`opaque_module` are complete controls there; `opaque_continue` (I16, a dead
+statement behind `continue`) keeps the opaque parent on 3.6-3.8, so the
+publication of protected children under a fallback parent is still checked.
 
 `test_k69.py` compiles these sources, compares every structured claim with the
 matching compiler and checks the thirty-three new snapshots under `expected`.

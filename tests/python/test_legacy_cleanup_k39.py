@@ -69,8 +69,8 @@ def main():
     gaps={
         6:{'assignment_context','comparison_assert'},
         7:{'handler_tuple','handler_tuple_8','handler_tuple_64','assignment_context','comparison_assert'},
-        8:{'finally_branch','finally_return','finally_except','with_return','with_branch','with_nested','binding_return','finally_nested','finally_cleanup_return','cloned_finally_constant','assignment_context','comparison_assert'},
-        9:{'finally_loop','binding_normal','binding_return','finally_cleanup_return','finally_condition','with_nested','cloned_finally_constant','finally_return','assignment_context','comparison_assert'},
+        8:{'finally_except','finally_nested','finally_cleanup_return','assignment_context','comparison_assert'},  # K92: 7 gains now required
+        9:{'finally_loop','finally_cleanup_return','with_nested','cloned_finally_constant','finally_return','assignment_context','comparison_assert'},  # K92: 3 gains now required
     }[V[1]]
 
     def run(name,code,refuse=False,required=False,snapshot=False,limit=None):

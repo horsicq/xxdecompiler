@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_k66.h"
+#include "xxdecompiler_python_k92.h" /* K92 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 /* Instructions a 3.10 small exit may hold before the compiler copies it. */
@@ -313,7 +314,7 @@ static int run(k66_walk *w, const uint8_t *label, bool legacy, bool local)
                 return walk_refuse(w, pc, "constant is kept across POP_BLOCK; the compiler loads a returned constant after unwinding");
             /* A value kept above the level is a saved return value; it is
              * never discarded or carried along a jump. */
-            if (depth != top->level && pc + 1 < count
+            if (depth != top->level && pc + 1 < count && !py_k92_k66_saved(c, pc) /* K92 */
                 && (ops[pc + 1].raw.id == OP(POP_TOP) || ops[pc + 1].raw.id == OP(POP_EXCEPT) || unconditional(ops + pc + 1)))
                 return walk_refuse(w, pc, "POP_BLOCK keeps a value above its level that is not a saved return value");
             if (!enter(w, pc, pc + 1, depth, top->parent)) return K66_REFUSED;
@@ -324,7 +325,8 @@ static int run(k66_walk *w, const uint8_t *label, bool legacy, bool local)
             if (local && !top) return K66_UNKNOWN;
             if (!top || top->kind != K66_HANDLER) return walk_refuse(w, pc, "handler exit does not close an exception-handler block");
             int64_t expected = (int64_t)top->level + (id == OP(END_ASYNC_FOR) ? 6 : 3);
-            bool saved = !legacy && id == OP(POP_EXCEPT) && depth == expected + 1 && pc && ops[pc - 1].raw.id == OP(ROT_FOUR);
+            bool saved = !legacy && id == OP(POP_EXCEPT) && depth == expected + 1 && pc && (ops[pc - 1].raw.id == OP(ROT_FOUR)
+                || (pc > 1 && py_k92_k66_saved(c, pc - 1))); /* K92 */
             if (depth != expected && !saved)
                 return walk_refuse(w, pc, "handler exit does not find the saved exception directly above its level");
             if (local && top->parent == PY_NO_INDEX) continue; /* the root handler is closed */

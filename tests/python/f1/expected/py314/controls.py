@@ -273,102 +273,14 @@ def genexpr_filter(jobs, run, log):
     # <genexpr>
     (None for _opaque_item in ())
 def listcomp_filter(jobs, run, log):
-    # FALLBACK code object 8; creation site recovered; body unavailable
-    # 3.14 borrowed-load flags disagree with the recovered statement layout (offset 20)
-    ...
-    # CPython 3.14, first line 71; 100 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_FAST_BORROW 0 (jobs)
-    # 000004  GET_ITER
-    # 000006  LOAD_FAST_AND_CLEAR 3 (job)
-    # 000008  SWAP 2
-    # 000010  BUILD_LIST 0
-    # 000012  SWAP 2
-    # 000014  FOR_ITER 31 (to 80)
-    # 000018  STORE_FAST 3 (job)
-    # 000020  LOAD_FAST_BORROW 3 (job)
-    # 000022  TO_BOOL
-    # 000030  POP_JUMP_IF_TRUE 3 (to 40)
-    # 000034  NOT_TAKEN
-    # 000036  JUMP_BACKWARD 13 (to 14)
-    # 000040  LOAD_FAST_BORROW 2 (log)
-    # 000042  PUSH_NULL
-    # 000044  LOAD_FAST_BORROW 3 (job)
-    # 000046  CALL 1
-    # 000054  TO_BOOL
-    # 000062  POP_JUMP_IF_TRUE 3 (to 72)
-    # 000066  NOT_TAKEN
-    # 000068  JUMP_BACKWARD 29 (to 14)
-    # 000072  LOAD_FAST_BORROW 3 (job)
-    # 000074  LIST_APPEND 2
-    # 000076  JUMP_BACKWARD 33 (to 14)
-    # 000080  END_FOR
-    # 000082  POP_ITER
-    # 000084  SWAP 2
-    # 000086  STORE_FAST 3 (job)
-    # 000088  RETURN_VALUE
-    # 000090  SWAP 2
-    # 000092  POP_TOP
-    # 000094  SWAP 2
-    # 000096  STORE_FAST 3 (job)
-    # 000098  RERAISE 0
-    # exception table: 12 encoded bytes (validated)
-    # exception bytes +0: 85 0a 2d 04 94 0b 2d 04 a4 06 2d 04
+    return [job for job in jobs
+     if job if log(job)]
 def listcomp_in_loop(jobs, run, log):
-    # FALLBACK code object 9; creation site recovered; body unavailable
-    # 3.14 borrowed-load flags disagree with the recovered statement layout (offset 30)
-    ...
-    # CPython 3.14, first line 78; 136 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_FAST_BORROW 0 (jobs)
-    # 000004  GET_ITER
-    # 000006  FOR_ITER 54 (to 118)
-    # 000010  STORE_FAST 3 (job)
-    # 000012  LOAD_FAST_BORROW 3 (job)
-    # 000014  GET_ITER
-    # 000016  LOAD_FAST_AND_CLEAR 4 (part)
-    # 000018  SWAP 2
-    # 000020  BUILD_LIST 0
-    # 000022  SWAP 2
-    # 000024  FOR_ITER 31 (to 90)
-    # 000028  STORE_FAST 4 (part)
-    # 000030  LOAD_FAST_BORROW 4 (part)
-    # 000032  TO_BOOL
-    # 000040  POP_JUMP_IF_TRUE 3 (to 50)
-    # 000044  NOT_TAKEN
-    # 000046  JUMP_BACKWARD 13 (to 24)
-    # 000050  LOAD_FAST_BORROW 2 (log)
-    # 000052  PUSH_NULL
-    # 000054  LOAD_FAST_BORROW 4 (part)
-    # 000056  CALL 1
-    # 000064  TO_BOOL
-    # 000072  POP_JUMP_IF_TRUE 3 (to 82)
-    # 000076  NOT_TAKEN
-    # 000078  JUMP_BACKWARD 29 (to 24)
-    # 000082  LOAD_FAST_BORROW 4 (part)
-    # 000084  LIST_APPEND 2
-    # 000086  JUMP_BACKWARD 33 (to 24)
-    # 000090  END_FOR
-    # 000092  POP_ITER
-    # 000094  STORE_FAST 5 (held)
-    # 000096  STORE_FAST 4 (part)
-    # 000098  LOAD_FAST_BORROW 1 (run)
-    # 000100  PUSH_NULL
-    # 000102  LOAD_FAST_BORROW 5 (held)
-    # 000104  CALL 1
-    # 000112  POP_TOP
-    # 000114  JUMP_BACKWARD 56 (to 6)
-    # 000118  END_FOR
-    # 000120  POP_ITER
-    # 000122  LOAD_CONST 0 (None)
-    # 000124  RETURN_VALUE
-    # 000126  SWAP 2
-    # 000128  POP_TOP
-    # 000130  SWAP 2
-    # 000132  STORE_FAST 4 (part)
-    # 000134  RERAISE 0
-    # exception table: 12 encoded bytes (validated)
-    # exception bytes +0: 8a 0a 3f 06 99 0b 3f 06 a9 06 3f 06
+    for job in jobs:
+        held = [part for part in job
+         if part if log(part)]
+        run(held)
+    return None
 def getter_loop(self, names):
     for getter in names:
         m = self.match(getter)

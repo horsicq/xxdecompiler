@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_k87.h"
+#include "xxdecompiler_python_k92.h" /* K92 */
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_cleanup.h"
@@ -101,7 +102,7 @@ static uint32_t except_handler(const py_code *c, const py_op *p)
 {
     if (!(p->flags & (PY_JUMP | PY_SETUP)) || p->target >= c->norm.count) return PY_NO_INDEX;
     if (p->raw.id == OP(SETUP_EXCEPT) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 7)) return p->target;
-    if (p->raw.id == OP(SETUP_FINALLY) && c->view.mode == XXBYTE_PYTHON_MODE(3, 8)
+    if (p->raw.id == OP(SETUP_FINALLY) && (c->view.mode == XXBYTE_PYTHON_MODE(3, 8) || py_k92_graph39(c)) /* K92: 3.9 */
         && (c->norm.ops[p->target].raw.id == OP(DUP_TOP) || c->norm.ops[p->target].raw.id == OP(POP_TOP))) return p->target;
     return PY_NO_INDEX;
 }
@@ -156,7 +157,7 @@ bool py_k87_protected_join(py_source *s, const py_code *c, uint32_t first, uint3
     uint32_t queue[XDC_GRAPH_MAX_BLOCKS];
     size_t head = 0, tail = 0;
     bool reached = false;
-    if (!s || !c || c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 8)
+    if (!s || !c || c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || (c->view.mode > XXBYTE_PYTHON_MODE(3, 8) && !py_k92_graph39(c)) /* K92 */
         || !c->exception_count || first >= end || end > c->norm.count || join >= c->norm.count || !c->block_count
         || c->block_count > XDC_GRAPH_MAX_BLOCKS || !c->block_at || !c->block_first) return false;
     queue[tail++] = c->block_at[first];
@@ -187,7 +188,7 @@ bool py_k87_protected_join(py_source *s, const py_code *c, uint32_t first, uint3
         }
         const py_op *op = c->norm.ops + next - 1;
         /* The compiler's view of END_FINALLY: it falls through. */
-        if (op->raw.id == OP(END_FINALLY))
+        if (op->raw.id == OP(END_FINALLY) || (py_k92_graph39(c) && py_k92_binding_reraise(c, next - 1))) /* K92: 3.9 RERAISE */
             successors[0] = next;
         else if (op->flags & PY_STOP)
         {

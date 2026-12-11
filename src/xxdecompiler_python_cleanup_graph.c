@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_protected.h"
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_cleanup.h"
+#include "xxdecompiler_python_k92.h" /* K92 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define GRAPH_LIMIT 4096u
@@ -46,9 +47,9 @@ static bool none_exit(py_source *s, const py_code *c, uint32_t pc)
 static int graph_prepare(py_source *s, py_code *c, uint32_t dispatch, bool pending)
 {
     const py_op *ops = c->norm.ops;
-    bool legacy = c->view.mode == XXBYTE_PYTHON_MODE(3, 10);
+    bool legacy = c->view.mode == XXBYTE_PYTHON_MODE(3, 10) || py_k92_graph39(c); /* K92 */
     uint32_t clean = dispatch + (legacy ? 0u : 1u);
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || clean >= c->norm.count
+    if ((c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && !py_k92_graph39(c)) || clean >= c->norm.count
         || (!legacy && ops[dispatch].id != OP(PUSH_EXC_INFO))) return 0;
     if (ops[clean].id == OP(POP_TOP) || ops[clean].id == OP(COPY)
         || ops[clean].id == OP(WITH_EXCEPT_START)) return 0;
@@ -103,12 +104,19 @@ static int graph_prepare(py_source *s, py_code *c, uint32_t dispatch, bool pendi
     bool branch = false;
     unsigned terminal_kind = 0;
     uint32_t pending_return = PY_NO_INDEX;
+    bool threaded = false; /* K92 */
     while (head < tail)
     {
         if (!s->work) return -1;
         --s->work;
         pair p = queue[head++];
         uint32_t a = p.exceptional, b = p.normal;
+        if (py_k92_threaded_exit(c, a, b, clean, dispatch, unwind)) /* K92 */
+        {
+            if (map[a - clean] == PY_NO_INDEX) map[a - clean] = b;
+            threaded = true;
+            continue;
+        }
         if (a < clean || a >= unwind || b < normal || b >= dispatch) return 0;
         if (ops[a].id == OP(RERAISE) && !ops[a].arg
             && (none_exit(s, c, b) || (pending && ops[b].id == OP(RETURN_VALUE))))
@@ -158,6 +166,7 @@ static int graph_prepare(py_source *s, py_code *c, uint32_t dispatch, bool pendi
         if (tail >= 2u * clean_count + 1u) return 0;
         queue[tail++] = (pair){a + 1, b + 1};
     }
+    if (threaded && continuation == PY_NO_INDEX) return 0; /* K92 */
     if (continuation != PY_NO_INDEX)
     {
         if (normal_end != normal || continuation <= normal || continuation >= dispatch) return 0;

@@ -19,6 +19,7 @@
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_lines314.h"
 #include "xxdecompiler_python_flow314.h"
+#include "xxdecompiler_python_k91.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -91,6 +92,8 @@ static void walk_expr(walker *w, const py_expr *e, uint32_t group, unsigned dept
     for (size_t i = 0; i < e->count && e->items && w->ok; i++) walk_expr(w, e->items[i], group, depth + 1);
     for (const py_comp_clause *k = e->clauses; k && w->ok; k = k->next)
     {
+        /* K91: a clause printed on its own line starts a line group. */
+        if (w->linewise && e->kind == PE_COMPREHENSION && (k->line_break || (e->flags & 4u))) w->current_group = ++w->next_group;
         walk_expr(w, k->target, group, depth + 1);
         walk_expr(w, k->value, group, depth + 1);
     }
@@ -435,6 +438,8 @@ static bool place_cut(model *m, try_site *t, size_t k)
         ++i;
     }
     if (i >= m->n || i == 0) return true;
+    if (m->c->owners[i - 1] != PY_NO_INDEX && m->c->owners[i - 1] && lookup(&w, m->c->owners[i - 1])
+        && py_k91_small_exit(m->s, m->c, (uint32_t)i)) { m->leader[i] = 1; return true; } /* K91: copied into the suite's block */
     m->cut[i] = 1;
     m->leader[i] = 1;
     const py_op *p = m->c->norm.ops + i - 1;
@@ -557,6 +562,13 @@ static int line_groups(model *m, bool single_line)
         m->group[i] = single_line ? 1u : c->owners[i] == PY_NO_INDEX ? 0u : lookup(&lines, c->owners[i]);
     /* Local loads and stores claimed as machinery or by an identity outside
      * the printed tree (a comprehension target) print with their statement. */
+    if (!single_line) py_k91_closure_groups(c, m->load, m->group, m->n); /* K91 */
+    /* K91: the store of a comprehension target is printed with its clause. */
+    for (const py_k91_break *b = single_line ? NULL : c->release314->k91_breaks; b; b = b->next)
+    {
+        uint32_t g = b->store < m->n ? lookup(&lines, b->identity) : 0;
+        if (g) m->group[b->store] = g;
+    }
     for (size_t i = 1; i < m->n; i++)
         if (!m->group[i] && (m->load[i] || is_store(c->norm.ops + i))) m->group[i] = m->group[i - 1];
     return 1;

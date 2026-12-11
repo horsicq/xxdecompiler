@@ -322,14 +322,15 @@
   "reasons": {
    "POP_EXCEPT does not restore an exact legacy handler state": 1,
    "context manager acquisition, suppression or cleanup copies are not proven": 13,
-   "control-flow region over exception-protected (try/except) code is not recovered": 12,
+   "control-flow region over exception-protected (try/except) code is not recovered": 11,
    "exception stacksize retains unproven optimizer history": 2,
    "legacy block stack or value depth differs at join": 193,
    "legacy raw stack effect underflow": 2,
    "unreachable compiler block requires scope/exit provenance": 8
   },
   "statuses": {
-   "fallback": 231
+   "fallback": 230,
+   "verified": 1
   }
  },
  "edits-loop_jumps-with_each": {

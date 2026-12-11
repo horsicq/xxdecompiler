@@ -56,14 +56,28 @@ def boundary_checks(driver, work):
 # Hidden 3.14 compiler structure visible only through LOAD_FAST_BORROW flags:
 # a duplicated ternary return join, a same-line loop body superinstruction and
 # a multi-line comprehension. Each must refuse, never print plausible source.
+# K91 recovers the ternary return join and the comprehension clause line break
+# (borrow checks in xxdecompiler_python_k91.c / borrow314.c); those two must now
+# verify under the strict comparator, the same-line body must still refuse.
 REFUSALS = {
- "ternary_return": "def pick(a, b, c):\n    return b if a else c\n",
  "same_line_body": "def count(items):\n    total = 0\n    for item in items: total = total + 1\n    return total\n",
+}
+K91_RECOVERED = {
+ "ternary_return": "def pick(a, b, c):\n    return b if a else c\n",
  "multi_line_comprehension": "def names(items):\n    return [item[:-3] for item in items if\n            item.endswith('.py')]\n",
 }
 
 
 def borrow_refusals(driver, work):
+ for name, src in K91_RECOVERED.items():
+  code = compile(src, name + ".py", "exec", dont_inherit=True, optimize=0)
+  pyc = work / (name + ".pyc")
+  pyc.write_bytes(importlib.util.MAGIC_NUMBER + bytes(12) + marshal.dumps(code))
+  proc = subprocess.run([str(driver.resolve()), str(pyc), str(work / (name + ".py"))], capture_output=True, timeout=10)
+  assert proc.returncode == 0, (name, proc.returncode, proc.stderr)
+  unit = json.loads(proc.stdout)
+  result = oracle.compare_paths(pyc, work / (name + ".py"), unit=unit)
+  assert unit["complete"] and result["status"] == "verified", (name, unit, result)
  for name, src in REFUSALS.items():
   code = compile(src, name + ".py", "exec", dont_inherit=True, optimize=0)
   pyc = work / (name + ".pyc")

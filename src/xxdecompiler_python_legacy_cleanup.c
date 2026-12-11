@@ -7,6 +7,8 @@
 #include "xxdecompiler_python_k70.h"
 #include "xxdecompiler_python_k74.h"
 #include "xxdecompiler_python_k77.h"
+#include "xxdecompiler_python_k89.h"
+#include "xxdecompiler_python_k92.h" /* K92 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
@@ -81,6 +83,7 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
     py_norm *n = &c->norm;
     py_legacy_cleanup_facts *facts = py_legacy_cleanup_facts_at(n);
     if (!facts) { py_reason(c->result, NULL, "legacy cleanup has no normalized origin facts"); return false; }
+    if (!py_k92_with_unwind(s, c)) goto refuse; /* K92 */
     unsigned count = 0;
     for (uint32_t pc = (uint32_t)n->count; pc;)
     {
@@ -89,7 +92,8 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
         bool manager = p->raw.id == OP(SETUP_WITH);
         bool final = p->raw.id == OP(SETUP_FINALLY)
             && (c->view.mode < PY(8) || (p->target < n->count && n->ops[p->target].id != OP(COPY)
-                && n->ops[p->target].id != OP(POP_TOP)));
+                && n->ops[p->target].id != OP(POP_TOP)))
+            && !py_k89_async_for(c, pc); /* K89: 3.8 async for */
         if (!manager && !final) continue;
         if (py_legacy_cleanup_erased(n)) goto refuse;
         if (!spend(s) || ++count > 64 || (c->view.metadata.flags & (0x20u | 0x80u | 0x200u) && !py_k77_suspended_plan(c))) goto refuse; /* K77 */
@@ -108,7 +112,7 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
             while (end < n->count && (n->ops[end].raw.id != OP(END_FINALLY) || k77_open))
             {
                 if (!spend(s)) goto refuse;
-                if (py_k77_suite_try(c, end, &k77_open)) { ++end; continue; }
+                if (py_k77_suite_try(c, end, &k77_open) || py_k89_suite_try(c, end, &k77_open)) { ++end; continue; } /* K89: 3.8 */
                 const py_legacy_cleanup *inner = py_legacy_cleanup_setup(n, end);
                 if (inner) { end = inner->end + 1; continue; }
                 /* A cleanup which changes the pending exit needs a separate
@@ -142,7 +146,14 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
             && (c->view.mode < PY(8) ? none(s, c, h - 1) : n->ops[h - 1].raw.id == OP(BEGIN_FINALLY));
         uint32_t body_end = normal36 ? h - 3 : normal ? h - 2 : h;
         normal |= normal36;
-        if (!normal && (c->view.mode >= PY(8) || (n->ops[h - 1].id != OP(RETURN_VALUE)
+        /* I16: K92 marks its 3.8 return chains first (py_k92_with_unwind); a
+         * try/finally return call it did not mark keeps K89's terminal body. */
+        size_t k92_units = 0; /* K92: a 3.8 with body that ends in an admitted return chain */
+        if (!normal && !py_k89_terminal_body(c, h) /* K89 */
+            && !(manager && c->view.mode == PY(8) && py_k92_with_return(n, h - 1, &k92_units))
+            && !(binding && c->view.mode == PY(8) && py_k92_call_return(n, h - 1))
+            && !(!manager && !binding && c->view.mode == PY(8) && py_k92_finally_return(n, h - 1))
+            && (c->view.mode >= PY(8) || (n->ops[h - 1].id != OP(RETURN_VALUE)
                 && n->ops[h - 1].id != OP(RAISE_VARARGS)))) goto refuse;
         /* All ordinary entries/exits respect the source suites. The setup's
          * exceptional edge is the sole non-normal entry to the cleanup. */
@@ -154,7 +165,7 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
             uint32_t t = q->target;
             bool inside = j > pc && j <= end;
             if (!inside && t > pc && t <= end) goto refuse;
-            if (j > pc && j < body_end && (t <= pc || t > body_end) && !py_k74_exit(n, j)) goto refuse; /* K74 replays a loop exit */
+            if (j > pc && j < body_end && (t <= pc || t > body_end) && !py_k74_exit(n, j) && !py_k89_call_shape(c, j)) goto refuse; /* K74 replays a loop exit; K89 3.8 call */
             if (j >= h && j < end && (t < h || t > end)) goto refuse;
             if (j >= body_end && j < h) goto refuse;
         }
@@ -180,6 +191,7 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
             n->ops[end].flags &= ~PY_STOP;
         }
     }
+    if (!py_k89_calls(s, c, facts, HIDDEN)) goto refuse; /* K89 */
     /* BEGIN/CALL/POP_FINALLY and WITH_CLEANUP have no independent source
      * spelling. A role is permission only from a proved whole protocol. */
     for (uint32_t pc = 0; pc < n->count; ++pc)
@@ -197,6 +209,7 @@ refuse:
 bool py_legacy_cleanup_return(const xxbyte_python_code_view *v, const py_norm *n, uint32_t pc,
     const py_value *values, size_t count)
 {
+    if (v->mode == PY(8)) return py_legacy_cleanup_regions(n) && py_k92_cleanup_return(n, pc, values, count); /* K92 */
     if (v->mode < PY(6) || v->mode > PY(7) || !py_legacy_cleanup_regions(n)) return false;
     uint32_t previous = 0;
     for (size_t i = 0; i < count; ++i)
@@ -276,6 +289,7 @@ bool py_legacy_cleanup_stacksize(const xxbyte_python_code_view *v, const py_norm
 }
 bool py_legacy_cleanup_prepare(py_source *s, py_code *c)
 {
+    py_k92_unwind_prepare(c); /* K92 */
     for (const py_legacy_cleanup *p = py_legacy_cleanup_regions(&c->norm); p; p = p->next)
     {
         if (p->binding)
@@ -305,6 +319,7 @@ bool py_legacy_cleanup_prepare(py_source *s, py_code *c)
             if (e->handler_items || e->lasti || e->first <= p->first || e->end > p->dispatch) return false;
             r->depth = e->depth; c->exception_claimed[j] = 1;
         }
+        if (!py_k89_copies(s, c, p, r)) return false; /* K89 */
         c->owners[p->first] = PY_NO_INDEX;
         for (uint32_t pc = p->body_end; pc < p->dispatch; ++pc) c->exc_skip[pc] = 1, c->owners[pc] = PY_NO_INDEX;
         for (uint32_t pc = p->dispatch; pc <= p->end; ++pc)

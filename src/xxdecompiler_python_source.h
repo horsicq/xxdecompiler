@@ -57,7 +57,10 @@ typedef enum py_expr_kind
     PE_FOLDED314,
     /* Operand text already rendered by the release-local 2.7 adapter; printed
      * verbatim, and only inside a 2.7 code view. */
-    PE_RENDERED
+    PE_RENDERED,
+    /* K91: a new string, bytes or float literal operand of a folded 3.14 operation (text is the
+     * rendered literal); it is no pool constant. */
+    PE_K91_LITERAL
 } py_expr_kind;
 typedef struct py_comp_clause py_comp_clause;
 typedef struct py_expr py_expr;
@@ -146,6 +149,7 @@ typedef struct py314_state
     struct py314_value_join *value_joins;
     size_t value_join_count;
     struct py_k68_handler_exit_record *k68_handler_exits;
+    struct py_k91_break *k91_breaks; /* K91: comprehension targets printed on a clause line of their own. */
 } py314_state;
 typedef struct py_code
 {
@@ -251,6 +255,7 @@ typedef struct py_source
     struct py_open_spans *open_spans;
     struct py_legacy_creation *legacy_creation; /* K57: proven opaque-parent lexical cells. */
     bool k58_flags_checked, k58_flags_valid;
+    bool k91_folds; /* K91: py_scope_order may respell late 3.14 constants (final order retry only). */
     struct py_table_region *table_regions; /* Arena-owned exception proof provenance. */
     uint8_t *k79_marks; /* K79: per code object, 1 = recovered through a K79 admission (arena-owned, lazily made). */
     size_t table_proof_serial;

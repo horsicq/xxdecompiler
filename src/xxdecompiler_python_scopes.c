@@ -17,6 +17,7 @@
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_module314.h"
+#include "xxdecompiler_python_k91.h"
 #include <string.h>
 typedef struct name_order
 {
@@ -505,6 +506,8 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
         return true;
     }
     case PE_ANNOTATION: return true; /* Its names and constants belong to the annotation code. */
+    case PE_K91_LITERAL: /* K91: generated, then removed; never the first generated constant. */
+        return o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && (!o->check_constants || o->dead || o->generated);
     case PE_SMALL_INT:
     {
         if (o->c->view.mode != XXBYTE_PYTHON_MODE(3, 14)) return false;
@@ -630,6 +633,10 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
         return !e->object || constant(o, e->object, depth + 1);
     }
     case PE_WALRUS: return expr(o, e->b, depth + 1) && expr(o, e->a, depth + 1);
+    case PE_AWAIT: case PE_YIELD_FROM: /* K91: 3.14 generates the None sent to the awaitable or subiterator here. */
+        if (!expr(o, e->a, depth + 1) || !expr(o, e->b, depth + 1) || !expr(o, e->c, depth + 1)) return false;
+        for (size_t i = 0; i < e->count; i++) if (!expr(o, e->items[i], depth + 1)) return false;
+        return o->legacy || o->c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || with_none(o);
     default:
         if (!expr(o, e->a, depth + 1) || !expr(o, e->b, depth + 1) || !expr(o, e->c, depth + 1)) return false;
         for (size_t i = 0; i < e->count; i++) if (!expr(o, e->items[i], depth + 1)) return false;
@@ -1122,6 +1129,8 @@ bool py_scope_order(py_source *s, py_code *c)
         ok = py_k68_fold_tables(s, c, scope_order);
     if (!ok && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
         ok = py_k59_fold_tables(s, c, scope_order);
+    if (!ok && s->k91_folds && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
+        ok = py_k91_fold_tables(s, c, scope_order); /* K91 */
     bool limited = !s->work;
     s->work = available - (cap - s->work);
     if (limited) { c->table_failure = 4; c->table_expected = (uint32_t)cap; }

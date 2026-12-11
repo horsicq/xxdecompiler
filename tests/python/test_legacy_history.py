@@ -76,7 +76,9 @@ def main():
             assert comparison['status'] in ('verified','incomplete'), row
             if path.stem == 'negative':
                 assert unit['fallback'] >= 1
-                assert any(o['qualified_name']=='dead_store' and o['outcome']=='fallback' for o in unit['code_objects'])
+                # K89: a statement behind a raise is source on 3.6-3.8 (the compiler keeps it).
+                dead = 'structured' if sys.version_info[:2] <= (3, 8) else 'fallback'
+                assert any(o['qualified_name']=='dead_store' and o['outcome']==dead for o in unit['code_objects'])
                 if sys.version_info[:2] == (3, 6):
                     wide = [o for o in unit['code_objects'] if o['qualified_name']=='wide_folded_table']
                     assert wide and wide[0]['outcome']=='fallback', row

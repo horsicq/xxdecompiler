@@ -27,6 +27,7 @@
 #include "xxdecompiler_python_k79.h"
 #include "xxdecompiler_python_k82.h" /* K82 */
 #include "xxdecompiler_python_k87.h" /* K87 */
+#include "xxdecompiler_python_k92.h" /* K92 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_exception_preflight(const py_norm *n, xxdecompiler_unit_code_result *r)
@@ -273,6 +274,12 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
                 }
                 targets[pc] = blocks[block].target;
                 depths[pc] = blocks[block].depth;
+                if (py_k92_handler_call(n, pc + 2)) targets[pc] = PY_NO_INDEX; /* K92: no exception is raised at the binding's own POP_BLOCK */
+                if (!py_k92_binding_close(n, v->mode, block / 2, pc)) /* K92 */
+                {
+                    py_reason(r, p, "3.9 named-handler binding block closes away from its handler exit");
+                    return false;
+                }
                 block = blocks[block].parent;
                 if (py_legacy_cleanup_effect(n, pc, &effect)) d += effect.net;
             }
@@ -818,7 +825,8 @@ static bool prepare_legacy(py_source *s, py_code *c)
                 {
                 uint32_t restore = h->first < h->end ? ops[h->first].target : PY_NO_INDEX;
                 if (ops[h->first].id != OP(SETUP_FINALLY) || restore + 4 != h->end
-                    || !as_cleanup(s, c, restore, h->name) || ops[restore + 3].id != OP(RERAISE) || ops[restore + 3].arg != 1) return false;
+                    || !as_cleanup(s, c, restore, h->name) || ops[restore + 3].id != OP(RERAISE)
+                    || (ops[restore + 3].arg != 1 && !py_k92_binding_entry(s, c, h->first, restore))) return false; /* K92 */
                 claim(c, h->first, h->first + 1);
                 ++h->first;
                 claim(c, restore, h->end);
@@ -830,6 +838,14 @@ static bool prepare_legacy(py_source *s, py_code *c)
             {
                 if (ops[j].id == OP(POP_BLOCK)) claim(c, j, j + 1);
                 if (ops[j].id != OP(POP_EXCEPT)) continue;
+                if (h->name && py_k92_handler_call(&c->norm, j + 1)) /* K92 */
+                {
+                    /* 3.8 return through the binding restore: the 3.7 return of a
+                     * handler, which has no handler exit of its own. */
+                    claim(c, j, j + 2);
+                    if (j > h->first + 1 && ops[j - 1].id == OP(POP_BLOCK) && ops[j - 2].id == OP(ROT_FOUR)) claim(c, j - 2, j - 1);
+                    continue;
+                }
                 if (!pending && (c->exc_skip[j] || py_handler_nested_restore(s, c, r, j))) continue;
                 h->pop = h->pop == PY_NO_INDEX ? j : PY_NO_INDEX - 1;
                 claim(c, j, j + 1);
@@ -838,6 +854,11 @@ static bool prepare_legacy(py_source *s, py_code *c)
                 if (h->name)
                 {
                     if (!as_cleanup(s, c, tail, h->name)) return false;
+                    if (py_k92_unbind_entered(s, c, tail)) /* K92 */
+                    {
+                        py_reason(c->result, ops + tail, "3.9 named-handler unbinding copy is entered by a jump");
+                        return false;
+                    }
                     claim(c, tail, tail + 3);
                     tail += 3;
                 }
@@ -1159,6 +1180,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     {
         uint32_t legacy_label = py_k69_label(s, c, region, normal_end);
         if (legacy_label == PY_NO_INDEX) legacy_label = py_k81_label(s, c, region, normal_end); /* K81 */
+        if (legacy_label == PY_NO_INDEX) legacy_label = py_k92_label(s, c, region, normal_end); /* K92 */
         if (legacy_label == PY_NO_INDEX - 1)
         {
             py_reason(c->result, ops + normal_end - 1, "legacy source label requires an absolute threaded try exit");
@@ -1479,7 +1501,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         else if (suite_end > h->first && nonjump(ops + suite_end - 1)
             && (ops[suite_end - 1].target == join || py_k69_same_label(c, ops[suite_end - 1].target, join)
                 || py_k77_same_exit(c, suite_end - 1, join) /* K77 */
-                || py_k81_same_label(c, region, ops[suite_end - 1].target, join) /* K81 */ || (py_cleanup_continuation(c, join)
+                || py_k81_same_label(c, region, ops[suite_end - 1].target, join) /* K81 */ || py_k92_same_label(c, ops[suite_end - 1].target, join) /* K92 */ || (py_cleanup_continuation(c, join)
                 && py_cleanup_continuation(c, ops[suite_end - 1].target))))
         {
             if (py_k77_unthreaded_exit(s, c, suite_end - 1, join)) /* K77 */
@@ -1518,7 +1540,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         }
         if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 8) && c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
             && loop && suite.last && suite.last->kind == PS_CONTINUE
-            && h->end < c->norm.count && ops[h->end].id == OP(RERAISE)
+            && h->end < c->norm.count && (ops[h->end].id == OP(RERAISE) || (h->name && py_k92_restore_last(s, c, h->end))) /* K92 */
             && !py_legacy_provenance_within(c, h->first, h->end)) /* K63: the epilogue behind an explicit continue is proven later */
         {
             py_reason(c->result, ops + h->first, "legacy handler latch may be a threaded else exit without explicit continue cleanup");

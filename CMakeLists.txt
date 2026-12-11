@@ -210,8 +210,11 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_k84.c src/xxdecompiler_python_k84.h
         src/xxdecompiler_python_f1.c src/xxdecompiler_python_f1.h
         src/xxdecompiler_python_k87.c src/xxdecompiler_python_k87.h
+        src/xxdecompiler_python_k89.c src/xxdecompiler_python_k89.h
+        src/xxdecompiler_python_k91.c src/xxdecompiler_python_k91.h src/xxdecompiler_python_k91_folds.c
         src/xxdecompiler_python_k86.c src/xxdecompiler_python_k86.h
         src/xxdecompiler_python_k85.c src/xxdecompiler_python_k85.h src/xxdecompiler_python_k85_succ.c
+        src/xxdecompiler_python_k92.c src/xxdecompiler_python_k92.h
         src/xxdecompiler_python_plain.c src/xxdecompiler_python_proof.c
         src/xxdecompiler_python_loadable.c src/xxdecompiler_python_damaged.c
         src/xxdecompiler_python_values.c

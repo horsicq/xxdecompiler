@@ -369,12 +369,12 @@
    ""
   ],
   "listcomp_filter": [
-   "refused",
-   "3.14 borrowed-load flags disagree with the recovered statement layout (offset 20)"
+   "verified",
+   ""
   ],
   "listcomp_in_loop": [
-   "refused",
-   "3.14 borrowed-load flags disagree with the recovered statement layout (offset 30)"
+   "verified",
+   ""
   ],
   "try_if": [
    "refused",
@@ -711,8 +711,8 @@
    ""
   ],
   "while_one_if": [
-   "refused",
-   "source traversal would change name/local/constant table order"
+   "verified",
+   ""
   ],
   "while_plain": [
    "verified",

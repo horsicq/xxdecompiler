@@ -1,10 +1,8 @@
 # INCOMPLETE Python module; marked fallback bodies are not recovered source
 def dead_store():
-    # FALLBACK code object 1; creation site recovered; body unavailable
-    # unreachable compiler block requires scope/exit provenance
-    ...
-    # CPython 3.6, first line 3; 12 code bytes
-    # 000000  LOAD_GLOBAL 0 (ValueError) | 000002  RAISE_VARARGS 1 | 000004  LOAD_CONST 1 (73) | 000006  STORE_FAST 0 (hidden) | 000008  LOAD_CONST 0 (None) | 000010  RETURN_VALUE | 
+    raise ValueError
+    hidden = 73
+    return None
 def folded_arithmetic():
     return 3 + 5 * 7
 def signed_zero(flag, consume):

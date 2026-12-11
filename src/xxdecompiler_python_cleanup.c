@@ -15,6 +15,7 @@
 #include "xxdecompiler_python_f1.h" /* F1 */
 #include "xxdecompiler_python_k87.h" /* K87 */
 #include "xxdecompiler_python_k86.h" /* K86 */
+#include "xxdecompiler_python_k92.h" /* K92 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
@@ -821,6 +822,11 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
         r->body_end = e->end, r->normal_tail = tail;
     }
     if (!r->body_end) return false;
+    if (!r->exception_only && r->normal_tail > r->body_end && stop > clean && py_k92_none_tail(s, c, r->normal_tail)) /* K92 */
+    {
+        py_reason(c->result, ops + r->normal_tail, "3.9 finally copy ends in an explicit return None of the protected body");
+        return false;
+    }
     /* Optimized empty paths can leave a protected conditional directly for
      * another cleanup copy. Prove that entrance from the branch itself;
      * spelling equality alone is never enough to discover a copy. */
@@ -909,7 +915,7 @@ bool py_cleanup_graph_register(py_source *s, py_code *c, uint32_t body_first, ui
 {
     struct py_cleanup_region *r = region(s, c);
     if (!r) return false;
-    bool legacy = c->view.mode == XXBYTE_PYTHON_MODE(3, 10);
+    bool legacy = c->view.mode == XXBYTE_PYTHON_MODE(3, 10) || py_k92_graph39(c); /* K92 */
     r->first = body_first;
     if (legacy) --r->first;
     else if (body_first && c->norm.ops[body_first - 1].id == OP(NOP)) --r->first;
@@ -972,6 +978,7 @@ bool py_cleanup_prepare(py_source *s, py_code *c)
             for (uint32_t pc = 0; pc < e->first; pc++)
                 if (c->norm.ops[pc].id == OP(SETUP_FINALLY) && c->norm.ops[pc].target == e->target) setup = pc;
             if (setup == PY_NO_INDEX) continue;
+            if (py_k92_binding_entry(s, c, setup, e->target)) continue; /* K92 */
         }
         else if (c->norm.ops[e->target].id != OP(PUSH_EXC_INFO)) continue;
         if (!finally_region(s, c, e->target, setup))

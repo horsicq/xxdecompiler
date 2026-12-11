@@ -471,22 +471,10 @@ def while_true_nested(jobs, run, log):
     # 000054  LOAD_CONST 1 (None)
     # 000056  RETURN_VALUE
 def while_one_if(jobs, run, log):
-    # FALLBACK code object 26; creation site recovered; body unavailable
-    # source traversal would change name/local/constant table order
-    ...
-    # CPython 3.14, first line 202; 40 code bytes
-    # 000000  RESUME 0
-    # 000002  NOP
-    # 000004  LOAD_FAST_BORROW 1 (run)
-    # 000006  TO_BOOL
-    # 000014  POP_JUMP_IF_FALSE 9 (to 36)
-    # 000018  NOT_TAKEN
-    # 000020  LOAD_FAST_BORROW 2 (log)
-    # 000022  PUSH_NULL
-    # 000024  LOAD_FAST_BORROW 0 (jobs)
-    # 000026  CALL 1
-    # 000034  POP_TOP
-    # 000036  JUMP_BACKWARD 19 (to 2)
+    while 1:
+        if run:
+            log(jobs)
+        continue
 def for_in_while(jobs, run, log):
     while jobs:
         for job in jobs:

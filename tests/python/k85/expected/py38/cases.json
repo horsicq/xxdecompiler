@@ -73,26 +73,35 @@
  },
  "edits-loop_jumps-guarded": {
   "reasons": {
-   "legacy shared cleanup entry, pending exit or suite boundary is not proven": 60
+   "control-flow region over exception-protected (try/except) code is not recovered": 5,
+   "legacy block stack or value depth differs at join": 2,
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven": 50
   },
   "statuses": {
-   "fallback": 60
+   "fallback": 57,
+   "verified": 3
   }
  },
  "edits-loop_jumps-guarded_nested": {
   "reasons": {
-   "legacy shared cleanup entry, pending exit or suite boundary is not proven": 60
+   "control-flow region over exception-protected (try/except) code is not recovered": 5,
+   "legacy block stack or value depth differs at join": 2,
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven": 50
   },
   "statuses": {
-   "fallback": 60
+   "fallback": 57,
+   "verified": 3
   }
  },
  "edits-loop_jumps-guarded_pass": {
   "reasons": {
-   "legacy shared cleanup entry, pending exit or suite boundary is not proven": 60
+   "control-flow region over exception-protected (try/except) code is not recovered": 5,
+   "legacy block stack or value depth differs at join": 2,
+   "legacy shared cleanup entry, pending exit or suite boundary is not proven": 50
   },
   "statuses": {
-   "fallback": 60
+   "fallback": 57,
+   "verified": 3
   }
  },
  "edits-loop_jumps-inner_while": {
@@ -349,16 +358,16 @@
    ""
   ],
   "guarded": [
-   "refused",
-   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+   "verified",
+   ""
   ],
   "guarded_nested": [
-   "refused",
-   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+   "verified",
+   ""
   ],
   "guarded_pass": [
-   "refused",
-   "legacy shared cleanup entry, pending exit or suite boundary is not proven"
+   "verified",
+   ""
   ],
   "inner_while": [
    "refused",

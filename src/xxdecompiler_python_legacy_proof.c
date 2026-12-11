@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_legacy_proof.h"
+#include "xxdecompiler_python_k92.h" /* K92 */
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_history55.h"
 #include "xxdecompiler_python_legacy_tests.h"
@@ -341,6 +342,7 @@ bool py_legacy_proof_lines(py_source *s, py_code *c)
 {
     if (c->view.mode < PY(6) || c->view.mode > PY(9) || !c->norm.count) return true;
     const py_op *ops = c->norm.ops;
+    if (!py_k92_loop_exits(s, c)) return false; /* K92 */
     bool test_history = py_legacy_test_lines_used(c);
     if (!py_history55_line_admission(s, c)) return false;
     for (size_t i = 0; i < c->view.line_table_size; i += 2)
@@ -371,7 +373,8 @@ bool py_legacy_proof_lines(py_source *s, py_code *c)
     }
     /* K40: a rebuilt 3.6 scalar fold history needs the same pass. */
     bool history = py_fold36_active(s, c) || py_history55_literal_lines(c);
-    if (!folded && !history && !test_history) return true;
+    bool k92_threaded = py_k92_threaded_backward(c); /* K92 */
+    if (!folded && !history && !test_history && !k92_threaded) return true;
     uint8_t *marks = (uint8_t *)xdc_arena_alloc(&s->arena, c->norm.count);
     if (!marks) goto limit;
     memset(marks, 0, c->norm.count);
@@ -400,6 +403,8 @@ bool py_legacy_proof_lines(py_source *s, py_code *c)
                 ? "legacy recovered test would add a 255 line-table byte and disable its peephole proof"
                 : c->view.mode == PY(7) && py_history55_literal_lines(c)
                 ? "legacy protected literal source line would disable the jump peephole proof"
+                : k92_threaded && !folded && !history /* K92 */
+                ? "legacy single-line statement would add a 255 line-table byte and undo peephole jump threading"
                 : history && !folded
                 ? "legacy single-line statement would add a 255 line-table byte and undo peephole constant folding"
                 : "legacy single-line statement would add a 255 line-table byte and undo peephole-folded defaults");

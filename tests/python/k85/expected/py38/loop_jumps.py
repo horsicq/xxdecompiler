@@ -64,23 +64,23 @@ def drain_else(queue, handle, note):
         continue
     return None
 def guarded(first, second, close):
-    # FALLBACK code object 12; creation site recovered; body unavailable
-    # legacy shared cleanup entry, pending exit or suite boundary is not proven
-    ...
-    # CPython 3.8, first line 86; 36 code bytes
-    # 000000  SETUP_FINALLY 20 (to 22) | 000002  LOAD_FAST 0 (first) | 000004  POP_JUMP_IF_FALSE 18 (to 18) | 000006  LOAD_FAST 1 (second) | 000008  POP_JUMP_IF_FALSE 18 (to 18) | 000010  POP_BLOCK | 000012  CALL_FINALLY 8 (to 22) | 000014  LOAD_CONST 1 (1) | 000016  RETURN_VALUE | 000018  POP_BLOCK | 000020  BEGIN_FINALLY | 000022  LOAD_FAST 2 (close) | 000024  LOAD_FAST 0 (first) | 000026  CALL_FUNCTION 1 | 000028  POP_TOP | 000030  END_FINALLY | 000032  LOAD_CONST 0 (None) | 000034  RETURN_VALUE | 
+    try:
+        if first and second:
+            return 1
+    finally:
+        close(first)
 def guarded_pass(first, second, close):
-    # FALLBACK code object 13; creation site recovered; body unavailable
-    # legacy shared cleanup entry, pending exit or suite boundary is not proven
-    ...
-    # CPython 3.8, first line 94; 36 code bytes
-    # 000000  SETUP_FINALLY 20 (to 22) | 000002  LOAD_FAST 0 (first) | 000004  POP_JUMP_IF_FALSE 18 (to 18) | 000006  LOAD_FAST 1 (second) | 000008  POP_JUMP_IF_FALSE 18 (to 18) | 000010  POP_BLOCK | 000012  CALL_FINALLY 8 (to 22) | 000014  LOAD_CONST 1 (1) | 000016  RETURN_VALUE | 000018  POP_BLOCK | 000020  BEGIN_FINALLY | 000022  LOAD_FAST 2 (close) | 000024  LOAD_FAST 0 (first) | 000026  CALL_FUNCTION 1 | 000028  POP_TOP | 000030  END_FINALLY | 000032  LOAD_CONST 0 (None) | 000034  RETURN_VALUE | 
+    try:
+        if first and second:
+            return 1
+    finally:
+        close(first)
 def guarded_nested(first, second, close):
-    # FALLBACK code object 14; creation site recovered; body unavailable
-    # legacy shared cleanup entry, pending exit or suite boundary is not proven
-    ...
-    # CPython 3.8, first line 103; 36 code bytes
-    # 000000  SETUP_FINALLY 20 (to 22) | 000002  LOAD_FAST 0 (first) | 000004  POP_JUMP_IF_FALSE 18 (to 18) | 000006  LOAD_FAST 1 (second) | 000008  POP_JUMP_IF_FALSE 18 (to 18) | 000010  POP_BLOCK | 000012  CALL_FINALLY 8 (to 22) | 000014  LOAD_CONST 1 (1) | 000016  RETURN_VALUE | 000018  POP_BLOCK | 000020  BEGIN_FINALLY | 000022  LOAD_FAST 2 (close) | 000024  LOAD_FAST 0 (first) | 000026  CALL_FUNCTION 1 | 000028  POP_TOP | 000030  END_FINALLY | 000032  LOAD_CONST 0 (None) | 000034  RETURN_VALUE | 
+    try:
+        if first and second:
+            return 1
+    finally:
+        close(first)
 def nested_report(task, stream):
     try:
         task.run(stream)

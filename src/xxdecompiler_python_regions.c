@@ -54,9 +54,11 @@
 #include "xxdecompiler_python_k83.h" /* K83 */
 #include "xxdecompiler_python_k84.h"
 #include "xxdecompiler_python_k87.h"
+#include "xxdecompiler_python_k89.h"
 #include "xxdecompiler_python_f1.h" /* F1 */
 #include "xxdecompiler_python_k86.h" /* K86 */
 #include "xxdecompiler_python_k85.h" /* K85 */
+#include "xxdecompiler_python_k91.h" /* K91 */
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -543,7 +545,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                 if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && op->id == OP(LOAD_SMALL_INT)
                     && py314_small_index(s, c, op->arg) == constant) used = true;
                 if (op->id == OP(LOAD_CONST) || op->id == OP(KW_NAMES)
-                    || ((op->flags & PY314_FAST_PATH) && op->raw.id == OP(LOAD_CONST)))
+                    || ((op->flags & PY314_FAST_PATH) && op->raw.id == OP(LOAD_CONST)) || py_k91_suspension_none(c, op))
                 {
                     xxbyte_python_object loaded, wanted;
                     if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], op->arg, &loaded) != XXBYTE_STATUS_OK
@@ -824,10 +826,10 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !c->type_scope && !c->type_class)
     {
         xxdecompiler_unit_code_result saved = *c->result;
-        if (!py_scope_order(s, c)) (void)py314_return_tails(s, c);
+        if (!py_scope_order(s, c) && !py314_return_tails(s, c)) (void)py_k91_tails(s, c);
         *c->result = saved;
     }
-    if (!py_types_finish(s, c) || (!c->type_scope && !c->type_class && !py_history_order(s, c)))
+    if (!py_types_finish(s, c) || (!c->type_scope && !c->type_class && !py_history_order(s, c) && !py_k91_order(s, c)))
     {
         c->state = 1;
         if ((c->table_gain || c->table_failure == 4) && s->work && s->arena.status == XXDECOMPILER_OK) py_tables_diagnostic(c);
@@ -845,7 +847,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
         return false;
     }
     if (!py_tables_finish(s, c)) { c->state = 1; return false; }
-    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !py314_borrow_check(s, c, c->genexpr))
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !py_k91_borrow_check(s, c, c->genexpr))
     {
         c->state = 1;
         return false;
@@ -998,6 +1000,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
         }
         if (c->exc_skip && c->exc_skip[pc]) continue;
+        if (c->seen_return && py_k89_dead_resume(c, (uint32_t)pc)) c->seen_return = false; /* K89 */
         if (c->seen_return)
         {
             if (c->owners[pc]) continue;
@@ -2579,6 +2582,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 ? py_legacy_threaded_target(c, loop, (uint32_t)pc, end) : PY_NO_INDEX;
             if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep) threaded = py_k77_threaded_target(s, c, loop, (uint32_t)pc, end); /* K77 */
             if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep) threaded = py_k87_threaded_target(s, c, (uint32_t)pc, end); /* K87 */
+            if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep) threaded = py_k89_threaded_latch(s, c, loop, (uint32_t)pc, end); /* K89 */
             if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep && top == 1 && p->target > end)
                 threaded = py_k80_crossed_exit(s, c, (uint32_t)pc, end); /* K80 */
             if (threaded == PY_NO_INDEX && assert_target == PY_NO_INDEX && !keep && top == 1 && p->target == pc + 1
@@ -3108,7 +3112,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 yes_end = branch_tail;
                 join = loop->latch;
             }
-            else if (target > pc + 2 && py_legacy_else_latch(c, loop, body_start, target - 1, target, end))
+            else if (target > pc + 2 && (py_legacy_else_latch(c, loop, body_start, target - 1, target, end)
+                || py_k89_else_latch(s, c, loop, body_start, target - 1, target, end))) /* K89 */
             {
                 /* K40: a threaded test in the body proves the else suite. */
                 yes_end = branch_tail;
@@ -3119,7 +3124,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 && (c->norm.ops[branch_tail].target > target
                     || (c->exception_count && c->region_exit && c->norm.ops[branch_tail].target == c->region_exit
                         && c->region_exit < first))
-                && (c->norm.ops[branch_tail].target <= end || c->norm.ops[branch_tail].target == c->region_exit)
+                && (c->norm.ops[branch_tail].target <= end || c->norm.ops[branch_tail].target == c->region_exit
+                    || py_k89_latch_join(s, c, loop, branch_tail, end)) /* K89 */
                 && (!loop || c->norm.ops[branch_tail].target != loop->exit))
             {
                 branch_join = true;
@@ -3254,6 +3260,9 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                         && py_compose_join(s, c, (uint32_t)original_pc, end,
                             branch_join ? yes->region_exit : join))
                     && !(branch_join && py_k87_protected_join(s, c, (uint32_t)original_pc, end, yes->region_exit)) /* K87 */
+                    && !(branch_join && py_k89_latch_join(s, c, loop, branch_tail, end)) /* K89 */
+                    && !(!branch_join && py_k89_else_latch(s, c, loop, body_start, target - 1, target, end)
+                        && py_k89_loop_join(s, c, (uint32_t)original_pc, end, join, loop)) /* K89 */
                     && !py_legacy_control_join(s, c, (uint32_t)original_pc, end,
                         branch_join ? yes->region_exit : join))
                     goto control;

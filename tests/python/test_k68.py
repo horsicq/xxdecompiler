@@ -188,7 +188,11 @@ def main():
         return c.replace(co_exceptiontable=table_build(entries))
     check('handler_table_end', rebuild(handlers, target, endpoint), target)
     check('fold_seed_type', rebuild(folds, 'shifted_seed', lambda c: constant(c, 0, True)), 'shifted_seed')
-    check('fold_seed_value', rebuild(folds, 'power_seed', lambda c: constant(c, 0, 3)), 'power_seed')
+    # K91: the changed retained seed is now spelled by the late fold respelling
+    # ('3 + 2147483644' recompiles to the same pool, strict comparator verified),
+    # so this existing case is an accepted control; wrong seeds stay covered by
+    # fold_seed_type, fold_string_seed and fold_int64_limit.
+    check('fold_seed_value', rebuild(folds, 'power_seed', lambda c: constant(c, 0, 3)))
     check('fold_string_seed', rebuild(folds, 'repeated_seed', lambda c: constant(c, 0, '+')), 'repeated_seed')
     check('fold_unused', rebuild(folds, 'power_seed', lambda c: c.replace(co_consts=c.co_consts+('unreferenced',))), 'power_seed')
     check('fold_stack', rebuild(folds, 'protected_seed', lambda c: c.replace(co_stacksize=c.co_stacksize+1)), 'protected_seed')
