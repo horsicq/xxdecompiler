@@ -52,6 +52,11 @@ static bool terminal_tree(py_source *s, const py_code *c, const py_stmt *first, 
             /* K42: a loop whose exit was a redirected implicit-exit copy. */
             if (!py_clone_map(s, c)) return false;
             break;
+        case PS_TRY:
+            /* K97: a try/except whose exits were redirected implicit-exit
+             * copies (only protected 3.10/3.11 code has both). */
+            if (!py_clone_map(s, c)) return false;
+            break;
         default: return false;
         }
     }

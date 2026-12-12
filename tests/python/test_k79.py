@@ -56,9 +56,11 @@ KNOWN_OPEN = {
     # F1: nine 3.12 pins are closed and were removed (a jump retargeted to the loop latch: check_classes,
     # collect_known, copy_attributes, count_hidden, enable_all, pick_default, read_setting, read_then_scan,
     # ternary_chain). No pin was added.
-    12: {('collect_known', ('jump', 2, 10)), ('collect_known', ('jump', 4, 10)), ('collect_known', ('jump', 10, 32)), ('connect_any', ('exc_end', 0, 1)), ('forever_handler_for', ('exc_end', 0, 1))},
+    # K97: the 3.12/3.13 pins forever_handler_for (exc_end 0 +1: the entry then covers the loop's jump back to the
+    # header) are closed by py_k97_covered_exit and were removed. No pin was added.
+    12: {('collect_known', ('jump', 2, 10)), ('collect_known', ('jump', 4, 10)), ('collect_known', ('jump', 10, 32)), ('connect_any', ('exc_end', 0, 1))},
     # K85: the 3.13 pin collect_known (jump 12 -> 35, a jump to a bare return None block) is closed (refused, rule R) and was removed.
-    13: {('collect_known', ('jump', 3, 12)), ('collect_known', ('jump', 6, 18)), ('connect_any', ('exc_end', 0, 1)), ('forever_handler_for', ('exc_end', 0, 1)), ('forever_handler_for', ('jump', 26, 7))},
+    13: {('collect_known', ('jump', 3, 12)), ('collect_known', ('jump', 6, 18)), ('connect_any', ('exc_end', 0, 1)), ('forever_handler_for', ('jump', 26, 7))},
 }
 
 

@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_legacy_placement.h"
 #include "xxdecompiler_python_k78.h"
 #include "xxdecompiler_python_k87.h" /* K87 */
+#include "xxdecompiler_python_k96.h" /* K96 */
 #include <stdlib.h>
 #include <string.h>
 #ifdef PY_PROVENANCE_TRACE
@@ -368,6 +369,8 @@ static bool header(pv *m, uint32_t node, uint32_t *pc)
     const py_code *c = m->c;
     const pv_node *loop = m->nodes + node;
     uint32_t body = node_of(m, loop->st->body), test;
+    if (body != PY_NO_INDEX && m->nodes[body].first == PY_NO_INDEX /* K96: `while 1: pass` */
+        && (*pc = py_k96_empty_latch(m->s, c, loop->st)) != PY_NO_INDEX) return true;
     if (body == PY_NO_INDEX || m->nodes[body].first == PY_NO_INDEX) return false;
     if (loop->st->kind == PS_FOR)
     {
@@ -489,6 +492,12 @@ static bool after(pv *m, uint32_t node, pv_pos *pos, unsigned depth)
     const py_stmt *st = n->st;
     if (!compound(st))
     {
+        if (n->first == PY_NO_INDEX && n->role == R_LOOP_BODY && n->prev == PY_NO_INDEX && n->next == PY_NO_INDEX /* K96 */
+            && (pos->pc = py_k96_empty_latch(m->s, c, m->nodes[n->parent].st)) != PY_NO_INDEX)
+        {
+            pos->open = false;
+            return true;
+        }
         if (n->first == PY_NO_INDEX) return false;
         uint32_t at = n->last;
         /* A latch that recovery credited to the last body statement. */

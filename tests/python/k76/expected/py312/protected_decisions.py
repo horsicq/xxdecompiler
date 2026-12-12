@@ -110,49 +110,14 @@ def values_after_try(first, second, effect):
             return chosen
     return other
 def return_in_protected_loop(items, effect, other):
-    # FALLBACK code object 7; creation site recovered; body unavailable
-    # stack/creation-site shape is not safely representable
-    ...
-    # CPython 3.12, first line 89; 96 code bytes
-    # 000000  RESUME 0
-    # 000002  NOP
-    # 000004  LOAD_FAST 0 (items)
-    # 000006  GET_ITER
-    # 000008  FOR_ITER 16 (to 44)
-    # 000012  STORE_FAST 3 (item)
-    # 000014  LOAD_FAST 3 (item)
-    # 000016  POP_JUMP_IF_FALSE 4 (to 26)
-    # 000018  LOAD_FAST 3 (item)
-    # 000020  SWAP 2
-    # 000022  POP_TOP
-    # 000024  RETURN_VALUE
-    # 000026  PUSH_NULL
-    # 000028  LOAD_FAST 1 (effect)
-    # 000030  LOAD_FAST 3 (item)
-    # 000032  CALL 1
-    # 000040  POP_TOP
-    # 000042  JUMP_BACKWARD 18 (to 8)
-    # 000044  END_FOR
-    # 000046  NOP
-    # 000048  RETURN_CONST 2 (9)
-    # 000050  PUSH_EXC_INFO
-    # 000052  LOAD_GLOBAL 0 (ValueError)
-    # 000062  CHECK_EXC_MATCH
-    # 000064  POP_JUMP_IF_FALSE 11 (to 88)
-    # 000066  POP_TOP
-    # 000068  PUSH_NULL
-    # 000070  LOAD_FAST 2 (other)
-    # 000072  LOAD_CONST 1 (1)
-    # 000074  CALL 1
-    # 000082  POP_TOP
-    # 000084  POP_EXCEPT
-    # 000086  RETURN_CONST 2 (9)
-    # 000088  RERAISE 0
-    # 000090  COPY 3
-    # 000092  POP_EXCEPT
-    # 000094  RERAISE 1
-    # exception table: 16 encoded bytes (validated)
-    # exception bytes +0: 82 0a 19 00 8d 0a 19 00 99 11 2d 03 ac 01 2d 03
+    try:
+        for item in items:
+            if item:
+                return item
+            effect(item)
+    except ValueError:
+        other(1)
+    return 9
 def else_test_after_try(text, effect):
     try:
         text = text.encode('ascii')

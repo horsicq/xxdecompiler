@@ -154,6 +154,7 @@ typedef struct py314_state
     bool k94_gen_lines; /* K94: generator expression clauses printed on lines of their own. */
     unsigned k94_machinery; /* K94: try cuts walked past unprinted operations in these line groups. */
     uint32_t k94_groups[4];
+    struct k98_pool *k98_pool; /* K98: value index of the constant pool */
 } py314_state;
 typedef struct py_code
 {

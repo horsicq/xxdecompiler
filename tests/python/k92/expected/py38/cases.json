@@ -11,9 +11,9 @@
    ""
   ],
   "fb_b": [
-   "fallback",
-   "fallback",
-   "control-flow region over exception-protected (try/except) code is not recovered"
+   "structured",
+   "verified",
+   ""
   ],
   "fb_c": [
    "structured",
@@ -63,9 +63,9 @@
    ""
   ],
   "d": [
-   "fallback",
-   "fallback",
-   "control-flow region over exception-protected (try/except) code is not recovered"
+   "structured",
+   "verified",
+   ""
   ],
   "gen": [
    "structured",

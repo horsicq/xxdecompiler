@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_cleanup.h"
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_releases.h"
+#include "xxdecompiler_python_k97.h" /* K97 */
 #include <string.h>
 #include <stdio.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -431,7 +432,8 @@ static bool input_table(py_source *s, py_code *c, table_proof *out, xdc_arena *t
             for (const py_try_region *r = c->tries; r; r = r->next)
             {
                 if (!spend(&t)) goto limit;
-                if (r->first == pc || r->first == pc + 1)
+                if ((r->first == pc || r->first == pc + 1)
+                    && !(r->first == pc && t.owner[pc - 1] == PY_NO_INDEX && py_k97_forever_marker(s, c, pc))) /* K97 */
                     return reject(&t, pc, "exception table covers the setup marker of a recovered try");
             }
         }

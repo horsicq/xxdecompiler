@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_k53.h"
 #include "xxdecompiler_python_compose.h"
 #include <string.h>
+#include "xxdecompiler_python_k98.h" /* K98 */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
 bool py_k53_body_join(const py_code *c, uint32_t j, uint32_t body, uint32_t tail)
@@ -209,9 +210,10 @@ bool py_k53_folded_return(const py_code *c, const py_stmt *st)
 
 bool py_k53_last_not(const py_code *c, uint32_t test, uint32_t target, uint32_t end)
 {
-    bool shape = c && !c->exception_count && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)
+    bool shape = c && !c->exception_count && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 14) /* K98: 3.14 */
         && test < c->norm.count && end <= c->norm.count && c->norm.ops[test].id == OP(POP_JUMP_IF_TRUE)
         && target > test + 1 && target <= end;
+    if (shape && py_k98_last_not_assert(c, test, target)) return false; /* K98 */
     if (shape && test && c->norm.ops[test - 1].id == OP(UNARY_NOT))
     {
         py_reason(c->result, c->norm.ops + test - 1, "negated last decision term contains an explicit UNARY_NOT that source compilation removes");
@@ -229,7 +231,7 @@ int py_k53_chain_terminal(py_source *s, py_code *c, size_t index, uint32_t pc, u
 {
     const py_op *ops = c->norm.ops;
     if (c->exception_count || c->norm.generator || c->cleanups
-        || c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14) /* K98: 3.14 */
         || depth >= 64 || *top != 2 || pc >= end || end > c->norm.count
         || ops[pc].id != OP(POP_JUMP_IF_FALSE) || !stack[1] || stack[1]->kind != PE_COMPARE
         || stack[0] != stack[1]->b) return 0;
@@ -269,15 +271,16 @@ int py_k53_chain_terminal(py_source *s, py_code *c, size_t index, uint32_t pc, u
     if (final == PY_NO_INDEX || final + 1 >= cleanup) return 0;
     uint32_t body = final + 1, failure = ops[final].target;
     /* 3.13 keeps the decision's line marker as a NOP before the suite. */
-    bool marker = c->view.mode == XXBYTE_PYTHON_MODE(3, 13) && ops[body].id == OP(NOP) && body + 1 < cleanup;
+    bool marker = c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && ops[body].id == OP(NOP) /* K98: and 3.14 */ && body + 1 < cleanup;
     /* Without it the suite shares the decision's line, which the printer
      * cannot spell. */
-    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 13) && !marker) return 0;
+    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && !marker) return 0; /* K98: and 3.14 */
     if (marker) ++body;
     /* The true suite follows the last test and ends in a frame exit. Its
      * edges stay inside it and it has no loop. */
     if (!(ops[cleanup - 1].flags & PY_STOP) || failure <= cleanup || failure >= end) return 0;
-    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && cleanup >= 2 && ops[cleanup - 1].id == OP(RETURN_VALUE)
+    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) /* K98: 3.14 has no RETURN_CONST */
+        && cleanup >= 2 && ops[cleanup - 1].id == OP(RETURN_VALUE)
         && ops[cleanup - 2].id == OP(LOAD_CONST) && ops[cleanup - 1].raw.id != OP(RETURN_CONST))
     {
         py_reason(c->result, ops + cleanup - 2, "terminal comparison suite has a late-folded raw constant return instead of RETURN_CONST");
@@ -310,6 +313,7 @@ int py_k53_chain_terminal(py_source *s, py_code *c, size_t index, uint32_t pc, u
      * an identical copy of its small frame-leaving start that nothing else
      * enters and nothing falls into. */
     uint32_t length = 0, origin = cleanup + 1;
+    if (failure == origin && py_k98_copied_exit(s, c, origin)) return 0; /* K98: 3.14 copies a small exit into the jump */
     if (failure != origin)
     {
         while (failure + length < end && length < K53_COPY_CAP && !(ops[failure + length].flags & PY_STOP)) ++length;

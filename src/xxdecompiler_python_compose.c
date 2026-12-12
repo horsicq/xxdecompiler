@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_exception_tail.h"
 #include "xxdecompiler_python_k80.h"
 #include "xxdecompiler_python_k79.h"
+#include "xxdecompiler_python_k97.h" /* K97 */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 static bool jump(const py_op *p)
 {
@@ -187,6 +188,7 @@ static uint32_t protected_bound(py_source *s, const py_code *c, const py_try_reg
     {
         const py_exception *e = c->exceptions + i;
         if (e->target != r->dispatch || e->lasti) continue;
+        if (py_k97_stub_entry(c, e)) continue; /* K97: await-throw stub coverage */
         bool island = false;
         for (const py_try_region *inner = c->tries; inner; inner = inner->next)
         {

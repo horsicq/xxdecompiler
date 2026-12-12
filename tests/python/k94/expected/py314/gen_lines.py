@@ -32,7 +32,6 @@ def restore(rows, key):
     count = len(total)
     return count, key
 def record(code, text, name):
-    entry = len(text), None, [line + '\x0a' for line in text.splitlines()], (
-    name)
+    entry = len(text), None, [line + '\x0a' for line in text.splitlines()], name
     pending = [code]
     return entry, pending

@@ -326,6 +326,7 @@ foreach(_legacy_python IN LISTS XXDECOMPILER_PYTHON_LEGACY_INTERPRETERS)
     include("${CMAKE_CURRENT_SOURCE_DIR}/k89.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/k92.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/k93.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/k96.cmake") # K96
     # K40: placement of inaccessible jumps, 3.6 scalar fold history, threaded loop-tail tests.
     add_test(NAME xxdecompiler_python_k40_legacy_${_legacy_tag}
         COMMAND "${_legacy_python}" -I -B "${CMAKE_CURRENT_SOURCE_DIR}/test_k40_legacy.py"
@@ -547,3 +548,5 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/k85.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/k91.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/k95.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/k94.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/k97.cmake")
+include("${CMAKE_CURRENT_SOURCE_DIR}/k98.cmake")

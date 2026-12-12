@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_legacy_while.h"
 #include "xxdecompiler_python_legacy_tests.h"
 #include "xxdecompiler_python_legacy_proof.h"
+#include "xxdecompiler_python_k96.h" /* K96 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 enum { SLOT_NONE, SLOT_ELSE, SLOT_LATCH, SLOT_EXIT };
@@ -245,7 +246,7 @@ bool py_legacy_placement(py_source *s, py_code *c)
     /* Only a function body ends with a compiler exit that a final return
      * suppresses; module and class bodies always keep theirs reachable. */
     bool function = (c->view.metadata.flags & 1u) != 0;
-    bool ok = fix(&p, &c->first, function ? SLOT_EXIT : SLOT_NONE, false, 0);
+    bool ok = fix(&p, &c->first, function || py_k96_body_exit(s, c) /* K96 */ ? SLOT_EXIT : SLOT_NONE, false, 0);
     for (uint32_t pc = 0; ok && pc < count; pc++)
     {
         const py_op *op = c->norm.ops + pc;

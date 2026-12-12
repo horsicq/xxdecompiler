@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_cleanup.h"
 #include "xxdecompiler_python_k69.h"
 #include "xxdecompiler_python_k87.h" /* K87 */
+#include "xxdecompiler_python_k97.h" /* K97 */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TAIL_LIMIT 256u
 #define COPY_LIMIT 64u
@@ -234,8 +235,9 @@ bool py_tail_handler_copies(py_source *s, py_code *c, py_try_region *r, exceptio
         if (!spend(s)) return false;
         ++source;
     }
-    uint32_t length = r->dispatch - source, copies[COPY_LIMIT], count = 0;
-    if (!expression_tail(s, c, source, r->dispatch)) return false;
+    uint32_t limit = py_k97_tail_limit(c, source, r->dispatch); /* K97: without trailing await-throw stubs */
+    uint32_t length = limit - source, copies[COPY_LIMIT], count = 0;
+    if (!expression_tail(s, c, source, limit)) return false;
     for (uint32_t pc = h->first; pc < h->end; pc++)
     {
         if (!spend(s)) return false;

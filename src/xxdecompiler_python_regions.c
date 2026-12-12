@@ -62,6 +62,9 @@
 #include "xxdecompiler_python_k93.h" /* K93 */
 #include "xxdecompiler_python_k95.h" /* K95 */
 #include "xxdecompiler_python_k94.h" /* K94 */
+#include "xxdecompiler_python_k96.h" /* K96 */
+#include "xxdecompiler_python_k97.h" /* K97 */
+#include "xxdecompiler_python_k98.h" /* K98 */
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -459,7 +462,11 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                 }
             }
     }
-    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+    int k98_pool = py_k98_pool314(s, c, index, class_body, expanded_call); /* K98: indexed 3.14 table order */
+    if (k98_pool < 0) goto resource;
+    if (!k98_pool) return false;
+    if (k98_pool == 1) {}
+    else if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
     {
         {
             uint8_t *seen = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)c->view.metadata.const_count + 1);
@@ -1225,7 +1232,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 || ((p->flags & PY_ASYNC_FOR) != 0) != ((a->flags & 1) != 0)
                 || (!natural_member(c, (uint32_t)pc, (uint32_t)pc) && !py_shape_for_terminal(s, c, (uint32_t)pc)
                     && !py_protected_loop_for(s, c, (uint32_t)pc) && !py_k75_for_latch(s, c, (uint32_t)pc)
-                    && !py_k77_for(s, c, (uint32_t)pc) && !py_k87_for_latch(s, c, (uint32_t)pc))) /* K77, K87 */
+                    && !py_k77_for(s, c, (uint32_t)pc) && !py_k87_for_latch(s, c, (uint32_t)pc) /* K77, K87 */
+                    && !py_k96_for_terminal(s, c, (uint32_t)pc))) /* K96 */
                 goto control;
             uint32_t normal = p->target, after = normal;
             uint32_t legacy_exit = after;
@@ -1321,6 +1329,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             if ((p->target == loop->header || (loop->form == 3 && pc == loop->latch))
                 && (natural_member(c, p->target, (uint32_t)pc) || loop->form == 2 || handler_continue(s, c, loop, (uint32_t)pc)
                     || py_protected_loop_handler(s, c, loop, (uint32_t)pc)
+                    || py_k96_handler_continue(s, c, loop, (uint32_t)pc) /* K96 */
                     || (loop->form == 1 && pc == loop->latch && py_k75_for_latch(s, c, loop->header))
                     || (loop->form == 1 && py_k77_for_member(s, c, loop->header, (uint32_t)pc) && py_k77_for(s, c, loop->header)))) /* K77 */
             {
@@ -1743,9 +1752,16 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             if (arg == 2 && top == 1 && loop && loop->form == 1 && (!loop->parent || py_legacy_test_parents(c, loop->parent))
                 && c->expression_base == 1
                 && (!c->exception_count || py_protected_loop_return(s, c, loop, (uint32_t)pc, end)
-                    || py_k71_for_return(s, c, loop, (uint32_t)pc, end)) && pc + 2 < end
+                    || py_k71_for_return(s, c, loop, (uint32_t)pc, end)
+                    || py_k96_for_return(s, c, loop, (uint32_t)pc, end)) && pc + 2 < end /* K96 */
                 && c->norm.ops[pc + 1].id == OP(POP_TOP) && c->norm.ops[pc + 2].id == OP(RETURN_VALUE)
                 && pc < loop->normal_exit && dominated(c, loop->header, (uint32_t)pc))
+            {
+                c->owners[pc] = c->owners[pc + 1] = PY_NO_INDEX;
+                ++pc;
+                break;
+            }
+            if (arg == 2 && top == 1 && c->expression_base == 1 && py_k97_for_return(s, c, loop, (uint32_t)pc, end)) /* K97 */
             {
                 c->owners[pc] = c->owners[pc + 1] = PY_NO_INDEX;
                 ++pc;
@@ -3276,11 +3292,18 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !(!branch_join && py_k89_else_latch(s, c, loop, body_start, target - 1, target, end)
                         && py_k89_loop_join(s, c, (uint32_t)original_pc, end, join, loop)) /* K89 */
                     && !(!branch_join && py_k93_latch_join(s, c, loop, (uint32_t)original_pc, body_start, end, join)) /* K93 */
+                    && !(!branch_join && py_k96_local_join(s, c, (uint32_t)original_pc, end, join)) /* K96 */
+                    && !py_k96_plain_join(s, c, (uint32_t)original_pc, end, branch_join ? yes->region_exit : join, loop) /* K96 */
+                    && !py_k97_latch_join(s, c, (uint32_t)original_pc, end, branch_join ? yes->region_exit : join, loop) /* K97 */
                     && !py_legacy_control_join(s, c, (uint32_t)original_pc, end,
                         branch_join ? yes->region_exit : join))
                     goto control;
                 if (!yes->first && !top && !yes_top && !no_top && no->first && branch_join)
                     (void)py_legacy_empty_arm57(s, c, yes, a, (uint32_t)original_pc, body_start, target, yes_end, join, loop);
+                if (!yes->first && !top && !yes_top && !no_top && no->first && branch_join) /* K96 */
+                    (void)py_k96_empty_arm(s, c, yes, a, (uint32_t)original_pc, body_start, target, yes_end, join, loop);
+                if (py_k96_open_arm(c, body_start, target, no->first != NULL)) /* K96 */
+                    goto control;
                 if (yes_top != top || no_top != top || top || !yes->first || !stmt(s, c, PS_IF, a, NULL))
                     goto control;
                 c->last->body = yes->first;

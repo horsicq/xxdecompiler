@@ -303,7 +303,7 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
             const py_op *a = ops + copy + j, *b = ops + failure + j;
             if ((a->flags & PY_JUMP) || a->id != b->id || a->arg != b->arg || a->flags != b->flags || !same_raw(a, b)) return 0;
             /* 3.12 and 3.13 clone a constant return only as RETURN_CONST. */
-            if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && j && a->id == OP(RETURN_VALUE)
+            if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && j && a->id == OP(RETURN_VALUE) /* K98: 3.14 has no RETURN_CONST */
                 && a->raw.id != OP(RETURN_CONST) && a[-1].id == OP(LOAD_CONST)) return 0;
         }
     }

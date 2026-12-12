@@ -19,11 +19,11 @@ def c(f):
         g()
     return 2
 def d(f):
-    # FALLBACK code object 4; creation site recovered; body unavailable
-    # control-flow region over exception-protected (try/except) code is not recovered
-    ...
-    # CPython 3.8, first line 27; 28 code bytes
-    # 000000  SETUP_FINALLY 10 (to 12) | 000002  LOAD_FAST 0 (f) | 000004  CALL_FUNCTION 0 | 000006  POP_BLOCK | 000008  CALL_FINALLY 2 (to 12) | 000010  RETURN_VALUE | 000012  LOAD_FAST 0 (f) | 000014  POP_JUMP_IF_FALSE 22 (to 22) | 000016  LOAD_GLOBAL 0 (g) | 000018  CALL_FUNCTION 0 | 000020  POP_TOP | 000022  END_FINALLY | 000024  LOAD_CONST 0 (None) | 000026  RETURN_VALUE | 
+    try:
+        return f()
+    finally:
+        if f:
+            g()
 def handled(f):
     # FALLBACK code object 5; creation site recovered; body unavailable
     # legacy shared cleanup entry, pending exit or suite boundary is not proven

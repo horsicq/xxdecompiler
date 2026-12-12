@@ -8,11 +8,11 @@ def fb_a(self):
         elif self.y:
             k()
 def fb_b(self):
-    # FALLBACK code object 2; creation site recovered; body unavailable
-    # control-flow region over exception-protected (try/except) code is not recovered
-    ...
-    # CPython 3.6, first line 14; 26 code bytes
-    # 000000  SETUP_FINALLY 6 (to 8) | 000002  LOAD_GLOBAL 0 (g) | 000004  CALL_FUNCTION 0 | 000006  RETURN_VALUE | 000008  LOAD_FAST 0 (self) | 000010  LOAD_ATTR 1 (x) | 000012  POP_JUMP_IF_FALSE 20 (to 20) | 000014  LOAD_GLOBAL 2 (h) | 000016  CALL_FUNCTION 0 | 000018  POP_TOP | 000020  END_FINALLY | 000022  LOAD_CONST 0 (None) | 000024  RETURN_VALUE | 
+    try:
+        return g()
+    finally:
+        if self.x:
+            h()
 def fb_c(self):
     for i in self:
         try:

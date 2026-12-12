@@ -343,49 +343,14 @@ def match_in_if(jobs, run, log):
     # 000090  LOAD_CONST 0 (None)
     # 000092  RETURN_VALUE
 def control_no_continue(jobs, run, log):
-    # FALLBACK code object 36; creation site recovered; body unavailable
-    # control-flow region over exception-protected (try/except) code is not recovered
-    ...
-    # CPython 3.11, first line 322; 104 code bytes
-    # 000000  RESUME 0
-    # 000002  LOAD_FAST 0 (jobs)
-    # 000004  GET_ITER
-    # 000006  FOR_ITER 46 (to 100)
-    # 000008  STORE_FAST 3 (job)
-    # 000010  LOAD_FAST 3 (job)
-    # 000012  POP_JUMP_FORWARD_IF_FALSE 42 (to 98)
-    # 000014  LOAD_FAST 2 (log)
-    # 000016  POP_JUMP_FORWARD_IF_TRUE 40 (to 98)
-    # 000018  NOP
-    # 000020  PUSH_NULL
-    # 000022  LOAD_FAST 1 (run)
-    # 000024  LOAD_FAST 3 (job)
-    # 000026  PRECALL 1
-    # 000030  CALL 1
-    # 000040  POP_TOP
-    # 000042  PUSH_NULL
-    # 000044  LOAD_FAST 2 (log)
-    # 000046  LOAD_FAST 3 (job)
-    # 000048  PRECALL 1
-    # 000052  CALL 1
-    # 000062  POP_TOP
-    # 000064  JUMP_BACKWARD 30 (to 6)
-    # 000066  PUSH_EXC_INFO
-    # 000068  LOAD_GLOBAL 0 (AttributeError)
-    # 000080  CHECK_EXC_MATCH
-    # 000082  POP_JUMP_FORWARD_IF_FALSE 3 (to 90)
-    # 000084  POP_TOP
-    # 000086  POP_EXCEPT
-    # 000088  JUMP_BACKWARD 42 (to 6)
-    # 000090  RERAISE 0
-    # 000092  COPY 3
-    # 000094  POP_EXCEPT
-    # 000096  RERAISE 1
-    # 000098  JUMP_BACKWARD 47 (to 6)
-    # 000100  LOAD_CONST 0 (None)
-    # 000102  RETURN_VALUE
-    # exception table: 12 encoded bytes (validated)
-    # exception bytes +0: 8a 0b 21 02 a1 0a 2e 05 ad 01 2e 05
+    for job in jobs:
+        if job and not log:
+            try:
+                run(job)
+            except AttributeError:
+                continue
+            else:
+                log(job)
 def control_if(jobs, run, log):
     for job in jobs:
         if job and log:

@@ -95,7 +95,7 @@
   "reasons": {
    "3.10/3.12 copy a short return block into every jump to it": 3,
    "POP_EXCEPT does not restore an exact legacy handler state": 2,
-   "control-flow region over exception-protected (try/except) code is not recovered": 33,
+   "control-flow region over exception-protected (try/except) code is not recovered": 32,
    "exception stacksize retains unproven optimizer history": 2,
    "irreducible normal-flow graph": 1,
    "legacy block stack or value depth differs at join": 171,
@@ -104,8 +104,8 @@
    "unreachable compiler block requires scope/exit provenance": 6
   },
   "statuses": {
-   "fallback": 222,
-   "verified": 6
+   "fallback": 221,
+   "verified": 7
   }
  },
  "fixture-closure_call": {

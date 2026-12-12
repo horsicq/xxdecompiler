@@ -19,11 +19,11 @@ def c(f):
         g()
     return 2
 def d(f):
-    # FALLBACK code object 4; creation site recovered; body unavailable
-    # control-flow region over exception-protected (try/except) code is not recovered
-    ...
-    # CPython 3.6, first line 27; 24 code bytes
-    # 000000  SETUP_FINALLY 6 (to 8) | 000002  LOAD_FAST 0 (f) | 000004  CALL_FUNCTION 0 | 000006  RETURN_VALUE | 000008  LOAD_FAST 0 (f) | 000010  POP_JUMP_IF_FALSE 18 (to 18) | 000012  LOAD_GLOBAL 0 (g) | 000014  CALL_FUNCTION 0 | 000016  POP_TOP | 000018  END_FINALLY | 000020  LOAD_CONST 0 (None) | 000022  RETURN_VALUE | 
+    try:
+        return f()
+    finally:
+        if f:
+            g()
 def handled(f):
     try:
         return f()

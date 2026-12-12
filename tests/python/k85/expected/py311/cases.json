@@ -273,7 +273,7 @@
  "edits-loop_jumps-try_quiet": {
   "reasons": {
    "3.11 places a try's else suite before its handlers; no jump from outside the try enters it": 42,
-   "control-flow region over exception-protected (try/except) code is not recovered": 27,
+   "control-flow region over exception-protected (try/except) code is not recovered": 24,
    "exception protocol allocation/shape limit": 1,
    "incompatible stack types at control-flow join": 2,
    "irreducible normal-flow graph": 1,
@@ -284,8 +284,8 @@
    "unreachable compiler block requires scope/exit provenance": 2
   },
   "statuses": {
-   "fallback": 244,
-   "verified": 1
+   "fallback": 241,
+   "verified": 4
   }
  },
  "edits-loop_jumps-try_skip": {
@@ -507,8 +507,8 @@
    ""
   ],
   "try_quiet": [
-   "refused",
-   "control-flow region over exception-protected (try/except) code is not recovered"
+   "verified",
+   ""
   ],
   "try_skip": [
    "verified",

@@ -42,11 +42,9 @@ def locked_bare_return(self, emit):
         emit(self.handle)
         self.handle = None
 def guarded_insert(self, data, sink):
-    if self.ready:
-        if not self.paused:
-            try:
-                head = data[0:data.index(' ')]
-            except ValueError:
-                head = ''
-            sink.append((head, data))
-            return None
+    if self.ready and not self.paused:
+        try:
+            head = data[0:data.index(' ')]
+        except ValueError:
+            head = ''
+        sink.append((head, data))

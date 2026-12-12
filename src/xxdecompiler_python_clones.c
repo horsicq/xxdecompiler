@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_precedence.h"
 #include "xxdecompiler_python_values.h"
+#include "xxdecompiler_python_k97.h" /* K97 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define REDIRECT_LIMIT 256u
@@ -109,15 +110,17 @@ bool py_clone_exits(py_source *s, py_code *c, const xxbyte_python_code_view *vie
     uint32_t sources[REDIRECT_LIMIT], targets[REDIRECT_LIMIT], marked[REDIRECT_LIMIT];
     unsigned count = 0, marks = 0;
     bool limit = false;
+    bool k97 = view->exception_table_size != 0; /* K97: protected code, revalidated by py_k97_clone_revalidate */
     if ((c->view.mode != XXBYTE_PYTHON_MODE(3, 10) && c->view.mode != XXBYTE_PYTHON_MODE(3, 11))
-        || view->exception_table_size || n->generator || (c->view.metadata.flags & (0x20u | 0x80u | 0x200u))
+        || n->generator || (c->view.metadata.flags & (0x20u | 0x80u | 0x200u))
         || n->count < 4 || n->count > PY_MAX_OPS) return true;
     unsigned candidates = 0;
     for (uint32_t j = 0; j < n->count; j++)
     {
         if (!s->work) return false;
         --s->work;
-        if (n->ops[j].flags & (PY_SETUP | PY_GEN_SKIP | PY_GEN_EXPR | PY_ASYNC_FOR)) return true;
+        if (n->ops[j].flags & (PY_GEN_SKIP | PY_GEN_EXPR | PY_ASYNC_FOR)) return true;
+        if (n->ops[j].flags & PY_SETUP) k97 = true; /* K97 */
         candidates += n->ops[j].id == OP(RETURN_VALUE);
     }
     if (candidates < 2) return true;
@@ -186,7 +189,7 @@ bool py_clone_exits(py_source *s, py_code *c, const xxbyte_python_code_view *vie
         n->ops[copy + 1].flags |= PY_LEGACY_DEAD;
         marked[marks++] = copy;
     }
-    if (!limit && revalidate(view, n))
+    if (!limit && (k97 ? py_k97_clone_revalidate(view, n, implicit, sources, targets, count) : revalidate(view, n))) /* K97 */
     {
         if (!s->k42_clones)
         {
@@ -233,7 +236,11 @@ static int dropped(py_source *s, const py_code *c, const py_stmt *first, bool te
         }
         else
         {
-            if (st->handlers) return 0;
+            for (const py_handler *h = st->handlers; h; h = h->next) /* K97: handler suites hold no dropped exit */
+            {
+                int x = dropped(s, c, h->body, false, depth + 1);
+                if (x <= 0) return x;
+            }
             a = dropped(s, c, st->body, false, depth + 1);
             b = dropped(s, c, st->orelse, false, depth + 1);
             f = dropped(s, c, st->finalbody, false, depth + 1);

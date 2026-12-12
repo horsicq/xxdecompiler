@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_signature314.h"
 #include "xxdecompiler_python_review314.h"
+#include "xxdecompiler_python_k98.h" /* K98 */
 #include <string.h>
 #include <stdio.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -444,6 +445,8 @@ bool py314_same_value(py_source *s, xxbyte_python_object a, xxbyte_python_object
  * malformed pool or exhausted work. */
 uint32_t py314_pool_find(py_source *s, py_code *c, xxbyte_python_object object)
 {
+    uint32_t k98 = py_k98_pool_find(s, c, object); /* K98: indexed lookup, same first slot */
+    if (k98 != UINT32_MAX - 2) return k98;
     for (uint32_t i = 0; i < c->view.metadata.const_count; ++i)
     {
         xxbyte_python_object candidate;

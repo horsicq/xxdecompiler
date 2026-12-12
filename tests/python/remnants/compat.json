@@ -176,5 +176,29 @@
     "status": "verified",
     "original_sha256": "250b131578781fe31cb6c72938967f360bcf7a325fd5425a7e08c4106fe13838",
     "replacement_sha256": "b6063f2644380b9dc942edec2cbec7827526529306ddbdab16d85eb12ab79392"
+  },
+  "fixtures/expected/py312/integration/delegation_except.py": {
+    "snapshot": "K97/py312/integration/delegation_except.py",
+    "status": "verified",
+    "original_sha256": "4460961f1201d5e0bf53959411b325e3a686b0178b66cef129bd7470ee915ef8",
+    "replacement_sha256": "d6fa98bf9a901c0ecf17faa8e3e5a293695da83999003da3f29c033d94c7a928"
+  },
+  "fixtures/expected/py313/integration/delegation_except.py": {
+    "snapshot": "K97/py313/integration/delegation_except.py",
+    "status": "verified",
+    "original_sha256": "4460961f1201d5e0bf53959411b325e3a686b0178b66cef129bd7470ee915ef8",
+    "replacement_sha256": "d6fa98bf9a901c0ecf17faa8e3e5a293695da83999003da3f29c033d94c7a928"
+  },
+  "fixtures/expected/py312/integration/suspension_else.py": {
+    "snapshot": "K97/py312/integration/suspension_else.py",
+    "status": "verified",
+    "original_sha256": "dcca12be6c0b353a91a3b1b87588035b6b0d6b0725e6ddacf9f8736e6c2d5706",
+    "replacement_sha256": "80cf7062e7bedb742e5a91ac9a99df3f69ea86653af450f7d67ecdbace2240e1"
+  },
+  "fixtures/expected/py313/integration/suspension_else.py": {
+    "snapshot": "K97/py313/integration/suspension_else.py",
+    "status": "verified",
+    "original_sha256": "dcca12be6c0b353a91a3b1b87588035b6b0d6b0725e6ddacf9f8736e6c2d5706",
+    "replacement_sha256": "80cf7062e7bedb742e5a91ac9a99df3f69ea86653af450f7d67ecdbace2240e1"
   }
 }

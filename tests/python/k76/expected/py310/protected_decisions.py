@@ -97,44 +97,14 @@ def values_after_try(first, second, effect):
             return chosen
     return other
 def return_in_protected_loop(items, effect, other):
-    # FALLBACK code object 7; creation site recovered; body unavailable
-    # stack/creation-site shape is not safely representable
-    ...
-    # CPython 3.10, first line 89; 68 code bytes
-    # 000000  SETUP_FINALLY 19 (to 40)
-    # 000002  LOAD_FAST 0 (items)
-    # 000004  GET_ITER
-    # 000006  FOR_ITER 13 (to 34)
-    # 000008  STORE_FAST 3 (item)
-    # 000010  LOAD_FAST 3 (item)
-    # 000012  POP_JUMP_IF_FALSE 12 (to 24)
-    # 000014  LOAD_FAST 3 (item)
-    # 000016  ROT_TWO
-    # 000018  POP_TOP
-    # 000020  POP_BLOCK
-    # 000022  RETURN_VALUE
-    # 000024  LOAD_FAST 1 (effect)
-    # 000026  LOAD_FAST 3 (item)
-    # 000028  CALL_FUNCTION 1
-    # 000030  POP_TOP
-    # 000032  JUMP_ABSOLUTE 3 (to 6)
-    # 000034  POP_BLOCK
-    # 000036  LOAD_CONST 2 (9)
-    # 000038  RETURN_VALUE
-    # 000040  DUP_TOP
-    # 000042  LOAD_GLOBAL 0 (ValueError)
-    # 000044  JUMP_IF_NOT_EXC_MATCH 33 (to 66)
-    # 000046  POP_TOP
-    # 000048  POP_TOP
-    # 000050  POP_TOP
-    # 000052  LOAD_FAST 2 (other)
-    # 000054  LOAD_CONST 1 (1)
-    # 000056  CALL_FUNCTION 1
-    # 000058  POP_TOP
-    # 000060  POP_EXCEPT
-    # 000062  LOAD_CONST 2 (9)
-    # 000064  RETURN_VALUE
-    # 000066  RERAISE 0
+    try:
+        for item in items:
+            if item:
+                return item
+            effect(item)
+    except ValueError:
+        other(1)
+    return 9
 def else_test_after_try(text, effect):
     # FALLBACK code object 8; creation site recovered; body unavailable
     # effectful continuation after restoring exception state is not factored

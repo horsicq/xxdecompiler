@@ -21,6 +21,7 @@
 #include "xxdecompiler_python_flow314.h"
 #include "xxdecompiler_python_k91.h"
 #include "xxdecompiler_python_k94.h"
+#include "xxdecompiler_python_k98.h" /* K98 */
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -241,6 +242,7 @@ static long run(model *m, uint32_t *first)
         const py_op *a = ops + i, *b = ops + i + 1;
         bool la = m->load[i] != 0, lb = m->load[i + 1] != 0, sa = is_store(a), sb = is_store(b);
         if (m->leader[i + 1] || !m->group[i] || m->group[i] != m->group[i + 1] || a->arg >= 16 || b->arg >= 16) continue;
+        if (sa && py_k98_restore_store(m->s, c, i)) continue; /* K98: STORE_FAST_MAYBE_NULL */
         if (la && lb) { m->mi[i + 1] = (uint32_t)i; ++i; }
         else if (sa && lb) { m->mi[i + 1] = (uint32_t)i; m->convertible[i] = 0; ++i; }
         else if (sa && sb) ++i;
@@ -463,7 +465,7 @@ static bool collect_tries(py_source *s, py_stmt *st, try_site *sites, size_t *co
             bool exiting = true;
             for (py_handler *h = st->handlers; h; h = h->next)
                 if (!exits(h->body, 0)) exiting = false;
-            if (exiting)
+            if (exiting || py_k98_try_cut(st)) /* K98 */
             {
                 if (*count == cap) return false;
                 try_site *t = sites + (*count)++;
@@ -574,6 +576,7 @@ static int line_groups(model *m, bool single_line)
         uint32_t g = b->store < m->n ? lookup(&lines, b->identity) : 0;
         if (g) m->group[b->store] = g;
     }
+    if (!single_line) py_k98_exit_copy_groups(m->s, c, m->group, m->n); /* K98 */
     for (size_t i = 1; i < m->n; i++)
         if (!m->group[i] && (m->load[i] || is_store(c->norm.ops + i))) m->group[i] = m->group[i - 1];
     return 1;
@@ -702,6 +705,7 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
     {
         size_t lo = 0, hi = 0;
         if (t < site_count) { lo = 0; hi = sites[t].st->finalbody ? sites[t].current : sites[t].count; }
+        if (t < site_count && py_k98_try_cut(sites[t].st)) hi = sites[t].current; /* K98: no else/outside choice */
         size_t best = t < site_count ? sites[t].current : 0;
         long best_deviations = -1;
         for (size_t k = t < site_count ? lo : 0; k <= hi; k++)

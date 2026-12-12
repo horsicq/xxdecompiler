@@ -484,8 +484,8 @@
    ""
   ],
   "async_try": [
-   "refused",
-   "control-flow region over exception-protected (try/except) code is not recovered"
+   "verified",
+   ""
   ],
   "async_with_after": [
    "verified",

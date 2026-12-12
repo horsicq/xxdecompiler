@@ -30,6 +30,8 @@
 #include "xxdecompiler_python_k92.h" /* K92 */
 #include "xxdecompiler_python_k93.h" /* K93 */
 #include <string.h>
+#include "xxdecompiler_python_k97.h" /* K97 */
+#include "xxdecompiler_python_k42.h" /* K97: py_clone_map */
 #define OP(n) XXBYTE_PYTHON_ID_##n
 bool py_exception_preflight(const py_norm *n, xxdecompiler_unit_code_result *r)
 {
@@ -408,6 +410,12 @@ static bool implicit_none(py_source *s, py_code *c, py_stmt *st)
 {
     if (!st || st->kind != PS_RETURN || !st->a || st->a->kind != PE_CONST || !none_constant(s, c, st->a->first_op)) return false;
     uint32_t origin = st->a->first_op;
+    /* K97: a copy K42 proved implicit (redirected entries of protected 3.10/3.11 code). */
+    const uint8_t *k97_copies = py_clone_map(s, c);
+    if (k97_copies && origin < c->norm.count && k97_copies[origin]) return true;
+    int k97_marked = py_k97_marked_return(s, c, origin); /* K97: a return after a try's line marker NOP */
+    if (k97_marked == 2) py_reason(c->result, c->norm.ops + origin, "return after a line-marker NOP has no line proof");
+    if (k97_marked) return false;
     /* K47: the compiler copies an implicit exit for every predecessor, so a
      * return entered by two ordinary edges is a shared source statement. */
     unsigned entries = origin && !(c->norm.ops[origin - 1].flags & PY_STOP) && !nonjump(c->norm.ops + origin - 1)
@@ -1072,7 +1080,9 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             if (c->norm.ops[pc].raw.id != OP(SETUP_LOOP) && c->norm.ops[pc].raw.id != OP(POP_BLOCK)) return 0;
         }
     for (py_try_region *r = c->tries; r; r = r->next)
-        if (!r->active && (r->first == first || r->first == start) && (!region || r->after > region->after)) region = r;
+        if (!r->active && (r->first == first || r->first == start
+                || (r->first == first + 1 && py_k97_forever_marker(s, c, first + 1))) /* K97 */
+            && (!region || r->after > region->after)) region = r;
     if (!region) return 0;
     if (start > first && first + 1 < c->norm.count && c->block_count
         && (c->loops[(size_t)c->block_at[first] * c->block_count + c->block_at[first]]
@@ -1105,6 +1115,12 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     py_code body, otherwise, continuation;
     size_t top = 0;
     uint32_t protected_end = region->protected_end, normal_end = region->dispatch, common = 0, join = region->after;
+    normal_end = py_k97_tail_limit(c, protected_end, normal_end); /* K97: trailing await-throw stubs are machinery */
+    if (py_k97_covered_exit(c, region, protected_end)) /* K97 */
+    {
+        py_reason(c->result, ops + protected_end - 1, "try entry covers the jump that leaves its protected body");
+        goto refuse;
+    }
     bool sequential_context = false, literal_tail = false;
     int composed = py_compose_try_bounds(s, c, region, end, loop, &protected_end, &normal_end, &join);
     if (composed < 0) goto refuse;

@@ -475,6 +475,7 @@ static bool detached_definition(py_source *s, xdc_writer *w, size_t index, unsig
         return false;
     ++s->detached_depth;
     ok = py_print_body(s, w, index, depth + 1);
+    if (!ok && !c->result->reason[0]) py_reason(c->result, NULL, "source constant/expression/signature is not faithfully representable"); /* K98: lets py_creation_declined prepare its children */
     --s->detached_depth;
     if (!xdc_writer_indent(w, -1))
         return false;

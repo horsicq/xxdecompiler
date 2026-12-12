@@ -859,61 +859,12 @@ async def async_with_after(jobs, run, log):
             run(job)
         continue
 async def async_try(jobs, run, log):
-    # FALLBACK code object 55; creation site recovered; body unavailable
-    # control-flow region over exception-protected (try/except) code is not recovered
-    ...
-    # CPython 3.13, first line 471; 114 code bytes
-    # 000000  RETURN_GENERATOR
-    # 000002  POP_TOP
-    # 000004  RESUME 0
-    # 000006  LOAD_FAST 0 (jobs)
-    # 000008  GET_AITER
-    # 000010  GET_ANEXT
-    # 000012  LOAD_CONST 0 (None)
-    # 000014  SEND 3 (to 24)
-    # 000018  YIELD_VALUE 1
-    # 000020  RESUME 3
-    # 000022  JUMP_BACKWARD_NO_INTERRUPT 5 (to 14)
-    # 000024  END_SEND
-    # 000026  STORE_FAST 3 (job)
-    # 000028  NOP
-    # 000030  LOAD_FAST 1 (run)
-    # 000032  PUSH_NULL
-    # 000034  LOAD_FAST 3 (job)
-    # 000036  CALL 1
-    # 000044  GET_AWAITABLE 0
-    # 000046  LOAD_CONST 0 (None)
-    # 000048  SEND 3 (to 58)
-    # 000052  YIELD_VALUE 1
-    # 000054  RESUME 3
-    # 000056  JUMP_BACKWARD_NO_INTERRUPT 5 (to 48)
-    # 000058  END_SEND
-    # 000060  POP_TOP
-    # 000062  JUMP_BACKWARD 28 (to 10)
-    # 000066  CLEANUP_THROW
-    # 000068  JUMP_BACKWARD_NO_INTERRUPT 23 (to 24)
-    # 000070  CLEANUP_THROW
-    # 000072  JUMP_BACKWARD_NO_INTERRUPT 8 (to 58)
-    # 000074  PUSH_EXC_INFO
-    # 000076  LOAD_GLOBAL 0 (KeyError)
-    # 000086  CHECK_EXC_MATCH
-    # 000088  POP_JUMP_IF_FALSE 3 (to 98)
-    # 000092  POP_TOP
-    # 000094  POP_EXCEPT
-    # 000096  JUMP_BACKWARD_NO_INTERRUPT 18 (to 62)
-    # 000098  RERAISE 0
-    # 000100  COPY 3
-    # 000102  POP_EXCEPT
-    # 000104  RERAISE 1
-    # 000106  END_ASYNC_FOR
-    # 000108  RETURN_CONST 0 (None)
-    # 000110  CALL_INTRINSIC_1 3 (INTRINSIC_STOPITERATION_ERROR)
-    # 000112  RERAISE 1
-    # exception table: 60 encoded bytes (validated)
-    # exception bytes +0: 82 03 37 01 85 04 35 02 89 01 21 06 8a 03 35 02
-    # exception bytes +16: 8d 01 37 01 8f 0b 25 02 9a 01 23 06 9b 04 25 02
-    # exception bytes +32: 9f 02 37 01 a1 01 35 02 a3 01 25 02 a5 0a 32 05
-    # exception bytes +48: af 02 37 01 b1 01 32 05 b2 05 37 01
+    async for job in jobs:
+        try:
+            await run(job)
+        except KeyError:
+            pass
+        continue
 def lambda_body(jobs, run, log):
     for job in jobs:
         if job:
