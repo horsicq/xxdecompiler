@@ -1,0 +1,165 @@
+{
+ "empty_arms": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "close_after": [
+   "fallback",
+   "fallback",
+   "finally cleanup requires P8 pending-exit recovery"
+  ],
+  "finally_arm": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "guarded": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "handler_value": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "keep_any": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "keep_missing": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "module_loop": {
+  "<module>": [
+   "fallback",
+   "fallback",
+   "legacy try normal exit is not JUMP_FORWARD"
+  ],
+  "Spinner": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "wait_forever": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "plain_join": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "days": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "pick": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "scan": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "walk": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "walk_short": [
+   "structured",
+   "verified",
+   ""
+  ]
+ },
+ "protected_for": {
+  "<module>": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "bare_handler": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "break_handler": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "early_exit": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "first_open": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "first_open_none": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "first_value": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "handler_return": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "named_handler": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "plain_return": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "tested_return": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "two_handlers": [
+   "structured",
+   "verified",
+   ""
+  ],
+  "with_block": [
+   "fallback",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  "with_else": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  "with_finally": [
+   "fallback",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ]
+ }
+}
