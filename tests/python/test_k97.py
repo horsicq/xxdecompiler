@@ -35,8 +35,8 @@ REQUIRED = {
     ('forever_try', 'serve'): ('py311', 'py312', 'py313'), ('forever_try', 'poll'): ALL, ('forever_try', 'read_all'): ('py311',),
     ('protected_exits', 'close'): ALL, ('protected_exits', 'feed'): ALL, ('protected_exits', 'release'): ALL,
     ('protected_exits', 'shutdown'): ALL,
-    ('loop_returns', 'first_match'): OLD, ('loop_returns', 'first_ready'): OLD, ('loop_returns', 'lookup'): OLD,
-    ('loop_returns', 'find_line'): OLD,
+    ('loop_returns', 'first_match'): ALL, ('loop_returns', 'first_ready'): ALL,  # K100: first_match verified on 3.12/3.13 ('loop_returns', 'lookup'): OLD,
+    ('loop_returns', 'find_line'): ALL,
     ('await_tails', 'feed_input'): ALL, ('await_tails', 'notify'): ALL, ('await_tails', 'refresh'): ALL,
     ('await_tails', 'stream'): ALL,
     ('near_misses', 'break_in_handler'): ALL, ('near_misses', 'tests_after_try'): NEW,
@@ -56,8 +56,8 @@ REFUSED = {
     ('near_misses', 'tests_after_try'): (OLD, 'control-flow region over exception-protected'),
     # the try has a finally suite instead of a handler (implicit-return spelling)
     ('near_misses', 'try_finally_after_tests'): (OLD, 'redirected terminal exit copies need the implicit-return spelling'),
-    # 3.12+ leave the loop's false-edge jump outside the exception table (line-dependent coverage)
-    ('loop_returns', 'first_match'): (NEW, 'protected suite has unproven line-dependent loop-jump coverage'),
+    # K100: 3.12+ leave the loop's false-edge jump outside the exception table; an explicit `continue` spelling would
+    # be covered, so the uncovered jump proves the positive suite (py_k100_positive) and first_match now verifies.
 }
 # One-fact edits that must be refused: (fixture, function, edit, releases, reason prefix).
 EDIT_REFUSED = (

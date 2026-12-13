@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_k48.h"
+#include "xxdecompiler_python_k99.h" /* K99 */
 #include "xxdecompiler_python_k42.h"
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_tables.h"
@@ -453,11 +454,11 @@ int py_k48_negated_and(py_source *s, py_code *c, size_t index, uint32_t pc, uint
     uint32_t end, py_expr **value, py_loop *loop, unsigned depth)
 {
     const py_op *ops = c->norm.ops;
-    if (c->exception_count || c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+    if (c->exception_count || (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && !py_k99_negated_and(c, pc)) /* K99 */
         || (c->view.mode > XXBYTE_PYTHON_MODE(3, 13) && !py314_unprotected_input(s, c))
         || pc >= end || end > c->norm.count || ops[pc].id != OP(POP_JUMP_IF_TRUE) || !(ops[pc].flags & PY_POP)
         || *target != ops[pc].target || *target <= pc + 1 || *target >= end || *body != pc + 1
-        || k48_identity(c, pc) || !*value) return 0;
+        || k48_identity(c, pc) || py_k99_identity(c, pc) /* K99 */ || !*value) return 0;
     /* The next test of this expression run must leave to the same target. */
     uint32_t test = pc + 1;
     while (test < *target && !(ops[test].flags & (PY_JUMP | PY_STOP)))
@@ -467,6 +468,7 @@ int py_k48_negated_and(py_source *s, py_code *c, size_t index, uint32_t pc, uint
     }
     if (test == pc + 1 || test >= *target || !k48_pop_test(ops + test) || !(ops[test].flags & PY_POP)
         || ops[test].target != *target) return 0;
+    if (!py_k99_negated_body(c, *target)) return 0; /* K99 */
     /* Every term py_tail_condition will lift must have a faithful spelling. */
     for (uint32_t at = pc + 1; at < *target;)
     {
@@ -478,7 +480,7 @@ int py_k48_negated_and(py_source *s, py_code *c, size_t index, uint32_t pc, uint
         }
         if (t >= *target || !k48_pop_test(ops + t) || !(ops[t].flags & PY_POP) || ops[t].target != *target) break;
         if (t + 1 < end && ops[t + 1].id == OP(LOAD_ASSERTION_ERROR)) return 0;
-        if (ops[t].id == OP(POP_JUMP_IF_TRUE) && k48_identity(c, t)) return 0;
+        if (ops[t].id == OP(POP_JUMP_IF_TRUE) && (k48_identity(c, t) || py_k99_identity(c, t))) return 0; /* K99 */
         at = t + 1;
     }
     py_expr *negated = py_branch_condition(s, ops + pc, *value);

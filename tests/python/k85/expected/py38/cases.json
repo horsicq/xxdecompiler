@@ -59,7 +59,7 @@
  "edits-loop_jumps-drain_skip": {
   "reasons": {
    "control-flow region is not a recovered branch/loop shape: backward conditional edge": 17,
-   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 6,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 5,
    "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
    "legacy dead backward edge has no live loop-header provenance": 1,
    "legacy jump to an unconditional jump is not threaded although its final address fits": 1,
@@ -67,8 +67,8 @@
    "stack depth differs at control-flow join": 25
   },
   "statuses": {
-   "fallback": 53,
-   "verified": 10
+   "fallback": 52,
+   "verified": 11
   }
  },
  "edits-loop_jumps-guarded": {

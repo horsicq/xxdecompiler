@@ -17,9 +17,8 @@ def guarded(first, second):
         return 1
     return 0
 def leading(first, second):
-    if not first:
-        if second:
-            act()
+    if not first and second:
+        act()
     after()
     return None
 def both(first, second):

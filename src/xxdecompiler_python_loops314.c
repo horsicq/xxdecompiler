@@ -9,6 +9,7 @@
 #include "xxdecompiler_python_k72.h"
 #include "xxdecompiler_python_k91.h"
 #include "xxdecompiler_python_k94.h"
+#include "xxdecompiler_python_k101.h" /* K101 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define TEST_CAP 32u
@@ -44,11 +45,13 @@ static bool expression(const py_op *p)
 }
 static bool false_test(const py_op *p)
 {
-    return p->id == OP(POP_JUMP_IF_FALSE) || p->id == OP(POP_JUMP_IF_NONE) || p->id == OP(POP_JUMP_IF_NOT_NONE);
+    return p->id == OP(POP_JUMP_IF_FALSE) || p->id == OP(POP_JUMP_IF_NONE) || p->id == OP(POP_JUMP_IF_NOT_NONE)
+        || p->id == OP(POP_JUMP_IF_TRUE); /* K101: a negated test exits on true */
 }
 static py_expr *predicate(py_source *s, const py_op *p, py_expr *value)
 {
     if (p->id == OP(POP_JUMP_IF_FALSE)) return value;
+    if (p->id == OP(POP_JUMP_IF_TRUE)) return py_k101_not(s, value); /* K101 */
     py_expr *none = py_new_expr(s, PE_NAME), *e = py_new_expr(s, PE_COMPARE);
     if (!none || !e) return NULL;
     none->text = "None"; none->flags = 1;

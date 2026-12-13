@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_legacy_tests.h"
+#include "xxdecompiler_python_k99.h" /* K99 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define VALUE_CAP 4096u
@@ -144,7 +145,7 @@ int py_values_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
     const py_op *ops = c->norm.ops;
     uint8_t *reached;
     uint32_t leaves[LEAF_CAP], count = 0, finish = pc, conditions = 0;
-    if (c->values_disabled || !supported(c) || depth >= 56 || !*top || *top >= PY_MAX_STACK
+    if (c->values_disabled || !(supported(c) || py_k99_values_supported(c)) /* K99 */ || depth >= 56 || !*top || *top >= PY_MAX_STACK
         || pc >= end || end > c->norm.count || c->value_graph
         || (!test(ops + pc) && ops[pc].id != OP(JUMP_IF_FALSE_OR_POP)
             && ops[pc].id != OP(JUMP_IF_TRUE_OR_POP))) return 0;
@@ -159,6 +160,7 @@ int py_values_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
     if (*top > 1 && !duplicate && stack[*top-1]->kind == PE_COMPARE
         && stack[*top-1]->b == stack[*top-2]) return 0;
     size_t merged_top = *top - (duplicate ? 1u : 0u);
+    if (!py_k99_values_prescan(s, c, pc, end)) return 0; /* K99 */
     reached = (uint8_t *)xdc_arena_alloc(&s->arena, VALUE_CAP);
     if (!reached || s->work < VALUE_CAP) return -1;
     s->work -= VALUE_CAP;
@@ -192,7 +194,7 @@ int py_values_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
             if (p->target + 1 > finish) finish = p->target + 1;
             if (!(p->flags & PY_COND)) continue;
         }
-        else if (!continuation(p) && !boolean_copy(c, j, end)) return 0;
+        else if (!continuation(p) && !boolean_copy(c, j, end) && !py_k99_values_chain(c, j, end)) return 0; /* K99 */
         if (j + 1 >= end || j + 1 - pc >= VALUE_CAP) return 0;
         reached[j+1-pc] = 1;
     }
@@ -225,7 +227,8 @@ int py_values_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
             || ops[j].id == OP(BUILD_STRING)) extended = true;
     for (uint32_t j = pc + 1; j < finish; ++j)
     {
-        if (expression(ops + j) || (ops[j].flags & (PY_JUMP | PY_STOP)) || boolean_copy(c, j, finish)) continue;
+        if (expression(ops + j) || (ops[j].flags & (PY_JUMP | PY_STOP)) || boolean_copy(c, j, finish)
+            || py_k99_values_chain(c, j, finish)) continue; /* K99 */
         if (ops[j].id == OP(POP_TOP) && (j == pc + 1 && duplicate)) continue;
         bool suffix = false;
         for (uint32_t i = 0; i < count; ++i)
@@ -280,11 +283,13 @@ int py_values_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
         if (!s->work) return -1;
         --s->work;
         if (!(ops[j].flags & PY_JUMP)) continue;
+        if (py_k99_unthreaded(c, j)) return 0; /* K99 */
         if ((j < pc || j >= finish) && ops[j].target > pc && ops[j].target < finish) return 0;
         for (uint32_t i = 0; i < count; ++i)
         {
             uint32_t first = leaves[i] + 1 - length;
             if (ops[j].target > first && ops[j].target <= leaves[i]) return 0;
+            if (i + 1 < count && ops[j].target == first && py_k99_values_supported(c)) return 0; /* K99: 3.6-3.9 never name a copy */
             /* Mixing copied tails with an ordinary shared statement tail
              * retains an enclosing if/else history. A Boolean keep edge is
              * the one proven value edge that may share the terminal suffix. */

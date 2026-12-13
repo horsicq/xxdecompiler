@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_legacy_tests.h"
+#include "xxdecompiler_python_k99.h" /* K99 */
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_latch.h"
 #include "xxdecompiler_python_legacy_control.h"
@@ -141,9 +142,9 @@ int py_legacy_chain_test(py_source *s, py_code *c, size_t index, uint32_t pc, ui
         || stack[0] != (*value)->b || (*value)->first_op == PY_NO_INDEX) return 0;
     uint32_t cleanup = ops[pc].target;
     if (cleanup <= pc + 2 || cleanup + 2 >= end || ops[cleanup].id != OP(POP_TOP)
-        || !plain_jump(ops + cleanup + 1)) return 0;
+        || !(plain_jump(ops + cleanup + 1) || py_k99_chain_cleanup(s, c, cleanup + 1, end))) return 0; /* K99 */
     uint32_t failure = ops[cleanup + 1].target, first = (*value)->first_op;
-    if (failure > end || first > pc) return 0;
+    if ((failure > end && py_k99_chain_thread(s, c, failure, end) == PY_NO_INDEX) || first > pc) return 0; /* K99 */
     uint32_t tests[TEST_CAP], starts[TEST_CAP], at = pc + 1, final = PY_NO_INDEX;
     unsigned count = 0;
     /* Prove every edge, including the two jumps around the POP_TOP. No
@@ -168,6 +169,7 @@ int py_legacy_chain_test(py_source *s, py_code *c, size_t index, uint32_t pc, ui
         at = next + 1;
     }
     if (final == PY_NO_INDEX) return 0;
+    if (failure > end) failure = end; /* K99: threaded through the arm exit */
     if (failure <= cleanup + 2)
     {
         /* A loop-tail chain has had both false edges threaded to the

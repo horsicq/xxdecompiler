@@ -218,8 +218,8 @@
   ],
   [
    "<module>: -> both",
-   "fallback",
-   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+   "verified",
+   ""
   ],
   [
    "<module>: -> choose",
@@ -1273,7 +1273,7 @@
   [
    "<module>: -> grouped",
    "fallback",
-   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
   ],
   [
    "<module>: -> guarded",
@@ -4061,7 +4061,7 @@
   [
    "<module>: -> mixed",
    "fallback",
-   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
   ],
   [
    "<module>: -> grouped",
@@ -4118,7 +4118,7 @@
   [
    "<module>: -> mixed",
    "fallback",
-   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
   ],
   [
    "<module>: -> grouped",
@@ -4740,7 +4740,7 @@
   [
    "<module>: -> named",
    "fallback",
-   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
   ],
   [
    "<module>: -> mixed",
@@ -6116,7 +6116,7 @@
   [
    "<module>: -> pick_more",
    "fallback",
-   "control-flow region is not a recovered branch/loop shape: forward arm join/terminal"
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
   ],
   [
    "<module>: -> named",

@@ -65,6 +65,8 @@
 #include "xxdecompiler_python_k96.h" /* K96 */
 #include "xxdecompiler_python_k97.h" /* K97 */
 #include "xxdecompiler_python_k98.h" /* K98 */
+#include "xxdecompiler_python_k100.h" /* K100 */
+#include "xxdecompiler_python_k101.h" /* K101 */
 #include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -1753,7 +1755,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 && c->expression_base == 1
                 && (!c->exception_count || py_protected_loop_return(s, c, loop, (uint32_t)pc, end)
                     || py_k71_for_return(s, c, loop, (uint32_t)pc, end)
-                    || py_k96_for_return(s, c, loop, (uint32_t)pc, end)) && pc + 2 < end /* K96 */
+                    || py_k96_for_return(s, c, loop, (uint32_t)pc, end) /* K96 */
+                    || py_k101_for_return(s, c, loop, (uint32_t)pc, end)) && pc + 2 < end /* K101 */
                 && c->norm.ops[pc + 1].id == OP(POP_TOP) && c->norm.ops[pc + 2].id == OP(RETURN_VALUE)
                 && pc < loop->normal_exit && dominated(c, loop->header, (uint32_t)pc))
             {
@@ -2312,6 +2315,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 goto shape;
             break;
         case OP(POP_TOP):
+            if (top && py_k101_dead_store(s, c, (uint32_t)pc, stack, top)) { --top; break; } /* K101 */
             if (!top && loop && loop->form == 1)
             {
                 /* Iterator-discard edge stub, proven by the surrounding for
@@ -2550,6 +2554,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     plain = py314_plain_while(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &after);
                 if (!plain && top == 1 && c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
                     plain = py314_while_or(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &after);
+                if (!plain && top == 1 && c->view.mode == XXBYTE_PYTHON_MODE(3, 14)) /* K101 */
+                    plain = py_k101_tail_while(s, c, index, (uint32_t)pc, end, stack[0], loop, depth, &after);
                 if (plain < 0) goto control;
                 if (plain > 0) { top = 0; pc = after - 1; break; }
                 if (top == 1)
@@ -2574,6 +2580,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (lifted > 0) { --top; pc = end - 1; break; }
                 int positive = py_skeleton_positive(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth);
                 if (!positive) positive = py_k67_terminal_or(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth);
+                if (!positive) positive = py_k100_positive(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth); /* K100 */
                 if (positive < 0) goto control;
                 if (positive > 0) { --top; pc = end - 1; break; }
             }
@@ -3114,7 +3121,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 }
                 if (a->kind == PE_COMPARE && a->text && (!strcmp(a->text, "is") || !strcmp(a->text, "is not")
                         || !strcmp(a->text, "in") || !strcmp(a->text, "not in"))
-                    && !(!top && py314_inverted_test(s, c, (uint32_t)pc, a)))
+                    && !(!top && (py314_inverted_test(s, c, (uint32_t)pc, a) || py_k101_inverted_test(s, c, (uint32_t)pc, a))))
                 {
                     py_reason(c->result, p, "inverted identity/membership branch needs a proven positive region");
                     return false;

@@ -18,14 +18,15 @@
  "edits-loop_jumps-drain": {
   "reasons": {
    "3.14 jump enters a NOT_TAKEN marker instead of a source branch target": 6,
-   "control-flow region over exception-protected (try/except) code is not recovered": 9,
+   "control-flow region over exception-protected (try/except) code is not recovered": 8,
    "exception protocol allocation/shape limit": 1,
    "return retains an unproven stack or handler state": 1,
    "stack depth differs at control-flow join": 38,
    "unreachable compiler block requires scope/exit provenance": 5
   },
   "statuses": {
-   "fallback": 60
+   "fallback": 59,
+   "verified": 1
   }
  },
  "edits-loop_jumps-drain_else": {

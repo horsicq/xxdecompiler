@@ -633,7 +633,7 @@ def run_queue(lock, queue, clock, delay, blocking):
     # exception bytes +0: 8c 0a 42 10 05 a0 2d 42 10 05 c2 10 0b 42 20 09
 def module_details(name, error, find, package):
     # FALLBACK code object 13; creation site recovered; body unavailable
-    # stack/creation-site shape is not safely representable
+    # control-flow region over exception-protected (try/except) code is not recovered
     ...
     # CPython 3.14, first line 178; 720 code bytes
     # 000000  RESUME 0

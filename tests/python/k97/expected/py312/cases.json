@@ -88,13 +88,13 @@
   ],
   [
    "first_match",
-   "fallback",
-   "protected suite has unproven line-dependent loop-jump coverage"
+   "verified",
+   ""
   ],
   [
    "first_ready",
-   "fallback",
-   "protected suite has unproven line-dependent loop-jump coverage"
+   "verified",
+   ""
   ],
   [
    "lookup",
@@ -103,8 +103,8 @@
   ],
   [
    "find_line",
-   "fallback",
-   "protected suite has unproven line-dependent loop-jump coverage"
+   "verified",
+   ""
   ]
  ],
  "await_tails": [

@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_legacy_control.h"
+#include "xxdecompiler_python_k99.h" /* K99 */
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_tests.h"
@@ -307,8 +308,8 @@ int py_legacy_control_chain(py_source *s, py_code *c, size_t index, uint32_t pc,
             || ops[next - 2].raw.id != OP(ROT_THREE) || ops[next - 3].raw.id != OP(DUP_TOP)) return 0;
         at = next + 1;
     }
-    if (final == PY_NO_INDEX || final + 2 != cleanup || ops[final + 1].raw.id != OP(JUMP_FORWARD)
-        || ops[final + 1].target != cleanup + 1) return 0;
+    if (final == PY_NO_INDEX || final + 2 != cleanup || ((ops[final + 1].raw.id != OP(JUMP_FORWARD)
+        || ops[final + 1].target != cleanup + 1) && !py_k99_chain_skip(c, final + 1, cleanup + 1))) return 0; /* K99 */
     if (loop && ops[final].target == loop->latch && loop->latch < c->norm.count
         && ops[loop->latch].raw.id == OP(JUMP_ABSOLUTE) && ops[loop->latch].target == loop->header)
     {
@@ -320,7 +321,8 @@ int py_legacy_control_chain(py_source *s, py_code *c, size_t index, uint32_t pc,
     bool latch_join = loop && loop->form == 1 && loop->header < pc && ops[loop->header].raw.id == OP(FOR_ITER)
         && ops[final].target == loop->header && loop->latch == end - 1
         && end <= c->norm.count && ops[end - 1].raw.id == OP(JUMP_ABSOLUTE) && ops[end - 1].target == loop->header;
-    if (!latch_join && (ops[final].target <= cleanup + 1 || ops[final].target > end)) return 0;
+    bool threaded = !latch_join && py_k99_chain_thread(s, c, ops[final].target, end) != PY_NO_INDEX; /* K99 */
+    if (!latch_join && !threaded && (ops[final].target <= cleanup + 1 || ops[final].target > end)) return 0;
     for (uint32_t j = 0; j < c->norm.count; ++j)
     {
         if (!s->work) return -1;
@@ -352,6 +354,6 @@ int py_legacy_control_chain(py_source *s, py_code *c, size_t index, uint32_t pc,
     c->owners[final + 1] = c->owners[cleanup] = negated->identity;
     c->norm.ops[0].flags |= PY_LEGACY_RECOVERED;
     py_legacy_test_lines_mark(c);
-    *top = 0; *value = negated; *body = cleanup + 1; *target = latch_join ? end - 1 : ops[final].target;
+    *top = 0; *value = negated; *body = cleanup + 1; *target = latch_join ? end - 1 : threaded ? end : ops[final].target; /* K99 */
     return 1;
 }
