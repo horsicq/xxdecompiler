@@ -1,0 +1,71 @@
+{
+ "positive": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "first_known",
+   "verified",
+   ""
+  ],
+  [
+   "lookup_fallback",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  [
+   "guarded_append",
+   "verified",
+   ""
+  ],
+  [
+   "protected_body",
+   "verified",
+   ""
+  ],
+  [
+   "copy_pairs",
+   "verified",
+   ""
+  ],
+  [
+   "copy_pairs.<locals>.<listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "in_try_body",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  [
+   "first_above",
+   "verified",
+   ""
+  ]
+ ],
+ "near_misses": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "while_scan",
+   "verified",
+   ""
+  ],
+  [
+   "async_scan",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  [
+   "nested_break",
+   "verified",
+   ""
+  ]
+ ]
+}

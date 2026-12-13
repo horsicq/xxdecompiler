@@ -1,0 +1,71 @@
+{
+ "positive": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "first_known",
+   "verified",
+   ""
+  ],
+  [
+   "lookup_fallback",
+   "fallback",
+   "stack/creation-site shape is not safely representable"
+  ],
+  [
+   "guarded_append",
+   "verified",
+   ""
+  ],
+  [
+   "protected_body",
+   "verified",
+   ""
+  ],
+  [
+   "copy_pairs",
+   "verified",
+   ""
+  ],
+  [
+   "<listcomp>",
+   "verified",
+   ""
+  ],
+  [
+   "in_try_body",
+   "fallback",
+   "legacy protected branch contains cloned unprotected return-value evaluation"
+  ],
+  [
+   "first_above",
+   "verified",
+   ""
+  ]
+ ],
+ "near_misses": [
+  [
+   "<module>",
+   "verified",
+   ""
+  ],
+  [
+   "while_scan",
+   "fallback",
+   "control-flow region over exception-protected (try/except) code is not recovered"
+  ],
+  [
+   "async_scan",
+   "verified",
+   ""
+  ],
+  [
+   "nested_break",
+   "verified",
+   ""
+  ]
+ ]
+}
