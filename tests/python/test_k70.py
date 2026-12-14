@@ -104,7 +104,7 @@ def main():
         # The unchanged comparator, rather than a blanket refusal, decides.
         check('finally-order-' + label, support.with_child(order, 'f', support.changed(ordered, **fields)))
     terminal = support.module('async def f(manager, value):\n    async with manager:\n        return value\n')
-    check('pending-return-control', terminal, refuse=MINOR == 8, complete=not args.baseline and MINOR != 8)
+    check('pending-return-control', terminal, complete=not args.baseline)
     none_return = support.module('async def f(manager, operation):\n    async with manager:\n        operation()\n        return None\n')
     check('pending-none-control', none_return, refuse=MINOR == 8, complete=not args.baseline and MINOR != 8)
     raised = support.module('async def f(manager, problem):\n    async with manager:\n        raise problem\n')

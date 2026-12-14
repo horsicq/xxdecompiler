@@ -52,11 +52,22 @@ bool py_k70_async_plan(py_source *s, py_code *c)
             || p[h + 4].raw.id != OP(WITH_CLEANUP_FINISH) || p[h + 5].raw.id != OP(END_FINALLY)) goto refuse;
         bool normal = h >= pc + 3 && p[h - 2].raw.id == OP(POP_BLOCK)
             && (c->view.mode < PY(8) ? none(s, c, h - 1) : p[h - 1].raw.id == OP(BEGIN_FINALLY));
-        /* 3.6/3.7 unwind a pending return at END_FINALLY. A raise keeps
-         * its normal compiler epilogue; omitting it has no source spelling.
-         * 3.8 clones return exits and needs a separate copy/owner proof. */
-        if (!normal && (c->view.mode >= PY(8) || p[h - 1].raw.id != OP(RETURN_VALUE))) goto refuse;
-        uint32_t entry = pc - 4, body_end = normal ? h - 2 : h, end = h + 5;
+        /* 3.8 terminal return in an async with: body leaves its return value
+         * on the stack, then an inline normal copy of the exit await runs
+         * between POP_BLOCK and the shared final suite:
+         * POP_BLOCK, ROT_TWO, BEGIN_FINALLY, WITH_CLEANUP_START, GET_AWAITABLE,
+         * LOAD None, YIELD_FROM, WITH_CLEANUP_FINISH, POP_FINALLY, RETURN. */
+        bool return_copy = c->view.mode == PY(8) && !normal && h >= pc + 11
+            && p[h - 10].raw.id == OP(POP_BLOCK) && p[h - 9].raw.id == OP(ROT_TWO)
+            && p[h - 8].raw.id == OP(BEGIN_FINALLY) && p[h - 7].raw.id == OP(WITH_CLEANUP_START)
+            && p[h - 6].raw.id == OP(GET_AWAITABLE) && (p[h - 6].flags & PY_GEN_EXPR)
+            && none(s, c, h - 5) && p[h - 4].raw.id == OP(YIELD_FROM)
+            && p[h - 3].raw.id == OP(WITH_CLEANUP_FINISH) && p[h - 2].raw.id == OP(POP_FINALLY)
+            && p[h - 1].raw.id == OP(RETURN_VALUE);
+        if (!normal && !return_copy
+            && (c->view.mode >= PY(8) || p[h - 1].raw.id != OP(RETURN_VALUE))) goto refuse;
+        uint32_t entry = pc - 4;
+        uint32_t body_end = normal ? h - 2 : return_copy ? h - 10 : h, end = h + 5;
         for (uint32_t j = 0; j < n->count; ++j)
         {
             if (!tick(s)) goto refuse;
@@ -70,6 +81,7 @@ bool py_k70_async_plan(py_source *s, py_code *c)
         py_legacy_cleanup *r = xdc_arena_alloc(&s->arena, sizeof(*r));
         if (!r) goto refuse;
         *r = (py_legacy_cleanup){pc, body_end, h, end, true, false, false, 0, facts->regions};
+        if (return_copy) r->async_return = true, r->return_tail = h - 1;
         facts->regions = r;
         if (!facts->roles)
         {
@@ -82,6 +94,10 @@ bool py_k70_async_plan(py_source *s, py_code *c)
         {
             facts->roles[body_end] = 2; /* drop the proven exit slot at POP_BLOCK */
             facts->roles[h - 1] = 1;
+        }
+        else if (return_copy)
+        {
+            for (uint32_t j = body_end; j < h; ++j) facts->roles[j] = 1;
         }
         for (uint32_t j = h; j <= end; ++j) facts->roles[j] = 1;
         n->ops[end].flags &= ~PY_STOP;

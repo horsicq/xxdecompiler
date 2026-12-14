@@ -12,6 +12,8 @@ struct py314_fold_plan
 {
     uint32_t pc, slot, seed, operand, kind;
     xxbyte_python_object first, result;
+    bool small;
+    uint32_t small_value;
 };
 static bool positive(py_source *s, xxbyte_python_object o, uint64_t *value)
 {
@@ -48,7 +50,7 @@ static uint32_t long_power(py_source *s, xxbyte_python_object object)
 bool py314_fold_prepare(py_source *s, py_code *c)
 {
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || c->class_body || c->exception_count || c->norm.generator
-        || c->release314->folded || c->view.metadata.const_count < 2 || c->view.metadata.const_count > 256
+        || c->release314->folded || !c->view.metadata.const_count || c->view.metadata.const_count > 256
         || c->norm.count > 16384 || (c->view.metadata.flags & 0x4000000u)) return true;
     xxbyte_python_object first;
     uint64_t seed;
@@ -67,6 +69,27 @@ bool py314_fold_prepare(py_source *s, py_code *c)
         if (!s->work) return false;
         --s->work;
         const py_op *p = c->norm.ops + i;
+        if (p->id == OP(LOAD_SMALL_INT) && !(p->flags & (PY_GEN_SKIP | PY_RELEASE_SPLIT))
+            && c->view.metadata.const_count == 1 && p->raw_arg == p->arg
+            && p->arg > seed && p->arg <= 255 && p->arg - seed <= 255)
+        {
+            /* A folded small integer keeps its first operand in slot zero
+             * and the folded result as LOAD_SMALL_INT. Addition reconstructs
+             * the same generated constants and instruction. */
+            struct py314_fold_plan *plan = (struct py314_fold_plan *)xdc_arena_alloc(&s->arena, sizeof(*plan));
+            if (!plan) return false;
+            memset(plan, 0, sizeof(*plan));
+            plan->pc = i; plan->seed = (uint32_t)seed; plan->operand = p->arg - (uint32_t)seed;
+            plan->kind = 0; plan->first = first; plan->small = true; plan->small_value = p->arg;
+            c->release314->folded = plan;
+            if (!c->late_constants)
+            {
+                c->late_constants = (uint8_t *)xdc_arena_alloc(&s->arena, c->view.metadata.const_count);
+                if (!c->late_constants) return false;
+                memset(c->late_constants, 0, c->view.metadata.const_count);
+            }
+            return true;
+        }
         if (p->id != OP(LOAD_CONST) || p->flags & (PY_GEN_SKIP | PY_RELEASE_SPLIT)) continue;
         xxbyte_python_object object; uint64_t value = 0;
         if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], p->arg, &object) != XXBYTE_STATUS_OK) return false;
@@ -134,6 +157,13 @@ py_expr *py314_fold_load(py_source *s, py_code *c, uint32_t pc, xxbyte_python_ob
     if (!wrap || !value) return NULL;
     wrap->a = value; wrap->object = object;
     return wrap;
+}
+py_expr *py314_fold_small(py_source *s, py_code *c, uint32_t pc, uint32_t value)
+{
+    const struct py314_fold_plan *p = c->release314 ? c->release314->folded : NULL;
+    if (!p || !p->small || pc != p->pc || value != p->small_value) return NULL;
+    py_expr *a = py_constant(s, p->first), *b = integer(s, c, p->operand);
+    return binary(s, p->kind, a, b);
 }
 bool py314_module_terminal_pair(py_source *s, const py_code *c, uint32_t first, uint32_t second, uint32_t end)
 {

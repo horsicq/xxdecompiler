@@ -209,7 +209,15 @@ refuse:
 bool py_legacy_cleanup_return(const xxbyte_python_code_view *v, const py_norm *n, uint32_t pc,
     const py_value *values, size_t count)
 {
-    if (v->mode == PY(8)) return py_legacy_cleanup_regions(n) && py_k92_cleanup_return(n, pc, values, count); /* K92 */
+    if (v->mode == PY(8))
+    {
+        if (!py_legacy_cleanup_regions(n)) return false;
+        if (py_k92_cleanup_return(n, pc, values, count)) return true; /* K92 */
+        for (const py_legacy_cleanup *r = py_legacy_cleanup_regions(n); r; r = r->next)
+            if (r->async_return && r->return_tail == pc && count == 1
+                && values[0].type == PY_WITH_EXIT && values[0].effect == r->first - 4) return true;
+        return false;
+    }
     if (v->mode < PY(6) || v->mode > PY(7) || !py_legacy_cleanup_regions(n)) return false;
     uint32_t previous = 0;
     for (size_t i = 0; i < count; ++i)
@@ -305,6 +313,7 @@ bool py_legacy_cleanup_prepare(py_source *s, py_code *c)
         r->dispatch = p->dispatch; r->handler_end = p->end + 1;
         r->cleanup_first = p->dispatch; r->cleanup_end = p->end;
         r->normal_tail = r->after = p->end + 1; r->cleanup_return = p->terminal ? p->end : PY_NO_INDEX;
+        if (p->async_return) r->normal_tail = p->return_tail, r->async_return_copy = true;
         r->with = p->with; r->next = c->cleanups; c->cleanups = r;
         if (py_k70_async(&c->norm, p))
         {
@@ -321,7 +330,11 @@ bool py_legacy_cleanup_prepare(py_source *s, py_code *c)
         }
         if (!py_k89_copies(s, c, p, r)) return false; /* K89 */
         c->owners[p->first] = PY_NO_INDEX;
-        for (uint32_t pc = p->body_end; pc < p->dispatch; ++pc) c->exc_skip[pc] = 1, c->owners[pc] = PY_NO_INDEX;
+        for (uint32_t pc = p->body_end; pc < p->dispatch; ++pc)
+        {
+            if (p->async_return && pc == p->return_tail) continue;
+            c->exc_skip[pc] = 1, c->owners[pc] = PY_NO_INDEX;
+        }
         for (uint32_t pc = p->dispatch; pc <= p->end; ++pc)
             if (p->with || (pc == p->end && !p->terminal)) c->exc_skip[pc] = 1, c->owners[pc] = PY_NO_INDEX;
     }

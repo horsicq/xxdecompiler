@@ -109,7 +109,12 @@ static bool loop_body(py_source *s, py_code *c, size_t index, py_expr *e, uint32
     uint32_t stop = ops[header].target, pc = header + 1;
     if (ops[header].id != OP(FOR_ITER) || stop <= pc || stop > c->norm.count) return false;
     py_comp_clause *cl = clause(s, e, false);
+    uint32_t target_first = pc;
     if (!cl || !target(s, c, index, &pc, stop, &cl->target, depth)) return false;
+    /* The clause target shares the comprehension expression's printed line.
+     * Protocol instructions skipped by the target proof keep their sentinel. */
+    for (uint32_t j = target_first; j < pc; j++)
+        if (!(ops[j].flags & PY_GEN_SKIP)) c->owners[j] = e->identity;
     cl->value = iterable;
     cl->asynchronous = (ops[header].flags & PY_ASYNC_FOR) != 0;
     while (pc < stop)

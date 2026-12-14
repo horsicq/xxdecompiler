@@ -16,7 +16,8 @@ struct py_star_region
     uint32_t first, protected_end, dispatch, cleanup, after, depth, pop, alternate;
     star_handler *handlers;
     struct py_star_region *next;
-    bool active;
+    bool active, wrapped, nested_inner;
+    uint32_t recover_first, recover_end;
 };
 static bool op(const py_code *c, uint32_t i, uint32_t id, uint32_t arg)
 {
@@ -238,6 +239,35 @@ bool py_star_prepare(py_source *s, py_code *c)
             return false;
         }
     }
+    for (struct py_star_region *outer = c->stars; outer; outer = outer->next)
+        for (struct py_star_region *inner = c->stars; inner; inner = inner->next)
+        {
+            if (inner == outer || inner->dispatch >= outer->dispatch
+                || inner->after > outer->dispatch || outer->first < inner->first
+                || outer->first >= inner->after) continue;
+            bool covered = false;
+            for (size_t i = 0; i < c->exception_count; i++)
+            {
+                const py_exception *e = c->exceptions + i;
+                if (!s->work) return false;
+                --s->work;
+                if (!e->lasti && e->target == outer->dispatch && e->depth == outer->depth
+                    && e->first >= inner->first && e->first < inner->after
+                    && e->end <= inner->after) covered = true;
+            }
+            if (!covered) continue;
+            for (size_t i = 0; i < c->exception_count; i++)
+            {
+                const py_exception *e = c->exceptions + i;
+                if (!e->lasti && e->target == outer->dispatch && e->depth == outer->depth
+                    && e->first >= inner->first && e->end <= inner->after)
+                    c->exception_claimed[i] = 1;
+            }
+            outer->recover_first = inner->first;
+            outer->recover_end = inner->after;
+            outer->wrapped = true;
+            inner->nested_inner = true;
+        }
     for (uint32_t i = 0; i < c->norm.count; i++)
         if (c->norm.ops[i].id == OP(CHECK_EG_MATCH) && !c->owners[i])
         {
@@ -263,7 +293,8 @@ int py_star_region(py_source *s, py_code *c, size_t index, uint32_t first, uint3
     uint32_t start = first;
     while (start < end && c->norm.ops[start].id == OP(NOP)) ++start;
     for (struct py_star_region *p = c->stars; p; p = p->next)
-        if (!p->active && (p->first == first || p->first == start)) { r = p; break; }
+        if (!p->active && (p->first == first || p->first == start
+            || (p->wrapped && (p->recover_first == first || p->recover_first == start)))) { r = p; break; }
     if (!r) return 0;
     r->active = true;
     const py_op *p = c->norm.ops;
@@ -272,10 +303,13 @@ int py_star_region(py_source *s, py_code *c, size_t index, uint32_t first, uint3
     part(&body, c); part(&otherwise, c); part(&continuation, c);
     ++body.suspension_level;
     size_t top = 0;
-    uint32_t normal = r->protected_end, join = r->after, handler_tail = r->pop + 1;
+    uint32_t body_first = r->wrapped ? r->recover_first : r->first;
+    uint32_t normal = r->wrapped ? r->recover_end : r->protected_end;
+    uint32_t join = r->after, handler_tail = r->pop + 1;
     uint32_t common = 0, normal_end = r->dispatch;
-    if (!stack || depth > 64 || r->after > end || r->protected_end > r->dispatch) goto refuse;
-    if (!py_recover_range(s, &body, index, r->first, normal, stack, &top, loop, depth + 1)) goto refuse;
+    if (!stack || depth > 64 || r->after > end || normal > r->dispatch
+        || (r->wrapped && body_first >= normal)) goto refuse;
+    if (!py_recover_range(s, &body, index, body_first, normal, stack, &top, loop, depth + 1)) goto refuse;
     if (top)
     {
         if (normal >= normal_end || p[normal].id != OP(RETURN_VALUE)
@@ -297,8 +331,8 @@ int py_star_region(py_source *s, py_code *c, size_t index, uint32_t first, uint3
         if (max > normal_end - normal) max = normal_end - normal;
         while (common < max && same(p + normal_end - 1 - common, p + r->alternate - 1 - common)) ++common;
         if (common && p[normal_end - common].id == OP(RETURN_VALUE)) common = 0;
-        if (!body.seen_return && !common) goto refuse;
-        if (body.seen_return)
+        if (!body.seen_return && !r->wrapped && !common) goto refuse;
+        if (body.seen_return || r->wrapped)
         {
             if (normal != normal_end) goto refuse;
             if (!py_recover_range(s, &continuation, index, handler_tail, r->alternate, stack, &top, loop, depth + 1) || top) goto refuse;
@@ -307,7 +341,8 @@ int py_star_region(py_source *s, py_code *c, size_t index, uint32_t first, uint3
         {
             if (handler_tail + common != r->alternate) goto refuse;
             if (!py_recover_range(s, &otherwise, index, normal, normal_end - common, stack, &top, loop, depth + 1) || top) goto refuse;
-            if (!py_recover_range(s, &continuation, index, handler_tail, r->alternate, stack, &top, loop, depth + 1) || top) goto refuse;
+            if (!r->nested_inner
+                && (!py_recover_range(s, &continuation, index, handler_tail, r->alternate, stack, &top, loop, depth + 1) || top)) goto refuse;
             claim(c, normal_end - common, normal_end);
         }
         join = r->after;
@@ -333,13 +368,13 @@ int py_star_region(py_source *s, py_code *c, size_t index, uint32_t first, uint3
     }
     py_stmt *st = py_add_stmt(s, c, PS_TRY, NULL, NULL);
     if (!st) goto refuse;
-    st->flags = 2u | (first == r->first ? 1u : 0u);
+    st->flags = 2u | (first == body_first && !r->nested_inner ? 1u : 0u);
     st->body = body.first; st->orelse = otherwise.first; st->handlers = handlers;
     py_table_star_layout layout = {r->first, r->protected_end, r->dispatch, r->cleanup, r->after, r->depth, r->pop, r->alternate};
     if (!py_table_region_star(s, c, st, &layout)) goto refuse;
     for (const star_handler *h = r->handlers; h; h = h->following)
         if (!py_table_region_star_handler(s, c, st, h->first, h->end, h->cleanup)) goto refuse;
-    for (uint32_t i = first; i < r->first; i++) c->owners[i] = st->identity;
+    for (uint32_t i = first; i < body_first; i++) c->owners[i] = st->identity;
     if (continuation.first)
     {
         if (continuation.first == continuation.last && continuation.first->kind == PS_RETURN

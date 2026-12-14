@@ -210,7 +210,15 @@ static bool literal(name_order *o, xxbyte_python_object object, unsigned depth)
             xxbyte_python_object child;
             if (xxbyte_python_object_child(o->s->file, object, i, &child) != XXBYTE_STATUS_OK || !literal(o, child, depth + 1)) return false;
         }
-    else if (d.kind == XXBYTE_PYTHON_OBJECT_COMPLEX && (d.real_bits || (d.imag_bits >> 63))) return false;
+    else if (d.kind == XXBYTE_PYTHON_OBJECT_COMPLEX && (d.real_bits || (d.imag_bits >> 63)))
+    {
+        /* A folded constant tuple can hold a complex value whose real
+         * operand was retained by an earlier constant in the same tuple;
+         * the complex itself then has no separate pool slot. */
+        if (!d.real_bits || (d.imag_bits >> 63) || !o->generated
+            || py314_pool_find(o->s, o->c, object) != UINT32_MAX) return false;
+        return true;
+    }
     else if (d.kind == XXBYTE_PYTHON_OBJECT_CODE || d.kind == XXBYTE_PYTHON_OBJECT_SLICE) return constant(o, object, depth);
     else if (py314_negative(o->s, object))
     {
@@ -582,12 +590,33 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
             && constant(o, o->s->codes[e->code].view.object, depth + 1) && (!e->object || constant(o, e->object, depth + 1));
     case PE_TYPE_ALIAS:
         if (e->type_scope) return constant(o, o->s->codes[e->type_scope - 1].view.object, depth + 1);
-        return constant(o, e->object, depth + 1) && expr(o, e->a, depth + 1);
+        if (!constant(o, e->object, depth + 1)) return false;
+        if (o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 14) && o->check_constants && !o->dead && !e->type_params)
+        {
+            /* A non-generic alias emits its compiler-generated None parameter
+             * before the hidden helper's default tuple and code object. */
+            for (uint32_t i = 0; i < o->c->view.metadata.const_count; i++)
+            {
+                xxbyte_python_object value;
+                xxbyte_python_object_desc d;
+                if (!o->s->work) return false;
+                --o->s->work;
+                if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &value) != XXBYTE_STATUS_OK
+                    || xxbyte_python_object_info(o->s->file, value, &d) != XXBYTE_STATUS_OK) return false;
+                if (d.kind == XXBYTE_PYTHON_OBJECT_NONE)
+                {
+                    if (!constant(o, value, depth + 1)) return false;
+                    break;
+                }
+            }
+        }
+        return expr(o, e->a, depth + 1);
     case PE_CLASS:
         if (e->type_scope) return constant(o, o->s->codes[e->type_scope - 1].view.object, depth + 1);
         return expr(o, e->a, depth + 1);
     case PE_PATTERN:
         if (e->object && !constant(o, e->object, depth + 1)) return false;
+        if (!e->object && e->table_literal && !expr(o, e->table_literal, depth + 1)) return false;
         if (e->b && e->b->kind == PE_CONST && o->check_constants)
         {
             /* Match key/keyword tuples are assembled by the compiler after

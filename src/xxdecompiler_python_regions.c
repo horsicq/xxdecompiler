@@ -405,6 +405,12 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     if (c->result->reason[0])
         return false;
     if (!py_r9_graph(c)) return false;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+    {
+        int type_scope = py314_type_scope_expression(s, c, index, depth);
+        if (type_scope < 0) return false;
+        if (type_scope > 0) return true;
+    }
     if (!py_legacy_proof_prepare(s, c)) return false;
     c->class_body = class_body;
     c->state = 1;
@@ -1951,9 +1957,14 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     if (keys.count >= argc || e->items[argc - keys.count - 1]->kind != PE_GENERIC_BASE)
                         goto shape;
                     size_t base = argc - keys.count - 1;
-                    a->type_params = e->items[base]->a;
+                    py_expr *generic_base = e->items[base];
+                    a->type_params = generic_base->a;
                     memmove(e->items + base, e->items + base + 1, keys.count * sizeof(*e->items));
                     --e->count;
+                    /* The generic base is printed as the class type parameter
+                     * list; its compiler setup belongs to the class line. */
+                    for (uint32_t j = 0; j < c->norm.count; j++)
+                        if (c->owners[j] == generic_base->identity) c->owners[j] = a->identity;
                 }
                 (void)py_recover(s, a->code, true, depth + 1);
                 e = a;

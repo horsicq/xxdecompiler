@@ -232,7 +232,30 @@ bool py_gen_prepare(py_source *s, py_code *c, xxbyte_python_code_view *graph_vie
             size_t marker = (size_t)ops[end].offset + ops[end].raw.size;
             bool traced = marker < c->view.metadata.code_size
                 && !strcmp(xxbyte_python_opname(mode, c->view.code[marker]), "NOT_TAKEN");
-            if (traced != anext)
+            bool inlined_async_comp = false;
+            if (!traced && anext)
+            {
+                if (c->genexpr) inlined_async_comp = true;
+                else
+                {
+                    /* PEP 709 inlines an async comprehension into its async
+                     * function. Its header saves loop variables with
+                     * LOAD_FAST_AND_CLEAR between GET_AITER and GET_ANEXT and
+                     * omits the statement-loop NOT_TAKEN marker. */
+                    for (size_t j = i, steps = 0; j && steps < 256; steps++)
+                    {
+                        if (!s->work) goto limit;
+                        --s->work;
+                        const py_op *q = ops + --j;
+                        if (q->flags & (PY_JUMP | PY_STOP | PY_SETUP)) break;
+                        if (q->id != OP(GET_AITER)) continue;
+                        for (size_t k = j + 1; k < i; k++)
+                            if (ops[k].id == OP(LOAD_FAST_AND_CLEAR)) inlined_async_comp = true;
+                        break;
+                    }
+                }
+            }
+            if (traced != anext && !inlined_async_comp)
             {
                 py_reason(c->result, ops + end, "3.14 suspension NOT_TAKEN lacks matching async-iteration provenance");
                 return false;

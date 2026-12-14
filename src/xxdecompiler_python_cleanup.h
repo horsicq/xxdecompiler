@@ -23,7 +23,7 @@ struct py_cleanup_region
     cleanup_copy *copies;
     struct py_cleanup_region *next;
     bool active, asynchronous, with, return_constant, parent_return, group_parent, exception_only;
-    bool graph_source, recovered, graph_pending, graph_tail;
+    bool graph_source, recovered, graph_pending, graph_tail, empty_finally, async_return_copy;
     uint8_t loop_mode314;
 };
 

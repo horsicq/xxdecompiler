@@ -69,11 +69,22 @@ bool py_k89_call_shape(const py_code *c, uint32_t pc)
         && n->ops[pc - 1].raw.id == OP(POP_BLOCK) && (n->ops[pc].flags & PY_JUMP) && !(n->ops[pc].flags & PY_SETUP)
         && n->ops[pc].target > pc + 1 && n->ops[pc].target < n->count;
 }
-bool py_k89_terminal_body(const py_code *c, uint32_t h)
+static bool terminal_call(const py_code *c, uint32_t h, uint32_t *call)
 {
     const py_norm *n = &c->norm;
-    return c->view.mode == PY38 && h >= 4 && h < n->count && n->ops[h - 1].raw.id == OP(RETURN_VALUE)
-        && py_k89_call_shape(c, h - 2) && n->ops[h - 2].target == h;
+    if (c->view.mode != PY38 || h < 4 || h >= n->count || n->ops[h - 1].raw.id != OP(RETURN_VALUE)) return false;
+    uint32_t j = h - 2;
+    while (j > 0 && n->ops[j].raw.id == OP(POP_BLOCK)) --j;
+    if (!py_k89_call_shape(c, j) || n->ops[j].target != h) return false;
+    for (uint32_t k = j + 1; k + 1 < h; ++k)
+        if (n->ops[k].raw.id != OP(POP_BLOCK)) return false;
+    *call = j;
+    return true;
+}
+bool py_k89_terminal_body(const py_code *c, uint32_t h)
+{
+    uint32_t call;
+    return terminal_call(c, h, &call);
 }
 /* The END_FINALLY that closes the handlers of the try/except whose dispatch
  * is `t` (nested try/except statements and planned cleanup regions skipped). */
@@ -132,7 +143,9 @@ bool py_k89_calls(py_source *s, py_code *c, py_legacy_cleanup_facts *facts, uint
         for (const py_legacy_cleanup *q = facts->regions; q; q = q->next)
             if (!q->with && q->dispatch == h) r = q;
         if (!r || r->first >= j - 1 || j + 1 >= h) continue;
-        if (n->ops[j + 1].raw.id != OP(RETURN_VALUE)) continue;
+        uint32_t ret = j + 1;
+        while (ret < n->count && n->ops[ret].raw.id == OP(POP_BLOCK)) ++ret;
+        if (ret >= n->count || n->ops[ret].raw.id != OP(RETURN_VALUE)) continue;
         bool entered = false;
         for (uint32_t k = 0; k < n->count && !entered; ++k)
         {

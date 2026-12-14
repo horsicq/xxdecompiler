@@ -56,6 +56,33 @@ static bool no_entry(py_source *s, py_code *c, uint32_t first, uint32_t end)
     }
     return true;
 }
+/* An inner terminal try/finally leaves the enclosing try's normal
+ * POP_BLOCK; JUMP_FORWARD epilogue physically behind the inner reraiser.
+ * The outer handler starts immediately behind that jump and no ordinary
+ * flow reaches the pair because the inner suite returned. */
+bool py_legacy_finally_exit_epilogue(py_source *s, const py_code *c, const py_cfg *g,
+    uint32_t first, uint32_t end)
+{
+    py_norm *n = &c->norm;
+    if (c->view.mode < PY(6) || c->view.mode > PY(9) || first < 2 || first + 2 != end
+        || end >= n->count || g->flow_reachable[g->block_at[first]]) return false;
+    const py_op *pop = n->ops + first, *jump = n->ops + first + 1;
+    if (pop->id != OP(POP_BLOCK) || !reraiser(c, first - 1)
+        || (jump->raw.id != OP(JUMP_FORWARD) || (jump->flags & (PY_JUMP | PY_COND)) != PY_JUMP)
+        || jump->target <= first + 1 || jump->target > n->count) return false;
+    uint32_t inner = PY_NO_INDEX, outer = PY_NO_INDEX;
+    for (uint32_t j = 0; j < first; ++j)
+    {
+        if (!spend(s, c)) return false;
+        const py_op *setup = n->ops + j;
+        if (setup->raw.id == OP(SETUP_FINALLY) && setup->target == first - 1) inner = j;
+        else if ((setup->raw.id == OP(SETUP_FINALLY) || setup->raw.id == OP(SETUP_EXCEPT))
+            && setup->target == first + 2) outer = j;
+    }
+    return inner != PY_NO_INDEX && outer != PY_NO_INDEX && outer < inner
+        && no_entry(s, c, first, first + 2);
+}
+
 /* The old compiler emits a normal POP_EXCEPT/jump after a terminal raise,
  * and an unmatched END_FINALLY after even a bare handler. These exact dead
  * protocol operations have a source owner; arbitrary dead instructions do not. */

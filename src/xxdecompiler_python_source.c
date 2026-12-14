@@ -186,7 +186,8 @@ static bool py_analyze_codes(py_source *s)
                 if (!graph.flow_reachable[j] && !(c->norm.ops[graph.blocks[j].first].flags & PY_LEGACY_DEAD)
                     && !py_k87_dead_source(c, graph.blocks[j].first) /* K87 */
                     && !py_gen_unreachable(&c->norm, graph.blocks[j].first, graph.blocks[j].end)
-                    && !py_star_orphan(c, graph.blocks[j].first, graph.blocks[j].end))
+                    && !py_star_orphan(c, graph.blocks[j].first, graph.blocks[j].end)
+                    && !py_legacy_finally_exit_epilogue(s, c, &graph, graph.blocks[j].first, graph.blocks[j].end))
                 {
                     py_reason(c->result, c->norm.ops + graph.blocks[j].first,
                         "unreachable compiler block requires scope/exit provenance");

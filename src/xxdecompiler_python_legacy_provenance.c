@@ -4,6 +4,7 @@
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_placement.h"
+#include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_k78.h"
 #include "xxdecompiler_python_k87.h" /* K87 */
 #include "xxdecompiler_python_k96.h" /* K96 */
@@ -98,11 +99,12 @@ static bool vocabulary(uint32_t raw)
         return false;
     }
 }
-static bool candidate(const py_code *c, const py_cfg *g, size_t block)
+static bool candidate(py_source *s, const py_code *c, const py_cfg *g, size_t block)
 {
     uint32_t first = g->blocks[block].first, end = g->blocks[block].end;
     return !g->flow_reachable[block] && first < end && !(c->norm.ops[first].flags & PY_LEGACY_DEAD)
-        && !py_gen_unreachable(&c->norm, first, end) && !py_star_orphan(c, first, end);
+        && !py_gen_unreachable(&c->norm, first, end) && !py_star_orphan(c, first, end)
+        && !py_legacy_finally_exit_epilogue(s, c, g, first, end);
 }
 bool py_legacy_provenance_dead(py_source *s, py_code *c, const py_cfg *g)
 {
@@ -114,7 +116,7 @@ bool py_legacy_provenance_dead(py_source *s, py_code *c, const py_cfg *g)
     {
         if (!s->work) return false;
         --s->work;
-        if (!candidate(c, g, block)) continue;
+        if (!candidate(s, c, g, block)) continue;
         any = true;
         uint32_t split = py_k87_dead_split(s, c, g->blocks[block].first, g->blocks[block].end); /* K87: dead source behind */
         for (uint32_t pc = g->blocks[block].first; pc < split; ++pc)
@@ -144,7 +146,7 @@ bool py_legacy_provenance_dead(py_source *s, py_code *c, const py_cfg *g)
     memset(pending, 0, n->count);
     for (size_t block = 0; block < g->normal.count; ++block)
     {
-        if (!candidate(c, g, block)) continue;
+        if (!candidate(s, c, g, block)) continue;
         uint32_t split = py_k87_dead_split(s, c, g->blocks[block].first, g->blocks[block].end); /* K87 */
         py_k87_dead_source_note(s, c, split, g->blocks[block].end);
         for (uint32_t pc = g->blocks[block].first; pc < split; ++pc)

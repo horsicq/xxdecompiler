@@ -9,6 +9,8 @@ typedef struct py_legacy_cleanup
     bool with, binding, terminal;
     uint32_t unwind_slots;
     struct py_legacy_cleanup *next;
+    uint32_t return_tail; /* 3.8 async with normal return copy RETURN */
+    bool async_return;
 } py_legacy_cleanup;
 /* Per-code facts live after the heap origin map. Keep py_norm compact: it
  * is embedded in the recursive recovery frames, including modern probes. */

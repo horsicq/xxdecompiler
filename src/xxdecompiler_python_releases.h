@@ -20,6 +20,7 @@ bool py_release_pair(const py_op *);
 int py314_map(const xxbyte_python_code_view *, py_op *, xxdecompiler_unit_code_result *);
 int py314_expr(py_source *, py_code *, const py_op *, py_expr **, size_t *);
 bool py314_annotations(py_source *, py_expr *, py_expr *, unsigned);
+int py314_type_scope_expression(py_source *, py_code *, size_t, unsigned);
 bool py314_except_type(py_source *, xdc_writer *, py_expr *, bool, unsigned);
 bool py314_late_constant(py_source *, py_code *, uint32_t);
 uint32_t py314_small_index(py_source *, py_code *, uint32_t);

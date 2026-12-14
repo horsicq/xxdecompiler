@@ -131,6 +131,7 @@ static bool p27_fold_expand(p27_source *s, p27_code *c, p27_value *v, const uint
             && target.kind != XXBYTE_PYTHON_OBJECT_COMPLEX && target.kind != XXBYTE_PYTHON_OBJECT_COMPLEX_TEXT
             && !((target.kind == XXBYTE_PYTHON_OBJECT_BYTES || target.kind == XXBYTE_PYTHON_OBJECT_STR) && target.count <= 20))) return false;
     if ((fold_begin && v->code < fold_begin) || depth >= 8 || v->code <= first_missing || v->code > 256 || c->unoptimized) return false;
+    for (unsigned mode = 0; mode < 2; mode++)
     for (unsigned pass = 0; pass < 3; pass++)
     for (uint32_t a = 0; a < v->code; a++) for (uint32_t b = 0; b < v->code; b++) {
         if (!s->work || !*budget) return false;
@@ -142,6 +143,13 @@ static bool p27_fold_expand(p27_source *s, p27_code *c, p27_value *v, const uint
         /* At least one operand must explain a currently missing pool slot.
          * Already referenced operands are still permitted on the other side. */
         if ((raw[a] || a < first_missing) && (raw[b] || b < first_missing)) continue;
+        /* Prefer the shallow spelling whose operands are the source literals
+         * themselves; only recurse when other missing intermediate slots
+         * require nested folds. */
+        bool complete = true;
+        for (uint32_t k = first_missing; k < v->code; k++)
+            if (!raw[k] && k != a && k != b) { complete = false; break; }
+        if (complete != (mode == 0)) continue;
         for (unsigned op = 0; op < sizeof(operators) / sizeof(*operators); op++) {
             if (!s->work || !*budget) return false;
             --*budget;
@@ -150,8 +158,8 @@ static bool p27_fold_expand(p27_source *s, p27_code *c, p27_value *v, const uint
             if (!left || !right) return false;
             left->object = member(s, c, F(CONSTS), a); left->code = a;
             right->object = member(s, c, F(CONSTS), b); right->code = b;
-            if (!raw[a]) (void)p27_fold_expand(s, c, left, raw, first_missing, fold_begin, depth + 1, budget);
-            if (!raw[b]) (void)p27_fold_expand(s, c, right, raw, first_missing, fold_begin, depth + 1, budget);
+            if (!complete && !raw[a]) (void)p27_fold_expand(s, c, left, raw, first_missing, fold_begin, depth + 1, budget);
+            if (!complete && !raw[b]) (void)p27_fold_expand(s, c, right, raw, first_missing, fold_begin, depth + 1, budget);
             if (!raw[a] && !raw[b] && p27_fold_first(left) > p27_fold_first(right)) continue;
             v->flags |= N_FOLD_SOURCE; v->a = left; v->b = right; v->text = operators[op];
             return true;

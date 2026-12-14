@@ -44,9 +44,9 @@ typedef struct fold_ctx
 } fold_ctx;
 typedef struct fold_number
 {
-    int kind; /* 0 none, 1 int, 2 float */
+    int kind; /* 0 none, 1 int, 2 float, 3 complex */
     int64_t i;
-    double f;
+    double f, im;
 } fold_number;
 static bool spend(fold_ctx *x)
 {
@@ -56,13 +56,19 @@ static bool spend(fold_ctx *x)
 }
 static fold_number number(const xxbyte_python_object_desc *d)
 {
-    fold_number v = {0, 0, 0.0};
+    fold_number v = {0, 0, 0.0, 0.0};
     if ((d->kind == XXBYTE_PYTHON_OBJECT_INT || d->kind == XXBYTE_PYTHON_OBJECT_LONG) && (d->flags & XXBYTE_PYTHON_OBJECT_HAS_INT64))
         v.kind = 1, v.i = d->int64_value;
     else if (d->kind == XXBYTE_PYTHON_OBJECT_FLOAT && (d->flags & XXBYTE_PYTHON_OBJECT_HAS_FLOAT))
     {
         v.kind = 2;
         memcpy(&v.f, &d->real_bits, sizeof(v.f));
+    }
+    else if (d->kind == XXBYTE_PYTHON_OBJECT_COMPLEX && (d->flags & XXBYTE_PYTHON_OBJECT_HAS_FLOAT))
+    {
+        v.kind = 3;
+        memcpy(&v.f, &d->real_bits, sizeof(v.f));
+        memcpy(&v.im, &d->imag_bits, sizeof(v.im));
     }
     return v;
 }
@@ -71,9 +77,12 @@ static bool number_is(const fold_number *v, const xxbyte_python_object_desc *d)
     fold_number want = number(d);
     if (!v->kind || v->kind != want.kind) return false;
     if (v->kind == 1) return v->i == want.i;
-    uint64_t bits;
+    uint64_t bits, imag;
     memcpy(&bits, &v->f, sizeof(bits));
-    return bits == d->real_bits;
+    if (bits != d->real_bits) return false;
+    if (v->kind == 2) return true;
+    memcpy(&imag, &v->im, sizeof(imag));
+    return imag == d->imag_bits;
 }
 static bool add64(int64_t a, int64_t b, int64_t *r)
 {
@@ -118,6 +127,12 @@ static bool unary_value(unsigned op, const fold_number *a, fold_number *r)
     {
         if (op == U_INVERT) return false;
         if (op == U_NEGATIVE) r->f = -a->f;
+        return true;
+    }
+    if (a->kind == 3)
+    {
+        if (op == U_INVERT) return false;
+        if (op == U_NEGATIVE) { r->f = -a->f; r->im = -a->im; }
         return true;
     }
     return false;
@@ -166,6 +181,24 @@ static bool binary_value(unsigned op, const fold_number *a, const fold_number *b
             r->f = p / d;
             return true;
         }
+        default: return false;
+        }
+    }
+    if (a->kind == 3 || b->kind == 3)
+    {
+        double ar, ai, br, bi;
+        if (a->kind == 3) ar = a->f, ai = a->im;
+        else if (a->kind == 2) ar = a->f, ai = 0.0;
+        else if (!exact_double(a->i, &ar)) return false; else ai = 0.0;
+        if (b->kind == 3) br = b->f, bi = b->im;
+        else if (b->kind == 2) br = b->f, bi = 0.0;
+        else if (!exact_double(b->i, &br)) return false; else bi = 0.0;
+        r->kind = 3;
+        switch (op)
+        {
+        case B_ADD: r->f = ar + br; r->im = ai + bi; return true;
+        case B_SUB: r->f = ar - br; r->im = ai - bi; return true;
+        case B_MUL: r->f = ar * br - ai * bi; r->im = ar * bi + ai * br; return true;
         default: return false;
         }
     }
@@ -239,6 +272,7 @@ static bool operand_leaf(const fold_ctx *x, uint32_t slot)
     if (slot >= x->base) return false;
     if (v.kind == 1) return v.i >= 0;
     if (v.kind == 2) return !(d->real_bits >> 63) && v.f == v.f;
+    if (v.kind == 3) return !d->real_bits && !(d->imag_bits >> 63) && v.im == v.im;
     return text_kind(d);
 }
 static bool element_leaf(const fold_ctx *x, uint32_t slot)

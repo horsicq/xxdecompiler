@@ -374,7 +374,8 @@ static long run(model *m, uint32_t *first)
                     if (d < 0) return -1;
                     target_depth = (size_t)d;
                 }
-                if (!m->cut_jump[i] && !reach(m, &pending, p->target, target_depth)) return -1;
+                if (!m->cut_jump[i] && !(p->flags & PY_ASYNC_FOR)
+                    && !reach(m, &pending, p->target, target_depth)) return -1;
                 if (!(p->flags & PY_COND)) { fall = false; ++i; break; }
             }
             if (p->flags & PY_STOP) { fall = false; ++i; break; }
@@ -684,6 +685,9 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
     }
     for (size_t i = 0; i < c->exception_count; i++)
         if (c->exceptions[i].target < n) m.leader[c->exceptions[i].target] = 1;
+    if (c->release314)
+        for (size_t i = 0; i < c->release314->conditional_return_count; i++)
+            if (c->release314->conditional_returns[i] < n) m.leader[c->release314->conditional_returns[i]] = 1;
     int grouped = line_groups(&m, single_line);
     if (grouped <= 0) return refuse(c, grouped < 0 ? "3.14 borrow model allocation limit" : "3.14 borrow model tree/work limit", NONE);
     try_site *sites = NULL;

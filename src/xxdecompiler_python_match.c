@@ -48,6 +48,11 @@ static bool failure(match_vm *v, uint32_t pc)
 static bool literal_int(py_source *s, py_expr *e, int64_t *out)
 {
     xxbyte_python_object_desc d;
+    if (e && e->kind == PE_SMALL_INT)
+    {
+        *out = (int64_t)e->arg;
+        return true;
+    }
     if (!e || e->kind != PE_CONST || xxbyte_python_object_info(s->file, e->object, &d) != XXBYTE_STATUS_OK
         || !(d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) || d.kind == XXBYTE_PYTHON_OBJECT_TRUE
         || d.kind == XXBYTE_PYTHON_OBJECT_FALSE) return false;
@@ -164,6 +169,12 @@ static bool simple(const match_vm *v)
 }
 static py_expr *load(match_vm *v, const py_op *p)
 {
+    if (p->id == OP(LOAD_SMALL_INT))
+    {
+        py_expr *e = py_new_expr(v->s, PE_SMALL_INT);
+        if (e) e->arg = p->raw_arg;
+        return e;
+    }
     if (p->id == OP(LOAD_CONST))
     {
         xxbyte_python_object o;
@@ -201,7 +212,7 @@ static int step(match_vm *v)
         v->stack[n - width] = a;
         break;
     }
-    case OP(LOAD_CONST): case OP(LOAD_NAME): case OP(LOAD_GLOBAL): case OP(LOAD_FAST): case OP(LOAD_DEREF):
+    case OP(LOAD_CONST): case OP(LOAD_SMALL_INT): case OP(LOAD_NAME): case OP(LOAD_GLOBAL): case OP(LOAD_FAST): case OP(LOAD_DEREF):
         if (simple(v) && (v->pattern->arg != MP_ANY || v->pattern->c)
             && !(v->pattern->arg == MP_MAPPING && !v->pattern->b)) return 0;
         if ((p->flags & PY_NULL) || !push(v, MV_EXPR, load(v, p))) return -1;
@@ -236,13 +247,18 @@ static int step(match_vm *v)
                 || length < 0 || length > MATCH_LIMIT || (p->flags & PY_BOOL)) return -1;
             e = a.e;
             e->object = b.e->object;
+            if (b.e->kind == PE_SMALL_INT) e->table_literal = b.e;
             e->flags |= p->arg == 5 ? 1u : 0;
             e->code = (size_t)length;
         }
         else
         {
             if (a.kind != MV_PATTERN || a.e->arg != MP_ANY || p->arg != (p->id == OP(IS_OP) ? 0u : 2u)) return -1;
-            if (b.e->kind == PE_CONST)
+            if (b.e->kind == PE_SMALL_INT)
+            {
+                if (p->id != OP(COMPARE_OP)) return -1;
+            }
+            else if (b.e->kind == PE_CONST)
             {
                 xxbyte_python_object_desc d;
                 if (xxbyte_python_object_info(v->s->file, b.e->object, &d) != XXBYTE_STATUS_OK) return -1;
@@ -277,7 +293,15 @@ static int step(match_vm *v)
                 || xxbyte_python_object_info(v->s->file, o, &d) != XXBYTE_STATUS_OK) return -1;
             if (d.kind == XXBYTE_PYTHON_OBJECT_NONE) { e->a = py_constant(v->s, o); break; }
         }
-        if (!e->a || !failure(v, p->target)) return -1;
+        if (!e->a)
+        {
+            /* 3.14 can test the singleton without retaining a None constant. */
+            e->a = py_new_expr(v->s, PE_NAME);
+            if (!e->a) return -1;
+            e->a->text = "None";
+            e->a->flags = 1;
+        }
+        if (!failure(v, p->target)) return -1;
         break;
     case OP(POP_JUMP_IF_NONE):
         if (!n || v->stack[n - 1].kind != MV_VALUES) return -1;
@@ -339,7 +363,7 @@ static int step(match_vm *v)
         size_t count = p->id == OP(UNPACK_EX) ? (p->arg & 255) + (p->arg >> 8) + 1 : p->arg;
         if (e->arg == MP_SEQUENCE)
         {
-            if (p->id == OP(UNPACK_EX) && !e->object && count == 1) e->flags |= 1;
+            if (p->id == OP(UNPACK_EX) && !e->object && !e->table_literal && count == 1) e->flags |= 1;
             if ((p->id == OP(UNPACK_EX) ? count - 1 : count) != e->code
                 || ((e->flags & 1) != 0) != (p->id == OP(UNPACK_EX))) return -1;
             if (!children(v, e, count)) return -1;
@@ -425,7 +449,7 @@ static int step(match_vm *v)
         a = v->stack[n - 1];
         if (a.kind == MV_PATTERN && a.e->arg == MP_SEQUENCE && !a.e->items)
         {
-            if (!a.e->object) a.e->flags |= 1;
+            if (!a.e->object && !a.e->table_literal) a.e->flags |= 1;
             size_t count = a.e->code + ((a.e->flags & 1) ? 1 : 0);
             if (!children(v, a.e, count)) return -1;
             if (a.e->flags & 1) a.e->items[0]->flags |= 2;
@@ -434,7 +458,7 @@ static int step(match_vm *v)
         break;
     default: return 0;
     }
-    v->c->owners[v->pc++] = PY_NO_INDEX;
+    v->c->owners[v->pc++] = v->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && v->pattern ? v->pattern->identity : PY_NO_INDEX;
     return 1;
 }
 static bool parse_pattern(match_vm *v, uint32_t *next, size_t *remaining)
@@ -547,9 +571,20 @@ static bool parse_pattern(match_vm *v, uint32_t *next, size_t *remaining)
     for (size_t i = 0; i < v->failure_count; i++)
     {
         match_failure f = v->failures[i];
-        if (!cleanup(v, &f) || f.count > 1 || (f.count && (f.stack[0].kind != MV_PATTERN || f.stack[0].e != v->pattern))
+        if (!cleanup(v, &f) || f.count > 2)
+        {
+            py_reason(v->c->result, v->c->norm.ops + v->failures[i].pc, "match failure cleanup does not preserve the same subject");
+            return false;
+        }
+        bool same_subject = true;
+        for (size_t k = 0; k < f.count; k++)
+            same_subject &= f.stack[k].kind == MV_PATTERN && f.stack[k].e == v->pattern;
+        bool duplicate_subject = f.count == 2 && f.pc < v->end && v->c->norm.ops[f.pc].id == OP(COPY)
+            && v->c->norm.ops[f.pc].arg == 1;
+        if (!same_subject || (f.count == 2 && !duplicate_subject)
             || (*next != PY_NO_INDEX && (*next != f.pc || *remaining != f.count)))
         {
+
             py_reason(v->c->result, v->c->norm.ops + v->failures[i].pc, "match failure cleanup does not preserve the same subject");
             return false;
         }
@@ -636,25 +671,40 @@ static bool capture_shape(py_source *s, py_expr *p, unsigned depth)
  * the copied subject and merge only exact, jump-free suites with equal binds. */
 static bool cloned_alternatives(py_source *s, py_code *c, py_stmt *match)
 {
-    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 12)) return true;
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 10) && c->view.mode != XXBYTE_PYTHON_MODE(3, 12)) return true;
     for (size_t pass = 0; pass < MATCH_LIMIT; pass++)
     {
         bool changed = false;
         for (py_stmt *a = match->body; a && a->next; a = a->next)
         {
             py_stmt *b = a->next;
-            if (a->b || b->b || !(a->a->flags & 8) || !(b->a->flags & 8) || !(b->a->flags & 16)
+            if (a->b || b->b || !(a->a->flags & 8) || !(b->a->flags & 8)
+                || (a->a->flags & 4) || (b->a->flags & 4) || a->a->arg == MP_ANY || b->a->arg == MP_ANY
                 || !same_suite(s, c, a->a, b->a)) continue;
             const char *an[MATCH_LIMIT], *bn[MATCH_LIMIT]; size_t ac = 0, bc = 0;
             if (!captures(a->a, an, &ac, 0) || !captures(b->a, bn, &bc, 0) || ac != bc) continue;
             bool equal = true;
             for (size_t i = 0; i < ac; i++) equal &= !strcmp(an[i], bn[i]);
             if (!equal) continue;
-            py_expr *p = pattern(s);
-            if (!p || !(p->items = py_items(s, 2))) return false;
-            p->arg = MP_OR; p->count = 2; p->items[0] = a->a; p->items[1] = b->a;
-            p->flags = 8 | 16; p->first_op = a->a->first_op; p->creation_op = a->a->creation_op;
-            a->a = p; a->next = b->next;
+            if (a->a->arg == MP_OR && (a->a->flags & 24) == 24 && a->a->count < MATCH_LIMIT)
+            {
+                /* Flatten a previously cloned OR: ((1 | 2) | 3) changes stacksize. */
+                py_expr **items = py_items(s, a->a->count + 1);
+                if (!items) return false;
+                memcpy(items, a->a->items, a->a->count * sizeof(*items));
+                items[a->a->count] = b->a;
+                a->a->items = items;
+                a->a->count++;
+                a->next = b->next;
+            }
+            else
+            {
+                py_expr *p = pattern(s);
+                if (!p || !(p->items = py_items(s, 2))) return false;
+                p->arg = MP_OR; p->count = 2; p->items[0] = a->a; p->items[1] = b->a;
+                p->flags = 8 | 16; p->first_op = a->a->first_op; p->creation_op = a->a->creation_op;
+                a->a = p; a->next = b->next;
+            }
             changed = true;
         }
         if (!changed) return true;
@@ -668,6 +718,21 @@ static bool candidate(const py_code *c, uint32_t pc, uint32_t end)
     if (id == OP(MATCH_SEQUENCE) || id == OP(MATCH_MAPPING)) return true;
     if (id != OP(COPY) && id != OP(LOAD_GLOBAL) && id != OP(LOAD_NAME) && id != OP(LOAD_FAST)
         && id != OP(LOAD_FAST_CHECK) && id != OP(LOAD_DEREF)) return false;
+    if (id == OP(COPY) && pc + 1 < end
+        && (c->norm.ops[pc + 1].id == OP(STORE_FAST) || c->norm.ops[pc + 1].id == OP(STORE_DEREF)
+            || c->norm.ops[pc + 1].id == OP(STORE_NAME) || c->norm.ops[pc + 1].id == OP(STORE_GLOBAL)))
+    {
+        /* COPY + capture store + guard expression (case capture if ...):
+         * the success edge discards the retained subject with POP_TOP. */
+        for (uint32_t i = pc + 2; i < end && i - pc < 24; ++i)
+        {
+            uint32_t j = c->norm.ops[i].id;
+            if (j == OP(POP_JUMP_IF_FALSE) || j == OP(POP_JUMP_IF_TRUE) || j == OP(POP_JUMP_IF_NONE) || j == OP(POP_JUMP_IF_NOT_NONE))
+                return i + 1 < end && c->norm.ops[i + 1].id == OP(POP_TOP);
+            if (c->norm.ops[i].flags & (PY_JUMP | PY_STOP)) return false;
+        }
+        return false;
+    }
     if (id == OP(COPY) && c->norm.ops[pc].arg != 1) return false;
     size_t values = 0;
     for (uint32_t i = pc; i < end && i - pc < 16; i++)
@@ -686,7 +751,7 @@ static bool candidate(const py_code *c, uint32_t pc, uint32_t end)
         {
             if (!values || (p->flags & PY_METHOD)) return false;
         }
-        else if (id == OP(LOAD_CONST) || id == OP(LOAD_GLOBAL) || id == OP(LOAD_NAME) || id == OP(LOAD_FAST)
+        else if (id == OP(LOAD_CONST) || id == OP(LOAD_SMALL_INT) || id == OP(LOAD_GLOBAL) || id == OP(LOAD_NAME) || id == OP(LOAD_FAST)
             || id == OP(LOAD_FAST_CHECK) || id == OP(LOAD_DEREF))
         {
             if ((p->flags & PY_NULL) || ++values > 2) return false;
@@ -706,6 +771,7 @@ static bool none_tail(py_source *s, const py_code *c, uint32_t pc, uint32_t end)
 int py_match_recover(py_source *s, py_code *c, size_t index, uint32_t *pc, uint32_t end,
     py_expr **stack, size_t *top, void *loop, unsigned depth)
 {
+
     if (*top != 1 || !candidate(c, *pc, end)) return 0;
     uint32_t refusal = *pc;
     if (depth > 48) goto refuse;
@@ -735,7 +801,8 @@ int py_match_recover(py_source *s, py_code *c, size_t index, uint32_t *pc, uint3
         }
         if (remaining)
         {
-            if (!push(v, MV_PATTERN, v->pattern)) goto refuse;
+            for (size_t copy = 0; copy < remaining; copy++)
+                if (!push(v, MV_PATTERN, v->pattern)) goto refuse;
             bool parsed = parse_pattern(v, &next, &after);
             refusal = v->pc < end ? v->pc : *pc;
             if (!parsed) goto refuse;
@@ -749,7 +816,7 @@ int py_match_recover(py_source *s, py_code *c, size_t index, uint32_t *pc, uint3
          * to the next case. The retained subject is never evaluated again. */
         py_expr *guard = NULL;
         bool implicit_guard_tail = false;
-        if (v->count || (next != PY_NO_INDEX && v->pc < next))
+        if (v->count || (v->pattern->arg == MP_ANY && v->pattern->c && v->pc < finish) || (next != PY_NO_INDEX && v->pc < next))
         {
             uint32_t jump = v->pc;
             while (jump < finish && jump - v->pc < MATCH_LIMIT)

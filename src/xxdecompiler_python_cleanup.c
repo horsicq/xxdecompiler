@@ -296,8 +296,12 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     unsigned pops = legacy ? 5 : py314_with_pops(c);
     for (unsigned i = 0; i < pops; i++)
         if (tail >= c->norm.count || ops[tail++].id != (legacy ? legacy_pop[i] : modern_pop[i])) return false;
+    uint32_t marker = PY_NO_INDEX;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 11) && tail < c->norm.count && ops[tail].id == OP(NOP))
+        marker = tail;
     claim(c, h, pc + 2);
     claim(c, suppress, tail);
+    if (marker != PY_NO_INDEX) claim(c, marker, marker + 1);
     r->handler_end = r->unwind ? r->unwind + 3 : tail;
     if (tail > r->handler_end) r->handler_end = tail;
     r->body_end = 0;
@@ -588,6 +592,26 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     }
     else
     {
+        /* A nested manager has no own continuation after its protected
+         * body: its normal cleanup flows directly into the enclosing
+         * manager's already-proved cleanup copy. */
+        bool enclosing_cleanup = false;
+        for (struct py_cleanup_region *outer = c->cleanups; outer && !enclosing_cleanup; outer = outer->next)
+        {
+            if (outer == r) continue;
+            for (const cleanup_copy *m = outer->copies; m; m = m->next)
+                if (m->pending != EXIT_EXCEPTION && final_cleanup_end >= m->first && final_cleanup_end <= m->end)
+                {
+                    enclosing_cleanup = true;
+                    break;
+                }
+        }
+        if (enclosing_cleanup)
+        {
+            r->after = final_cleanup_end;
+        }
+        else
+        {
         /* A terminal continuation is present on normal and suppressed paths.
          * Keep its exact copy map rather than discarding an arbitrary suffix. */
         uint32_t a = final_cleanup_end, b = tail;
@@ -628,6 +652,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
                 matched = same(ops + m->end + j, ops + final_cleanup_end + j);
             }
             if (matched && !copy(s, c, r, m->end, m->end + count, final_cleanup_end, EXIT_NORMAL)) return false;
+        }
         }
     }
     for (pc = r->body_first; pc < r->body_end; pc++)
@@ -677,6 +702,139 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
     bool legacy = c->view.mode < XXBYTE_PYTHON_MODE(3, 11);
     uint32_t clean = dispatch + (legacy ? 0u : 1u), stop = clean, unwind = 0;
     if (clean >= c->norm.count || ops[clean].id == OP(POP_TOP) || ops[clean].id == OP(COPY)) return true;
+    if (legacy && ops[clean].id == OP(RERAISE) && !ops[clean].arg)
+    {
+        uint32_t body_first = setup + 1, protected_last = 0, depth = PY_NO_INDEX;
+        for (size_t i = 0; i < c->exception_count; i++)
+        {
+            if (!spend(s)) return false;
+            const py_exception *e = c->exceptions + i;
+            if (e->target != dispatch || e->lasti) continue;
+            if (depth != PY_NO_INDEX && depth != e->depth) return false;
+            depth = e->depth;
+            if (e->first < body_first) body_first = e->first;
+            if (e->end > protected_last) protected_last = e->end;
+        }
+        uint32_t nesting = 1, block_end = setup + 1;
+        for (; block_end < dispatch; ++block_end)
+        {
+            if (!spend(s)) return false;
+            if (ops[block_end].flags & PY_SETUP) ++nesting;
+            else if (ops[block_end].id == OP(POP_BLOCK) && !--nesting) break;
+        }
+        if (depth == PY_NO_INDEX || block_end >= dispatch || ops[block_end].id != OP(POP_BLOCK)
+            || block_end <= body_first) return false;
+        struct py_cleanup_region *r = region(s, c);
+        if (!r) return false;
+        r->dispatch = dispatch;
+        r->unwind = 0;
+        r->handler_end = dispatch + 1;
+        r->cleanup_first = r->cleanup_end = clean;
+        r->body_first = body_first;
+        r->body_end = block_end;
+        r->depth = depth;
+        r->first = setup;
+        r->empty_finally = true;
+        claim(c, setup, setup + 1);
+        claim(c, block_end, block_end + 1);
+        uint32_t at = block_end + 1;
+        while (at < dispatch && ops[at].id == OP(POP_BLOCK))
+        {
+            claim(c, at, at + 1);
+            ++at;
+        }
+        if (at < c->norm.count && ops[at].id == OP(RETURN_VALUE))
+        {
+            r->normal_tail = at;
+            r->after = at + 1;
+        }
+        else
+        {
+            if (at < c->norm.count && ops[at].id == OP(NOP))
+            {
+                claim(c, at, at + 1);
+                ++at;
+            }
+            if (at < c->norm.count && jump(ops + at) && ops[at].target > at
+                && ops[at].target <= c->norm.count)
+            {
+                claim(c, at, at + 1);
+                r->after = ops[at].target;
+            }
+            else r->after = at;
+            r->normal_tail = protected_last;
+        }
+        claim(c, dispatch, dispatch + 1);
+        for (size_t i = 0; i < c->exception_count; i++)
+        {
+            const py_exception *e = c->exceptions + i;
+            if (e->target == dispatch && !e->lasti) c->exception_claimed[i] = 1;
+        }
+        return true;
+    }
+    if (!legacy && ops[clean].id == OP(RERAISE) && !ops[clean].arg)
+    {
+        uint32_t body_first = PY_NO_INDEX, protected_last = 0, depth = PY_NO_INDEX;
+        for (size_t i = 0; i < c->exception_count; i++)
+        {
+            if (!spend(s)) return false;
+            const py_exception *e = c->exceptions + i;
+            if (e->first <= dispatch && e->end > dispatch && e->lasti) unwind = e->target;
+            if (e->target == dispatch && !e->lasti)
+            {
+                if (depth != PY_NO_INDEX && depth != e->depth) return false;
+                depth = e->depth;
+                if (e->first < body_first) body_first = e->first;
+                if (e->end > protected_last) protected_last = e->end;
+            }
+        }
+        if (!unwind || unwind != clean + 1 || unwind + 3 > c->norm.count
+            || ops[unwind].id != OP(COPY) || ops[unwind].arg != 3
+            || ops[unwind + 1].id != OP(POP_EXCEPT) || ops[unwind + 2].id != OP(RERAISE)
+            || ops[unwind + 2].arg != 1 || body_first == PY_NO_INDEX || depth == PY_NO_INDEX
+            || protected_last < body_first) return false;
+        struct py_cleanup_region *r = region(s, c);
+        if (!r) return false;
+        r->dispatch = dispatch;
+        r->unwind = unwind;
+        r->handler_end = unwind + 3;
+        r->cleanup_first = r->cleanup_end = clean;
+        r->body_first = body_first;
+        r->body_end = protected_last;
+        r->depth = depth;
+        r->first = body_first;
+        if (body_first && ops[body_first - 1].id == OP(NOP)) --r->first;
+        r->empty_finally = true;
+        r->normal_tail = protected_last;
+        r->after = unwind + 3;
+        if (protected_last < c->norm.count)
+        {
+            if (ops[protected_last].id == OP(RETURN_VALUE))
+                r->normal_tail = protected_last;
+            else if (jump(ops + protected_last) && ops[protected_last].target > protected_last
+                && ops[protected_last].target <= c->norm.count)
+            {
+                r->normal_tail = protected_last;
+                r->after = ops[protected_last].target;
+                claim(c, protected_last, protected_last + 1);
+            }
+            else if (ops[protected_last].id == OP(NOP))
+            {
+                r->normal_tail = protected_last;
+                r->after = protected_last + 1;
+                claim(c, protected_last, protected_last + 1);
+            }
+        }
+        claim(c, dispatch, unwind);
+        claim(c, unwind, unwind + 3);
+        for (size_t i = 0; i < c->exception_count; i++)
+        {
+            const py_exception *e = c->exceptions + i;
+            if ((e->target == dispatch && !e->lasti) || (e->target == unwind && e->lasti))
+                c->exception_claimed[i] = 1;
+        }
+        return true;
+    }
     /* An ordinary typed handler has a match header. A finally suite has an
      * unconditional exceptional copy ending in re-raise. Branching cleanup
      * is deliberately refused until its own effect graph can be proved. */
@@ -1221,9 +1379,22 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
     if (top)
     {
         if (r->graph_pending) c->exc_skip[r->normal_tail] = 0;
-        if (top != 1 || c->norm.ops[r->normal_tail].id != OP(RETURN_VALUE)
-            || !py_recover_range(s, &body, index, r->normal_tail, r->normal_tail + 1, stack, &top, loop, depth + 1) || top) goto refuse;
-        if (!r->with) r->after = r->graph_pending ? r->handler_end : r->normal_tail + 1;
+        uint32_t return_at = r->normal_tail;
+        if (!r->graph_pending && return_at < c->norm.count && c->norm.ops[return_at].id != OP(RETURN_VALUE))
+        {
+            for (const struct py_cleanup_region *outer = c->cleanups; outer; outer = outer->next)
+            {
+                if (outer == r) continue;
+                for (const cleanup_copy *m = outer->copies; m; m = m->next)
+                    if (m->first == return_at && m->end < c->norm.count
+                        && c->norm.ops[m->end].id == OP(RETURN_VALUE))
+                        return_at = m->end;
+            }
+        }
+        if (top != 1 || c->norm.ops[return_at].id != OP(RETURN_VALUE)
+            || !py_recover_range(s, &body, index, return_at, return_at + 1, stack, &top, loop, depth + 1) || top) goto refuse;
+        if (!r->with) r->after = r->graph_pending ? r->handler_end : return_at + 1;
+        else if (r->async_return_copy) r->after = return_at + 1;
     }
     if (!r->with && !r->exception_only && loop && py_exception_loop_latch(c, loop, r->normal_tail)) r->after = r->normal_tail + 1;
     if (!r->with && !r->exception_only && body.first && body.first->kind == PS_TRY && none_at(s, c, r->normal_tail))
@@ -1305,7 +1476,12 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
     if (c->last) c->last->next = st;
     else c->first = st;
     c->last = st;
-    if (!r->with && body.seen_return) c->seen_return = true;
+    bool enclosing_active = false;
+    if (r->with)
+        for (const struct py_cleanup_region *outer = c->cleanups; outer; outer = outer->next)
+            if (outer != r && outer->active && r->first >= outer->body_first && r->first < outer->body_end)
+                enclosing_active = true;
+    if (body.seen_return && (!r->with || enclosing_active)) c->seen_return = true;
     if (!r->with && !r->exception_only && body.seen_return && r->after == r->normal_tail && none_at(s, c, r->normal_tail)
         && r->normal_tail + 1 < c->norm.count && c->norm.ops[r->normal_tail + 1].id == OP(RETURN_VALUE))
     {
@@ -1314,6 +1490,8 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
     }
     c->owners[first] = st->identity;
     for (uint32_t pc = first; pc < r->body_first; pc++) c->owners[pc] = st->identity;
+    if (r->empty_finally && r->normal_tail < c->norm.count && c->norm.ops[r->normal_tail].id == OP(NOP))
+        c->owners[r->normal_tail] = st->identity;
     if (r->asynchronous) claim(c, first + 1, r->body_first);
     /* In 3.9 the normal manager exit and suppression can both be the
      * enclosing for-loop latch. The suppression edge is implicit too: an

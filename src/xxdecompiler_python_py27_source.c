@@ -1048,6 +1048,42 @@ static bool literal(p27_source *s, xdc_writer *w, xxbyte_python_object object, u
 }
 static bool expression(p27_source *, xdc_writer *, p27_value *, unsigned);
 static bool p27_layout62_item(p27_source *, xdc_writer *, const p27_value *);
+static bool p27_ellipsis_tuple(p27_source *s, xxbyte_python_object object, unsigned depth)
+{
+    xxbyte_python_object_desc d;
+    if (depth > 64 || !s->work) return false;
+    --s->work;
+    if (xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_ELLIPSIS) return true;
+    if (d.kind != XXBYTE_PYTHON_OBJECT_TUPLE) return false;
+    for (uint32_t i = 0; i < d.count; i++)
+    {
+        xxbyte_python_object child;
+        if (xxbyte_python_object_child(s->file, object, i, &child) != XXBYTE_STATUS_OK) return false;
+        if (p27_ellipsis_tuple(s, child, depth + 1)) return true;
+    }
+    return false;
+}
+static bool p27_ellipsis_literal(p27_source *s, xdc_writer *w, xxbyte_python_object object, unsigned depth)
+{
+    xxbyte_python_object_desc d;
+    if (depth > 64 || !s->work) return false;
+    --s->work;
+    if (xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_ELLIPSIS) return wr(w, "...");
+    if (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE)
+    {
+        if (!wr(w, "(")) return false;
+        for (uint32_t i = 0; i < d.count; i++)
+        {
+            xxbyte_python_object child;
+            if (xxbyte_python_object_child(s->file, object, i, &child) != XXBYTE_STATUS_OK) return false;
+            if ((i && !wr(w, ", ")) || !p27_ellipsis_literal(s, w, child, depth + 1)) return false;
+        }
+        return (d.count != 1 || wr(w, ",")) && wr(w, ")");
+    }
+    return literal(s, w, object, depth + 1);
+}
 /* Render one operand with this adapter (value identity, peephole
  * sensitivity) and hand it to a 2.7 statement emitter as verbatim text. */
 static py_expr *rendered(p27_source *s, xdc_writer *w, p27_value *v, unsigned depth)
@@ -1102,6 +1138,23 @@ static bool expression(p27_source *s, xdc_writer *w, p27_value *v, unsigned dept
             reason(s, s->current, 0, "2.7 standalone BUILD_SLICE 2 would select the legacy slice protocol"); return false;
         }
         if (!wr(w, "(") || !expression(s, w, v->a, depth + 1) || !wr(w, ")[")) return false;
+        if (v->b->kind == V_CONST && v->b->used != s->epoch)
+        {
+            xxbyte_python_object_desc key;
+            if (xxbyte_python_object_info(s->file, v->b->object, &key) == XXBYTE_STATUS_OK
+                && key.kind == XXBYTE_PYTHON_OBJECT_TUPLE && key.count && p27_ellipsis_tuple(s, v->b->object, 0))
+            {
+                v->b->used = s->epoch;
+                for (uint32_t i = 0; i < key.count; i++)
+                {
+                    xxbyte_python_object child;
+                    if (xxbyte_python_object_child(s->file, v->b->object, i, &child) != XXBYTE_STATUS_OK) return false;
+                    if ((i && !wr(w, ", ")) || !p27_ellipsis_literal(s, w, child, depth + 1)) return false;
+                }
+                if (key.count == 1 && !wr(w, ",")) return false;
+                return wr(w, "]");
+            }
+        }
         if (v->b->kind == V_TUPLE && v->b->count) {
             if (v->b->used == s->epoch) return false;
             if (constant_items(v->b)) s->sensitive = true;

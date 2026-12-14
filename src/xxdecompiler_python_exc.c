@@ -701,7 +701,8 @@ static bool prepare_legacy(py_source *s, py_code *c)
             if (ops[stop].flags & PY_SETUP) ++nesting;
             else if (ops[stop].id == OP(POP_BLOCK) && !--nesting) break;
         }
-        if (stop >= r->dispatch && !py_legacy_handler_terminal_try(c, setup, r->dispatch)) return false;
+        if (stop >= r->dispatch && !py_legacy_terminal_finally_try(c, setup, r->dispatch, &stop)
+            && !py_legacy_handler_terminal_try(c, setup, r->dispatch)) return false;
         r->protected_end = stop;
         claim(c, setup, setup + 1);
         if (stop < r->dispatch) claim(c, stop, stop + 1);
@@ -829,6 +830,17 @@ static bool prepare_legacy(py_source *s, py_code *c)
                     ++h->first;
                     claim(c, binding->body_end, h->end - 1);
                     h->tail = h->end - 1;
+                }
+                else if (binding && c->view.mode == XXBYTE_PYTHON_MODE(3, 8)
+                    && binding->binding && binding->body_end == binding->dispatch
+                    && ops[h->first].id == OP(SETUP_FINALLY
+                    && ops[h->first].target == binding->dispatch)
+                    && py_k92_call_return(&c->norm, binding->dispatch - 1))
+                {
+                    claim(c, h->first, h->first + 1);
+                    ++h->first;
+                    claim(c, binding->body_end, h->end);
+                    h->end = binding->body_end;
                 }
                 else
                 {
@@ -1033,6 +1045,27 @@ bool py_exception_prepare(py_source *s, py_code *c)
                         outer->first = inner->first, changed = true;
                 }
             }
+        for (py_try_region *outer = c->tries; outer; outer = outer->next)
+            for (const struct py_cleanup_region *inner = c->cleanups; inner; inner = inner->next)
+            {
+                if (!s->work) return false;
+                --s->work;
+                if (inner->with || !inner->unwind || inner->body_first >= outer->first
+                    || inner->dispatch >= outer->dispatch) continue;
+                for (size_t i = 0; i < c->exception_count; i++)
+                {
+                    if (!s->work) return false;
+                    --s->work;
+                    const py_exception *e = c->exceptions + i;
+                    if (e->target == outer->dispatch && e->first <= inner->unwind
+                        && e->end >= inner->handler_end)
+                    {
+                        outer->first = inner->body_first;
+                        changed = true;
+                        break;
+                    }
+                }
+            }
         if (!changed) return true;
     }
     py_reason(c->result, NULL, "exception nesting exceeds 64-region limit");
@@ -1099,6 +1132,9 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         bool nested = false;
         for (py_try_region *r = c->tries; r; r = r->next)
             nested |= r != region && !r->active && r->first == region->first && r->after < region->after;
+        for (const struct py_cleanup_region *r = c->cleanups; r; r = r->next)
+            nested |= !r->active && r->first == first + 1 && r->body_first <= region->first
+                && r->handler_end <= region->dispatch;
         if (!nested)
         {
             if (!py_tail_nop_prologue(s, c, first, region->first))
@@ -1220,6 +1256,12 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (join < region->after || (join > end && join != c->region_exit)) goto refuse;
         claim(c, normal_end - 1, normal_end);
         --normal_end;
+        if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 10) && protected_end + 1 == normal_end
+            && ops[protected_end].id == OP(POP_BLOCK))
+        {
+            claim(c, protected_end, protected_end + 1);
+            ++protected_end;
+        }
         if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 10) && py_compose_legacy_else(s, c, region, join, end))
         {
             legacy_else_first = join;

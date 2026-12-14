@@ -9,6 +9,7 @@
 #include "xxdecompiler_python_k94.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
+#define TEST_CAP 32u
 
 bool py_k101_inverted_test(py_source *s, py_code *c, uint32_t pc, const py_expr *value)
 {
@@ -76,6 +77,19 @@ static py_expr *k101_while_condition(py_source *s, const py_op *p, py_expr *valu
     e->text = p->id == OP(POP_JUMP_IF_NONE) ? "is not" : "is";
     return e;
 }
+static bool k101_expression(const py_op *p)
+{
+    if (p->flags & (PY_JUMP | PY_STOP | PY_SETUP | PY_GEN_SKIP)) return false;
+    switch (p->id)
+    {
+    case OP(LOAD_CONST): case OP(LOAD_SMALL_INT): case OP(LOAD_FAST): case OP(LOAD_FAST_CHECK): case OP(LOAD_DEREF):
+    case OP(LOAD_GLOBAL): case OP(LOAD_NAME): case OP(LOAD_ATTR): case OP(PUSH_NULL): case OP(CALL): case OP(CALL_KW):
+    case OP(BINARY_OP): case OP(BINARY_SUBSCR): case OP(COMPARE_OP): case OP(IS_OP): case OP(CONTAINS_OP):
+    case OP(TO_BOOL): case OP(UNARY_NOT): case OP(UNARY_NEGATIVE): case OP(UNARY_POSITIVE): case OP(UNARY_INVERT):
+        return true;
+    default: return false;
+    }
+}
 int py_k101_tail_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
     py_expr *test, py_loop *parent, unsigned depth, uint32_t *after)
 {
@@ -102,6 +116,23 @@ int py_k101_tail_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint
             && jt->id != OP(POP_JUMP_IF_NOT_NONE))
         || jt->raw.id != jt->id || jt->target != tail || !(jt->flags & PY_COND)
         || !py314_test_input(c, t) || !py314_test_input(c, pc)) return 0;
+    /* A conjunction of positive false-exit tests shares the loop exit. */
+    uint32_t hstarts[TEST_CAP], htests[TEST_CAP], body_begin = pc + 1;
+    unsigned hcount = 1;
+    hstarts[0] = first; htests[0] = pc;
+    while (hcount < TEST_CAP && body_begin < t)
+    {
+        uint32_t next = body_begin;
+        while (next < t && k101_expression(ops + next))
+        {
+            if (!s->work) return -1;
+            --s->work; ++next;
+        }
+        if (next == body_begin || next >= t || ops[next].id != OP(POP_JUMP_IF_FALSE)
+            || ops[next].raw.id != OP(POP_JUMP_IF_FALSE) || ops[next].target != exit
+            || !py314_test_input(c, next)) break;
+        hstarts[hcount] = body_begin; htests[hcount++] = next; body_begin = next + 1;
+    }
     if ((c->exception_count || c->view.exception_table_size) && !py_k91_generator_loop(c, first, latch)
         && !py_k72_protected_loop(s, c, first, latch) && !py_k94_loop_tries(s, c, first, pc + 1, latch, exit)) return 0;
     uint32_t header = c->block_at[first], back = c->block_at[latch];
@@ -152,10 +183,23 @@ int py_k101_tail_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint
     py_expr **stack = py_items(s, PY_MAX_STACK);
     py_code *part = py_part_code(s, c), *exit_part = py_part_code(s, c), *otherwise = py_part_code(s, c);
     if (!stack || !part || !exit_part || !otherwise) return -1;
+    py_expr *loop_test = test;
+    for (unsigned k = 1; k < hcount; k++)
+    {
+        py_code *term = py_part_code(s, c);
+        size_t htop = 0;
+        if (!term || !py_recover_range(s, term, index, hstarts[k], htests[k], stack, &htop, parent, depth + 1)
+            || htop != 1 || term->first) return -1;
+        py_expr *term_expr = k101_while_condition(s, ops + htests[k], stack[0]);
+        py_expr *joined = py_new_expr(s, PE_BOOL);
+        if (!term_expr || !joined) return -1;
+        joined->a = loop_test; joined->b = term_expr; joined->text = "and"; joined->first_op = first;
+        loop_test = joined;
+    }
     py_loop child = {first, finish, exit, latch, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 2, parent};
     size_t top = 0;
     /* The body up to the final test leaves exactly its condition value. */
-    if (!py_recover_range(s, part, index, pc + 1, t, stack, &top, &child, depth + 1) || top != 1) return -1;
+    if (!py_recover_range(s, part, index, body_begin, t, stack, &top, &child, depth + 1) || top != 1) return -1;
     py_expr *condition = k101_jump_condition(s, jt, stack[0]);
     if (!condition) return -1;
     top = 0;
@@ -184,12 +228,10 @@ int py_k101_tail_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint
     branch->body = exit_part->first;
     c->owners[t] = branch->identity;
     if (!py_recover_range(s, otherwise, index, exit, finish, stack, &top, parent, depth + 1) || top) return -1;
-    py_expr *loop_test = k101_while_condition(s, ops + pc, test);
-    if (!loop_test) return -1;
     py_stmt *st = py_add_stmt(s, c, PS_WHILE, loop_test, NULL);
     if (!st) return -1;
     st->body = part->first; st->orelse = otherwise->first;
-    c->owners[pc] = st->identity;
+    for (unsigned k = 0; k < hcount; k++) c->owners[htests[k]] = st->identity;
     c->owners[latch] = st->identity;
     c->edges[latch] = (py_edge_annotation){PY_EDGE_LATCH, first, st->identity};
     if (py_f1_while_continue(s, c, part, st, latch) < 0) return -1; /* F1 */

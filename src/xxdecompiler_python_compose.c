@@ -75,7 +75,7 @@ bool py_compose_legacy_exits(py_source *s, py_code *c, py_try_region *r)
                 }
                 break;
             }
-            value |= ops[at].id != OP(NOP) && ops[at].id != OP(POP_BLOCK);
+            value |= ops[at].id != OP(NOP) && ops[at].id != OP(POP_BLOCK) && ops[at].raw.id != OP(CALL_FINALLY);
         }
     }
     return true;

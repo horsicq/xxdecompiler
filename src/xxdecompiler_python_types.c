@@ -90,7 +90,9 @@ int py_types_op(py_source *s, py_code *c, size_t index, uint32_t *pc, py_expr **
             handled = true;
         }
     }
-    else if (c->type_class && p->id == OP(LOAD_LOCALS))
+    else if (c->type_class && p->id == OP(LOAD_LOCALS)
+        && !(c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && *pc + 1 < c->norm.count
+            && c->norm.ops[*pc + 1].id == OP(STORE_DEREF)))
     {
         e = py_new_expr(s, PE_TYPE_DEFAULT);
         if (!e || n >= PY_MAX_STACK) return refuse(c, p, "PEP 695 class namespace limit");
@@ -151,7 +153,10 @@ int py_types_op(py_source *s, py_code *c, size_t index, uint32_t *pc, py_expr **
             py_expr *params = a->items[1], *fn = a->items[2];
             xxbyte_python_object_desc d;
             const char *child_name = fn->code < s->count ? py_text(s, s->codes[fn->code].view.members[XXBYTE_PYTHON_CODE_NAME], false) : NULL;
-            if (!name || fn->code >= s->count || s->codes[fn->code].view.metadata.argcount
+            bool guard_scope = fn->code < s->count && c->view.mode == XXBYTE_PYTHON_MODE(3, 14)
+                && s->codes[fn->code].state == 2 && s->codes[fn->code].annotation_owner;
+            if (!name || fn->code >= s->count
+                || (!guard_scope && s->codes[fn->code].view.metadata.argcount)
                 || !child_name || strcmp(name, child_name)) return refuse(c, p, "PEP 695 alias annotation scope name or signature differs");
             if (!parameters(params))
             {
@@ -176,7 +181,10 @@ int py_types_op(py_source *s, py_code *c, size_t index, uint32_t *pc, py_expr **
         if (p->raw_arg == 2 || p->raw_arg == 3)
         {
             const char *name = a->kind == PE_CONST ? py_text(s, a->object, true) : NULL;
-            if (!name || b->kind != PE_FUNCTION || b->code >= s->count || s->codes[b->code].view.metadata.argcount)
+            bool guard_scope = b->kind == PE_FUNCTION && b->code < s->count && c->view.mode == XXBYTE_PYTHON_MODE(3, 14)
+                && s->codes[b->code].state == 2 && s->codes[b->code].annotation_owner;
+            if (!name || b->kind != PE_FUNCTION || b->code >= s->count
+                || (!guard_scope && s->codes[b->code].view.metadata.argcount))
                 return refuse(c, p, "PEP 695 bound or constraint annotation scope differs");
             const char *child_name = py_text(s, s->codes[b->code].view.members[XXBYTE_PYTHON_CODE_NAME], false);
             if (!child_name || strcmp(name, child_name)) return refuse(c, p, "PEP 695 bound annotation scope name differs");
@@ -201,6 +209,14 @@ int py_types_op(py_source *s, py_code *c, size_t index, uint32_t *pc, py_expr **
         {
             e = a;
             e->type_params = b;
+        }
+        else if (p->raw_arg == 5 && a->kind == PE_TYPE_PARAM && b->kind == PE_FUNCTION && b->code < s->count && !a->b)
+        {
+            const char *child_name = py_text(s, s->codes[b->code].view.members[XXBYTE_PYTHON_CODE_NAME], false);
+            if (!child_name || !a->text || strcmp(a->text, child_name))
+                return refuse(c, p, "PEP 696 default annotation scope name differs");
+            e = a;
+            e->b = b;
         }
         else return refuse(c, p, "PEP 695 intrinsic is not modelled (including type parameter defaults)");
         stack[--n - 1] = e;
@@ -308,7 +324,12 @@ bool py_type_expression_print(py_source *s, xdc_writer *w, py_expr *fn, unsigned
     xxbyte_python_object doc;
     xxbyte_python_object_desc d;
     if (c->state != 2 || !c->first || c->first != c->last || c->first->kind != PS_RETURN || !c->return_value
-        || c->view.metadata.argcount || c->view.metadata.kwonlyargcount || (c->view.metadata.flags & (4u | 8u)) || c->dead_locals
+        || c->dead_locals) return false;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+    {
+        if (!c->annotation_owner) return false;
+    }
+    else if (c->view.metadata.argcount || c->view.metadata.kwonlyargcount || (c->view.metadata.flags & (4u | 8u))
         || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 0, &doc) != XXBYTE_STATUS_OK
         || xxbyte_python_object_info(s->file, doc, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_NONE) return false;
     c->published = 2;
@@ -333,6 +354,7 @@ bool py_type_parameters_print(py_source *s, xdc_writer *w, py_expr *e, unsigned 
         if ((i && !xdc_writer_write(w, ", ")) || !xdc_writer_write(w, p->arg == 8 ? "**" : p->arg == 9 ? "*" : "")
             || !xdc_writer_write(w, p->text)) return false;
         if (p->a && (!xdc_writer_write(w, ": ") || !py_type_expression_print(s, w, p->a, depth + 1))) return false;
+        if (p->b && (!xdc_writer_write(w, " = ") || !py_type_expression_print(s, w, p->b, depth + 1))) return false;
     }
     return xdc_writer_write(w, "]");
 }

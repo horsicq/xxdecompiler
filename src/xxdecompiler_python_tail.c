@@ -114,13 +114,40 @@ int py_tail_return(py_source *s, py_code *c, size_t index, uint32_t pc,
     uint32_t target, uint32_t end, py_expr *test, unsigned depth)
 {
     const py_op *p = c->norm.ops;
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
-        || pc + 3 != target || target + 2 != end || p[pc + 1].id != OP(LOAD_CONST)
-        || p[target].id != OP(LOAD_CONST) || p[target - 1].raw.id != OP(RETURN_VALUE)
-        || p[target + 1].raw.id != OP(RETURN_VALUE)) return 0;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
+        || c->view.mode == XXBYTE_PYTHON_MODE(3, 11)
+        || target <= pc + 2 || target + 1 >= end
+        || p[pc].id == OP(POP_JUMP_IF_TRUE) || pc >= c->norm.count || end > c->norm.count
+        || (p[target - 1].raw.id != OP(RETURN_VALUE) && p[target - 1].raw.id != OP(RAISE_VARARGS))
+        || p[target - 1].raw.id != p[end - 1].raw.id || p[target - 1].raw_arg != p[end - 1].raw_arg
+        || (p[target - 1].raw.id == OP(RAISE_VARARGS) && p[target - 1].raw_arg != 1)) return 0;
+    /* Two terminal expression arms of a conditional return: source `a if t
+     * else b` compiles to the test, the true arm and a return, the false arm
+     * and the same return. No joined continuation or nested statement path is
+     * contracted here. */
+    for (uint32_t j = 0; j < c->norm.count; ++j)
+    {
+        if (!s->work) return -1;
+        --s->work;
+        const py_op *q = p + j;
+        if (j == pc)
+        {
+            if (q->target != target) return 0;
+            continue;
+        }
+        if (j > pc && j < end)
+        {
+            if (j == target - 1 || j == end - 1) continue;
+            if (q->flags & (PY_JUMP | PY_STOP | PY_SETUP | PY_GEN_SKIP)) return 0;
+            if (!expression_op(q->id) && q->id != OP(LOAD_SMALL_INT) && q->id != OP(LOAD_FAST_BORROW)
+                && q->id != OP(LOAD_COMMON_CONSTANT)) return 0;
+            continue;
+        }
+        if ((q->flags & (PY_JUMP | PY_SETUP)) && q->target > pc && q->target < end) return 0;
+    }
     py_expr *yes, *no;
     if (!term(s, c, index, pc + 1, target - 1, NULL, depth, &yes)
-        || !term(s, c, index, target, target + 1, NULL, depth, &no)) return -1;
+        || !term(s, c, index, target, end - 1, NULL, depth, &no)) return -1;
     if (p[pc].id == OP(POP_JUMP_IF_NONE) || p[pc].id == OP(POP_JUMP_IF_NOT_NONE))
     {
         py_expr *value = py_new_expr(s, PE_NAME), *comparison = py_new_expr(s, PE_COMPARE);
@@ -133,9 +160,21 @@ int py_tail_return(py_source *s, py_code *c, size_t index, uint32_t pc,
     py_expr *e = py_new_expr(s, PE_CONDITIONAL);
     if (!e) return -1;
     e->a = test; e->b = yes; e->c = no;
-    py_stmt *st = py_add_stmt(s, c, PS_RETURN, e, NULL);
-    if (!st) return -1;
-    c->owners[target - 1] = c->owners[target + 1] = st->identity;
+    const char *name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
+    if (!name) return -1;
+    if (!strcmp(name, "<lambda>"))
+    {
+        c->owners[target - 1] = c->owners[end - 1] = e->identity;
+    }
+    else
+    {
+        py_stmt *st = py_add_stmt(s, c, PS_RETURN, e, NULL);
+        if (!st) return -1;
+        c->owners[target - 1] = c->owners[end - 1] = st->identity;
+    }
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && c->release314
+        && c->release314->conditional_return_count < 64)
+        c->release314->conditional_returns[c->release314->conditional_return_count++] = end - 1;
     c->seen_return = true; c->return_value = e;
     return 1;
 }

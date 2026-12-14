@@ -32,10 +32,37 @@ bool py_legacy_handler_return(const xxbyte_python_code_view *v, const py_norm *n
 }
 bool py_legacy_handler_terminal_try(const py_code *c, uint32_t setup, uint32_t dispatch)
 {
-    return c->view.mode >= PY(6) && c->view.mode <= PY(7) && dispatch > setup + 1
-        && c->norm.ops[setup].raw.id == OP(SETUP_EXCEPT)
+    if (c->view.mode < PY(6) || c->view.mode > PY(10) || dispatch <= setup + 1
+        || dispatch >= c->norm.count) return false;
+    const py_op *handler = c->norm.ops + dispatch;
+    bool header = (handler->id == OP(COPY) && handler->arg == 1) || handler->id == OP(POP_TOP);
+    bool setup_ok = c->view.mode <= PY(7) ? c->norm.ops[setup].raw.id == OP(SETUP_EXCEPT)
+        : c->norm.ops[setup].raw.id == OP(SETUP_FINALLY);
+    return setup_ok && header
         && (c->norm.ops[dispatch - 1].id == OP(RETURN_VALUE) || c->norm.ops[dispatch - 1].id == OP(RAISE_VARARGS));
 }
+/* 3.6/3.7: the outer try's protected body is a terminal inner try/finally
+ * whose final suite is empty. The inner block never sends a POP_BLOCK on
+ * its normal path; behind the inner END_FINALLY the compiler still emits
+ * the outer normal POP_BLOCK; JUMP_FORWARD epilogue, followed by the outer
+ * handler. Accept that exact pair as the protected boundary. */
+bool py_legacy_terminal_finally_try(const py_code *c, uint32_t setup, uint32_t dispatch, uint32_t *stop)
+{
+    const py_norm *n = &c->norm;
+    if (c->view.mode < PY(6) || c->view.mode > PY(7) || dispatch < 5 || dispatch >= n->count
+        || n->ops[setup].raw.id != OP(SETUP_EXCEPT) || *stop != dispatch) return false;
+    const py_op *pop = n->ops + dispatch - 2, *jump = n->ops + dispatch - 1, *end = n->ops + dispatch - 3;
+    if (pop->id != OP(POP_BLOCK) || jump->raw.id != OP(JUMP_FORWARD)
+        || (jump->flags & (PY_JUMP | PY_COND)) != PY_JUMP || jump->target <= dispatch
+        || end->id != OP(RERAISE) || end->arg || end->raw.id != OP(END_FINALLY)) return false;
+    bool inner = false;
+    for (uint32_t j = setup + 1; j + 1 < dispatch - 3; ++j)
+        if (n->ops[j].raw.id == OP(SETUP_FINALLY) && n->ops[j].target == dispatch - 3) inner = true;
+    if (!inner) return false;
+    *stop = dispatch - 2;
+    return true;
+}
+
 /* The legacy compiler appends its implicit None exit after a terminal try.
  * The exact preceding reraiser must be a live, validated handler unwind.
  * No arbitrary unreachable user instruction or constant may be discarded. */

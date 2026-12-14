@@ -19,7 +19,7 @@ bool py_k68_source_facts(py_source *s, py_code *c)
                 || c->norm.ops[pc + 1].id == OP(POP_JUMP_IF_FALSE)))
         {
             bool length = pc >= 2 && c->norm.ops[pc - 2].id == OP(GET_LEN)
-                && c->norm.ops[pc - 1].id == OP(LOAD_CONST);
+                && (c->norm.ops[pc - 1].id == OP(LOAD_CONST) || c->norm.ops[pc - 1].id == OP(LOAD_SMALL_INT));
             if (((p->flags & PY_BOOL) != 0) == length)
             {
                 py_reason(c->result, p, "3.14 comparison decision has wrong boolean-conversion spelling");

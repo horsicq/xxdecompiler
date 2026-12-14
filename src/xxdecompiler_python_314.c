@@ -5,6 +5,7 @@
 #include "xxdecompiler_python_signature314.h"
 #include "xxdecompiler_python_review314.h"
 #include "xxdecompiler_python_k98.h" /* K98 */
+#include "xxdecompiler_python_fold314.h"
 #include <string.h>
 #include <stdio.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -136,8 +137,11 @@ int py314_expr(py_source *s, py_code *c, const py_op *p, py_expr **stack, size_t
     }
     if (p->id == OP(LOAD_SMALL_INT))
     {
-        if (*top >= PY_MAX_STACK || !(e = py_new_expr(s, PE_SMALL_INT))) return -1;
-        e->arg = p->raw_arg;
+        if (*top >= PY_MAX_STACK) return -1;
+        e = py314_fold_small(s, c, (uint32_t)pc, p->raw_arg);
+        if (!e && c->result->reason[0]) return -1;
+        if (!e && !(e = py_new_expr(s, PE_SMALL_INT))) return -1;
+        if (e->kind == PE_SMALL_INT) e->arg = p->raw_arg;
         stack[(*top)++] = e;
         return 1;
     }
@@ -168,26 +172,199 @@ int py314_expr(py_source *s, py_code *c, const py_op *p, py_expr **stack, size_t
 
 /* Slice constants have no standalone literal. Only subscription context
  * supplies the syntax that compiles back to a slice constant in 3.14. */
-int py314_slice(py_source *s, xdc_writer *w, py_expr *e, unsigned depth)
+static int py314_slice_object(py_source *s, xdc_writer *w, xxbyte_python_object object, unsigned depth)
 {
     xxbyte_python_object_desc d;
-    if (!e || e->kind != PE_CONST || xxbyte_python_object_info(s->file, e->object, &d) != XXBYTE_STATUS_OK
-        || d.kind != XXBYTE_PYTHON_OBJECT_SLICE) return 0;
-    if (s->codes[s->current_code].view.mode != PY(14) || depth > 64 || d.count != 3) return -1;
+    if (xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK
+        || d.kind != XXBYTE_PYTHON_OBJECT_SLICE || d.count != 3) return 1;
     for (uint32_t i = 0; i < 3; ++i)
     {
         xxbyte_python_object child;
-        if (xxbyte_python_object_child(s->file, e->object, i, &child) != XXBYTE_STATUS_OK
+        if (xxbyte_python_object_child(s->file, object, i, &child) != XXBYTE_STATUS_OK
             || xxbyte_python_object_info(s->file, child, &d) != XXBYTE_STATUS_OK) return -1;
         if (i && (i == 1 || d.kind != XXBYTE_PYTHON_OBJECT_NONE) && !xdc_writer_write(w, ":")) return -1;
         if (d.kind != XXBYTE_PYTHON_OBJECT_NONE && !py_print_literal(s, w, child, depth + 1)) return -1;
     }
-    return 1;
+    return 2;
+}
+int py314_slice(py_source *s, xdc_writer *w, py_expr *e, unsigned depth)
+{
+    xxbyte_python_object_desc d;
+    if (!e || e->kind != PE_CONST || xxbyte_python_object_info(s->file, e->object, &d) != XXBYTE_STATUS_OK) return 0;
+    if (s->codes[s->current_code].view.mode != PY(14) || depth > 64) return 0;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_SLICE) return py314_slice_object(s, w, e->object, depth) > 0 ? 1 : -1;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE)
+    {
+        /* Subscript tuple key: slice members print as slice syntax without
+         * the tuple display parentheses. Mixed tuples keep their normal
+         * literal representation. */
+        uint32_t count = d.count;
+        if (!count) return 0;
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            xxbyte_python_object child;
+            if (xxbyte_python_object_child(s->file, e->object, i, &child) != XXBYTE_STATUS_OK) return -1;
+            if (xxbyte_python_object_info(s->file, child, &d) != XXBYTE_STATUS_OK) return -1;
+            if (d.kind != XXBYTE_PYTHON_OBJECT_SLICE) return 0;
+        }
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            xxbyte_python_object child;
+            if (xxbyte_python_object_child(s->file, e->object, i, &child) != XXBYTE_STATUS_OK) return -1;
+            if (i && !xdc_writer_write(w, ", ")) return -1;
+            if (py314_slice_object(s, w, child, depth + 1) < 0) return -1;
+        }
+        return 1;
+    }
+    return 0;
 }
 
 /* PEP 649/749: the format guard is compiler machinery, not user source.
  * Recover only a fully proven annotation dictionary, then let the compiler
  * recreate the guard, constant slots and annotation function at its real site. */
+/* 3.14 wraps type-alias, type-parameter bound, constraint and default
+ * annotation scopes in the same format-guarded helper as deferred
+ * annotations, with the private argument spelled ".format". Recover only the
+ * returned expression and validate its tables and borrowed loads. */
+int py314_type_scope_expression(py_source *s, py_code *c, size_t index, unsigned depth)
+{
+    if (c->view.mode != PY(14) || c->class_body || c->exception_count || c->view.exception_table_size
+        || !c->locals || !c->kinds || !c->view.metadata.fast_count) return 0;
+    const char *local0 = py_text(s, c->locals[0], false);
+    if (!local0 || strcmp(local0, ".format")) return 0;
+    if (c->view.metadata.fast_count != 1 + c->view.metadata.free_count || c->norm.count > 32768) return 0;
+    if (c->view.metadata.argcount != 1 || c->view.metadata.posonlyargcount != 1
+        || c->view.metadata.kwonlyargcount || c->view.metadata.local_count != 1
+        || c->view.metadata.cell_count || c->view.metadata.free_count > 64
+        || c->kinds[0] != 0x22)
+    {
+        py_reason(c->result, NULL, "3.14 type annotation scope signature is not proven");
+        return -1;
+    }
+    for (uint32_t j = 1; j < c->view.metadata.fast_count; j++)
+        if (c->kinds[j] != 128)
+        {
+            py_reason(c->result, NULL, "3.14 type annotation scope free variables are not proven");
+            return -1;
+        }
+    if ((c->view.metadata.flags & 3u) != 3u
+        || (c->view.metadata.flags & ~(3u | 0x10u | 0x1fe0000u)))
+    {
+        py_reason(c->result, NULL, "3.14 type annotation helper flags are not proven");
+        return -1;
+    }
+    xxbyte_python_object zero;
+    xxbyte_python_object_desc zd;
+    if (!c->view.metadata.const_count
+        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 0, &zero) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, zero, &zd) != XXBYTE_STATUS_OK
+        || (zd.kind != XXBYTE_PYTHON_OBJECT_INT && zd.kind != XXBYTE_PYTHON_OBJECT_LONG)
+        || !(zd.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) || zd.int64_value != 2)
+    {
+        py_reason(c->result, NULL, "3.14 type annotation guard constant is not proven");
+        return -1;
+    }
+    if (!py_input_proof(s, c)) return -1;
+    const py_op *ops = c->norm.ops;
+    uint32_t pc = 0;
+    if (c->view.metadata.free_count)
+    {
+        if (!c->norm.count || ops[0].id != OP(COPY_FREE_VARS) || ops[0].arg != c->view.metadata.free_count)
+        {
+            py_reason(c->result, NULL, "3.14 type annotation scope prologue is not proven");
+            return -1;
+        }
+        ++pc;
+    }
+    if (pc >= c->norm.count || ops[pc].id != OP(RESUME) || ops[pc].arg)
+    {
+        py_reason(c->result, NULL, "3.14 type annotation scope prologue is not proven");
+        return -1;
+    }
+    ++pc;
+    if (c->norm.count - pc < 7)
+    {
+        py_reason(c->result, NULL, "3.14 type annotation scope body is too short");
+        return -1;
+    }
+    const py_op *g = ops + pc;
+    if (g[0].id != OP(LOAD_FAST) || g[0].arg || g[1].id != OP(LOAD_SMALL_INT) || g[1].raw_arg != 2
+        || g[2].id != OP(COMPARE_OP) || g[2].raw_arg != 132 || g[3].id != OP(POP_JUMP_IF_FALSE)
+        || g[3].target != pc + 6 || g[4].offset != g[3].offset + g[3].raw.size + 2
+        || g[4].id != OP(LOAD_COMMON_CONSTANT) || g[4].raw_arg != 1
+        || g[5].id != OP(RAISE_VARARGS) || g[5].arg != 1)
+    {
+        py_reason(c->result, NULL, "3.14 type annotation format guard is not proven");
+        return -1;
+    }
+    for (uint32_t j = pc + 6; j < (uint32_t)c->norm.count; j++)
+    {
+        if (!s->work)
+        {
+            py_reason(c->result, NULL, "source node/allocation/work limit");
+            return -1;
+        }
+        --s->work;
+        const py_op *p = ops + j;
+        if (p->id == OP(LOAD_FAST) || p->id == OP(LOAD_FAST_CHECK)
+            || p->id == OP(STORE_FAST) || p->id == OP(DELETE_FAST) || p->id == OP(LOAD_FAST_AND_CLEAR)
+            || (p->id == OP(LOAD_DEREF) && !p->arg)
+            || (j + 1 < c->norm.count && (p->flags & (PY_JUMP | PY_COND | PY_SETUP | PY_GEN_SKIP))))
+        {
+            py_reason(c->result, p, "3.14 type annotation expression uses unmodelled locals or control flow");
+            return -1;
+        }
+    }
+    py_code body = *c;
+    xxdecompiler_unit_code_result diagnostic = {0};
+    body.result = &diagnostic;
+    body.first = body.last = NULL;
+    body.return_value = NULL;
+    body.seen_return = false;
+    body.state = 1;
+    body.owners = (uint32_t *)xdc_arena_alloc(&s->arena, body.norm.count * sizeof(uint32_t));
+    body.edges = (py_edge_annotation *)xdc_arena_alloc(&s->arena, body.norm.count * sizeof(py_edge_annotation));
+    py_expr **stack = py_items(s, PY_MAX_STACK);
+    size_t top = 0;
+    if (!body.owners || !body.edges || !stack) { py_reason(c->result, NULL, "source node/allocation/work limit"); return -1; }
+    memset(body.owners, 0, body.norm.count * sizeof(uint32_t));
+    memset(body.edges, 0, body.norm.count * sizeof(py_edge_annotation));
+    for (uint32_t i = 0; i < pc + 6; i++) body.owners[i] = PY_NO_INDEX;
+    if (!py_recover_range(s, &body, index, pc + 6, (uint32_t)body.norm.count, stack, &top, NULL, depth + 1)
+        || top || !body.seen_return || !body.return_value || !body.first || body.first != body.last
+        || body.first->kind != PS_RETURN || body.first->next || body.first->a != body.return_value)
+    {
+        py_reason(c->result, NULL, "3.14 type annotation expression is not recoverable");
+        return -1;
+    }
+    for (uint32_t i = pc + 6; i < (uint32_t)body.norm.count; i++)
+        if (!body.owners[i])
+        {
+            py_reason(c->result, NULL, "3.14 type annotation expression has unclaimed operations");
+            return -1;
+        }
+    body.annotation_owner = c->parent < s->count ? c->parent + 1 : index + 1;
+    if (!py_scope_order(s, &body))
+    {
+        py_reason(c->result, NULL, "3.14 type annotation scope table order is not proven");
+        return -1;
+    }
+    if (!py314_borrow_check(s, &body, false))
+    {
+        py_reason(c->result, NULL, "3.14 type annotation scope borrow flags are not proven");
+        return -1;
+    }
+    c->owners = body.owners;
+    c->edges = body.edges;
+    c->first = body.first;
+    c->last = body.last;
+    c->return_value = body.return_value;
+    c->seen_return = true;
+    c->annotation_owner = body.annotation_owner;
+    c->state = 2;
+    if (c->release314) c->release314->function_signature = true;
+    return 1;
+}
 bool py314_annotations(py_source *s, py_expr *fn, py_expr *value, unsigned depth)
 {
     if (!fn || !value || value->kind != PE_FUNCTION || fn->kind != PE_FUNCTION || fn->c
