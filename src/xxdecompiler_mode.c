@@ -1,0 +1,753 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#include "xxdecompiler/xxdecompiler_mode.h"
+#include "xxdecompiler_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct xdm_mode_entry {
+    const char *name;
+    xxdecompiler_family family;
+    xxdecompiler_language language;
+    uint32_t decode_mode;
+    xxdecompiler_mode_input input;
+} xdm_mode_entry;
+
+#define XDM_PY(major, minor) \
+    { "python_" #major #minor, XXDECOMPILER_FAMILY_PYTHON, XXDECOMPILER_PYTHON, XXBYTE_PYTHON_MODE(major, minor), XXDECOMPILER_MODE_INPUT_PYC }
+#define XDM_LUA(minor) \
+    { "lua_5" #minor, XXDECOMPILER_FAMILY_LUA, XXDECOMPILER_LUA, XXBYTE_LUA_MODE(5, minor), XXDECOMPILER_MODE_INPUT_RAW_FUNCTION }
+#define XDM_YARV(major, minor) \
+    { "yarv_" #major #minor, XXDECOMPILER_FAMILY_YARV, XXDECOMPILER_RUBY, XXBYTE_YARV_MODE(major, minor), XXDECOMPILER_MODE_INPUT_RAW_FUNCTION }
+#define XDM_EVM(name, value) \
+    { "evm_" #name, XXDECOMPILER_FAMILY_EVM, XXDECOMPILER_SOLIDITY, value, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION }
+
+static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
+    [XXDECOMPILER_MODE_INVALID] = {NULL, XXDECOMPILER_FAMILY_AUTO, XXDECOMPILER_LANGUAGE_DEFAULT, 0, XXDECOMPILER_MODE_INPUT_NONE},
+
+    [XXDECOMPILER_MODE_PYTHON_27] = XDM_PY(2, 7),
+    [XXDECOMPILER_MODE_PYTHON_36] = XDM_PY(3, 6),
+    [XXDECOMPILER_MODE_PYTHON_37] = XDM_PY(3, 7),
+    [XXDECOMPILER_MODE_PYTHON_38] = XDM_PY(3, 8),
+    [XXDECOMPILER_MODE_PYTHON_39] = XDM_PY(3, 9),
+    [XXDECOMPILER_MODE_PYTHON_310] = XDM_PY(3, 10),
+    [XXDECOMPILER_MODE_PYTHON_311] = XDM_PY(3, 11),
+    [XXDECOMPILER_MODE_PYTHON_312] = XDM_PY(3, 12),
+    [XXDECOMPILER_MODE_PYTHON_313] = XDM_PY(3, 13),
+    [XXDECOMPILER_MODE_PYTHON_314] = XDM_PY(3, 14),
+
+    [XXDECOMPILER_MODE_JAVA] = {"java", XXDECOMPILER_FAMILY_JAVA, XXDECOMPILER_JAVA, XXBYTE_JAVA_MODE_DEFAULT, XXDECOMPILER_MODE_INPUT_CLASS},
+    [XXDECOMPILER_MODE_DOTNET] = {"dotnet", XXDECOMPILER_FAMILY_DOTNET, XXDECOMPILER_CSHARP, XXBYTE_DOTNET_MODE_DEFAULT, XXDECOMPILER_MODE_INPUT_MANAGED_PE},
+    [XXDECOMPILER_MODE_DEX] = {"dex", XXDECOMPILER_FAMILY_DEX, XXDECOMPILER_JAVA, XXBYTE_DEX_MODE_DEFAULT, XXDECOMPILER_MODE_INPUT_DEX_OR_APK},
+
+    [XXDECOMPILER_MODE_VB5] = {"vb5", XXDECOMPILER_FAMILY_VB, XXDECOMPILER_VISUAL_BASIC, XXBYTE_VB_MODE_VB5, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_VB6] = {"vb6", XXDECOMPILER_FAMILY_VB, XXDECOMPILER_VISUAL_BASIC, XXBYTE_VB_MODE_VB6, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_LUA_50] = XDM_LUA(0),
+    [XXDECOMPILER_MODE_LUA_51] = XDM_LUA(1),
+    [XXDECOMPILER_MODE_LUA_52] = XDM_LUA(2),
+    [XXDECOMPILER_MODE_LUA_53] = XDM_LUA(3),
+    [XXDECOMPILER_MODE_LUA_54] = XDM_LUA(4),
+    [XXDECOMPILER_MODE_LUA_55] = XDM_LUA(5),
+    [XXDECOMPILER_MODE_LUAJIT_20] = {"luajit_20", XXDECOMPILER_FAMILY_LUAJIT, XXDECOMPILER_LUA, XXBYTE_LUAJIT_MODE_2_0, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_LUAJIT_21] = {"luajit_21", XXDECOMPILER_FAMILY_LUAJIT, XXDECOMPILER_LUA, XXBYTE_LUAJIT_MODE_2_1, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_LUAJIT_21_NOBITOP] = {"luajit_21_nobitop", XXDECOMPILER_FAMILY_LUAJIT, XXDECOMPILER_LUA, XXBYTE_LUAJIT_MODE_2_1_NOBITOP,
+                                             XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_NSIS] = {"nsis", XXDECOMPILER_FAMILY_NSIS, XXDECOMPILER_NSIS, XXBYTE_NSIS_MODE_DEFAULT, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_IFPS_32] = {"ifps_32", XXDECOMPILER_FAMILY_IFPS, XXDECOMPILER_PASCAL, XXBYTE_IFPS_MODE_32BIT, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_IFPS_64] = {"ifps_64", XXDECOMPILER_FAMILY_IFPS, XXDECOMPILER_PASCAL, XXBYTE_IFPS_MODE_64BIT, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_YARV_26] = XDM_YARV(2, 6),
+    [XXDECOMPILER_MODE_YARV_27] = XDM_YARV(2, 7),
+    [XXDECOMPILER_MODE_YARV_30] = XDM_YARV(3, 0),
+    [XXDECOMPILER_MODE_YARV_31] = XDM_YARV(3, 1),
+    [XXDECOMPILER_MODE_YARV_32] = XDM_YARV(3, 2),
+    [XXDECOMPILER_MODE_YARV_33] = XDM_YARV(3, 3),
+    [XXDECOMPILER_MODE_YARV_34] = XDM_YARV(3, 4),
+    [XXDECOMPILER_MODE_YARV_40] = XDM_YARV(4, 0),
+    [XXDECOMPILER_MODE_AVM2] = {"avm2", XXDECOMPILER_FAMILY_AVM2, XXDECOMPILER_ACTIONSCRIPT, XXBYTE_AVM2_MODE_DEFAULT, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+
+    [XXDECOMPILER_MODE_WASM_10] = {"wasm_10", XXDECOMPILER_FAMILY_WASM, XXDECOMPILER_C, XXBYTE_WASM_MODE_1_0, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_WASM_20] = {"wasm_20", XXDECOMPILER_FAMILY_WASM, XXDECOMPILER_C, XXBYTE_WASM_MODE_2_0, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_WASM_30] = {"wasm_30", XXDECOMPILER_FAMILY_WASM, XXDECOMPILER_C, XXBYTE_WASM_MODE_3_0, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_EBPF] = {"ebpf", XXDECOMPILER_FAMILY_EBPF, XXDECOMPILER_C, XXBYTE_EBPF_MODE_DEFAULT, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_SBPF_V0] = {"sbpf_v0", XXDECOMPILER_FAMILY_EBPF, XXDECOMPILER_C, XXBYTE_EBPF_MODE_SBPF_V0, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_SBPF_V1] = {"sbpf_v1", XXDECOMPILER_FAMILY_EBPF, XXDECOMPILER_C, XXBYTE_EBPF_MODE_SBPF_V1, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_SBPF_V2] = {"sbpf_v2", XXDECOMPILER_FAMILY_EBPF, XXDECOMPILER_C, XXBYTE_EBPF_MODE_SBPF_V2, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_SBPF_V3] = {"sbpf_v3", XXDECOMPILER_FAMILY_EBPF, XXDECOMPILER_C, XXBYTE_EBPF_MODE_SBPF_V3, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_SBPF_V4] = {"sbpf_v4", XXDECOMPILER_FAMILY_EBPF, XXDECOMPILER_C, XXBYTE_EBPF_MODE_SBPF_V4, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_EVM_FRONTIER] = XDM_EVM(frontier, XXBYTE_EVM_MODE_FRONTIER),
+    [XXDECOMPILER_MODE_EVM_HOMESTEAD] = XDM_EVM(homestead, XXBYTE_EVM_MODE_HOMESTEAD),
+    [XXDECOMPILER_MODE_EVM_TANGERINE_WHISTLE] = XDM_EVM(tangerine_whistle, XXBYTE_EVM_MODE_TANGERINE_WHISTLE),
+    [XXDECOMPILER_MODE_EVM_SPURIOUS_DRAGON] = XDM_EVM(spurious_dragon, XXBYTE_EVM_MODE_SPURIOUS_DRAGON),
+    [XXDECOMPILER_MODE_EVM_BYZANTIUM] = XDM_EVM(byzantium, XXBYTE_EVM_MODE_BYZANTIUM),
+    [XXDECOMPILER_MODE_EVM_CONSTANTINOPLE] = XDM_EVM(constantinople, XXBYTE_EVM_MODE_CONSTANTINOPLE),
+    [XXDECOMPILER_MODE_EVM_ISTANBUL] = XDM_EVM(istanbul, XXBYTE_EVM_MODE_ISTANBUL),
+    [XXDECOMPILER_MODE_EVM_BERLIN] = XDM_EVM(berlin, XXBYTE_EVM_MODE_BERLIN),
+    [XXDECOMPILER_MODE_EVM_LONDON] = XDM_EVM(london, XXBYTE_EVM_MODE_LONDON),
+    [XXDECOMPILER_MODE_EVM_PARIS] = XDM_EVM(paris, XXBYTE_EVM_MODE_PARIS),
+    [XXDECOMPILER_MODE_EVM_SHANGHAI] = XDM_EVM(shanghai, XXBYTE_EVM_MODE_SHANGHAI),
+    [XXDECOMPILER_MODE_EVM_CANCUN] = XDM_EVM(cancun, XXBYTE_EVM_MODE_CANCUN),
+    [XXDECOMPILER_MODE_EVM_PRAGUE] = XDM_EVM(prague, XXBYTE_EVM_MODE_PRAGUE),
+    [XXDECOMPILER_MODE_EVM_OSAKA] = XDM_EVM(osaka, XXBYTE_EVM_MODE_OSAKA),
+    [XXDECOMPILER_MODE_EVM_AMSTERDAM] = XDM_EVM(amsterdam, XXBYTE_EVM_MODE_AMSTERDAM),
+    [XXDECOMPILER_MODE_EBC] = {"ebc", XXDECOMPILER_FAMILY_EBC, XXDECOMPILER_C, XXBYTE_EBC_MODE_DEFAULT, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+
+    [XXDECOMPILER_MODE_X86_16] = {"x86_16", XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_16, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_X86_32] = {"x86_32", XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_32, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_X86_64] = {"x86_64", XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_64, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_ARM_THUMB] = {"arm_thumb", XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_THUMB, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_ARM_32] = {"arm_32", XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_32, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+    [XXDECOMPILER_MODE_ARM_64] = {"arm_64", XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_64, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+};
+
+static const xdm_mode_entry *xdm_entry(xxdecompiler_mode mode)
+{
+    if ((unsigned)mode == 0u || (unsigned)mode >= (unsigned)XXDECOMPILER_MODE_COUNT)
+        return NULL;
+    if (!xdm_modes[mode].name)
+        return NULL;
+    return &xdm_modes[mode];
+}
+
+size_t xxdecompiler_mode_count(void)
+{
+    return (size_t)XXDECOMPILER_MODE_COUNT - 1u;
+}
+
+xxdecompiler_mode xxdecompiler_mode_at(size_t index)
+{
+    if (index >= xxdecompiler_mode_count())
+        return XXDECOMPILER_MODE_INVALID;
+    return (xxdecompiler_mode)(index + 1u);
+}
+
+const char *xxdecompiler_mode_name(xxdecompiler_mode mode)
+{
+    const xdm_mode_entry *entry = xdm_entry(mode);
+    return entry ? entry->name : NULL;
+}
+
+static int xdm_ascii_lower(int c)
+{
+    return (c >= 'A' && c <= 'Z') ? c - 'A' + 'a' : c;
+}
+
+xxdecompiler_mode xxdecompiler_mode_from_name(const char *name)
+{
+    size_t i;
+    if (!name)
+        return XXDECOMPILER_MODE_INVALID;
+    for (i = 0; i < XXDECOMPILER_MODE_COUNT; ++i) {
+        const char *a = xdm_modes[i].name, *b = name;
+        if (!a)
+            continue;
+        while (*a && *b && *a == xdm_ascii_lower((unsigned char)*b)) {
+            ++a;
+            ++b;
+        }
+        if (!*a && !*b)
+            return (xxdecompiler_mode)i;
+    }
+    return XXDECOMPILER_MODE_INVALID;
+}
+
+bool xxdecompiler_mode_describe(xxdecompiler_mode mode, xxdecompiler_mode_descriptor *descriptor)
+{
+    const xdm_mode_entry *entry = xdm_entry(mode);
+    if (!entry || !descriptor)
+        return false;
+    descriptor->mode = mode;
+    descriptor->name = entry->name;
+    descriptor->family = entry->family;
+    descriptor->language = entry->language;
+    descriptor->decode_mode = entry->decode_mode;
+    descriptor->input = entry->input;
+    return true;
+}
+
+bool xxdecompiler_mode_enabled(xxdecompiler_mode mode)
+{
+    const xdm_mode_entry *entry = xdm_entry(mode);
+    if (!entry)
+        return false;
+    if (!xxdecompiler_family_enabled(entry->family))
+        return false;
+    if (entry->family == XXDECOMPILER_FAMILY_X86 || entry->family == XXDECOMPILER_FAMILY_ARM)
+        return entry->decode_mode == 16u || entry->decode_mode == 32u || entry->decode_mode == 64u;
+    return xxbyte_check_mode((xxbyte_family)entry->family, entry->decode_mode) == XXBYTE_STATUS_OK;
+}
+
+/* ---- Intermediate language storage ---- */
+
+struct xxdecompiler_il {
+    xxdecompiler_mode mode;
+    xxdecompiler_family family;
+    xxdecompiler_language language;
+    uint32_t decode_mode;
+    bool complete;
+    xxdecompiler_il_function *functions;
+    size_t function_count, function_capacity;
+};
+
+static char *xdm_strdup(const char *text)
+{
+    size_t size;
+    char *copy;
+    if (!text)
+        return NULL;
+    size = strlen(text) + 1u;
+    copy = (char *)malloc(size);
+    if (copy)
+        memcpy(copy, text, size);
+    return copy;
+}
+
+static xxdecompiler_il *xdm_il_create(const xdm_mode_entry *entry, xxdecompiler_mode mode, bool complete)
+{
+    xxdecompiler_il *il = (xxdecompiler_il *)calloc(1, sizeof(*il));
+    if (!il)
+        return NULL;
+    il->mode = mode;
+    il->family = entry->family;
+    il->language = entry->language;
+    il->decode_mode = entry->decode_mode;
+    il->complete = complete;
+    return il;
+}
+
+void xxdecompiler_il_free(xxdecompiler_il *il)
+{
+    size_t i, j;
+    if (!il)
+        return;
+    for (i = 0; i < il->function_count; ++i) {
+        xxdecompiler_il_function *fn = il->functions + i;
+        free((void *)fn->name);
+        free((void *)fn->selector);
+        free((void *)fn->owner);
+        for (j = 0; j < fn->node_count; ++j)
+            free((void *)fn->nodes[j].text);
+        free((void *)fn->nodes);
+    }
+    free(il->functions);
+    free(il);
+}
+
+xxdecompiler_mode xxdecompiler_il_mode(const xxdecompiler_il *il)
+{
+    return il ? il->mode : XXDECOMPILER_MODE_INVALID;
+}
+
+bool xxdecompiler_il_complete(const xxdecompiler_il *il)
+{
+    return il ? il->complete : false;
+}
+
+size_t xxdecompiler_il_function_count(const xxdecompiler_il *il)
+{
+    return il ? il->function_count : 0;
+}
+
+const xxdecompiler_il_function *xxdecompiler_il_function_at(const xxdecompiler_il *il, size_t index)
+{
+    return il && index < il->function_count ? il->functions + index : NULL;
+}
+
+static xxdecompiler_il_function *xdm_il_add_function(xxdecompiler_il *il, const char *name, const char *selector, const char *owner,
+                                                     xxdecompiler_family family, xxdecompiler_language language, uint32_t decode_mode)
+{
+    xxdecompiler_il_function *fn;
+    if (il->function_count == il->function_capacity) {
+        size_t next = il->function_capacity ? il->function_capacity * 2u : 4u;
+        xxdecompiler_il_function *grown = (xxdecompiler_il_function *)realloc(il->functions, next * sizeof(*grown));
+        if (!grown)
+            return NULL;
+        il->functions = grown;
+        il->function_capacity = next;
+    }
+    fn = il->functions + il->function_count;
+    memset(fn, 0, sizeof(*fn));
+    fn->name = xdm_strdup(name ? name : "");
+    fn->selector = selector ? xdm_strdup(selector) : NULL;
+    fn->owner = owner ? xdm_strdup(owner) : NULL;
+    if (!fn->name || (selector && !fn->selector) || (owner && !fn->owner)) {
+        free((void *)fn->name);
+        free((void *)fn->selector);
+        free((void *)fn->owner);
+        memset(fn, 0, sizeof(*fn));
+        return NULL;
+    }
+    fn->family = family;
+    fn->language = language;
+    fn->decode_mode = decode_mode;
+    fn->status = XXDECOMPILER_OK;
+    fn->complete = false;
+    ++il->function_count;
+    return fn;
+}
+
+static int xdm_is_ident_char(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '.' || c == '@';
+}
+
+static int xdm_starts_with(const char *text, size_t size, const char *prefix)
+{
+    size_t n = strlen(prefix);
+    return size >= n && !memcmp(text, prefix, n);
+}
+
+static xxdecompiler_il_node_kind xdm_classify(xxdecompiler_language language, const char *line, size_t size, size_t indent)
+{
+    const char *text = line + indent;
+    size_t n = size - indent;
+    size_t i;
+    int c_like = language == XXDECOMPILER_C || language == XXDECOMPILER_JAVA || language == XXDECOMPILER_CSHARP || language == XXDECOMPILER_SOLIDITY ||
+                 language == XXDECOMPILER_ACTIONSCRIPT;
+
+    while (n && (text[n - 1u] == ' ' || text[n - 1u] == '\t' || text[n - 1u] == '\r'))
+        --n;
+    if (!n)
+        return XXDECOMPILER_IL_NODE_BLANK;
+    /* Comments. */
+    if ((n >= 2u && text[0] == '/' && text[1] == '/') || (n >= 2u && text[0] == '/' && text[1] == '*') ||
+        (n >= 2u && text[0] == '*' && (text[1] == ' ' || text[1] == '\t' || text[1] == '/')))
+        return XXDECOMPILER_IL_NODE_COMMENT;
+    if ((language == XXDECOMPILER_PYTHON || language == XXDECOMPILER_RUBY) && text[0] == '#')
+        return XXDECOMPILER_IL_NODE_COMMENT;
+    if (language == XXDECOMPILER_LUA && n >= 2u && text[0] == '-' && text[1] == '-')
+        return XXDECOMPILER_IL_NODE_COMMENT;
+    if (language == XXDECOMPILER_NSIS && (text[0] == ';' || text[0] == '#' || (n >= 2u && text[0] == '/' && text[1] == '/')))
+        return XXDECOMPILER_IL_NODE_COMMENT;
+    if (language == XXDECOMPILER_VISUAL_BASIC &&
+        (text[0] == '\'' || (n >= 4u && (text[0] == 'R' || text[0] == 'r') && (text[1] == 'E' || text[1] == 'e') && (text[2] == 'M' || text[2] == 'm') && text[3] == ' ')))
+        return XXDECOMPILER_IL_NODE_COMMENT;
+    if (language == XXDECOMPILER_PASCAL && (text[0] == '{' || (n >= 2u && text[0] == '/' && text[1] == '/')))
+        return XXDECOMPILER_IL_NODE_COMMENT;
+    if (c_like && text[0] == '#') {
+        static const char *const directives[] = {"#include", "#define", "#undef", "#pragma", "#if", "#ifdef", "#ifndef", "#else", "#elif", "#endif",
+                                                 "#region", "#endregion", "#error", "#warning", "#line", "#nullable"};
+        for (i = 0; i < sizeof(directives) / sizeof(directives[0]); ++i)
+            if (xdm_starts_with(text, n, directives[i])) {
+                size_t len = strlen(directives[i]);
+                if (len == n || text[len] == ' ' || text[len] == '\t')
+                    return XXDECOMPILER_IL_NODE_DIRECTIVE;
+            }
+    }
+    /* Closing brace lines. */
+    if (n == 1u && (text[0] == '}' || text[0] == ')'))
+        return XXDECOMPILER_IL_NODE_BLOCK_CLOSE;
+    if (n == 2u && text[0] == '}' && text[1] == ';')
+        return XXDECOMPILER_IL_NODE_BLOCK_CLOSE;
+    /* Opening brace lines. */
+    if (text[n - 1u] == '{')
+        return XXDECOMPILER_IL_NODE_BLOCK_OPEN;
+    if ((language == XXDECOMPILER_PYTHON || language == XXDECOMPILER_RUBY) && text[n - 1u] == ':')
+        return XXDECOMPILER_IL_NODE_BLOCK_OPEN;
+    /* Statement labels in brace languages. */
+    if (text[n - 1u] == ':' && language != XXDECOMPILER_PYTHON && language != XXDECOMPILER_RUBY && language != XXDECOMPILER_LUA) {
+        int ident = n > 1u;
+        for (i = 0; i + 1u < n; ++i)
+            if (!xdm_is_ident_char((unsigned char)text[i])) {
+                ident = 0;
+                break;
+            }
+        if (ident && language != XXDECOMPILER_VISUAL_BASIC && language != XXDECOMPILER_PASCAL && language != XXDECOMPILER_NSIS)
+            return XXDECOMPILER_IL_NODE_LABEL;
+    }
+    return XXDECOMPILER_IL_NODE_STATEMENT;
+}
+
+static size_t xdm_indent_width(const char *line, size_t size)
+{
+    size_t i = 0, width = 0;
+    while (i < size) {
+        if (line[i] == ' ')
+            width += 1u;
+        else if (line[i] == '\t')
+            width += 4u;
+        else
+            break;
+        ++i;
+    }
+    return width;
+}
+
+static bool xdm_il_add_lines(xxdecompiler_il_function *fn, const char *source, size_t size, xxdecompiler_language language, bool fallback)
+{
+    size_t count = 0, pos = 0, index = 0;
+    xxdecompiler_il_node *nodes;
+    if (!source || !size) {
+        fn->nodes = NULL;
+        fn->node_count = 0;
+        return true;
+    }
+    while (pos < size) {
+        const char *nl = (const char *)memchr(source + pos, '\n', size - pos);
+        size_t length = nl ? (size_t)(nl - (source + pos)) : size - pos;
+        ++count;
+        if (!nl)
+            break;
+        pos += length + 1u;
+    }
+    if (!count)
+        return true;
+    nodes = (xxdecompiler_il_node *)calloc(count, sizeof(*nodes));
+    if (!nodes)
+        return false;
+    pos = 0;
+    while (pos < size && index < count) {
+        const char *nl = (const char *)memchr(source + pos, '\n', size - pos);
+        size_t length = nl ? (size_t)(nl - (source + pos)) : size - pos;
+        size_t copy = length;
+        char *text;
+        if (copy && source[pos + copy - 1u] == '\r')
+            --copy;
+        text = (char *)malloc(copy + 1u);
+        if (!text) {
+            size_t j;
+            for (j = 0; j < index; ++j)
+                free((void *)nodes[j].text);
+            free(nodes);
+            return false;
+        }
+        memcpy(text, source + pos, copy);
+        text[copy] = 0;
+        nodes[index].text = text;
+        nodes[index].text_size = copy;
+        nodes[index].indent = (uint32_t)xdm_indent_width(text, copy);
+        nodes[index].kind = xdm_classify(language, text, copy, nodes[index].indent);
+        if (fallback)
+            nodes[index].flags |= XXDECOMPILER_IL_NODE_FLAG_FALLBACK;
+        if (!nl)
+            nodes[index].flags |= XXDECOMPILER_IL_NODE_FLAG_NO_NEWLINE;
+        ++index;
+        if (!nl)
+            break;
+        pos += length + 1u;
+    }
+    fn->nodes = nodes;
+    fn->node_count = index;
+    return true;
+}
+
+/* ---- Stage 1: raw input -> IL ---- */
+
+#if XXDECOMPILER_ENABLE_PYTHON
+static xxdecompiler_status xdm_python_to_il(const xdm_mode_entry *entry, xxdecompiler_mode mode, const uint8_t *data, size_t size,
+                                            const xxdecompiler_options *options, xxdecompiler_il **il_out, xxdecompiler_result *result)
+{
+    xxdecompiler_open_options open_options;
+    xxdecompiler_unit_options unit_options;
+    xxdecompiler_unit_info info;
+    xxdecompiler_unit_result unit_result;
+    xxdecompiler_program *program;
+    xxdecompiler_status status;
+    xxdecompiler_il *il;
+    xxdecompiler_il_function *fn;
+
+    if (options && options->syntax != XXDECOMPILER_SYNTAX_DEFAULT)
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "Python modes support DEFAULT syntax only");
+    if (size < 4u || data[2] != '\r' || data[3] != '\n')
+        return xdc_fail(result, XXDECOMPILER_INVALID_IMAGE, 0, "mode %s requires a .pyc input", entry->name);
+    if (options && options->max_output_bytes > 256u * 1024u * 1024u)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "requested limits exceed library bounds");
+    if (options && options->max_instructions > 64u * 1024u * 1024u)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "requested limits exceed library bounds");
+    memset(&open_options, 0, sizeof(open_options));
+    open_options.struct_size = sizeof(open_options);
+    open_options.version = XXDECOMPILER_UNIT_VERSION;
+    open_options.python_unit_input = true;
+    program = xxdecompiler_open_memory(data, size, &open_options, &status);
+    if (!program)
+        return xdc_fail(result, status, 0, "cannot open Python input: %s", xxdecompiler_status_string(status));
+    memset(&info, 0, sizeof(info));
+    status = xxdecompiler_get_unit(program, 0, &info);
+    if (status != XXDECOMPILER_OK) {
+        xxdecompiler_close(program);
+        return xdc_fail(result, status, 0, "cannot read Python unit metadata");
+    }
+    if (info.release != entry->decode_mode) {
+        unsigned input_major = XXBYTE_PYTHON_MODE_MAJOR(info.release), input_minor = XXBYTE_PYTHON_MODE_MINOR(info.release);
+        unsigned mode_major = XXBYTE_PYTHON_MODE_MAJOR(entry->decode_mode), mode_minor = XXBYTE_PYTHON_MODE_MINOR(entry->decode_mode);
+        xxdecompiler_close(program);
+        return xdc_fail(result, XXDECOMPILER_INVALID_IMAGE, 0, "mode %s requires CPython %u.%u, input is CPython %u.%u", entry->name, mode_major, mode_minor,
+                        input_major, input_minor);
+    }
+    memset(&unit_options, 0, sizeof(unit_options));
+    unit_options.struct_size = sizeof(unit_options);
+    unit_options.version = XXDECOMPILER_UNIT_VERSION;
+    unit_options.syntax = XXDECOMPILER_UNIT_SOURCE;
+    unit_options.max_output_bytes = options ? options->max_output_bytes : 0;
+    unit_options.max_instructions = options ? options->max_instructions : 0;
+    memset(&unit_result, 0, sizeof(unit_result));
+    status = xxdecompiler_decompile_unit(program, 0, &unit_options, &unit_result);
+    if (status != XXDECOMPILER_OK || !unit_result.source) {
+        char diagnostic[256];
+        snprintf(diagnostic, sizeof(diagnostic), "%s", unit_result.diagnostic[0] ? unit_result.diagnostic : xxdecompiler_status_string(status));
+        xxdecompiler_unit_result_free(&unit_result);
+        xxdecompiler_close(program);
+        return xdc_fail(result, status != XXDECOMPILER_OK ? status : XXDECOMPILER_INVALID_IMAGE, 0, "%s", diagnostic);
+    }
+    il = xdm_il_create(entry, mode, unit_result.complete);
+    if (!il) {
+        xxdecompiler_unit_result_free(&unit_result);
+        xxdecompiler_close(program);
+        return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+    }
+    fn = xdm_il_add_function(il, info.qualified_name ? info.qualified_name : "<module>", NULL, NULL, entry->family, entry->language, entry->decode_mode);
+    if (!fn || !xdm_il_add_lines(fn, unit_result.source, unit_result.source_size, entry->language, !unit_result.complete)) {
+        xxdecompiler_il_free(il);
+        xxdecompiler_unit_result_free(&unit_result);
+        xxdecompiler_close(program);
+        return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+    }
+    fn->status = XXDECOMPILER_OK;
+    fn->complete = unit_result.complete;
+    xxdecompiler_unit_result_free(&unit_result);
+    xxdecompiler_close(program);
+    *il_out = il;
+    result->status = XXDECOMPILER_OK;
+    return XXDECOMPILER_OK;
+}
+#endif
+
+static bool xdm_container_magic_ok(xxdecompiler_mode_input input, const uint8_t *data, size_t size)
+{
+    switch (input) {
+        case XXDECOMPILER_MODE_INPUT_CLASS: return size >= 4u && !memcmp(data, "\xca\xfe\xba\xbe", 4u);
+        case XXDECOMPILER_MODE_INPUT_DEX_OR_APK:
+            return size >= 4u && (!memcmp(data, "dex\n", 4u) || !memcmp(data, "PK\x03\x04", 4u));
+        case XXDECOMPILER_MODE_INPUT_MANAGED_PE: return size >= 2u && data[0] == 'M' && data[1] == 'Z';
+        default: return false;
+    }
+}
+
+static xxdecompiler_status xdm_container_to_il(const xdm_mode_entry *entry, xxdecompiler_mode mode, const uint8_t *data, size_t size,
+                                               const xxdecompiler_options *options, xxdecompiler_il **il_out, xxdecompiler_result *result)
+{
+    xxdecompiler_status status, first_status = XXDECOMPILER_OK;
+    char first_diagnostic[256] = "";
+    xxdecompiler_program *program;
+    xxdecompiler_il *il;
+    size_t count, i, attempted = 0, succeeded = 0;
+
+    if (options && options->syntax > XXDECOMPILER_SYNTAX_ILSPY)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown output syntax");
+    if (entry->family != XXDECOMPILER_FAMILY_DOTNET && options && options->syntax != XXDECOMPILER_SYNTAX_DEFAULT)
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "this output syntax requires native or .NET code");
+    if (!xdm_container_magic_ok(entry->input, data, size))
+        return xdc_fail(result, XXDECOMPILER_INVALID_IMAGE, 0, "mode %s does not accept this input format", entry->name);
+    program = xxdecompiler_open_memory(data, size, NULL, &status);
+    if (!program)
+        return xdc_fail(result, status, 0, "cannot open %s input: %s", entry->name, xxdecompiler_status_string(status));
+    il = xdm_il_create(entry, mode, true);
+    if (!il) {
+        xxdecompiler_close(program);
+        return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+    }
+    count = xxdecompiler_method_count(program);
+    for (i = 0; i < count; ++i) {
+        const xxdecompiler_method *method = xxdecompiler_method_at(program, i);
+        xxdecompiler_result method_result;
+        xxdecompiler_il_function *fn;
+        xxdecompiler_status method_status;
+        if (!method || !method->code || !method->code_size)
+            continue;
+        ++attempted;
+        memset(&method_result, 0, sizeof(method_result));
+        method_status = xxdecompiler_decompile(program, i, options, &method_result);
+        fn = xdm_il_add_function(il, method->name ? method->name : (method->selector ? method->selector : ""), method->selector, method->owner, entry->family,
+                                 entry->language, method->mode ? method->mode : entry->decode_mode);
+        if (!fn) {
+            xxdecompiler_result_free(&method_result);
+            xxdecompiler_il_free(il);
+            xxdecompiler_close(program);
+            return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+        }
+        if (method_status == XXDECOMPILER_OK && method_result.source) {
+            fn->status = XXDECOMPILER_OK;
+            fn->complete = true;
+            if (!xdm_il_add_lines(fn, method_result.source, method_result.source_size, entry->language, false)) {
+                xxdecompiler_result_free(&method_result);
+                xxdecompiler_il_free(il);
+                xxdecompiler_close(program);
+                return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+            }
+            ++succeeded;
+        } else {
+            fn->status = method_status == XXDECOMPILER_OK ? XXDECOMPILER_INVALID_IMAGE : method_status;
+            snprintf(fn->diagnostic, sizeof(fn->diagnostic), "%s", method_result.diagnostic[0] ? method_result.diagnostic : xxdecompiler_status_string(fn->status));
+            if (first_status == XXDECOMPILER_OK) {
+                first_status = fn->status;
+                snprintf(first_diagnostic, sizeof(first_diagnostic), "%s", fn->diagnostic);
+            }
+            il->complete = false;
+        }
+        xxdecompiler_result_free(&method_result);
+    }
+    xxdecompiler_close(program);
+    if (attempted && !succeeded) {
+        xxdecompiler_il_free(il);
+        return xdc_fail(result, first_status != XXDECOMPILER_OK ? first_status : XXDECOMPILER_UNSUPPORTED, 0, "%s",
+                        first_diagnostic[0] ? first_diagnostic : "no method could be decompiled");
+    }
+    *il_out = il;
+    result->status = XXDECOMPILER_OK;
+    return XXDECOMPILER_OK;
+}
+
+static xxdecompiler_status xdm_raw_to_il(const xdm_mode_entry *entry, xxdecompiler_mode mode, const uint8_t *data, size_t size,
+                                         const xxdecompiler_options *options, xxdecompiler_il **il_out, xxdecompiler_result *result)
+{
+    xxdecompiler_method method;
+    xxdecompiler_result method_result;
+    xxdecompiler_status status;
+    xxdecompiler_il *il;
+    xxdecompiler_il_function *fn;
+    static const xxbyte_ifps_type ifps_type = {.base_type = XXBYTE_IFPS_BT_S32};
+    static const xxbyte_ifps_context ifps_context = {.types = &ifps_type, .type_count = 1};
+
+    if (options && options->syntax > XXDECOMPILER_SYNTAX_ILSPY)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown output syntax");
+    if (entry->family != XXDECOMPILER_FAMILY_X86 && entry->family != XXDECOMPILER_FAMILY_ARM && entry->family != XXDECOMPILER_FAMILY_DOTNET && options &&
+        options->syntax != XXDECOMPILER_SYNTAX_DEFAULT)
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "this output syntax requires native code");
+    memset(&method, 0, sizeof(method));
+    method.family = entry->family;
+    method.language = entry->language;
+    method.mode = entry->decode_mode;
+    method.name = "decompiled";
+    method.owner = "Decompiled";
+    /* NSIS functions have no return value; the other raw backends use a
+     * 32-bit integer result by default. */
+    method.return_type.kind = entry->family == XXDECOMPILER_FAMILY_NSIS ? XXDECOMPILER_TYPE_VOID : XXDECOMPILER_TYPE_I4;
+    method.code = data;
+    method.code_size = size;
+    method.flags = XXDECOMPILER_METHOD_STATIC | XXDECOMPILER_METHOD_INIT_LOCALS;
+    method.max_stack = 1024;
+    if (entry->family == XXDECOMPILER_FAMILY_IFPS)
+        method.decode_context = &ifps_context;
+    memset(&method_result, 0, sizeof(method_result));
+    status = xxdecompiler_decompile_method(&method, options, &method_result);
+    if (status != XXDECOMPILER_OK || !method_result.source) {
+        char diagnostic[256];
+        uint32_t offset = method_result.byte_offset;
+        snprintf(diagnostic, sizeof(diagnostic), "%s", method_result.diagnostic[0] ? method_result.diagnostic : xxdecompiler_status_string(status));
+        xxdecompiler_result_free(&method_result);
+        return xdc_fail(result, status != XXDECOMPILER_OK ? status : XXDECOMPILER_INVALID_IMAGE, offset, "%s", diagnostic);
+    }
+    il = xdm_il_create(entry, mode, true);
+    if (!il) {
+        xxdecompiler_result_free(&method_result);
+        return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+    }
+    fn = xdm_il_add_function(il, method.name, NULL, method.owner, entry->family, entry->language, entry->decode_mode);
+    if (!fn || !xdm_il_add_lines(fn, method_result.source, method_result.source_size, entry->language, false)) {
+        xxdecompiler_il_free(il);
+        xxdecompiler_result_free(&method_result);
+        return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+    }
+    fn->status = XXDECOMPILER_OK;
+    fn->complete = true;
+    xxdecompiler_result_free(&method_result);
+    *il_out = il;
+    result->status = XXDECOMPILER_OK;
+    return XXDECOMPILER_OK;
+}
+
+xxdecompiler_status xxdecompiler_decompile_to_il(const uint8_t *data, size_t size, xxdecompiler_mode mode, const xxdecompiler_options *options,
+                                                 xxdecompiler_il **il_out, xxdecompiler_result *result)
+{
+    const xdm_mode_entry *entry;
+    xxdecompiler_status status;
+    if (il_out)
+        *il_out = NULL;
+    if (!result)
+        return XXDECOMPILER_INVALID_ARGUMENT;
+    memset(result, 0, sizeof(*result));
+    if (!il_out || !data || !size)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "invalid decompiler input");
+    entry = xdm_entry(mode);
+    if (!entry)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown decompiler mode");
+    if (!xxdecompiler_mode_enabled(mode))
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "decompiler mode is disabled in this build");
+    if (options && options->syntax > XXDECOMPILER_SYNTAX_ILSPY)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown output syntax");
+
+    switch (entry->input) {
+#if XXDECOMPILER_ENABLE_PYTHON
+        case XXDECOMPILER_MODE_INPUT_PYC:
+            status = xdm_python_to_il(entry, mode, data, size, options, il_out, result);
+            break;
+#endif
+        case XXDECOMPILER_MODE_INPUT_CLASS:
+        case XXDECOMPILER_MODE_INPUT_DEX_OR_APK:
+        case XXDECOMPILER_MODE_INPUT_MANAGED_PE:
+            status = xdm_container_to_il(entry, mode, data, size, options, il_out, result);
+            break;
+        case XXDECOMPILER_MODE_INPUT_RAW_FUNCTION:
+            status = xdm_raw_to_il(entry, mode, data, size, options, il_out, result);
+            break;
+        default:
+            status = xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported mode input kind");
+            break;
+    }
+    if (status != XXDECOMPILER_OK)
+        *il_out = NULL;
+    return status;
+}
+
+/* ---- Stage 2: IL -> source ---- */
+
+xxdecompiler_status xxdecompiler_il_to_source(const xxdecompiler_il *il, xxdecompiler_mode mode, const xxdecompiler_options *options, xxdecompiler_result *result)
+{
+    xdc_buffer buffer;
+    size_t i, j, limit;
+    if (!result)
+        return XXDECOMPILER_INVALID_ARGUMENT;
+    memset(result, 0, sizeof(*result));
+    if (!il)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "invalid intermediate language");
+    if (mode != il->mode)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "mode does not match the intermediate language");
+    if (!xxdecompiler_mode_enabled(mode))
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "decompiler mode is disabled in this build");
+    if (options && options->syntax > XXDECOMPILER_SYNTAX_ILSPY)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown output syntax");
+    if (options && options->max_output_bytes > 256u * 1024u * 1024u)
+        return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "requested limits exceed library bounds");
+    limit = options && options->max_output_bytes ? options->max_output_bytes : 16u * 1024u * 1024u;
+    xdc_buffer_init(&buffer, limit);
+    for (i = 0; i < il->function_count && buffer.status == XXDECOMPILER_OK; ++i) {
+        const xxdecompiler_il_function *fn = il->functions + i;
+        if (fn->status != XXDECOMPILER_OK)
+            continue;
+        for (j = 0; j < fn->node_count; ++j) {
+            const xxdecompiler_il_node *node = fn->nodes + j;
+            xdc_append_n(&buffer, node->text, node->text_size);
+            if (buffer.status != XXDECOMPILER_OK)
+                break;
+            if (!(node->flags & XXDECOMPILER_IL_NODE_FLAG_NO_NEWLINE))
+                xdc_append_n(&buffer, "\n", 1u);
+            if (buffer.status != XXDECOMPILER_OK)
+                break;
+        }
+    }
+    if (buffer.status != XXDECOMPILER_OK) {
+        xxdecompiler_status status = buffer.status;
+        xdc_buffer_free(&buffer);
+        return xdc_fail(result, status, 0, status == XXDECOMPILER_LIMIT_REACHED ? "source output limit exceeded" : "out of memory");
+    }
+    if (!buffer.data) {
+        /* Empty IL still returns an owned empty NUL-terminated string. */
+        buffer.data = (char *)calloc(1, 1u);
+        if (!buffer.data)
+            return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+    }
+    result->source = buffer.data;
+    result->source_size = buffer.size;
+    result->status = XXDECOMPILER_OK;
+    return XXDECOMPILER_OK;
+}

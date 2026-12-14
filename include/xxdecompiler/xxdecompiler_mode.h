@@ -1,0 +1,205 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#ifndef XXDECOMPILER_MODE_H
+#define XXDECOMPILER_MODE_H
+#include "xxdecompiler.h"
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Mode-based decompilation front end.
+ *
+ * A mode pins one input dialect and one target source language, for example
+ * XXDECOMPILER_MODE_PYTHON_314 always reads CPython 3.14 bytecode and emits
+ * Python source. The universal pipeline has two stages:
+ *
+ *   data + size + mode + options -> xxdecompiler_il (list of common IL nodes)
+ *   xxdecompiler_il + mode + options -> source text
+ *
+ * The intermediate language is the mode-independent statement/line list that
+ * every backend produces before final source rendering. Each IL function
+ * carries its decompiled lines as classified nodes (blank, comment, directive,
+ * label, statement, block open/close). Rendering the IL with the same mode
+ * reproduces the backend source text. Inputs are borrowed for the call; the IL
+ * owns copies of every string and node. */
+typedef enum xxdecompiler_mode {
+    XXDECOMPILER_MODE_INVALID = 0,
+    /* CPython .pyc module input; output language Python. */
+    XXDECOMPILER_MODE_PYTHON_27 = 1,
+    XXDECOMPILER_MODE_PYTHON_36,
+    XXDECOMPILER_MODE_PYTHON_37,
+    XXDECOMPILER_MODE_PYTHON_38,
+    XXDECOMPILER_MODE_PYTHON_39,
+    XXDECOMPILER_MODE_PYTHON_310,
+    XXDECOMPILER_MODE_PYTHON_311,
+    XXDECOMPILER_MODE_PYTHON_312,
+    XXDECOMPILER_MODE_PYTHON_313,
+    XXDECOMPILER_MODE_PYTHON_314,
+    /* Container input; one IL function per decompiled method. */
+    XXDECOMPILER_MODE_JAVA,   /* JVM .class input, Java output. */
+    XXDECOMPILER_MODE_DOTNET, /* managed PE input, C# output. */
+    XXDECOMPILER_MODE_DEX,    /* .dex or APK input, Java output. */
+    /* Raw script function bytecode input; output is the family language. */
+    XXDECOMPILER_MODE_VB5,
+    XXDECOMPILER_MODE_VB6,
+    XXDECOMPILER_MODE_LUA_50,
+    XXDECOMPILER_MODE_LUA_51,
+    XXDECOMPILER_MODE_LUA_52,
+    XXDECOMPILER_MODE_LUA_53,
+    XXDECOMPILER_MODE_LUA_54,
+    XXDECOMPILER_MODE_LUA_55,
+    XXDECOMPILER_MODE_LUAJIT_20,
+    XXDECOMPILER_MODE_LUAJIT_21,
+    XXDECOMPILER_MODE_LUAJIT_21_NOBITOP,
+    XXDECOMPILER_MODE_NSIS,
+    XXDECOMPILER_MODE_IFPS_32,
+    XXDECOMPILER_MODE_IFPS_64,
+    XXDECOMPILER_MODE_YARV_26,
+    XXDECOMPILER_MODE_YARV_27,
+    XXDECOMPILER_MODE_YARV_30,
+    XXDECOMPILER_MODE_YARV_31,
+    XXDECOMPILER_MODE_YARV_32,
+    XXDECOMPILER_MODE_YARV_33,
+    XXDECOMPILER_MODE_YARV_34,
+    XXDECOMPILER_MODE_YARV_40,
+    XXDECOMPILER_MODE_AVM2,
+    /* Raw machine bytecode input; output language C (Solidity for EVM). */
+    XXDECOMPILER_MODE_WASM_10,
+    XXDECOMPILER_MODE_WASM_20,
+    XXDECOMPILER_MODE_WASM_30,
+    XXDECOMPILER_MODE_EBPF,
+    XXDECOMPILER_MODE_SBPF_V0,
+    XXDECOMPILER_MODE_SBPF_V1,
+    XXDECOMPILER_MODE_SBPF_V2,
+    XXDECOMPILER_MODE_SBPF_V3,
+    XXDECOMPILER_MODE_SBPF_V4,
+    XXDECOMPILER_MODE_EVM_FRONTIER,
+    XXDECOMPILER_MODE_EVM_HOMESTEAD,
+    XXDECOMPILER_MODE_EVM_TANGERINE_WHISTLE,
+    XXDECOMPILER_MODE_EVM_SPURIOUS_DRAGON,
+    XXDECOMPILER_MODE_EVM_BYZANTIUM,
+    XXDECOMPILER_MODE_EVM_CONSTANTINOPLE,
+    XXDECOMPILER_MODE_EVM_ISTANBUL,
+    XXDECOMPILER_MODE_EVM_BERLIN,
+    XXDECOMPILER_MODE_EVM_LONDON,
+    XXDECOMPILER_MODE_EVM_PARIS,
+    XXDECOMPILER_MODE_EVM_SHANGHAI,
+    XXDECOMPILER_MODE_EVM_CANCUN,
+    XXDECOMPILER_MODE_EVM_PRAGUE,
+    XXDECOMPILER_MODE_EVM_OSAKA,
+    XXDECOMPILER_MODE_EVM_AMSTERDAM,
+    XXDECOMPILER_MODE_EBC,
+    /* Raw machine code of one function; output language C. */
+    XXDECOMPILER_MODE_X86_16,
+    XXDECOMPILER_MODE_X86_32,
+    XXDECOMPILER_MODE_X86_64,
+    XXDECOMPILER_MODE_ARM_THUMB,
+    XXDECOMPILER_MODE_ARM_32,
+    XXDECOMPILER_MODE_ARM_64,
+    XXDECOMPILER_MODE_COUNT
+} xxdecompiler_mode;
+
+typedef enum xxdecompiler_mode_input {
+    XXDECOMPILER_MODE_INPUT_NONE = 0,
+    XXDECOMPILER_MODE_INPUT_PYC = 1,            /* Complete .pyc (header + marshal). */
+    XXDECOMPILER_MODE_INPUT_CLASS = 2,          /* JVM class file. */
+    XXDECOMPILER_MODE_INPUT_DEX_OR_APK = 3,     /* Dalvik DEX or APK containing DEX files. */
+    XXDECOMPILER_MODE_INPUT_MANAGED_PE = 4,     /* Managed PE with CLI metadata. */
+    XXDECOMPILER_MODE_INPUT_RAW_FUNCTION = 5    /* One raw function/method body or machine-code block. */
+} xxdecompiler_mode_input;
+
+typedef struct xxdecompiler_mode_descriptor {
+    xxdecompiler_mode mode;
+    const char *name;               /* Stable lower-case mode name, e.g. "python_314". */
+    xxdecompiler_family family;
+    xxdecompiler_language language; /* Target source language. */
+    uint32_t decode_mode;           /* Underlying xxbyte/native decode mode. */
+    xxdecompiler_mode_input input;
+} xxdecompiler_mode_descriptor;
+
+/* Mode catalog. Names are matched case-insensitively. */
+size_t xxdecompiler_mode_count(void);
+xxdecompiler_mode xxdecompiler_mode_at(size_t index);
+const char *xxdecompiler_mode_name(xxdecompiler_mode mode);
+xxdecompiler_mode xxdecompiler_mode_from_name(const char *name);
+bool xxdecompiler_mode_describe(xxdecompiler_mode mode, xxdecompiler_mode_descriptor *descriptor);
+bool xxdecompiler_mode_enabled(xxdecompiler_mode mode);
+
+typedef enum xxdecompiler_il_node_kind {
+    XXDECOMPILER_IL_NODE_BLANK = 0,
+    XXDECOMPILER_IL_NODE_COMMENT,
+    XXDECOMPILER_IL_NODE_DIRECTIVE,
+    XXDECOMPILER_IL_NODE_LABEL,
+    XXDECOMPILER_IL_NODE_STATEMENT,
+    XXDECOMPILER_IL_NODE_BLOCK_OPEN,
+    XXDECOMPILER_IL_NODE_BLOCK_CLOSE
+} xxdecompiler_il_node_kind;
+
+enum {
+    /* Node belongs to an explicit fallback/incomplete presentation. */
+    XXDECOMPILER_IL_NODE_FLAG_FALLBACK = 1u << 0,
+    /* The source text had no line break after this (last) node. */
+    XXDECOMPILER_IL_NODE_FLAG_NO_NEWLINE = 1u << 1
+};
+
+typedef struct xxdecompiler_il_node {
+    xxdecompiler_il_node_kind kind;
+    uint32_t flags;
+    uint32_t indent;     /* Leading whitespace width in columns (tabs count four). */
+    const char *text;    /* Borrowed from the IL; NUL-terminated, no line break. */
+    size_t text_size;    /* Line length excluding the terminator/newline. */
+} xxdecompiler_il_node;
+
+/* One decompiled function, method, or Python module. Failed methods from a
+ * container stay in the list with status != OK and no nodes; rendering skips
+ * them. Nodes are owned by the enclosing IL until xxdecompiler_il_free. */
+typedef struct xxdecompiler_il_function {
+    const char *name;
+    const char *selector; /* May be NULL. */
+    const char *owner;    /* May be NULL. */
+    xxdecompiler_family family;
+    xxdecompiler_language language;
+    uint32_t decode_mode;
+    xxdecompiler_status status;
+    char diagnostic[256];
+    bool complete;
+    const xxdecompiler_il_node *nodes;
+    size_t node_count;
+} xxdecompiler_il_function;
+
+typedef struct xxdecompiler_il xxdecompiler_il;
+
+/* Stage 1: raw input + mode -> common intermediate language list.
+ *
+ * Python modes require a whole .pyc whose header release matches the mode.
+ * JAVA/DOTNET/DEX accept the container format named by the descriptor and
+ * decompile every method with a body; when some methods fail the call still
+ * succeeds and records each failure on its IL function. Raw modes decode one
+ * function with default metadata (name "decompiled", static, no parameters,
+ * 32-bit integer return); a failure returns its status directly with no IL.
+ *
+ * On success *il receives an owned list and result holds status OK and no
+ * source. Call xxdecompiler_il_free. On failure *il is NULL and result holds
+ * the status and diagnostic. data and options are borrowed for the call. */
+xxdecompiler_status xxdecompiler_decompile_to_il(const uint8_t *data, size_t size, xxdecompiler_mode mode,
+                                                 const xxdecompiler_options *options, xxdecompiler_il **il,
+                                                 xxdecompiler_result *result);
+
+/* Stage 2: IL list + mode + options -> source code.
+ *
+ * mode must equal the IL's mode. The result owns the rendered source and is
+ * freed with xxdecompiler_result_free. options->max_output_bytes bounds the
+ * rendered text; other option fields are carried by the IL already. */
+xxdecompiler_status xxdecompiler_il_to_source(const xxdecompiler_il *il, xxdecompiler_mode mode,
+                                              const xxdecompiler_options *options, xxdecompiler_result *result);
+
+void xxdecompiler_il_free(xxdecompiler_il *il);
+xxdecompiler_mode xxdecompiler_il_mode(const xxdecompiler_il *il);
+bool xxdecompiler_il_complete(const xxdecompiler_il *il);
+size_t xxdecompiler_il_function_count(const xxdecompiler_il *il);
+const xxdecompiler_il_function *xxdecompiler_il_function_at(const xxdecompiler_il *il, size_t index);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

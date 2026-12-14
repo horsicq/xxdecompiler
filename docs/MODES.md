@@ -1,0 +1,79 @@
+# Modes and the universal two-stage pipeline
+
+`xxdecompiler_mode` pins one input dialect and one target source language.
+The public API lives in
+[`xxdecompiler_mode.h`](../include/xxdecompiler/xxdecompiler_mode.h) and is
+also included by `xxdecompiler.h`.
+
+```c
+/* raw bytes + mode + options -> common intermediate language */
+xxdecompiler_status xxdecompiler_decompile_to_il(
+    const uint8_t *data, size_t size, xxdecompiler_mode mode,
+    const xxdecompiler_options *options, xxdecompiler_il **il,
+    xxdecompiler_result *result);
+
+/* IL + mode + options -> source text */
+xxdecompiler_status xxdecompiler_il_to_source(
+    const xxdecompiler_il *il, xxdecompiler_mode mode,
+    const xxdecompiler_options *options, xxdecompiler_result *result);
+```
+
+`xxdecompiler_il` is owned by the caller and released with
+`xxdecompiler_il_free`.  It exposes a list of decompiled functions
+(`xxdecompiler_il_function`); each function holds a list of classified IL
+nodes (`xxdecompiler_il_node`: blank, comment, directive, label, statement,
+block open, block close).  Rendering the IL with the same mode recreates the
+backend source text; `complete` reports explicit Python fallback output and
+`status` records per-method failures from container inputs.
+
+## Mode catalog
+
+Use `xxdecompiler_mode_count()`, `xxdecompiler_mode_at()`,
+`xxdecompiler_mode_name()`, `xxdecompiler_mode_from_name()` and
+`xxdecompiler_mode_describe()` to enumerate and inspect modes.  Names are
+lower-case and matched case-insensitively (for example `"python_314"`).
+`xxdecompiler_mode_enabled()` tells whether the backend is compiled in.
+
+| Group | Modes |
+|---|---|
+| CPython `.pyc` | `PYTHON_27`, `PYTHON_36` ... `PYTHON_314` |
+| Containers | `JAVA` (`.class`), `DOTNET` (managed PE), `DEX` (`.dex`/APK) |
+| Scripts | `VB5`, `VB6`, `LUA_50` ... `LUA_55`, `LUAJIT_20`, `LUAJIT_21`, `LUAJIT_21_NOBITOP`, `NSIS`, `IFPS_32`, `IFPS_64`, `YARV_26` ... `YARV_40`, `AVM2` |
+| Machines | `WASM_10`, `WASM_20`, `WASM_30`, `EBPF`, `SBPF_V0` ... `SBPF_V4`, `EVM_FRONTIER` ... `EVM_AMSTERDAM`, `EBC` |
+| Native | `X86_16`, `X86_32`, `X86_64`, `ARM_THUMB`, `ARM_32`, `ARM_64` |
+
+## Input contracts
+
+- **Python modes** require a complete `.pyc` module whose header release
+  matches the mode.  A mismatching release returns `XXDECOMPILER_INVALID_IMAGE`.
+  The module is decompiled through the unit pipeline (`SOURCE`); fallback
+  modules succeed with `complete == false` and are marked in the IL nodes.
+- **Java/DEX/.NET modes** accept the named container and decompile every method
+  with a body.  Successful methods become IL functions; failed methods remain
+  in the list with a non-OK `status` and diagnostic.  If every method fails the
+  first failure status is returned and no IL is produced.
+- **Raw modes** (scripts, machines, native) treat the input as one function
+  body or machine-code block with default metadata: name `decompiled`, static,
+  no parameters, 32-bit integer return (void for NSIS), IFPS default S32 type
+  context for the 32/64-bit decode modes.
+  Native modes honour `options->syntax` (`DEFAULT` CPU state, `C`, `GHIDRA`,
+  `PSEUDO_C`, `RAW_PCODE`).  Inputs needing constant pools or symbol resolvers
+  must use the method API with explicit metadata.
+
+## Example
+
+```c
+xxdecompiler_il *il = NULL;
+xxdecompiler_result r = {0};
+if (xxdecompiler_decompile_to_il(pyc_bytes, pyc_size,
+                                 XXDECOMPILER_MODE_PYTHON_314,
+                                 NULL, &il, &r) == XXDECOMPILER_OK) {
+    xxdecompiler_result source = {0};
+    if (xxdecompiler_il_to_source(il, XXDECOMPILER_MODE_PYTHON_314,
+                                  NULL, &source) == XXDECOMPILER_OK) {
+        fwrite(source.source, 1, source.source_size, stdout);
+        xxdecompiler_result_free(&source);
+    }
+    xxdecompiler_il_free(il);
+}
+```
