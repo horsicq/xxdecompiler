@@ -198,8 +198,8 @@
     },
     {
       "path": "expected/py310/match_or.py",
-      "sha256": "9e05638c3c034f9416d5899106ff352be6e2658e0f3bffe43b3d4df331b3ac3d",
-      "size": 210
+      "sha256": "e6cdd0d4d9cea86202d3c837da73a538df493e2dc3f98d58ca0af672b8b40dd7",
+      "size": 197
     },
     {
       "path": "expected/py310/match_or_classes.py",
@@ -308,8 +308,8 @@
     },
     {
       "path": "expected/py311/match_or.py",
-      "sha256": "9e05638c3c034f9416d5899106ff352be6e2658e0f3bffe43b3d4df331b3ac3d",
-      "size": 210
+      "sha256": "e6cdd0d4d9cea86202d3c837da73a538df493e2dc3f98d58ca0af672b8b40dd7",
+      "size": 197
     },
     {
       "path": "expected/py311/match_or_classes.py",
@@ -418,8 +418,8 @@
     },
     {
       "path": "expected/py312/match_or.py",
-      "sha256": "9e05638c3c034f9416d5899106ff352be6e2658e0f3bffe43b3d4df331b3ac3d",
-      "size": 210
+      "sha256": "e6cdd0d4d9cea86202d3c837da73a538df493e2dc3f98d58ca0af672b8b40dd7",
+      "size": 197
     },
     {
       "path": "expected/py312/match_or_classes.py",
@@ -558,8 +558,8 @@
     },
     {
       "path": "expected/py313/match_or.py",
-      "sha256": "9e05638c3c034f9416d5899106ff352be6e2658e0f3bffe43b3d4df331b3ac3d",
-      "size": 210
+      "sha256": "e6cdd0d4d9cea86202d3c837da73a538df493e2dc3f98d58ca0af672b8b40dd7",
+      "size": 197
     },
     {
       "path": "expected/py313/match_or_classes.py",

@@ -7,7 +7,6 @@
 #include "xxdecompiler_python_k98.h" /* K98 */
 #include "xxdecompiler_python_fold314.h"
 #include <string.h>
-#include <stdio.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
 

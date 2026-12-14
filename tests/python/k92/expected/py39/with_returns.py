@@ -6,11 +6,10 @@ def w_a(x):
     with x:
         return 1
 def w_b(x, y):
-    # FALLBACK code object 3; creation site recovered; body unavailable
-    # context manager acquisition, suppression or cleanup copies are not proven
-    ...
-    # CPython 3.9, first line 12; 98 code bytes
-    # 000000  LOAD_FAST 0 (x) | 000002  SETUP_WITH 74 (to 78) | 000004  STORE_FAST 2 (f) | 000006  LOAD_FAST 1 (y) | 000008  SETUP_WITH 38 (to 48) | 000010  STORE_FAST 3 (g) | 000012  LOAD_FAST 2 (f) | 000014  LOAD_METHOD 0 (read) | 000016  CALL_METHOD 0 | 000018  POP_BLOCK | 000020  ROT_TWO | 000022  LOAD_CONST 0 (None) | 000024  DUP_TOP | 000026  DUP_TOP | 000028  CALL_FUNCTION 3 | 000030  POP_TOP | 000032  POP_BLOCK | 000034  ROT_TWO | 000036  LOAD_CONST 0 (None) | 000038  DUP_TOP | 000040  DUP_TOP | 000042  CALL_FUNCTION 3 | 000044  POP_TOP | 000046  RETURN_VALUE | 000048  WITH_EXCEPT_START | 000050  POP_JUMP_IF_TRUE 54 (to 54) | 000052  RERAISE | 000054  POP_TOP | 000056  POP_TOP | 000058  POP_TOP | 000060  POP_EXCEPT | 000062  POP_TOP | 000064  POP_BLOCK | 000066  LOAD_CONST 0 (None) | 000068  DUP_TOP | 000070  DUP_TOP | 000072  CALL_FUNCTION 3 | 000074  POP_TOP | 000076  JUMP_FORWARD 16 (to 94) | 000078  WITH_EXCEPT_START | 000080  POP_JUMP_IF_TRUE 84 (to 84) | 000082  RERAISE | 000084  POP_TOP | 000086  POP_TOP | 000088  POP_TOP | 000090  POP_EXCEPT | 000092  POP_TOP | 000094  LOAD_CONST 0 (None) | 000096  RETURN_VALUE | 
+    with x as f:
+        with y as g:
+            return f.read()
+    return None
 def w_c(x):
     # FALLBACK code object 4; creation site recovered; body unavailable
     # context manager acquisition, suppression or cleanup copies are not proven

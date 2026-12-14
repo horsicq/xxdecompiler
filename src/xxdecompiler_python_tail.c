@@ -114,6 +114,12 @@ int py_tail_return(py_source *s, py_code *c, size_t index, uint32_t pc,
     uint32_t target, uint32_t end, py_expr *test, unsigned depth)
 {
     const py_op *p = c->norm.ops;
+    const char *name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
+    if (!name) return -1;
+    /* A lambda has no statement suite: only its expression can carry the
+     * two terminal arm returns. Ordinary functions keep their recovered
+     * if/return spelling so the 3.14 borrow proof can choose when needed. */
+    if (strcmp(name, "<lambda>")) return 0;
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
         || c->view.mode == XXBYTE_PYTHON_MODE(3, 11)
         || target <= pc + 2 || target + 1 >= end
@@ -160,18 +166,7 @@ int py_tail_return(py_source *s, py_code *c, size_t index, uint32_t pc,
     py_expr *e = py_new_expr(s, PE_CONDITIONAL);
     if (!e) return -1;
     e->a = test; e->b = yes; e->c = no;
-    const char *name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
-    if (!name) return -1;
-    if (!strcmp(name, "<lambda>"))
-    {
-        c->owners[target - 1] = c->owners[end - 1] = e->identity;
-    }
-    else
-    {
-        py_stmt *st = py_add_stmt(s, c, PS_RETURN, e, NULL);
-        if (!st) return -1;
-        c->owners[target - 1] = c->owners[end - 1] = st->identity;
-    }
+    c->owners[target - 1] = c->owners[end - 1] = e->identity;
     if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && c->release314
         && c->release314->conditional_return_count < 64)
         c->release314->conditional_returns[c->release314->conditional_return_count++] = end - 1;

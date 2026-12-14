@@ -183,7 +183,8 @@ int py_k101_tail_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint
     py_expr **stack = py_items(s, PY_MAX_STACK);
     py_code *part = py_part_code(s, c), *exit_part = py_part_code(s, c), *otherwise = py_part_code(s, c);
     if (!stack || !part || !exit_part || !otherwise) return -1;
-    py_expr *loop_test = test;
+    py_expr *loop_test = k101_while_condition(s, ops + pc, test);
+    if (!loop_test) return -1;
     for (unsigned k = 1; k < hcount; k++)
     {
         py_code *term = py_part_code(s, c);

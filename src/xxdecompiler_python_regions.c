@@ -67,7 +67,6 @@
 #include "xxdecompiler_python_k98.h" /* K98 */
 #include "xxdecompiler_python_k100.h" /* K100 */
 #include "xxdecompiler_python_k101.h" /* K101 */
-#include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 py_expr *py_new_expr(py_source *s, py_expr_kind kind)

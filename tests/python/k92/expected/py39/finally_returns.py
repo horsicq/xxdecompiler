@@ -48,11 +48,12 @@ def returns_in_final(f):
     finally:
         return g()
 def in_with(cm, f):
-    # FALLBACK code object 9; creation site recovered; body unavailable
-    # cleanup suite or pending exit is not representable
-    ...
-    # CPython 3.9, first line 64; 78 code bytes
-    # 000000  LOAD_FAST 0 (cm) | 000002  SETUP_WITH 54 (to 58) | 000004  POP_TOP | 000006  SETUP_FINALLY 28 (to 36) | 000008  LOAD_FAST 1 (f) | 000010  CALL_FUNCTION 0 | 000012  POP_BLOCK | 000014  LOAD_GLOBAL 0 (g) | 000016  CALL_FUNCTION 0 | 000018  POP_TOP | 000020  POP_BLOCK | 000022  ROT_TWO | 000024  LOAD_CONST 0 (None) | 000026  DUP_TOP | 000028  DUP_TOP | 000030  CALL_FUNCTION 3 | 000032  POP_TOP | 000034  RETURN_VALUE | 000036  LOAD_GLOBAL 0 (g) | 000038  CALL_FUNCTION 0 | 000040  POP_TOP | 000042  RERAISE | 000044  POP_BLOCK | 000046  LOAD_CONST 0 (None) | 000048  DUP_TOP | 000050  DUP_TOP | 000052  CALL_FUNCTION 3 | 000054  POP_TOP | 000056  JUMP_FORWARD 16 (to 74) | 000058  WITH_EXCEPT_START | 000060  POP_JUMP_IF_TRUE 64 (to 64) | 000062  RERAISE | 000064  POP_TOP | 000066  POP_TOP | 000068  POP_TOP | 000070  POP_EXCEPT | 000072  POP_TOP | 000074  LOAD_CONST 0 (None) | 000076  RETURN_VALUE | 
+    with cm:
+        try:
+            return f()
+        finally:
+            g()
+    return None
 def two(f, flag):
     # FALLBACK code object 10; creation site recovered; body unavailable
     # 3.9 finally copy ends in an explicit return None of the protected body

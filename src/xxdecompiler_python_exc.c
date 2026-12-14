@@ -835,7 +835,12 @@ static bool prepare_legacy(py_source *s, py_code *c)
                     && binding->binding && binding->body_end == binding->dispatch
                     && ops[h->first].id == OP(SETUP_FINALLY
                     && ops[h->first].target == binding->dispatch)
-                    && py_k92_call_return(&c->norm, binding->dispatch - 1))
+                    && binding->dispatch >= 2
+                    && ops[binding->dispatch - 2].raw.id == OP(CALL_FINALLY)
+                    && py_k92_call_return(&c->norm, binding->dispatch - 1)
+                    && r->dispatch && r->dispatch < c->norm.count
+                    && (ops[r->dispatch - 1].id == OP(RETURN_VALUE)
+                        || ops[r->dispatch - 1].raw.id == OP(JUMP_FORWARD)))
                 {
                     claim(c, h->first, h->first + 1);
                     ++h->first;

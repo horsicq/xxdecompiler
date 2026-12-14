@@ -4,7 +4,6 @@ def f(x):
             return n
         case ([a, 0] | [0, a]):
             return a
-        case y:
-            if y:
-                return y
-            return 0
+        case y if y:
+            return y
+        case _: return 0

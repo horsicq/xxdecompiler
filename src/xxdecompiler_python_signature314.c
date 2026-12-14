@@ -11,7 +11,6 @@
 #include "xxdecompiler_python_loops314.h"
 #include "xxdecompiler_python_static_attributes.h"
 #include <string.h>
-#include <stdio.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define MODE314 XXBYTE_PYTHON_MODE(3, 14)
 #define SCOPE_CAP 32768u

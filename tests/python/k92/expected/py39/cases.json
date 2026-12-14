@@ -83,9 +83,9 @@
    "control-flow region over exception-protected (try/except) code is not recovered"
   ],
   "in_with": [
-   "fallback",
-   "fallback",
-   "cleanup suite or pending exit is not representable"
+   "structured",
+   "verified",
+   ""
   ],
   "mid_return": [
    "structured",
@@ -440,9 +440,9 @@
    ""
   ],
   "w_b": [
-   "fallback",
-   "fallback",
-   "context manager acquisition, suppression or cleanup copies are not proven"
+   "structured",
+   "verified",
+   ""
   ],
   "w_c": [
    "fallback",
