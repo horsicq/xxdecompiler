@@ -14,7 +14,9 @@ These paths use the shared damaged-input and whole-code admission proofs.
 Conditional class annotations and more complex layouts remain explicit fallbacks.
 
 See the [build instructions](docs/BUILD.md) and [public API](include/xxdecompiler/),
-or run `xxdecompile --families`. License: [MIT](LICENSE).
+or run `xxdecompile --families`. Mode-based two-stage decompilation
+(`xxdecompiler_decompile_to_il` / `xxdecompiler_il_to_source`) is described in
+[docs/MODES.md](docs/MODES.md). License: [MIT](LICENSE).
 
 The independent [Python verification tools](tests/python/README.md) provide
 compile-only recursive comparison, mutation tests, committed fixtures, corpus

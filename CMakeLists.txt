@@ -91,7 +91,7 @@ if(NOT TARGET xxbyte::xxbyte)
     set(XXBYTE_INSTALL ${XXDECOMPILER_INSTALL} CACHE BOOL "" FORCE)
     add_subdirectory("${XXDECOMPILER_XXBYTE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/xxbyte")
 endif()
-add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c
+add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c
     src/xxdecompiler_arena.c src/xxdecompiler_writer.c src/xxdecompiler_graph.c
     src/xxdecompiler_python_policy.c
     src/xxdecompiler_x64_runner.c
@@ -506,6 +506,16 @@ if(XXDECOMPILER_BUILD_TESTS)
     add_executable(xxdecompiler_tests tests/test_decompiler.c)
     target_link_libraries(xxdecompiler_tests PRIVATE xxdecompiler::xxdecompiler)
     add_test(NAME xxdecompiler_core COMMAND xxdecompiler_tests)
+    add_executable(xxdecompiler_mode_tests tests/test_modes.c)
+    target_link_libraries(xxdecompiler_mode_tests PRIVATE xxdecompiler::xxdecompiler xxbyte::xxbyte)
+    if(MSVC)
+        target_compile_definitions(xxdecompiler_mode_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif()
+    add_test(NAME xxdecompiler_modes COMMAND xxdecompiler_mode_tests
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/python/bindings/compiled/py310/import_name.pyc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/python/bindings/compiled/py313/import_name.pyc"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/ModeFixture.class"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/Properties.dll")
     if(XXDECOMPILER_ENABLE_DEX AND XXDECOMPILER_ENABLE_DOTNET)
         add_executable(xxdecompiler_file_tests tests/test_files.c)
         target_link_libraries(xxdecompiler_file_tests PRIVATE xxdecompiler::xxdecompiler)

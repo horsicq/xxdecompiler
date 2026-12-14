@@ -616,4 +616,5 @@ xxdecompiler_status xxdecompiler_decompile(const xxdecompiler_program *program, 
 #ifdef __cplusplus
 }
 #endif
+#include "xxdecompiler_mode.h"
 #endif
