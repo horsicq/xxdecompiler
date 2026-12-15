@@ -455,7 +455,7 @@ bool py_k95_chain_implicit(const py_code *c)
 }
 bool py_k95_chain_stub(py_source *s, const py_code *c, uint32_t suffix, uint32_t target, uint32_t end)
 {
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
         || suffix >= target || target + 2 != end || end > c->norm.count) return false;
     uint32_t length = target - suffix;
     if (length > K95_COPY + 1 || length > c->norm.count - end) return false;
@@ -483,6 +483,6 @@ bool py_k95_chain_stub(py_source *s, const py_code *c, uint32_t suffix, uint32_t
 }
 bool py_k95_chain_end(const py_code *c, uint32_t failure, uint32_t end)
 {
-    return c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)
+    return c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 14)
         && failure == end && end < c->norm.count;
 }

@@ -19,7 +19,7 @@ static bool test(const py_code *c, uint32_t at, bool truth)
     /* A chain compares retained operands. Boolean conversion is part of
      * the 3.13 COMPARE_OP operand, not inferred from its consumer. */
     return q->id == OP(COMPARE_OP) && q->raw.id == OP(COMPARE_OP) && q->arg < 6
-        && q->flags == (c->view.mode == XXBYTE_PYTHON_MODE(3, 13) ? PY_BOOL : 0);
+        && q->flags == (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) ? PY_BOOL : 0);
 }
 /* This extension does not rely on the unchecked local-load spellings found
  * by R4. Accept only parameters or monotonic bindings with a dominating
@@ -40,7 +40,9 @@ static bool locals(py_source *s, const py_code *c)
         if (p->id != OP(LOAD_FAST)) continue;
         if (p->arg >= 64u || p->arg >= c->view.metadata.fast_count || (c->kinds[p->arg] & (64u | 128u))) return false;
         if (p->raw.id != OP(LOAD_FAST) && p->raw.id != OP(LOAD_FAST_LOAD_FAST)
-            && p->raw.id != OP(STORE_FAST_LOAD_FAST)) return false;
+            && p->raw.id != OP(STORE_FAST_LOAD_FAST)
+            && !(c->view.mode == XXBYTE_PYTHON_MODE(3, 14)
+                && (p->raw.id == OP(LOAD_FAST_BORROW) || p->raw.id == OP(LOAD_FAST_BORROW_LOAD_FAST_BORROW)))) return false;
         if (p->arg < parameters) continue;
         bool bound = false;
         for (uint32_t k = 0; k < c->norm.count && !bound; ++k)
@@ -60,7 +62,7 @@ int py_k59_loop_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
 {
     if (!s || !c || !loop || loop->form != 1 || depth >= 64 || *top != 2 || !stack[1]
         || stack[1]->kind != PE_COMPARE || stack[0] != stack[1]->b || pc >= end || end > c->norm.count
-        || c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
         || c->exception_count || c->view.exception_table_size || c->cleanups || c->norm.generator
         || (c->view.metadata.flags & 3u) != 3u || !c->dominators || !c->block_at
         || index >= s->count || c->norm.ops != s->codes[index].norm.ops

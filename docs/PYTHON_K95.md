@@ -1,6 +1,6 @@
-# K95: real compiled 3.10-3.13 bytecode (exit layouts, chained comparisons, implicit copies, slices)
+# K95: real compiled 3.10-3.14 bytecode (exit layouts, chained comparisons, implicit copies, slices)
 
-K95 works on objects of real compiled 3.10-3.13 files that stayed fallbacks in I16. It adds no admission: every change
+K95 works on objects of real compiled 3.10-3.14 files that stayed fallbacks in I16. It adds no admission: every change
 selects another equivalent spelling of an already recovered tree, or lets an existing recovery accept one more exact
 bytecode shape. The unchanged proofs (table order `py_scope_order`, K42 `py_clone_spelling`, the K68 pool ledger,
 F1/K85/K86/K87 reviews) run on the result, and the strict comparator checks every fixture. New code:
@@ -75,8 +75,18 @@ conditional under `o->pattern` with the same reason; a conditional is never a va
 edits of `protocols/src/match_or_join.py` (`terminal`, 3.10/3.11); no source fixture can reach it (only an edited
 constant index does), so the full sweep is its test.
 
+## 3.14 coverage
+
+The chain-end and copied-exit helpers include 3.14 (`py_k95_chain_end`, `py_k95_chain_stub`). A copied exit claimed
+at the end of a 3.14 chain records its source-continuation owner mapping in `py314_state.chain_copies`; the final
+owner pass copies the continuation identities onto the claimed copy before the 3.14 line-group and borrowed-load
+proofs run, so `stored = enabled or 0 <= c <= 5; return stored` keeps its store on the assignment line and its load on
+the return line. The 3.12-3.14 loop-chain adapter and the 3.14 while-condition slice scanners cover the corresponding
+`in_loop` and `slices` fixtures. All ordinary functions in `chain_values.py` and `nested_chains.py` verify on 3.14;
+`near_call`, `near_disjunction` and `near_return` remain intentional fallback controls.
+
 ## Tests
 
-`tests/python/test_k95.py` (`xxdecompiler_python_k95_310` .. `_313`): every fixture under `tests/python/k95` compiled
+`tests/python/test_k95.py` (`xxdecompiler_python_k95_310` .. `_314`): every fixture under `tests/python/k95` compiled
 by the running interpreter, strict comparator, required verified functions per release, snapshots under
 `k95/expected/py3XX`.

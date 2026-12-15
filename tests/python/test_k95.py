@@ -1,6 +1,6 @@
 # Copyright (c) 2026 hors<horsicq@gmail.com>
 # SPDX-License-Identifier: MIT
-"""K95: real compiled 3.10-3.13 fixtures (compile only; nothing is imported or executed).
+"""K95: real compiled 3.10-3.14 fixtures (compile only; nothing is imported or executed).
 
 Every fixture under k95/ is Python source compiled by the running interpreter. The driver's output must pass the strict
 comparator (compare_code): no mismatch and no output that does not compile. The functions listed in REQUIRED must
@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 import compare_code as oracle
 
 FIXTURES = ('exit_layout', 'chains', 'copies', 'slices', 'chain_values', 'nested_chains')
-ALL = ('py310', 'py311', 'py312', 'py313')
+ALL = ('py310', 'py311', 'py312', 'py313', 'py314')
 # Functions that must verify, by release.
 REQUIRED = {
     ('exit_layout', 'set_mode'): ALL, ('exit_layout', 'store'): ALL, ('exit_layout', 'control_two_values'): ALL,

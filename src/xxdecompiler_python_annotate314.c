@@ -73,13 +73,21 @@ static bool value_op(py_source *s, const py_code *ann, const py_op *ops, uint32_
     case OP(LOAD_ATTR):
         return !(p->flags & PY_METHOD);
     case OP(LOAD_DEREF):
-        return i + 1 < end && ops[i + 1].id == OP(LOAD_FROM_DICT_OR_GLOBALS) && local_is(s, ann, p->arg, "__classdict__");
+        return i + 1 < end && (ops[i + 1].id == OP(LOAD_FROM_DICT_OR_GLOBALS) || ops[i + 1].id == OP(LOAD_FROM_DICT_OR_DEREF))
+            && local_is(s, ann, p->arg, "__classdict__");
     case OP(LOAD_FROM_DICT_OR_GLOBALS):
         /* These names fold to a constant or require a compiler cell. A
          * dictionary/global lookup cannot regenerate their source spelling. */
-        return i && ops[i - 1].id == OP(LOAD_DEREF) && !name_at(s, ann, p->arg, "__debug__")
+        return i && ops[i - 1].id == OP(LOAD_DEREF) && local_is(s, ann, ops[i - 1].arg, "__classdict__")
+            && !name_at(s, ann, p->arg, "__debug__")
             && !name_at(s, ann, p->arg, "__class__") && !name_at(s, ann, p->arg, "__classdict__")
             && !name_at(s, ann, p->arg, "super");
+    case OP(LOAD_FROM_DICT_OR_DEREF):
+        /* Generic class type parameters are free variables captured from the
+         * generic-parameters scope; the lookup first checks the class dict. */
+        return i && ops[i - 1].id == OP(LOAD_DEREF) && local_is(s, ann, ops[i - 1].arg, "__classdict__")
+            && p->arg < ann->view.metadata.fast_count && ann->kinds && (ann->kinds[p->arg] & 128u)
+            && !local_is(s, ann, p->arg, "format") && !local_is(s, ann, p->arg, "__classdict__");
     default:
         return false;
     }
@@ -147,13 +155,26 @@ static bool annotate_code(py_source *s, py_code *c, size_t index, annotation **o
         return fail(c, "3.14 class __annotate__ qualified name does not match its owner");
     if (ann->view.mode != PY(14) || !name || strcmp(name, "__annotate__") || ann->exception_count || ann->state == 2
         || ann->view.metadata.argcount != 1 || ann->view.metadata.posonlyargcount != 1 || ann->view.metadata.kwonlyargcount
-        || ann->view.metadata.flags != 3u || !ann->norm.count)
+        || (ann->view.metadata.flags != 3u && ann->view.metadata.flags != 0x13u) || !ann->norm.count)
         return fail(c, "3.14 class __annotate__ signature is not the compiler protocol");
-    if (ann->view.metadata.fast_count != 2 || ann->view.metadata.free_count != 1 || ann->view.metadata.local_count != 1
-        || ann->view.metadata.cell_count || !ann->kinds || ann->kinds[0] != 0x22 || ann->kinds[1] != 0x80
-        || !local_is(s, ann, 0, "format") || !local_is(s, ann, 1, "__classdict__"))
+    uint32_t fast_count = ann->view.metadata.fast_count, free_count = ann->view.metadata.free_count;
+    if (fast_count != 1 + free_count || free_count < 1 || free_count > 64
+        || ann->view.metadata.local_count != 1 || ann->view.metadata.cell_count
+        || !ann->kinds || !ann->locals || ann->kinds[0] != 0x22
+        || !local_is(s, ann, 0, "format") || !local_is(s, ann, fast_count - 1, "__classdict__"))
         return fail(c, "3.14 class __annotate__ closure is not the class dictionary cell");
-    if (ops[0].id != OP(COPY_FREE_VARS) || ops[0].arg != 1)
+    for (uint32_t slot = 1; slot < fast_count; slot++)
+        if (ann->kinds[slot] != 0x80) return fail(c, "3.14 class __annotate__ closure is not the class dictionary cell");
+    for (uint32_t slot = 1; slot + 1 < fast_count; slot++)
+    {
+        const char *free_name = py_text(s, ann->locals[slot], false);
+        bool found = false;
+        if (!free_name || !strcmp(free_name, "__classdict__")) return fail(c, "3.14 class __annotate__ closure is not the class dictionary cell");
+        for (uint32_t parent = 0; parent < c->view.metadata.fast_count && c->locals && c->kinds; parent++)
+            if ((c->kinds[parent] & 128u) && text_is(s, c->locals[parent], free_name)) found = true;
+        if (!found) return fail(c, "3.14 class __annotate__ type-parameter closure is not proven");
+    }
+    if (ops[0].id != OP(COPY_FREE_VARS) || ops[0].arg != free_count)
         return fail(c, "3.14 class __annotate__ prologue is not proven");
     uint32_t start = 1;
     if (start >= ann->norm.count || ops[start].id != OP(RESUME) || ops[start].arg) return fail(c, "3.14 class __annotate__ prologue is not proven");
@@ -260,19 +281,35 @@ bool py314_class_annotations(py_source *s, py_code *c, size_t class_index, unsig
     if (!c->class_dict_slot || !fn || fn->kind != PE_FUNCTION || fn->a || fn->b || fn->c || fn->deferred_annotations || fn->count
         || fn->type_params || fn->type_scope || fn->code >= s->count)
         return fail(c, "3.14 class __annotate__ creation is not the compiler protocol");
-    /* The exact creation site: the class's own dictionary cell as closure. */
+    /* The exact creation site: the class's own dictionary cell and any type
+     * parameter cells, in the annotation function's free-variable order. */
+    const py_code *ann_code = s->codes + fn->code;
+    uint32_t free_count = ann_code->view.metadata.free_count;
     uint32_t site = PY_NO_INDEX;
-    for (uint32_t i = 0; i + 5 < c->norm.count; i++)
+    if (!ann_code->locals || !free_count || free_count > 64)
+        return fail(c, "3.14 class __annotate__ closure is not the class dictionary cell");
+    for (uint32_t i = 0; i + free_count + 4 < c->norm.count; i++)
     {
         const py_op *p = c->norm.ops + i;
         xxbyte_python_object code;
         if (!s->work) return fail(c, "3.14 class __annotate__ work limit");
         --s->work;
-        if (p[0].id != OP(LOAD_FAST) || p[0].arg + 1 != c->class_dict_slot || p[1].id != OP(BUILD_TUPLE) || p[1].arg != 1
-            || p[2].id != OP(LOAD_CONST) || p[3].id != OP(MAKE_FUNCTION) || p[4].id != OP(SET_FUNCTION_ATTRIBUTE) || p[4].arg != 8
-            || p[5].id != OP(STORE_NAME) || !name_at(s, c, p[5].arg, "__annotate_func__")) continue;
-        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], p[2].arg, &code) != XXBYTE_STATUS_OK
-            || code != s->codes[fn->code].view.object || site != PY_NO_INDEX)
+        bool closure = true;
+        for (uint32_t slot = 0; slot < free_count && closure; slot++)
+        {
+            const char *want = py_text(s, ann_code->locals[slot + 1], false);
+            const char *got = p[slot].arg < c->view.metadata.fast_count && c->locals ? py_text(s, c->locals[p[slot].arg], false) : NULL;
+            closure = p[slot].id == OP(LOAD_FAST) && p[slot].arg < c->view.metadata.fast_count
+                && c->kinds && (c->kinds[p[slot].arg] & (64u | 128u)) && want && got && !strcmp(want, got);
+        }
+        if (!closure) continue;
+        const py_op *q = p + free_count;
+        if (q[0].id != OP(BUILD_TUPLE) || q[0].arg != free_count
+            || q[1].id != OP(LOAD_CONST) || q[2].id != OP(MAKE_FUNCTION)
+            || q[3].id != OP(SET_FUNCTION_ATTRIBUTE) || q[3].arg != 8
+            || q[4].id != OP(STORE_NAME) || !name_at(s, c, q[4].arg, "__annotate_func__")) continue;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], q[1].arg, &code) != XXBYTE_STATUS_OK
+            || code != ann_code->view.object || site != PY_NO_INDEX)
             return fail(c, "3.14 class __annotate__ creation site is ambiguous");
         site = i;
     }
@@ -323,7 +360,7 @@ bool py314_class_annotations(py_source *s, py_code *c, size_t class_index, unsig
     }
     c->last = NULL;
     for (py_stmt *st = c->first; st; st = st->next) c->last = st;
-    for (uint32_t i = site; i < site + 6; i++) c->owners[i] = PY_NO_INDEX;
+    for (uint32_t i = site; i < site + free_count + 5; i++) c->owners[i] = PY_NO_INDEX;
     py_code *ann = s->codes + fn->code;
     ann->state = 2;
     ann->annotation_owner = class_index + 1;

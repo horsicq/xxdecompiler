@@ -955,18 +955,19 @@ static bool print_statements(py_source *s, xdc_writer *w, py_code *c, py_stmt *f
         case PS_ASSIGN:
             if (!(st->b->kind == PE_BINARY && (st->b->flags & PY_INPLACE))
                 && !py_static_target(s, st->a, 0)) return false;
+            const char *ending = st->next && (st->next->flags & PY_STMT_INLINE_JOIN) ? "; " : "\n";
             if (st->b->kind == PE_BINARY && (st->b->flags & PY_INPLACE))
             {
                 static const char *const bin[] = { "+", "&", "//", "<<", "@", "*", "%", "|", "**", ">>", "-", "/", "^" };
                 if (!py_print_expr(s, w, st->a, 0) || !wr(w, " ") || !wr(w, bin[st->b->arg]) || !wr(w, "= ")
-                    || !py_print_expr(s, w, st->b->b, 0) || !wr(w, "\n"))
+                    || !py_print_expr(s, w, st->b->b, 0) || !wr(w, ending))
                     return false;
             }
             else if (st->b->kind == PE_WALRUS)
             {
-                if (!py_syntax_assignment(s, w, st->a, st->b) || !wr(w, "\n")) return false;
+                if (!py_syntax_assignment(s, w, st->a, st->b) || !wr(w, ending)) return false;
             }
-            else if (!print_statement_value(s, w, st->a) || !wr(w, " = ") || !print_statement_value(s, w, st->b) || !wr(w, "\n"))
+            else if (!print_statement_value(s, w, st->a) || !wr(w, " = ") || !print_statement_value(s, w, st->b) || !wr(w, ending))
                 return false;
             break;
         case PS_ANNOTATE:

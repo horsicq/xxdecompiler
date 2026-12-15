@@ -37,6 +37,7 @@ static bool expression(const py_op *p)
     case OP(LOAD_CONST): case OP(LOAD_SMALL_INT): case OP(LOAD_FAST): case OP(LOAD_FAST_CHECK):
     case OP(LOAD_DEREF): case OP(LOAD_GLOBAL): case OP(LOAD_NAME): case OP(LOAD_ATTR):
     case OP(PUSH_NULL): case OP(CALL): case OP(CALL_KW): case OP(BINARY_OP): case OP(BINARY_SUBSCR):
+    case OP(BINARY_SLICE): case OP(BUILD_SLICE): /* K95: slices in a cloned decision */
     case OP(COMPARE_OP): case OP(IS_OP): case OP(CONTAINS_OP): case OP(TO_BOOL):
     case OP(UNARY_NOT): case OP(UNARY_NEGATIVE): case OP(UNARY_POSITIVE): case OP(UNARY_INVERT):
         return true;

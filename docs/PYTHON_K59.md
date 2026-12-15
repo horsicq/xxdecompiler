@@ -2,7 +2,7 @@
 
 K59 adds private, bounded adapters. No public API or ABI changes.
 
-`xxdecompiler_python_k59_control.c` recovers the 3.12/3.13 for-loop chain whose
+`xxdecompiler_python_k59_control.c` recovers the 3.12-3.14 for-loop chain whose
 last true comparison jumps over two separate false latches. It requires the
 original admitted instruction view, no exception entries, no cleanup or generator,
 exact forward/backward jump opcodes and destinations, comparison Boolean flags,

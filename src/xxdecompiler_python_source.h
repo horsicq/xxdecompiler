@@ -126,6 +126,9 @@ typedef struct py_handler
     struct py_stmt *body;
     struct py_handler *next;
 } py_handler;
+/* 3.14: the statement shares its line with the preceding simple statement. */
+#define PY_STMT_INLINE_JOIN UINT32_C(0x08000000)
+
 typedef struct py_stmt
 {
     py_stmt_kind kind;
@@ -136,6 +139,11 @@ typedef struct py_stmt
     struct py_stmt *finalbody;
     py_handler *handlers;
 } py_stmt;
+typedef struct py314_chain_copy
+{
+    struct py314_chain_copy *next;
+    uint32_t first, copy, length;
+} py314_chain_copy;
 typedef struct py314_state
 {
     xxbyte_python_position *positions;
@@ -149,6 +157,8 @@ typedef struct py314_state
     size_t detached_signature_function, detached_signature_annotation; /* Reciprocal 1-based sibling attachment. */
     struct py314_value_join *value_joins;
     size_t value_join_count;
+    py314_chain_copy *chain_copies;
+    size_t chain_copy_count;
     struct py_k68_handler_exit_record *k68_handler_exits;
     struct py_k91_break *k91_breaks; /* K91: comprehension targets printed on a clause line of their own. */
     bool k94_store_lines; /* K94: store/load line plan tried. */

@@ -388,6 +388,34 @@ static bool subrange(py_source *s, py_code *part, size_t index, uint32_t first, 
 {
     return recover_range(s, part, index, first, end, stack, top, loop, depth + 1);
 }
+/* K95: a copied exit ending a chained-comparison range is claimed by the
+ * comparison expression until its source continuation is recovered. Keep
+ * the copied operations' ownership attached to the real continuation so
+ * 3.14 line groups and borrowed-load flags match the printed statements. */
+static bool chain_copy_record(py_source *s, py_code *c, uint32_t first, uint32_t copy, uint32_t length)
+{
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14)) return true;
+    if (!c->release314 || !length || first >= copy || length > copy - first
+        || copy > c->norm.count || length > c->norm.count - copy) return false;
+    if (c->release314->chain_copy_count >= 64) return false;
+    py314_chain_copy *rec = (py314_chain_copy *)xdc_arena_alloc(&s->arena, sizeof(*rec));
+    if (!rec) return false;
+    rec->next = c->release314->chain_copies;
+    rec->first = first;
+    rec->copy = copy;
+    rec->length = length;
+    c->release314->chain_copies = rec;
+    ++c->release314->chain_copy_count;
+    return true;
+}
+static void chain_copy_apply(py_code *c)
+{
+    if (!c->release314) return;
+    for (py314_chain_copy *rec = c->release314->chain_copies; rec; rec = rec->next)
+        for (uint32_t j = 0; j < rec->length; j++)
+            if (rec->first + j < c->norm.count && rec->copy + j < c->norm.count)
+                c->owners[rec->first + j] = c->owners[rec->copy + j];
+}
 bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
 {
     py_code *c = s->codes + index;
@@ -665,6 +693,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
     if (!py_source_edge_proof(s, c)
         || !recover_range(s, c, index, 0, (uint32_t)c->norm.count, stack, &top, NULL, depth))
         return false;
+    chain_copy_apply(c);
     py_exception_returns(s, c);
     if (!py_open_span_guards(s, c)) return false; /* K47 */
     if (!py_legacy_proof_finish(s, c)) return false;
@@ -818,6 +847,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
             if (!py314_class_annotations(s, c, index, depth)) return false;
         }
     }
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14)) py314_match_shared_return(s, c);
     for (size_t i = 0; i < c->norm.count; i++)
         if (!c->owners[i])
         {
@@ -2785,6 +2815,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 else if (py_k95_chain_stub(s, c, suffix, target, end)) /* K95: the join's copied exit ends this range */
                 {
                     for (uint32_t j = suffix; j < target; j++) c->owners[j] = e->identity;
+                    if (!chain_copy_record(s, c, suffix, end, target - suffix)) goto resource;
                     PUSH(e);
                     pc = end - 1;
                 }

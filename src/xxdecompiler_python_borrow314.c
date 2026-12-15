@@ -129,7 +129,7 @@ static void walk_stmt(walker *w, const py_stmt *st, uint32_t fixed, unsigned dep
         w->ok = false;
         return;
     }
-    walk_stmts(w, st->body, fixed, depth + 1, false);
+    walk_stmts(w, st->body, st->kind == PS_CASE && st->a && (st->a->flags & 4) ? group : fixed, depth + 1, false);
     walk_stmts(w, st->orelse, fixed, depth + 1, false);
     walk_stmts(w, st->finalbody, fixed, depth + 1, false);
     if (handlers)
@@ -146,7 +146,8 @@ static void walk_stmts(walker *w, const py_stmt *st, uint32_t fixed, unsigned de
 {
     for (; st && w->ok; st = st->next)
     {
-        walk_stmt(w, st, fixed, depth, true);
+        uint32_t group = fixed ? fixed : (st->flags & PY_STMT_INLINE_JOIN) ? w->current_group : 0;
+        walk_stmt(w, st, group, depth, true);
         if (one) break;
     }
 }
@@ -628,9 +629,71 @@ static long with_headers(model *m, long deviations, uint32_t *first)
     return deviations;
 }
 
+static bool inline_store_load_split(const py_code *c, uint32_t assign, uint32_t value)
+{
+    if (!c->owners || c->view.mode != XXBYTE_PYTHON_MODE(3, 14)) return false;
+    for (size_t i = 0; i + 1 < c->norm.count; i++)
+    {
+        const py_op *a = c->norm.ops + i, *b = a + 1;
+        if (a->offset != b->offset || a->raw.id != OP(STORE_FAST_LOAD_FAST) || b->raw.id != OP(STORE_FAST_LOAD_FAST)
+            || a->id != OP(STORE_FAST) || b->id != OP(LOAD_FAST)) continue;
+        if (c->owners[i] == assign && c->owners[i + 1] == value) return true;
+    }
+    return false;
+}
+static void mark_inline_joins(const py_code *c, py_stmt *st, unsigned depth)
+{
+    if (!st || depth > MAX_TREE_DEPTH) return;
+    for (; st; st = st->next)
+    {
+        if (st->kind == PS_ASSIGN && st->next && st->next->kind == PS_RETURN && st->next->a
+            && inline_store_load_split(c, st->identity, st->next->a->identity))
+            st->next->flags |= PY_STMT_INLINE_JOIN;
+        mark_inline_joins(c, st->body, depth + 1);
+        mark_inline_joins(c, st->orelse, depth + 1);
+        mark_inline_joins(c, st->finalbody, depth + 1);
+        for (py_handler *h = st->handlers; h; h = h->next) mark_inline_joins(c, h->body, depth + 1);
+    }
+}
+/* 3.14 emits an except* else suite through a hidden dispatch block the
+ * borrow pass does not follow from the try suite: loads in the else suite
+ * and in the continuation reached after it stay strong. Cut the fallthrough
+ * into the else suite without offering an else/outside source rewrite. */
+static void star_else_cuts(model *m, py_stmt *st, unsigned depth)
+{
+    if (!st || depth > MAX_TREE_DEPTH) return;
+    for (; st; st = st->next)
+    {
+        if (st->kind == PS_TRY && (st->flags & 2) && st->orelse)
+        {
+            walker w;
+            if (walker_init(&w, m->s, m->c))
+            {
+                walk_stmts(&w, st->orelse, 1, 0, false);
+                if (w.ok)
+                {
+                    walker_finish(&w);
+                    size_t first = NONE;
+                    for (size_t i = 0; i < m->n && first == NONE; i++)
+                        if (m->c->owners[i] != PY_NO_INDEX && lookup(&w, m->c->owners[i])) first = i;
+                    if (first != NONE && first < m->n && first > 0)
+                    {
+                        m->leader[first] = 1;
+                        m->cut[first] = 1;
+                    }
+                }
+            }
+        }
+        star_else_cuts(m, st->body, depth + 1);
+        star_else_cuts(m, st->orelse, depth + 1);
+        star_else_cuts(m, st->finalbody, depth + 1);
+        for (py_handler *h = st->handlers; h; h = h->next) star_else_cuts(m, h->body, depth + 1);
+    }
+}
 bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
 {
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14)) return true;
+    mark_inline_joins(c, c->first, 0);
     if (!single_line && empty_handler_tail(s, c->first, 0))
         return refuse(c, "3.14 empty handler before else and continuation has unproven cloned-exit line layout", NONE);
     if (single_line && c->genexpr) py_k94_gen_lines(s, c); /* K94 */
@@ -717,6 +780,7 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
             memcpy(m.leader, base_leader, n);
             memset(m.cut, 0, n);
             memset(m.cut_jump, 0, n);
+            star_else_cuts(&m, c->first, 0);
             bool placed = true;
             for (size_t u = 0; u < site_count && placed; u++)
                 placed = place_cut(&m, sites + u, u == t ? k : sites[u].current);

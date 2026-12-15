@@ -760,6 +760,15 @@ static bool candidate(const py_code *c, uint32_t pc, uint32_t end)
     }
     return false;
 }
+/* A 3.14 capture store fused with the first body load is one source line:
+ * the case suite must print inline so recompilation keeps the superinstruction. */
+static bool inline_capture_boundary(const py_code *c, uint32_t pc)
+{
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || !c->norm.ops || !pc || pc >= c->norm.count) return false;
+    const py_op *a = c->norm.ops + pc - 1, *b = a + 1;
+    return a->offset == b->offset && a->raw.id == OP(STORE_FAST_LOAD_FAST) && b->raw.id == OP(STORE_FAST_LOAD_FAST)
+        && a->id == OP(STORE_FAST) && b->id == OP(LOAD_FAST);
+}
 static bool none_tail(py_source *s, const py_code *c, uint32_t pc, uint32_t end)
 {
     if (pc >= end || end - pc < 2 || c->norm.ops[pc].id != OP(LOAD_CONST) || c->norm.ops[pc + 1].id != OP(RETURN_VALUE)) return false;
@@ -874,6 +883,7 @@ int py_match_recover(py_source *s, py_code *c, size_t index, uint32_t *pc, uint3
             }
         }
         if (v->count) goto refuse;
+        if (inline_capture_boundary(c, v->pc)) v->pattern->flags |= 4;
         if (c->view.mode == XXBYTE_PYTHON_MODE(3, 13) && guard && v->pattern->arg == MP_OR && v->pattern->c)
         {
             py_reason(c->result, c->norm.ops + at, "guarded or-pattern alias retains unproven capture scheduling");
@@ -1031,6 +1041,72 @@ bool py_pattern_print(py_source *s, xdc_writer *w, py_expr *p, unsigned depth)
     }
     return !as || (xdc_writer_write(w, " as ") && py_print_expr(s, w, p->c, depth + 1) && xdc_writer_write(w, ")"));
 }
+static bool match_local_tail(const py_stmt *match, uint32_t *local)
+{
+    if (!match->body) return false;
+    const py_stmt *last_case = match->body;
+    while (last_case->next) last_case = last_case->next;
+    if (!last_case->a || last_case->a->arg != MP_ANY || last_case->a->c || last_case->b) return false;
+    bool seen = false;
+    uint32_t slot = 0;
+    for (const py_stmt *cs = match->body; cs; cs = cs->next)
+    {
+        const py_stmt *prev = NULL, *ret = cs->body;
+        while (ret && ret->next) prev = ret, ret = ret->next;
+        if (!prev || !ret || ret->kind != PS_RETURN || !ret->a || ret->a->kind != PE_NAME
+            || !(ret->a->flags & 0x200) || !ret->a->text) return false;
+        if (seen && slot != ret->a->arg) return false;
+        slot = ret->a->arg;
+        seen = true;
+    }
+    if (local) *local = slot;
+    return seen;
+}
+static void match_hoist_suite(py_source *s, py_code *c, py_stmt *st, unsigned depth)
+{
+    (void)s;
+    if (!st || depth > 64) return;
+    for (py_stmt *cur = st; cur; cur = cur->next)
+    {
+        if (cur->kind == PS_MATCH && !cur->next && match_local_tail(cur, NULL))
+        {
+            py_stmt *hoisted = NULL;
+            py_expr *value = NULL;
+            for (py_stmt *cs = cur->body; cs; cs = cs->next)
+            {
+                py_stmt *prev = NULL, *ret = cs->body;
+                while (ret && ret->next) prev = ret, ret = ret->next;
+                if (!hoisted)
+                {
+                    hoisted = ret; value = ret->a;
+                    prev->next = NULL;
+                    continue;
+                }
+                prev->next = NULL;
+                for (size_t i = 0; i < c->norm.count; i++)
+                {
+                    if (c->owners[i] == ret->identity) c->owners[i] = hoisted->identity;
+                    if (c->owners[i] == ret->a->identity) c->owners[i] = value->identity;
+                }
+            }
+            if (hoisted)
+            {
+                cur->next = hoisted;
+                hoisted->next = NULL;
+                if (c->last == cur) c->last = hoisted;
+            }
+        }
+        match_hoist_suite(s, c, cur->body, depth + 1);
+        match_hoist_suite(s, c, cur->orelse, depth + 1);
+        match_hoist_suite(s, c, cur->finalbody, depth + 1);
+        for (py_handler *h = cur->handlers; h; h = h->next) match_hoist_suite(s, c, h->body, depth + 1);
+    }
+}
+void py314_match_shared_return(py_source *s, py_code *c)
+{
+    if (c && s && c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !c->class_body) match_hoist_suite(s, c, c->first, 0);
+}
+
 bool py_match_print(py_source *s, xdc_writer *w, py_code *c, py_stmt *st, unsigned depth)
 {
     if (!xdc_writer_write(w, "match ") || !py_print_expr(s, w, st->a, depth + 1)

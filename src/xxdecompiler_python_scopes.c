@@ -224,7 +224,18 @@ static bool literal(name_order *o, xxbyte_python_object object, unsigned depth)
     {
         uint32_t operand = py314_negation_operand(o->s, o->c, object);
         if (operand == UINT32_MAX - 1) return false;
-        if (operand == UINT32_MAX ? !o->generated : !ordered(o, operand)) return false;
+        if (operand == UINT32_MAX)
+        {
+            /* The positive operand was generated and folded away. That is
+             * valid for the first slot zero constant as well; later slots
+             * still require a generated predecessor. */
+            if (!o->generated)
+            {
+                uint32_t slot = py314_pool_find(o->s, o->c, object);
+                if (slot == UINT32_MAX - 1 || slot != 0) return false;
+            }
+        }
+        else if (!ordered(o, operand)) return false;
         o->generated = true;
         folded = true;
     }
@@ -628,7 +639,13 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
                 if (!o->s->work) return false;
                 --o->s->work;
                 if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &value) != XXBYTE_STATUS_OK) return false;
-                if (value == e->b->object) o->constants[i] = 1;
+                if (value == e->b->object)
+                {
+                    o->constants[i] = 1;
+                    /* 3.14 emits the key tuple as one generated literal before
+                     * pattern length checks or small integer case bodies. */
+                    if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14)) o->generated = true;
+                }
             }
         }
         if (e->arg == 3)

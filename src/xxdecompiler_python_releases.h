@@ -46,6 +46,7 @@ bool py314_class_annotations(py_source *, py_code *, size_t, unsigned);
 bool py314_fast_paths(py_source *, py_code *);
 int py314_fast_call(py_source *, const py_code *, const py_expr *);
 bool py314_return_tails(py_source *, py_code *);
+void py314_match_shared_return(py_source *, py_code *);
 int py314_slice(py_source *, xdc_writer *, py_expr *, unsigned);
 bool py_release_scope(py_source *, py_code *);
 bool py_release_annotations(py_source *, py_expr *);
