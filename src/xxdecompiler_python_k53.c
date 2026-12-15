@@ -47,10 +47,7 @@ bool py_k53_loop_exit_entry(py_source *s, const py_code *c, const py_stmt *prior
 
 bool py_k53_with_none_mode(const py_code *c)
 {
-    /* 3.14: the established model for every code object. 3.10-3.13: only
-     * function bodies (module and class bodies keep the established order). */
-    return c && (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) || (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)
-        && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && (c->view.metadata.flags & 1u) && !c->class_body));
+    return c && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 14);
 }
 
 /* ---- try/except/else spelling for table order (3.11-3.14) ---- */

@@ -121,6 +121,29 @@ bool py_k80_next_try(py_source *s, py_code *c, const py_try_region *r, uint32_t 
     return true;
 }
 
+bool py_k80_nop_try_marker(py_source *s, py_code *c, const py_try_region *r, uint32_t at)
+{
+    const py_op *ops = c->norm.ops;
+    if (!c->exception_count || c->exception_count > 1024 || c->norm.count > K80_MAX_OPS
+        || c->norm.generator || c->class_body || c->type_scope || c->type_class
+        || c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || !at || !r || at >= r->dispatch || at + 1 >= c->norm.count
+        || ops[at].raw.id != OP(NOP) || ops[at].id != OP(NOP) || ops[at].flags || ops[at].raw_arg
+        || !r->handlers || !r->handlers->bare || r->handlers->following) return false;
+    const py_try_region *next = NULL;
+    for (const py_try_region *p = c->tries; p; p = p->next)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (p != r && p->first == at + 1 && p->dispatch > r->dispatch && p->depth == r->depth) next = p;
+    }
+    if (!next) return false;
+    /* The NOP is the line-marked gap between this bare try/except and the
+     * following try statement. Acyclic source, input-table and line-table
+     * checks keep the marker spelling exact. */
+    return acyclic(s, c) && marker_line(s, c, at, true) && py_input_proof(s, c);
+}
+
 bool py_k80_return_end(py_source *s, py_code *c, uint32_t at, uint32_t end)
 {
     const py_op *ops = c->norm.ops;

@@ -421,7 +421,8 @@ bool py_k87_setup_in_suite(py_source *s, const py_code *c, uint32_t pc, uint32_t
 uint32_t py_k87_bare_while_join(py_source *s, const py_code *c, const py_try_region *r)
 {
     const py_op *ops = c->norm.ops;
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || c->view.mode > XXBYTE_PYTHON_MODE(3, 12) || !c->block_count || !c->loops
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || !c->block_count || !c->loops
         || !c->block_first || r->first >= r->protected_end || r->protected_end >= r->dispatch || r->dispatch > c->norm.count) return PY_NO_INDEX;
     uint32_t join = r->protected_end;
     const py_op *last = ops + join - 1;
@@ -491,7 +492,7 @@ uint32_t py_k87_bare_while_join(py_source *s, const py_code *c, const py_try_reg
 bool py_k87_root_shared_exit(py_source *s, const py_code *c, uint32_t pc)
 {
     const py_op *ops = c->norm.ops;
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 12) || pc < 2 || pc >= c->norm.count
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13) || pc < 2 || pc >= c->norm.count
         || ops[pc].id != OP(RETURN_VALUE) || ops[pc - 1].id != OP(LOAD_CONST)) return false;
     /* Only handler code (entered through the exception table) follows. */
     bool handler = pc + 1 == c->norm.count;

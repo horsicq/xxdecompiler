@@ -363,10 +363,11 @@ py_expr *py_comprehension_child(py_source *s, py_expr *function, py_expr *iterat
 }
 
 bool py_comprehension_inline(py_source *s, py_code *c, size_t index, uint32_t first,
-    py_expr *iterator, size_t incoming, py_expr **out, uint32_t *after, unsigned depth)
+    py_expr *iterator, size_t incoming, py_expr **out, uint32_t *after, bool *discarded, unsigned depth)
 {
     uint32_t pc = first, saved[64], count = 0, body, finish;
     const py_op *ops = c->norm.ops;
+    if (discarded) *discarded = false;
     if (!iterator || iterator->kind != PE_ITERATOR || depth > 64) return false;
     while (pc < c->norm.count && ops[pc].id == OP(LOAD_FAST_AND_CLEAR))
     {
@@ -398,15 +399,30 @@ bool py_comprehension_inline(py_source *s, py_code *c, size_t index, uint32_t fi
     if (restore < c->norm.count && jump(ops + restore) && ops[restore].target > restore)
         restore = ops[restore].target;
     if (restore + count + 1 > c->norm.count) return false;
-    bool assignment = ops[restore].id == OP(STORE_FAST);
-    if (assignment)
+    bool assignment = false;
+    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && ops[restore].id == OP(POP_TOP))
     {
-        for (uint32_t i = 0; i < count; i++) if (ops[restore].arg == saved[i]) return false;
+        /* 3.13+ expression-statement inlined comprehension: the POP_TOP
+         * discards the result before the saved locals are restored in
+         * acquisition order. */
+        if (restore + 1 + count > c->norm.count) return false;
+        for (uint32_t i = 0; i < count; i++)
+            if (ops[restore + 1 + i].id != OP(STORE_FAST) || ops[restore + 1 + i].arg != saved[i]) return false;
+        pc = restore + 1 + count;
+        if (discarded) *discarded = true;
     }
-    else if (ops[restore].id != OP(SWAP) || ops[restore].arg != count + 1) return false;
-    pc = restore + 1;
-    for (uint32_t i = count; i > 0; i--)
-        if (ops[pc].id != OP(STORE_FAST) || ops[pc++].arg != saved[assignment ? (i > 1 ? i - 2 : count - 1) : i - 1]) return false;
+    else
+    {
+        assignment = ops[restore].id == OP(STORE_FAST);
+        if (assignment)
+        {
+            for (uint32_t i = 0; i < count; i++) if (ops[restore].arg == saved[i]) return false;
+        }
+        else if (ops[restore].id != OP(SWAP) || ops[restore].arg != count + 1) return false;
+        pc = restore + 1;
+        for (uint32_t i = count; i > 0; i--)
+            if (ops[pc].id != OP(STORE_FAST) || ops[pc++].arg != saved[assignment ? (i > 1 ? i - 2 : count - 1) : i - 1]) return false;
+    }
     /* Restoration edges can be split by filter backedges, but they all
      * retain precisely the same prefix and restore the same saved locals. */
     uint32_t handler = PY_NO_INDEX;

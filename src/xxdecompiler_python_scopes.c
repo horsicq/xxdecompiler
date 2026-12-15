@@ -36,6 +36,8 @@ typedef struct name_order
     py_k68_pool *pool;
     bool folded_result;
     bool pattern; /* K86: walking a match pattern (no expression can replace a literal there) */
+    const uint8_t *late_tuples;
+    uint32_t late_next;
 } name_order;
 static bool pool_entry(py_source *s, xxbyte_python_object object)
 {
@@ -120,7 +122,17 @@ static bool constant(name_order *o, xxbyte_python_object object, unsigned depth)
         if (found && !py_k68_pool_record(o->pool, slot, o->folded_result)) return false;
         if (found && !o->constants[slot])
         {
-            if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && o->c->late_constants && o->c->late_constants[slot])
+            if (o->late_tuples && o->late_tuples[slot])
+            {
+                /* 3.10-3.13 peephole-folded scalar tuples (function
+                 * defaults and constant annotations) are appended as a
+                 * suffix in source order. Claim them in that suffix order
+                 * without advancing the ordinary first-use cursor. */
+                if (slot != o->late_next) return false;
+                o->constants[slot] = 1;
+                o->late_next = slot + 1;
+            }
+            else if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && o->c->late_constants && o->c->late_constants[slot])
             {
                 /* K68 recovers a complete folded suffix. Appended results
                  * must retain their order as well as their generated operands. */
@@ -357,7 +369,15 @@ static bool defaults(name_order *o, py_expr *e, unsigned depth)
         if (!o->s->work) return false;
         --o->s->work;
         if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &value) != XXBYTE_STATUS_OK) return false;
-        if (value == e->object) o->constants[i] = 1;
+        if (value == e->object)
+        {
+            if (o->late_tuples && o->late_tuples[i] && !o->constants[i])
+            {
+                if (i != o->late_next) return false;
+                o->late_next = i + 1;
+            }
+            o->constants[i] = 1;
+        }
     }
     for (uint32_t i = 0; i < d.count; i++)
     {
@@ -596,9 +616,13 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
     case PE_FUNCTION:
         if (e->type_scope) return defaults(o, e->a, depth + 1) && keyword_defaults(o, e->b, depth + 1)
             && constant(o, o->s->codes[e->type_scope - 1].view.object, depth + 1);
-        return defaults(o, e->a, depth + 1) && keyword_defaults(o, e->b, depth + 1) && (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !e->deferred_annotations
-                ? defaults(o, e->c, depth + 1) : expr(o, e->deferred_annotations ? e->deferred_annotations : e->c, depth + 1))
-            && constant(o, o->s->codes[e->code].view.object, depth + 1) && (!e->object || constant(o, e->object, depth + 1));
+        return defaults(o, e->a, depth + 1) && keyword_defaults(o, e->b, depth + 1)
+            && (((o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !e->deferred_annotations)
+                    || o->c->view.mode <= XXBYTE_PYTHON_MODE(3, 11))
+                ? defaults(o, e->c, depth + 1)
+                : expr(o, e->deferred_annotations ? e->deferred_annotations : e->c, depth + 1))
+            && constant(o, o->s->codes[e->code].view.object, depth + 1)
+            && (!e->object || constant(o, e->object, depth + 1));
     case PE_TYPE_ALIAS:
         if (e->type_scope) return constant(o, o->s->codes[e->type_scope - 1].view.object, depth + 1);
         if (!constant(o, e->object, depth + 1)) return false;
@@ -1021,6 +1045,13 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
     order.legacy = legacy;
     c->table_failure = 0;
     order.c = c;
+    order.late_tuples = c->late_tuples;
+    if (c->late_tuples)
+    {
+        uint32_t first_late = c->view.metadata.const_count;
+        while (first_late > 0 && c->late_tuples[first_late - 1]) --first_late;
+        order.late_next = first_late;
+    }
     order.map_keys = map_keys;
     order.k53_handlers = py_k53_handler_model(s, c); /* K53 */
     /* 3.14 folds constants after code generation, so straight-line
@@ -1146,9 +1177,73 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
         if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 0, &first) != XXBYTE_STATUS_OK
             || xxbyte_python_object_info(s->file, first, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_NONE) return false;
     }
-    return order.next == count && order.next_local == c->view.metadata.local_count
-        && py_k68_pool_finish(order.pool)
-        && (legacy || py_tables_complete(s, c, order.constants));
+    bool r1 = order.next == count, r2 = order.next_local == c->view.metadata.local_count;
+    bool r3 = !order.late_tuples || order.late_next == c->view.metadata.const_count;
+    bool r4 = py_k68_pool_finish(order.pool);
+    bool r5 = legacy || py_tables_complete(s, c, order.constants);
+    return r1 && r2 && r3 && r4 && r5;
+}
+
+/* 3.10-3.13 peephole folding appends constant scalar tuples created for
+ * function defaults and constant annotations to the constant pool as a
+ * suffix in source order. Prove the suffix consists solely of flat scalar
+ * tuples; the traversal still has to encounter each slot in suffix order. */
+static uint8_t *late_tuple_suffix(py_source *s, py_code *c)
+{
+    if (!s || !c || c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || !c->view.metadata.const_count || c->view.metadata.const_count > 4096) return NULL;
+    uint32_t count = c->view.metadata.const_count, start = count;
+    while (start)
+    {
+        uint32_t candidate = start - 1;
+        bool generated = false;
+        for (size_t pc = 0; pc < c->norm.count && !generated; ++pc)
+        {
+            const py_op *op = c->norm.ops + pc;
+            if (op->id == XXBYTE_PYTHON_ID_KW_NAMES && op->arg == candidate) generated = true;
+            else if (op->id == XXBYTE_PYTHON_ID_LOAD_CONST && op->arg == candidate && pc + 1 < c->norm.count)
+            {
+                uint32_t next_id = c->norm.ops[pc + 1].raw.id;
+                generated = next_id == XXBYTE_PYTHON_ID_CALL_FUNCTION_KW || next_id == XXBYTE_PYTHON_ID_BUILD_CONST_KEY_MAP
+                    || next_id == XXBYTE_PYTHON_ID_IMPORT_NAME || next_id == XXBYTE_PYTHON_ID_CALL_KW
+                    || next_id == XXBYTE_PYTHON_ID_MATCH_CLASS;
+            }
+        }
+        if (generated) break;
+        if (!s->work) return NULL;
+        --s->work;
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], candidate, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_TUPLE)
+            break;
+        bool flat = true;
+        for (uint32_t i = 0; flat && i < d.count; i++)
+        {
+            if (!s->work) return NULL;
+            --s->work;
+            xxbyte_python_object child;
+            xxbyte_python_object_desc cd;
+            if (xxbyte_python_object_child(s->file, object, i, &child) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(s->file, child, &cd) != XXBYTE_STATUS_OK) return NULL;
+            switch (cd.kind)
+            {
+            case XXBYTE_PYTHON_OBJECT_INT: case XXBYTE_PYTHON_OBJECT_LONG: case XXBYTE_PYTHON_OBJECT_FLOAT:
+            case XXBYTE_PYTHON_OBJECT_STR: case XXBYTE_PYTHON_OBJECT_BYTES: case XXBYTE_PYTHON_OBJECT_NONE:
+            case XXBYTE_PYTHON_OBJECT_TRUE: case XXBYTE_PYTHON_OBJECT_FALSE:
+                break;
+            default: flat = false; break;
+            }
+        }
+        if (!flat) break;
+        --start;
+    }
+    if (start == count) return NULL;
+    uint8_t *mask = (uint8_t *)xdc_arena_alloc(&s->arena, count + 1);
+    if (!mask) return NULL;
+    memset(mask, 0, count + 1);
+    for (uint32_t i = start; i < count; i++) mask[i] = 1;
+    return mask;
 }
 
 /* Preserve the established traversal, then try bounded allocation alternatives. */
@@ -1172,6 +1267,25 @@ bool py_scope_order(py_source *s, py_code *c)
         {
             c->dict_scope_pending = true;
             ok = false;
+        }
+    }
+    if (!ok && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
+    {
+        size_t saved_work = s->work;
+        uint32_t saved_failure = c->table_failure, saved_expected = c->table_expected, saved_actual = c->table_actual;
+        uint8_t *late = late_tuple_suffix(s, c);
+        if (late)
+        {
+            c->late_tuples = late;
+            ok = scope_order(s, c, false, false);
+            if (!ok && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
+                ok = scope_order(s, c, false, true);
+            c->late_tuples = NULL;
+            if (!ok)
+            {
+                s->work = saved_work;
+                c->table_failure = saved_failure; c->table_expected = saved_expected; c->table_actual = saved_actual;
+            }
         }
     }
     if (!ok && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)

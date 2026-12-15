@@ -164,16 +164,13 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     }
     uint32_t suffix = c->view.metadata.name_count;
     while (suffix && !names[suffix - 1]) --suffix;
+    bool holes = false;
     for (uint32_t slot = 0; slot < suffix; slot++)
     {
         if (!tick(s)) goto resource;
-        if (!names[slot])
-        {
-            py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery");
-            return false;
-        }
+        if (!names[slot]) holes = true;
     }
-    if (suffix < c->view.metadata.name_count)
+    if (holes || suffix < c->view.metadata.name_count)
     {
         if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
             || c->view.mode > XXBYTE_PYTHON_MODE(3, 13))
@@ -183,13 +180,15 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
         }
         py_expr *dead = py_new_expr(s, PE_TUPLE);
         if (!dead) goto resource;
-        for (uint32_t slot = suffix; slot < c->view.metadata.name_count; slot++)
+        for (uint32_t slot = 0; slot < c->view.metadata.name_count; slot++)
         {
             if (!tick(s)) goto resource;
+            if (names[slot]) continue;
             py_expr *name = py_name(s, c, XXBYTE_PYTHON_CODE_NAMES, slot);
             if (!name || !py_shape_extend(s, dead, &name, 1)) goto resource;
         }
         c->dead_names = dead;
+        c->dead_name_holes = holes;
     }
     return py_k86_pool_elements(s, c); /* K86 */
 resource:

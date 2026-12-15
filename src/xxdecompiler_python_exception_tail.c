@@ -54,7 +54,7 @@ static bool loop_target(const py_code *c, uint32_t first, uint32_t target)
 bool py_tail_bare_loop(py_source *s, const py_code *c, const py_try_region *r, const exception_handler *h)
 {
     uint32_t k87_join = supported(c) ? py_k87_bare_while_join(s, c, r) : PY_NO_INDEX; /* K87 */
-    if (!supported(c) || (!(c->view.metadata.flags & 1u) && k87_join == PY_NO_INDEX) || !c->block_count
+    if (!supported(c) || !c->block_count
         || !c->loops || !c->block_first || !h->bare || h->first >= h->end || h->end > c->norm.count
         || h->effectful_tail || h->pop == PY_NO_INDEX - 1
         || py_tail_cleanup_overlap(s, c, h->first, h->end)) return false;
@@ -79,7 +79,19 @@ bool py_tail_bare_loop(py_source *s, const py_code *c, const py_try_region *r, c
     {
         if (!spend(s)) return false;
         const py_op *p = c->norm.ops + pc;
-        if (p->id == OP(SETUP_FINALLY) || p->id == OP(PUSH_EXC_INFO)) return false;
+        if (p->id == OP(SETUP_FINALLY)) return false;
+        if (p->id == OP(PUSH_EXC_INFO))
+        {
+            bool nested = false;
+            for (const py_try_region *nr = c->tries; nr; nr = nr->next)
+                if (nr->dispatch == pc && nr->depth >= r->depth
+                    && nr->first >= h->first && nr->after <= h->end)
+                {
+                    nested = true;
+                    break;
+                }
+            if (!nested) return false;
+        }
         if (!(p->flags & PY_JUMP) || (p->target >= h->first && p->target < h->end)) continue;
         if (!jump(p) || (p->target != r->after && p->target != k87_join && !loop_target(c, r->first, p->target))) return false;
     }

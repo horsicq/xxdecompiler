@@ -105,7 +105,7 @@ static bool reshape(py_source *s, py_stmt *st, unsigned depth, allocation_change
         --s->work;
         /* A compiler-folded literal condition cannot own a real branch.
          * Hand-built constant tests must not be admitted by an allocation retry. */
-        if (st->kind == PS_IF && folded_test(s, st->a, 0)) return false;
+        if (st->kind == PS_IF && !(st->flags & PY_STMT_DEAD_NAMES_GUARD) && folded_test(s, st->a, 0)) return false;
         if (st->kind == PS_IF && !st->orelse && st->next
             && exits(s, st->body, 0) && exits(s, st->next, 0))
         {

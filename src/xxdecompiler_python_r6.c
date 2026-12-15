@@ -148,6 +148,7 @@ static int constant_tests(py_source *s, const py_stmt *st, unsigned depth)
     {
         if (!s->work) return -1;
         --s->work;
+        if (st->kind == PS_IF && (st->flags & PY_STMT_DEAD_NAMES_GUARD)) continue;
         if (st->kind == PS_IF && st->a && st->a->kind == PE_CONST) return 1;
         int found = constant_tests(s, st->body, depth + 1);
         if (!found) found = constant_tests(s, st->orelse, depth + 1);

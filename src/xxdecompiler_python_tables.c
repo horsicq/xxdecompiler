@@ -284,11 +284,21 @@ py_expr *py_tables_discarded_constant(py_source *s, py_code *c, py_expr *value)
         && xxbyte_python_object_info(s->file, object, &doc) == XXBYTE_STATUS_OK && doc.kind == XXBYTE_PYTHON_OBJECT_NONE)
         return value;
     bool truth;
-    if (!seed_truth(s, value->object, &truth)
-        || (truth && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12)))
+    if (!seed_truth(s, value->object, &truth))
     {
         py_reason(c->result, NULL, "discarded constant statement has no proven folded source spelling");
         return NULL;
+    }
+    if (truth && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12))
+    {
+        /* 3.12/3.13 elide a trailing truthy constant expression, but a
+         * self boolean fold keeps its LOAD_CONST/POP_TOP without adding a
+         * test slot or another constant. */
+        py_expr *left = py_constant(s, value->object), *right = py_constant(s, value->object);
+        py_expr *fold = py_new_expr(s, PE_BOOL);
+        if (!left || !right || !fold) return NULL;
+        fold->a = left; fold->b = right; fold->text = "and";
+        return fold;
     }
     /* A bare literal statement is elided. A folded conditional retains its
      * selected LOAD_CONST/POP_TOP on 3.10/3.11 and for false scalar tests on

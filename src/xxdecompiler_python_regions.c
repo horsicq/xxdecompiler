@@ -271,12 +271,148 @@ static bool dead_tail(py_source *s, const py_stmt *st, unsigned depth)
         return dead_tail(s, st->body, depth + 1) && dead_tail(s, st->orelse, depth + 1);
     return false;
 }
+typedef struct dead_name_scan
+{
+    py_source *s;
+    const py_code *c;
+    uint8_t *present;
+} dead_name_scan;
+static bool dead_name_text(dead_name_scan *scan, const char *text)
+{
+    if (!text) return true;
+    uint32_t count = scan->c->view.metadata.name_count;
+    for (uint32_t i = 0; i < count; ++i)
+    {
+        xxbyte_python_object object;
+        const char *name;
+        if (!scan->s->work) return false;
+        --scan->s->work;
+        if (xxbyte_python_object_child(scan->s->file, scan->c->view.members[XXBYTE_PYTHON_CODE_NAMES], i, &object) != XXBYTE_STATUS_OK
+            || !(name = py_text(scan->s, object, false))) return false;
+        if (!strcmp(name, text)) { scan->present[i] = 1; break; }
+    }
+    return true;
+}
+static bool dead_name_expr(dead_name_scan *scan, const py_expr *e, unsigned depth)
+{
+    if (!e) return true;
+    if (depth > 64 || !scan->s->work) return false;
+    --scan->s->work;
+    if ((e->kind == PE_NAME || e->kind == PE_ATTR) && !dead_name_text(scan, e->text)) return false;
+    if (!dead_name_expr(scan, e->a, depth + 1) || !dead_name_expr(scan, e->b, depth + 1)
+        || !dead_name_expr(scan, e->c, depth + 1)) return false;
+    for (size_t i = 0; i < e->count && e->items; ++i)
+        if (!dead_name_expr(scan, e->items[i], depth + 1)) return false;
+    for (const py_comp_clause *cl = e->clauses; cl; cl = cl->next)
+        if (!dead_name_expr(scan, cl->target, depth + 1) || !dead_name_expr(scan, cl->value, depth + 1)) return false;
+    return true;
+}
+static bool dead_name_stmt(dead_name_scan *scan, const py_stmt *st, unsigned depth)
+{
+    if (!st || depth > 64 || !scan->s->work) return false;
+    --scan->s->work;
+    if (!dead_name_expr(scan, st->a, depth + 1) || !dead_name_expr(scan, st->b, depth + 1)
+        || !dead_name_expr(scan, st->c, depth + 1)) return false;
+    if (st->body && !dead_name_stmt(scan, st->body, depth + 1)) return false;
+    if (st->orelse && !dead_name_stmt(scan, st->orelse, depth + 1)) return false;
+    if (st->finalbody && !dead_name_stmt(scan, st->finalbody, depth + 1)) return false;
+    for (const py_handler *h = st->handlers; h; h = h->next)
+    {
+        if (!dead_name_expr(scan, h->type, depth + 1) || !dead_name_expr(scan, h->name, depth + 1)
+            || !dead_name_stmt(scan, h->body, depth + 1)) return false;
+    }
+    return true;
+}
+static bool dead_names_place_holes(py_source *s, py_code *c)
+{
+    uint32_t name_count = c->view.metadata.name_count;
+    uint8_t *seen = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)name_count + 1);
+    uint8_t *present = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)name_count + 1);
+    if (!seen || !present) return false;
+    memset(seen, 0, (size_t)name_count + 1);
+    for (size_t index = 0; index < c->dead_names->count; ++index)
+    {
+        py_expr *item = c->dead_names->items[index];
+        uint32_t dead_slot = item->arg;
+        py_stmt **link = &c->first;
+        bool placed = false;
+        while (*link)
+        {
+            memset(present, 0, (size_t)name_count + 1);
+            dead_name_scan scan = {s, c, present};
+            if (!dead_name_stmt(&scan, *link, 0)) return false;
+            bool has_greater = false, unseen_lower = false;
+            for (uint32_t slot = 0; slot < name_count; ++slot)
+            {
+                if (!present[slot]) continue;
+                if (slot > dead_slot) has_greater = true;
+                if (slot < dead_slot && !seen[slot]) unseen_lower = true;
+            }
+            if (has_greater)
+            {
+                if (unseen_lower) return false;
+                py_stmt *target = *link;
+                py_expr **slot = NULL;
+                if ((target->kind == PS_RAISE || target->kind == PS_RETURN || target->kind == PS_EXPR) && target->a)
+                    slot = &target->a;
+                else if (target->kind == PS_ASSIGN && target->b)
+                    slot = &target->b;
+                if (!slot) return false;
+                py_expr *test = py_new_expr(s, PE_NAME);
+                py_expr *fold = py_new_expr(s, PE_CONDITIONAL);
+                if (!test || !fold) return false;
+                test->text = "None"; test->flags = 1;
+                fold->a = test; fold->b = item; fold->c = *slot;
+                *slot = fold;
+                placed = true;
+                break;
+            }
+            for (uint32_t slot = 0; slot < name_count; ++slot)
+                if (present[slot]) seen[slot] = 1;
+            link = &(*link)->next;
+        }
+        if (!placed) return false;
+        seen[dead_slot] = 1;
+    }
+    return true;
+}
 static bool dead_names_append(py_source *s, py_code *c)
 {
     if (!c->dead_names || !c->dead_names->count) return true;
-    if (!c->last || !dead_tail(s, c->last, 0)) return false;
+    if (c->dead_name_holes) return dead_names_place_holes(s, c);
+    if (c->last && dead_tail(s, c->last, 0))
+    {
+        for (size_t i = 0; i < c->dead_names->count; ++i)
+            if (!stmt(s, c, PS_EXPR, c->dead_names->items[i], NULL)) return false;
+        return true;
+    }
+    /* Without a terminal last statement, bare dead-name expressions would
+     * add load/pop bytecode. An always-false `if None:` guard still records
+     * the names in symtable/co_names order, while the compiler folds the
+     * branch away without emitting code or allocating another constant. */
+    xxbyte_python_object none = 0;
+    bool have_none = false;
+    for (uint32_t slot = 0; slot < c->view.metadata.const_count && !have_none; ++slot)
+    {
+        xxbyte_python_object value;
+        xxbyte_python_object_desc d;
+        if (!s->work) return false;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &value) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, value, &d) != XXBYTE_STATUS_OK) return false;
+        if (d.kind == XXBYTE_PYTHON_OBJECT_NONE) { none = value; have_none = true; }
+    }
+    if (!have_none) return false;
+    py_expr *condition = py_new_expr(s, PE_CONST);
+    if (!condition) return false;
+    condition->object = none;
+    py_code body = {0};
     for (size_t i = 0; i < c->dead_names->count; ++i)
-        if (!stmt(s, c, PS_EXPR, c->dead_names->items[i], NULL)) return false;
+        if (!stmt(s, &body, PS_EXPR, c->dead_names->items[i], NULL)) return false;
+    py_stmt *branch = stmt(s, c, PS_IF, condition, NULL);
+    if (!branch) return false;
+    branch->flags |= PY_STMT_DEAD_NAMES_GUARD;
+    branch->body = body.first;
     return true;
 }
 static bool assign(py_source *s, py_code *c, py_expr *target, py_expr *value, py_expr **stack, size_t top)
@@ -1374,12 +1510,20 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         {
             NEED(1);
             uint32_t after;
-            if (!py_comprehension_inline(s, c, index, (uint32_t)pc, stack[top - 1], top, &e, &after, depth + 1))
+            bool discarded = false;
+            if (!py_comprehension_inline(s, c, index, (uint32_t)pc, stack[top - 1], top, &e, &after, &discarded, depth + 1))
             {
                 py_reason(c->result, p, "inlined comprehension save/restore protocol is not proven");
                 return false;
             }
-            stack[top - 1] = e;
+            if (discarded)
+            {
+                if (!py_add_stmt(s, c, PS_EXPR, e, NULL))
+                    goto resource;
+                --top;
+            }
+            else
+                stack[top - 1] = e;
             pc = after - 1;
             break;
         }
@@ -3659,7 +3803,22 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     if ((c->norm.ops[j].id == OP(RETURN_VALUE) || c->norm.ops[j].id == OP(RAISE_VARARGS))
                         && (!c->exc_skip || !c->exc_skip[j])) has_terminal = true;
                 }
-                if (!terminal_suite(yes) && !postdominated(c, (uint32_t)original_pc,
+                bool protected_skeleton = false;
+                if (c->exception_count)
+                {
+                    bool covered = true;
+                    for (size_t i = 0; i < c->exception_count; i++)
+                        if (c->exceptions[i].first < yes_end && c->exceptions[i].end > body_start
+                            && !c->exception_claimed[i]) covered = false;
+                    if (covered)
+                    {
+                        py_code plain = *c;
+                        plain.exception_count = 0;
+                        protected_skeleton = py_skeleton_join(s, &plain, (uint32_t)original_pc, end,
+                            branch_join ? yes->region_exit : join, loop);
+                    }
+                }
+                if (!protected_skeleton && !terminal_suite(yes) && !postdominated(c, (uint32_t)original_pc,
                         branch_join ? yes->region_exit : join)
                     && !py_branches_join(s, c, (uint32_t)original_pc, end,
                         branch_join ? yes->region_exit : join)

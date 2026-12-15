@@ -128,6 +128,8 @@ typedef struct py_handler
 } py_handler;
 /* 3.14: the statement shares its line with the preceding simple statement. */
 #define PY_STMT_INLINE_JOIN UINT32_C(0x08000000)
+/* Synthetic always-false guard carrying dead-name references for co_names order. */
+#define PY_STMT_DEAD_NAMES_GUARD UINT32_C(0x10000000)
 
 typedef struct py_stmt
 {
@@ -207,8 +209,10 @@ typedef struct py_code
     py_expr *return_value;
     py_expr *dead_locals;
     py_expr *dead_names;
+    bool dead_name_holes; /* unused co_names slot before a later used name */
     uint8_t *table_seeds;
     uint8_t *table_references;
+    uint8_t *late_tuples; /* temporary 3.10-3.13 peephole-folded tuple suffix mask during table-order proof */
     bool table_reference_region, table_reference_backedge;
     uint8_t table_legacy;
     bool table_gain;
@@ -336,7 +340,7 @@ bool py_exception_loop_exit(const py_code *, const py_loop *, uint32_t);
 bool py_recover_range(py_source *, py_code *, size_t, uint32_t, uint32_t, py_expr **, size_t *, py_loop *, unsigned);
 bool py_comprehension_name(const char *);
 py_expr *py_comprehension_child(py_source *, py_expr *, py_expr *, unsigned);
-bool py_comprehension_inline(py_source *, py_code *, size_t, uint32_t, py_expr *, size_t, py_expr **, uint32_t *, unsigned);
+bool py_comprehension_inline(py_source *, py_code *, size_t, uint32_t, py_expr *, size_t, py_expr **, uint32_t *, bool *, unsigned);
 bool py_legacy_class_qualname(py_source *, py_code *, const char *);
 bool py_print_comprehension(py_source *, xdc_writer *, py_expr *, unsigned);
 py_expr *py_new_expr(py_source *, py_expr_kind);

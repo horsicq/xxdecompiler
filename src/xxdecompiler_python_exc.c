@@ -990,7 +990,7 @@ bool py_exception_prepare(py_source *s, py_code *c)
             }
             r->protected_end = normal_end;
             if (normal_end < r->dispatch && c->norm.ops[normal_end].id == OP(NOP) && r->handlers->bare && !r->handlers->following
-                && !py_k80_next_try(s, c, r, normal_end))
+                && !py_k80_next_try(s, c, r, normal_end) && !py_k80_nop_try_marker(s, c, r, normal_end))
             {
                 py_reason(c->result, c->norm.ops + normal_end, "finally exit marker requires P8 pending-exit recovery");
                 return false;
@@ -1595,12 +1595,19 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (!py_legacy_terminal_suite(s, c, &suite, h, region->dispatch)) goto refuse;
         if (!py_legacy_protected_trim(s, c, &suite, loop, region, end)) goto refuse;
         /* A module or class body cannot spell its RETURN None. Inside a loop
-         * that return leaves the loop (a source break whose exit was inlined),
-         * so an empty handler suite would silently continue the loop body. */
+         * that return leaves the loop: it is a source break whose loop exit is
+         * the implicit module return, so spell the inlined exit as `break`. */
         if (loop && !(c->view.metadata.flags & 1u) && suite.seen_return && suite.return_value)
         {
-            py_reason(c->result, ops + h->first, "handler leaves an enclosing loop through the implicit module return");
-            goto refuse;
+            xxbyte_python_object_desc d;
+            if (suite.return_value->kind != PE_CONST
+                || xxbyte_python_object_info(s->file, suite.return_value->object, &d) != XXBYTE_STATUS_OK
+                || d.kind != XXBYTE_PYTHON_OBJECT_NONE
+                || !py_add_stmt(s, &suite, PS_BREAK, NULL, NULL))
+            {
+                py_reason(c->result, ops + h->first, "handler leaves an enclosing loop through the implicit module return");
+                goto refuse;
+            }
         }
         if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 8) && c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
             && loop && suite.last && suite.last->kind == PS_CONTINUE
