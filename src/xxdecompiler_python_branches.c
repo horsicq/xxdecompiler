@@ -67,13 +67,14 @@ bool py_branches_loop_guard(py_source *s, const py_code *c, uint32_t pc,
     /* K48: a nested arm (end before the loop exit) is admitted when its
      * fallthrough suite ends the frame. */
     if (!loop || loop->form != 3 || c->exception_count || pc + 1 >= target || target > end
-        || (loop->exit > end && !py_k48_terminal_arm(c, target, end)) || end > c->norm.count || loop->header >= c->norm.count
+        || end > c->norm.count || loop->header >= c->norm.count
         || c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
         || c->norm.ops[loop->header].id != OP(NOP)) return false;
     const py_op *tail = c->norm.ops + target - 1;
     bool terminal = tail->id == OP(RETURN_VALUE) || tail->id == OP(RAISE_VARARGS);
     bool exit = (tail->flags & (PY_JUMP | PY_COND)) == PY_JUMP && tail->target == loop->exit;
-    if (!terminal && !exit) return false;
+    if ((!terminal && !exit)
+        || (loop->exit > end && !exit && !py_k48_terminal_arm(c, target, end))) return false;
     for (uint32_t j = pc + 1; j < target; ++j)
     {
         if (!s->work) return false;

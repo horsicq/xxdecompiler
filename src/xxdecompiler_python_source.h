@@ -206,6 +206,7 @@ typedef struct py_code
     py_expr *chain_value; /* outermost value expression already flattened into it */
     py_expr *return_value;
     py_expr *dead_locals;
+    py_expr *dead_names;
     uint8_t *table_seeds;
     uint8_t *table_references;
     bool table_reference_region, table_reference_backedge;

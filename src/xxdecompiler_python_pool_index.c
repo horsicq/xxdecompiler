@@ -144,7 +144,8 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
             if (!tick(s)) goto resource;
             xxbyte_python_object_kind kind = c->pool_index->kinds[slot];
             if (seen[slot] || kind == XXBYTE_PYTHON_OBJECT_CODE || (kind == XXBYTE_PYTHON_OBJECT_NONE && !comprehension)) continue;
-            if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && kind == XXBYTE_PYTHON_OBJECT_TRUE)
+            if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12)
+                && kind == XXBYTE_PYTHON_OBJECT_TRUE)
             { seen[slot] = 1; continue; }
             if (py_tables_constant(s, c, pc, slot)) continue;
             py_reason(c->result, op, "constant first-use order retains optimizer history");
@@ -161,10 +162,34 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
             return false;
         }
     }
-    for (uint32_t slot = 0; slot < c->view.metadata.name_count; slot++)
+    uint32_t suffix = c->view.metadata.name_count;
+    while (suffix && !names[suffix - 1]) --suffix;
+    for (uint32_t slot = 0; slot < suffix; slot++)
     {
         if (!tick(s)) goto resource;
-        if (!names[slot]) { py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery"); return false; }
+        if (!names[slot])
+        {
+            py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery");
+            return false;
+        }
+    }
+    if (suffix < c->view.metadata.name_count)
+    {
+        if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+            || c->view.mode > XXBYTE_PYTHON_MODE(3, 13))
+        {
+            py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery");
+            return false;
+        }
+        py_expr *dead = py_new_expr(s, PE_TUPLE);
+        if (!dead) goto resource;
+        for (uint32_t slot = suffix; slot < c->view.metadata.name_count; slot++)
+        {
+            if (!tick(s)) goto resource;
+            py_expr *name = py_name(s, c, XXBYTE_PYTHON_CODE_NAMES, slot);
+            if (!name || !py_shape_extend(s, dead, &name, 1)) goto resource;
+        }
+        c->dead_names = dead;
     }
     return py_k86_pool_elements(s, c); /* K86 */
 resource:

@@ -701,8 +701,13 @@ int py_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
             if (!s->work) return -1;
             --s->work;
             /* A bottom-tested/cloned while condition has a backward
-             * conditional edge and belongs to the established proof. */
-            if ((ops[j].flags & PY_COND) && ops[j].target <= j) return 0;
+             * conditional edge, or a forward final test followed by the
+             * unconditional latch to the body entry. Both belong to the
+             * established while proof; a source continue may also jump to
+             * the condition entry inside the same body. */
+            if ((ops[j].flags & PY_COND)
+                && (ops[j].target <= j || (j + 1 < exit && jump(ops + j + 1)
+                    && (ops[j + 1].target == pc + 1 || (ops[pc].target > pc + 1 && ops[j + 1].target == ops[pc].target))))) return 0;
             if (jump(ops + j) && ops[j].target == first) back = true;
         }
         const py_op *last = ops + exit - 1;
