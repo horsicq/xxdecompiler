@@ -3464,6 +3464,13 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !py_legacy_control_join(s, c, (uint32_t)original_pc, end,
                         branch_join ? yes->region_exit : join))
                     goto control;
+                if (!yes->first && !top && !yes_top && !no_top && branch_join && !c->exception_count
+                    && yes_end == body_start && branch_tail == body_start && (c->norm.ops[branch_tail].flags & PY_JUMP))
+                {
+                    /* Empty true arm: the taken branch jumps over the other
+                     * suite to the join (`if t: pass` followed by elif). */
+                    if (!stmt(s, yes, PS_PASS, NULL, NULL)) goto resource;
+                }
                 if (!yes->first && !top && !yes_top && !no_top && no->first && branch_join)
                     (void)py_legacy_empty_arm57(s, c, yes, a, (uint32_t)original_pc, body_start, target, yes_end, join, loop);
                 if (!yes->first && !top && !yes_top && !no_top && no->first && branch_join) /* K96 */

@@ -316,6 +316,13 @@ bool py_shape_for_terminal(py_source *s, const py_code *c, uint32_t header)
         || ops[header].id != OP(FOR_ITER) || (ops[header].flags & PY_ASYNC_FOR)) return false;
     uint32_t end = ops[header].target;
     if (end <= header + 1 || end > c->norm.count) return false;
+    uint32_t break_target = end;
+    if (break_target < c->norm.count && ops[break_target].id == OP(END_FOR))
+    {
+        ++break_target;
+        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && break_target < c->norm.count
+            && ops[break_target].id == OP(POP_TOP)) ++break_target;
+    }
     uint8_t *good = (uint8_t *)xdc_arena_alloc(&s->arena, end - header);
     if (!good) return false;
     memset(good, 0, end - header);
@@ -328,10 +335,22 @@ bool py_shape_for_terminal(py_source *s, const py_code *c, uint32_t header)
         if (p->id == OP(FOR_ITER) || p->id == OP(YIELD_VALUE)) return false;
         if (p->flags & PY_JUMP)
         {
-            if (p->target <= pc || p->target >= end || !good[p->target - header]) return false;
-            exit = true;
-            if (p->flags & PY_COND) exit = pc + 1 < end && good[pc + 1 - header];
+            /* A break leaves the iterator discard/END_FOR block after the
+             * FOR_ITER exit. 3.10/3.11 discard it with the loop value and fall
+             * through, so the final POP_TOP itself is that terminal edge. */
+            if (!(p->flags & PY_COND) && p->target == break_target)
+            {
+                exit = true;
+            }
+            else
+            {
+                if (p->target <= pc || p->target >= end || !good[p->target - header]) return false;
+                exit = true;
+                if (p->flags & PY_COND) exit = pc + 1 < end && good[pc + 1 - header];
+            }
         }
+        else if (p->id == OP(POP_TOP) && pc + 1 == end)
+            exit = true;
         else if (!exit) exit = pc + 1 < end && good[pc + 1 - header];
         good[pc - header] = (uint8_t)exit;
     }

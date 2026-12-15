@@ -473,7 +473,49 @@ int py_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
         }
         if (body) break;
     }
-    if (!body) return 0;
+    if (!body)
+    {
+        /* A top-tested loop whose body always leaves through continue/return/
+         * raise has no cloned bottom test and therefore no latch at the suite
+         * end. The graph still marks its header; the explicit continue edges
+         * are claimed by the ordinary loop recovery below. */
+        uint32_t exit = ops[pc].target;
+        if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+            || c->exception_count
+            || (ops[pc].id != OP(POP_JUMP_IF_FALSE) && ops[pc].id != OP(POP_JUMP_IF_TRUE))
+            || exit <= pc + 1 || exit > end || !c->loops || !c->block_at || !c->block_count
+            || !c->loops[(size_t)c->block_at[first] * c->block_count + c->block_at[pc]]) return 0;
+        bool back = false;
+        for (uint32_t j = pc + 1; j < exit; ++j)
+        {
+            if (!s->work) return -1;
+            --s->work;
+            /* A bottom-tested/cloned while condition has a backward
+             * conditional edge and belongs to the established proof. */
+            if ((ops[j].flags & PY_COND) && ops[j].target <= j) return 0;
+            if (jump(ops + j) && ops[j].target == first) back = true;
+        }
+        const py_op *last = ops + exit - 1;
+        if (!back || !(last->flags & PY_STOP)) return 0;
+        py_loop child = {first, exit, exit, PY_NO_INDEX, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 2, parent};
+        py_expr **fstack = py_items(s, PY_MAX_STACK);
+        py_code inner; part(&inner, c); size_t top = 0;
+        if (!fstack || !py_recover_range(s, &inner, index, pc + 1, exit, fstack, &top, &child, depth + 1)
+            || top || !inner.first) return -1;
+        py_expr *condition = test;
+        if (ops[pc].id == OP(POP_JUMP_IF_TRUE))
+        {
+            condition = py_new_expr(s, PE_UNARY);
+            if (!condition) return -1;
+            condition->a = test; condition->text = "not ";
+        }
+        py_stmt *st = py_add_stmt(s, c, PS_WHILE, condition, NULL);
+        if (!st) return -1;
+        st->body = inner.first;
+        c->owners[pc] = st->identity;
+        *after = exit;
+        return 1;
+    }
     if (c->exception_count && !py_k67_while_protection(s, c, first, body, tail, latch)) return 0;
     for (uint32_t j = 0; j < c->norm.count; ++j)
     {
