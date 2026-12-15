@@ -94,6 +94,71 @@ static bool float_text(xdc_writer *w, double x)
         return false;
     return strchr(text, '.') || strchr(text, 'e') || strchr(text, 'E') || wr(w, ".0");
 }
+/* Non-finite results of CPython constant folding have no literal spelling.
+ * The 3.10-3.13 AST optimizer folds the same IEEE operations back to the
+ * exact constant, including the sign of a canonical quiet NaN. Keep every
+ * expression parenthesized so operator precedence is unchanged. */
+static bool float_expr(py_source *s, xdc_writer *w, double x)
+{
+    if (isfinite(x))
+        return float_text(w, x);
+    if (s->current_code >= s->count)
+        return false;
+    const uint32_t mode = s->codes[s->current_code].view.mode;
+    if (mode < XXBYTE_PYTHON_MODE(3, 10) || mode > XXBYTE_PYTHON_MODE(3, 13))
+        return false;
+    if (isinf(x))
+        return wr(w, signbit(x) ? "(-1e309)" : "(1e309)");
+    uint64_t bits = 0;
+    memcpy(&bits, &x, sizeof(bits));
+    if (bits == UINT64_C(0xfff8000000000000)) return wr(w, "(1e309 * 0.0)");
+    if (bits == UINT64_C(0x7ff8000000000000)) return wr(w, "(-(1e309 * 0.0))");
+    return false;
+}
+/* Complex constants whose real or imaginary part has a negative sign or is
+ * infinite need a source expression that the AST optimizer folds to the
+ * exact component bits. Existing positive finite spellings are retained. */
+static bool complex_expr(py_source *s, xdc_writer *w, xxbyte_python_object_desc d)
+{
+    if (s->current_code >= s->count)
+        return false;
+    const uint32_t mode = s->codes[s->current_code].view.mode;
+    if (mode < XXBYTE_PYTHON_MODE(3, 10) || mode > XXBYTE_PYTHON_MODE(3, 13))
+        return false;
+    double real = d.real, imag = d.imag;
+    if (real == 0.0 && imag == 0.0 && signbit(real) && signbit(imag))
+        return wr(w, "(-0j)");
+    if (real == 0.0 && isinf(imag))
+    {
+        if (!signbit(real) && !signbit(imag) && imag > 0) return wr(w, "(1e309j)");
+        if (signbit(real) && signbit(imag) && imag < 0) return wr(w, "(-1e309j)");
+        return false;
+    }
+    if (!isfinite(real) || !isfinite(imag))
+        return false;
+    /* A negative zero imaginary part has no constant-folding spelling with
+     * a nonnegative real part; the both-negative-zero case is handled above. */
+    if (imag == 0.0 && signbit(imag))
+        return false;
+    /* Negative zero real with a positive imaginary part loses its sign in
+     * complex addition; the corpus spellings use negative or zero imag. */
+    if (real == 0.0 && signbit(real) && imag > 0)
+        return false;
+    bool minus = imag < 0 || signbit(imag);
+    double magnitude = fabs(imag);
+    if (!wr(w, "("))
+        return false;
+    if (real == 0.0 && signbit(real))
+    {
+        if (!wr(w, "-0.0"))
+            return false;
+    }
+    else if (!float_text(w, real))
+        return false;
+    if (!wr(w, minus ? " - " : " + ") || !float_text(w, magnitude) || !wr(w, "j)"))
+        return false;
+    return true;
+}
 bool py_print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, unsigned depth)
 {
     xxbyte_python_object_desc d;
@@ -173,11 +238,11 @@ bool py_print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, 
         }
     case XXBYTE_PYTHON_OBJECT_FLOAT:
     case XXBYTE_PYTHON_OBJECT_FLOAT_TEXT:
-        return float_text(w, d.real);
+        return float_expr(s, w, d.real);
     case XXBYTE_PYTHON_OBJECT_COMPLEX:
     case XXBYTE_PYTHON_OBJECT_COMPLEX_TEXT:
         if (!isfinite(d.real) || !isfinite(d.imag) || signbit(d.real) || signbit(d.imag))
-            return false;
+            return complex_expr(s, w, d);
         if (d.real == 0)
             return float_text(w, d.imag) && wr(w, "j");
         return wr(w, "(") && float_text(w, d.real) && wr(w, " + ") && float_text(w, d.imag) && wr(w, "j)");
@@ -234,6 +299,18 @@ bool py_print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, 
                 return false;
         }
         return (d.count != 1 || wr(w, ",")) && wr(w, ")");
+    case XXBYTE_PYTHON_OBJECT_FROZENSET:
+        if (!d.count || !wr(w, "{"))
+            return false;
+        for (uint32_t i = 0; i < d.count; i++)
+        {
+            xxbyte_python_object child;
+            if (i && !wr(w, ", "))
+                return false;
+            if (xxbyte_python_object_child(s->file, object, i, &child) != XXBYTE_STATUS_OK || !py_print_literal(s, w, child, depth + 1))
+                return false;
+        }
+        return wr(w, "}");
     default:
         return false;
     }
@@ -244,6 +321,19 @@ static bool exprs(py_source *s, xdc_writer *w, py_expr **items, size_t count, un
         if ((i && !wr(w, ", ")) || !py_print_expr(s, w, items[i], depth + 1))
             return false;
     return true;
+}
+/* Nested f-strings cannot reuse the enclosing delimiter before PEP 701;
+ * cycle through the four Python string delimiters by nesting depth. */
+static const char *fstring_quote(unsigned depth)
+{
+    switch (depth)
+    {
+    case 0: return "'''";
+    case 1: return "\"\"\"";
+    case 2: return "\"";
+    case 3: return "'";
+    default: return NULL;
+    }
 }
 static bool fbody(py_source *s, xdc_writer *w, py_expr *e, unsigned depth)
 {
@@ -266,7 +356,9 @@ static bool fbody(py_source *s, xdc_writer *w, py_expr *e, unsigned depth)
         bool ok = py_print_operand(s, &expression, e->a, depth + 1, PP_CONDITIONAL);
         s->legacy_fexpr = previous_fexpr;
         const char *delimiter = s->codes[s->current_code].view.mode < XXBYTE_PYTHON_MODE(3, 10)
-            && !(s->legacy_fdepth & 1) ? "\"\"\"" : "'''";
+            ? (!(s->legacy_fdepth & 1) ? "\"\"\"" : "'''")
+            : (s->fstring_depth && s->fstring_depth <= 4 ? fstring_quote(s->fstring_depth - 1) : NULL);
+        if (ok && !delimiter) ok = false;
         if (ok && expression.text.data && (strstr(expression.text.data, delimiter)
                 || (s->codes[s->current_code].view.mode < XXBYTE_PYTHON_MODE(3, 12)
                     && (strchr(expression.text.data, '\\') || strchr(expression.text.data, '#')))))
@@ -692,7 +784,14 @@ static bool print_expr_inner(py_source *s, xdc_writer *w, py_expr *e, unsigned d
             --s->legacy_fdepth;
             return ok;
         }
-        return wr(w, "f'''") && fbody(s, w, e, depth + 1) && wr(w, "'''");
+        {
+            const char *quote = s->fstring_depth < 4 ? fstring_quote(s->fstring_depth) : NULL;
+            if (!quote) return false;
+            ++s->fstring_depth;
+            bool ok = wr(w, "f") && wr(w, quote) && fbody(s, w, e, depth + 1) && wr(w, quote);
+            --s->fstring_depth;
+            return ok;
+        }
     default:
         return false;
     }

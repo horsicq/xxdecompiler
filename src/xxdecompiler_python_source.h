@@ -202,6 +202,8 @@ typedef struct py_code
     py_stmt *first, *last;
     py_stmt *parallel_assignment;
     size_t parallel_next;
+    py_stmt *chain_stmt; /* last assignment chain statement absorbing stack copies */
+    py_expr *chain_value; /* outermost value expression already flattened into it */
     py_expr *return_value;
     py_expr *dead_locals;
     uint8_t *table_seeds;
@@ -293,6 +295,7 @@ typedef struct py_source
      * independent creation expressions for the detached module. */
     bool creation_retry;
     unsigned legacy_fdepth;
+    unsigned fstring_depth;
     bool legacy_fexpr;
     bool legacy_future_checked, legacy_future_valid;
     bool annotation_protocol_invalid;

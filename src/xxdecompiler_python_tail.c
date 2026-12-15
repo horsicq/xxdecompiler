@@ -123,7 +123,7 @@ int py_tail_return(py_source *s, py_code *c, size_t index, uint32_t pc,
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
         || c->view.mode == XXBYTE_PYTHON_MODE(3, 11)
         || target <= pc + 2 || target + 1 >= end
-        || p[pc].id == OP(POP_JUMP_IF_TRUE) || pc >= c->norm.count || end > c->norm.count
+        || pc >= c->norm.count || end > c->norm.count
         || (p[target - 1].raw.id != OP(RETURN_VALUE) && p[target - 1].raw.id != OP(RAISE_VARARGS))
         || p[target - 1].raw.id != p[end - 1].raw.id || p[target - 1].raw_arg != p[end - 1].raw_arg
         || (p[target - 1].raw.id == OP(RAISE_VARARGS) && p[target - 1].raw_arg != 1)) return 0;
@@ -162,6 +162,17 @@ int py_tail_return(py_source *s, py_code *c, size_t index, uint32_t pc,
         comparison->a = test; comparison->b = value;
         comparison->text = p[pc].id == OP(POP_JUMP_IF_NONE) ? "is not" : "is";
         test = comparison;
+    }
+    if (p[pc].id == OP(POP_JUMP_IF_TRUE))
+    {
+        /* The taken target is the source else arm; negate the test so the
+         * conditional expression keeps the compiler's jump polarity. */
+        py_expr *inverse = py_new_expr(s, PE_UNARY);
+        if (!inverse) return -1;
+        inverse->a = test;
+        inverse->text = "not ";
+        inverse->first_op = test->first_op;
+        test = inverse;
     }
     py_expr *e = py_new_expr(s, PE_CONDITIONAL);
     if (!e) return -1;

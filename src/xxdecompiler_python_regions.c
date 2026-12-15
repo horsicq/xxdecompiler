@@ -270,16 +270,50 @@ static bool assign(py_source *s, py_code *c, py_expr *target, py_expr *value, py
     for (size_t i = 0; i < top; i++)
         if (stack[i] != value)
             return false;
-    if (c->last && c->last->kind == PS_ASSIGN && c->last->b == value)
+    if (c->last && c->last->kind == PS_ASSIGN)
     {
-        if (c->last->a->kind != PE_CHAIN)
+        /* Stack copies of one expression become one assignment chain. A
+         * chain crossing an unpack target wraps the remaining value in
+         * assignment-name walruses; absorb only wrappers beyond the frontier
+         * already flattened, reversing outer->inner order to source order. */
+        py_expr *front = c->chain_stmt == c->last ? c->chain_value : c->last->b;
+        py_expr *tail = value, *names[64];
+        size_t count = 0;
+        bool matched = value == front;
+        if (!matched && value->kind == PE_WALRUS)
         {
-            py_expr *chain = py_new_expr(s, PE_CHAIN);
-            if (!chain || !extend(s, chain, &c->last->a, 1))
-                return false;
-            c->last->a = chain;
+            matched = true;
+            while (tail != front && tail->kind == PE_WALRUS)
+            {
+                if (count == 64 || !tail->a || tail->a->kind != PE_NAME)
+                {
+                    matched = false;
+                    break;
+                }
+                names[count++] = tail->a;
+                tail = tail->b;
+            }
+            if (tail != front)
+                matched = false;
         }
-        return extend(s, c->last->a, &target, 1);
+        if (matched)
+        {
+            if (c->last->a->kind != PE_CHAIN)
+            {
+                py_expr *chain = py_new_expr(s, PE_CHAIN);
+                if (!chain || !extend(s, chain, &c->last->a, 1))
+                    return false;
+                c->last->a = chain;
+            }
+            while (count)
+                if (!extend(s, c->last->a, &names[--count], 1))
+                    return false;
+            if (!extend(s, c->last->a, &target, 1))
+                return false;
+            c->chain_stmt = c->last;
+            c->chain_value = value;
+            return true;
+        }
     }
     py_stmt_kind kind = value->kind == PE_TYPE_ALIAS ? PS_TYPE_ALIAS
         : value->kind == PE_FUNCTION || value->kind == PE_CLASS ? PS_DEF
@@ -314,7 +348,13 @@ static bool assign(py_source *s, py_code *c, py_expr *target, py_expr *value, py
             return false;
         return stmt(s, c, PS_EXPR, value, NULL) != NULL;
     }
-    return stmt(s, c, kind, target, value) != NULL;
+    py_stmt *created = stmt(s, c, kind, target, value);
+    if (created && kind == PS_ASSIGN)
+    {
+        c->chain_stmt = created;
+        c->chain_value = value;
+    }
+    return created != NULL;
 }
 static bool recover_range(py_source *, py_code *, size_t, uint32_t, uint32_t, py_expr **, size_t *, py_loop *, unsigned);
 static bool unconditional(const py_op *p)
@@ -407,6 +447,60 @@ static bool chain_copy_record(py_source *s, py_code *c, uint32_t first, uint32_t
     c->release314->chain_copies = rec;
     ++c->release314->chain_copy_count;
     return true;
+}
+/* 3.12/3.13 compile an assertion at the end of a loop body with its true
+ * path as the backward jump and the failure block after it. Recover the
+ * original assert statement instead of keeping the split continue/raise
+ * spelling that would allocate a synthetic False constant in the scope. */
+static int loop_assert_recover(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
+    py_expr *test, py_loop *loop, unsigned depth, uint32_t *after)
+{
+    const py_op *ops = c->norm.ops;
+    if (!loop || c->exception_count || c->norm.generator || depth >= 64
+        || c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || pc >= end || end > c->norm.count || !test || ops[pc].id != OP(POP_JUMP_IF_FALSE)) return 0;
+    uint32_t target = ops[pc].target;
+    if (target != pc + 2 || target >= end || !unconditional(ops + pc + 1) || ops[pc + 1].target >= pc
+        || ops[target].id != OP(LOAD_ASSERTION_ERROR)) return 0;
+    uint32_t raise_at = target + 1;
+    for (; raise_at < end; ++raise_at)
+    {
+        if (!s->work) return -1;
+        --s->work;
+        const py_op *p = ops + raise_at;
+        if (p->flags & (PY_JUMP | PY_SETUP | PY_GEN_SKIP)) return 0;
+        if (p->id == OP(RAISE_VARARGS))
+        {
+            if (p->arg != 1) return 0;
+            break;
+        }
+        if (p->flags & PY_STOP) return 0;
+    }
+    if (raise_at >= end) return 0;
+    py_expr *message = NULL;
+    uint32_t call_at = PY_NO_INDEX;
+    if (raise_at > target + 1)
+    {
+        call_at = raise_at - 1;
+        if (ops[call_at].id != OP(CALL) && ops[call_at].id != OP(CALL_FUNCTION)
+            && ops[call_at].id != OP(CALL_KW)) return 0;
+        py_code part;
+        part_code(&part, c);
+        py_expr **mstack = py_items(s, PY_MAX_STACK);
+        size_t mtop = 0;
+        if (!mstack || !py_recover_range(s, &part, index, target + 1, call_at, mstack, &mtop, loop, depth + 1)
+            || part.first || mtop != 1) return -1;
+        message = mstack[0];
+    }
+    py_stmt *st = py_add_stmt(s, c, PS_ASSERT, test, message);
+    if (!st) return -1;
+    c->owners[pc] = c->owners[pc + 1] = st->identity;
+    for (uint32_t j = target; j <= raise_at; j++)
+        if (j != call_at && j != raise_at) c->owners[j] = c->owners[j] ? c->owners[j] : st->identity;
+    c->owners[target] = c->owners[raise_at] = st->identity;
+    if (call_at != PY_NO_INDEX) c->owners[call_at] = st->identity;
+    *after = raise_at;
+    return 1;
 }
 static void chain_copy_apply(py_code *c)
 {
@@ -1748,9 +1842,14 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             else
             {
                 xxbyte_python_object_desc d;
-                /* A compiler-created constant tuple is a folded display. */
-                if (a->kind == PE_CONST && xxbyte_python_object_info(s->file, a->object, &d) == XXBYTE_STATUS_OK && d.count >= 3
-                    && (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET))
+                /* A compiler-created constant tuple or non-empty set is a
+                 * folded display. Duplicate set members can collapse a
+                 * three-or-more element source display to one or two
+                 * members; repeat a member to reach the compiler's folding
+                 * threshold (three elements) without changing the set. */
+                if (a->kind == PE_CONST && xxbyte_python_object_info(s->file, a->object, &d) == XXBYTE_STATUS_OK
+                    && ((d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && d.count >= 3)
+                        || (d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET && d.count >= 1)))
                 {
                     if (e->object)
                         e->flags |= 0x400;
@@ -1767,6 +1866,20 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                         if (b) b->flags |= 0x800; /* Member of the recorded folded display constant. */
                         if (!b || !extend(s, e, &b, 1))
                             goto resource;
+                    }
+                    if (d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET && e->count < 3)
+                    {
+                        xxbyte_python_object first;
+                        if (xxbyte_python_object_child(s->file, a->object, 0, &first) != XXBYTE_STATUS_OK)
+                            goto shape;
+                        while (e->count < 3)
+                        {
+                            if (e->count >= PY_MAX_OPS) goto shape;
+                            b = py_constant(s, first);
+                            if (b) b->flags |= 0x800;
+                            if (!b || !extend(s, e, &b, 1))
+                                goto resource;
+                        }
                     }
                 }
                 else
@@ -2615,6 +2728,10 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
             if (top == 1 && assert_target == PY_NO_INDEX)
             {
+                uint32_t after_assert = 0;
+                int asserted = loop_assert_recover(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth, &after_assert);
+                if (asserted < 0) goto control;
+                if (asserted > 0) { top = 0; pc = after_assert; break; }
                 int lifted = py_branches_loop_if(s, c, index, (uint32_t)pc, end, stack[top - 1], loop, depth);
                 if (lifted < 0) goto control;
                 if (lifted > 0) { --top; pc = end - 1; break; }
@@ -2722,7 +2839,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 --top;
                 c->owners[pc + 1] = PY_NO_INDEX;
             }
-            if (!legacy_chain && !truth && !keep && !duplicate && !top && !loop && index != s->root && !c->class_body)
+            if (!legacy_chain && (!truth || p->id == OP(POP_JUMP_IF_TRUE)) && !keep && !duplicate && !top && !loop
+                && index != s->root && !c->class_body)
             {
                 int lifted = py_tail_return(s, c, index, (uint32_t)pc, target, end, a, depth);
                 if (lifted < 0) goto control;

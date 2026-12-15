@@ -226,7 +226,18 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
             --s->work;
             if (ops[j].flags & (PY_JUMP | PY_STOP)) simple = false;
         }
-        if (simple && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && !positive_pair314) return 0;
+        /* A target test that exits beyond the preceding false jump is the
+         * next term of one larger decision, not the first body statement. */
+        uint32_t probe = ops[pc].target;
+        while (probe < end && expression_op(ops[probe].id) && !(ops[probe].flags & (PY_JUMP | PY_STOP)))
+        {
+            if (!s->work) return -1;
+            --s->work;
+            ++probe;
+        }
+        bool target_extends = probe < end && pop_test(ops + probe)
+            && ops[probe].target > ops[ops[pc].target - 1].target;
+        if (simple && !target_extends && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && !positive_pair314) return 0;
     }
     tests[0] = (branch_test){(*value)->first_op, pc, 0, 0, 0, false};
     at = pc + 1;
