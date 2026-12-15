@@ -273,6 +273,16 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
      * cleanup then carries a copy of that backward jump. */
     if (!stub && loop && jump(ops + copy) && copy + 1 == body && jump(ops + failure)
         && ops[copy].target == loop->header && ops[failure].target == loop->header) stub = true;
+    /* A true suite ending in a forward jump past the false target is the
+     * joined if/else layout (`if C: X else: Y` then a continuation), not this
+     * no-else proof. Leave it for py_plain_chain_branch. */
+    if (stub)
+        for (uint32_t j = body; j < failure; ++j)
+        {
+            if (!s->work) return -1;
+            --s->work;
+            if (jump(ops + j) && ops[j].target > failure && ops[j].target <= end) return 0;
+        }
     /* This proof spells no else suite. A module or class body cannot spell
      * a terminal return of the true suite, so the continuation would wrongly
      * follow it. The 3.13 compiler copies a small scope-leaving block over a
@@ -361,6 +371,206 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
             c->seen_return = true; *after = end;
         }
     }
+    return 1;
+}
+
+
+/* Structural equality for the simple statements that the compiler copies as
+ * a shared continuation tail. Complex/definition expressions are excluded. */
+static bool chain_same_expr(const py_expr *a, const py_expr *b, unsigned depth)
+{
+    if (a == b) return true;
+    if (!a || !b || depth >= 32 || a->kind != b->kind || a->flags != b->flags || a->arg != b->arg
+        || a->object != b->object || a->count != b->count || a->code != b->code
+        || a->clauses || b->clauses || a->type_params || b->type_params
+        || a->deferred_annotations || b->deferred_annotations) return false;
+    if ((a->text == NULL) != (b->text == NULL) || (a->text && strcmp(a->text, b->text))) return false;
+    switch (a->kind)
+    {
+    case PE_FUNCTION: case PE_CLASS: case PE_BUILD_CLASS: case PE_CLOSURE: case PE_COMPREHENSION:
+    case PE_GENEXPR: case PE_GEN_INPUT: case PE_GEN_FOR: case PE_GEN_IF: case PE_TYPE_PARAM:
+    case PE_TYPE_ALIAS: case PE_GENERIC_BASE: case PE_TYPE_DEFAULT: case PE_ANNOTATION: case PE_FOLDED314:
+    case PE_TEMPLATE: case PE_INTERPOLATION: case PE_PATTERN: case PE_RENDERED: case PE_YIELD:
+    case PE_YIELD_FROM: case PE_AWAIT: case PE_WALRUS: case PE_ITERATOR:
+        return false;
+    default: break;
+    }
+    for (size_t i = 0; i < a->count; ++i)
+        if (!a->items || !b->items || !chain_same_expr(a->items[i], b->items[i], depth + 1)) return false;
+    return chain_same_expr(a->a, b->a, depth + 1) && chain_same_expr(a->b, b->b, depth + 1)
+        && chain_same_expr(a->c, b->c, depth + 1);
+}
+static bool chain_same_stmt(const py_stmt *a, const py_stmt *b)
+{
+    if (!a || !b || a->kind != b->kind || a->flags != b->flags || a->body || b->body || a->orelse || b->orelse
+        || a->finalbody || b->finalbody || a->handlers || b->handlers) return false;
+    if (a->kind != PS_EXPR && a->kind != PS_ASSIGN && a->kind != PS_RETURN && a->kind != PS_RAISE
+        && a->kind != PS_DELETE) return false;
+    return chain_same_expr(a->a, b->a, 0) && chain_same_expr(a->b, b->b, 0) && chain_same_expr(a->c, b->c, 0);
+}
+static void chain_map_owner_expr(py_code *c, const py_expr *from, const py_expr *to)
+{
+    if (!from || !to) return;
+    for (uint32_t j = 0; j < c->norm.count; ++j)
+        if (c->owners[j] == from->identity) c->owners[j] = to->identity;
+    for (size_t i = 0; i < from->count; ++i) chain_map_owner_expr(c, from->items[i], to->items[i]);
+    chain_map_owner_expr(c, from->a, to->a);
+    chain_map_owner_expr(c, from->b, to->b);
+    chain_map_owner_expr(c, from->c, to->c);
+}
+static void chain_map_owner_stmt(py_code *c, const py_stmt *from, const py_stmt *to)
+{
+    for (uint32_t j = 0; j < c->norm.count; ++j)
+        if (c->owners[j] == from->identity) c->owners[j] = to->identity;
+    chain_map_owner_expr(c, from->a, to->a);
+    chain_map_owner_expr(c, from->b, to->b);
+    chain_map_owner_expr(c, from->c, to->c);
+}
+/* Both terminal arms end in the compiler's copy of one shared continuation.
+ * Detach that simple statement suffix from both arms and return it for
+ * printing once after the if statement. */
+static py_stmt *chain_factor_tail(py_code *c, py_code *yes, py_code *no)
+{
+    enum { CAP = 128 };
+    py_stmt *ya[CAP], *na[CAP];
+    size_t ny = 0, nn = 0;
+    for (py_stmt *st = yes->first; st; st = st->next) { if (ny == CAP) return NULL; ya[ny++] = st; }
+    for (py_stmt *st = no->first; st; st = st->next) { if (nn == CAP) return NULL; na[nn++] = st; }
+    if (!ny || !nn || (ya[ny - 1]->kind != PS_RETURN && ya[ny - 1]->kind != PS_RAISE)) return NULL;
+    size_t k = 0;
+    while (k + 1 < ny && k + 1 < nn && chain_same_stmt(ya[ny - 1 - k], na[nn - 1 - k])) ++k;
+    if (!k) return NULL;
+    ya[ny - k - 1]->next = NULL;
+    na[nn - k - 1]->next = NULL;
+    for (size_t i = 0; i < k; ++i) chain_map_owner_stmt(c, na[nn - k + i], ya[ny - k + i]);
+    return ya[ny - k];
+}
+/* A positive chained comparison used as a statement condition:
+ *   if a < b < c: ... else: ...
+ * Every test before the last jumps to one cleanup `POP_TOP`; the false path
+ * from that cleanup reaches the else suite, either by falling through or by
+ * one forward jump. The true suite either ends the enclosing scope (copied
+ * terminal continuation) or jumps to the join after the else suite. Earlier
+ * handlers own the no-else layouts; this one only adds the if/else shape. */
+int py_plain_chain_branch(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
+    py_expr **stack, size_t *top, py_loop *loop, unsigned depth, uint32_t *after)
+{
+    const py_op *ops = c->norm.ops;
+    if ((!supported(c) && !py314_unprotected_input(s, c)) || depth >= 64 || *top != 2 || pc >= end || end > c->norm.count
+        || ops[pc].id != OP(POP_JUMP_IF_FALSE) || !stack[1] || stack[1]->kind != PE_COMPARE
+        || stack[0] != stack[1]->b) return 0;
+    uint32_t cleanup = ops[pc].target;
+    if (cleanup <= pc + 2 || cleanup + 1 >= end || ops[cleanup].id != OP(POP_TOP)) return 0;
+    py_expr *chain = py_new_expr(s, PE_COMPARE_CHAIN), **values = py_items(s, PY_MAX_STACK);
+    if (!chain || !values || !(chain->items = py_items(s, TEST_CAP))) return -1;
+    chain->items[chain->count++] = stack[1]; chain->first_op = stack[1]->first_op;
+    values[0] = stack[0]; size_t vt = 1;
+    uint32_t at = pc + 1, final = PY_NO_INDEX, tests[TEST_CAP]; unsigned count = 0;
+    while (at < cleanup && chain->count < TEST_CAP)
+    {
+        uint32_t next = at;
+        while (next < cleanup && !(ops[next].flags & (PY_JUMP | PY_STOP)))
+        {
+            if (!s->work) return -1;
+            --s->work; ++next;
+        }
+        if (next == cleanup || ops[next].id != OP(POP_JUMP_IF_FALSE)) return 0;
+        py_expr *middle = values[0]; py_code term; part(&term, c);
+        if (!py_recover_range(s, &term, index, at, next, values, &vt, loop, depth + 1) || term.first
+            || !vt || values[vt - 1]->kind != PE_COMPARE || values[vt - 1]->a != middle) return -1;
+        py_expr *comparison = values[--vt];
+        chain->items[chain->count++] = comparison;
+        tests[count++] = next;
+        if (!vt) { final = next; break; }
+        if (vt != 1 || values[0] != comparison->b || ops[next].target != cleanup) return 0;
+        at = next + 1;
+    }
+    if (final == PY_NO_INDEX || final + 1 >= cleanup) return 0;
+    uint32_t else_start = ops[final].target;
+    if (else_start <= cleanup || else_start >= end) return 0;
+    bool jumped_body = jump(ops + final + 1) && ops[final + 1].target > final + 1 && ops[final + 1].target < else_start;
+    uint32_t body = jumped_body ? ops[final + 1].target : final + 1;
+    uint32_t true_end = else_start, no_end = end, join = end, tail_jump = PY_NO_INDEX;
+    if (jumped_body)
+    {
+        if (cleanup + 1 >= body || !jump(ops + cleanup + 1) || ops[cleanup + 1].target != else_start) return 0;
+    }
+    else
+    {
+        if (cleanup + 1 != else_start || body >= cleanup) return 0;
+        true_end = cleanup;
+    }
+    if (true_end <= body) return 0;
+    if (jumped_body && ops[else_start - 1].id != OP(NOP)
+        && jump(ops + else_start - 1) && ops[else_start - 1].target > else_start && ops[else_start - 1].target <= end)
+    {
+        tail_jump = else_start - 1;
+        true_end = tail_jump;
+        join = ops[tail_jump].target;
+        no_end = join;
+        if (true_end <= body || no_end <= else_start) return 0;
+    }
+    else if (!(ops[true_end - 1].flags & PY_STOP) || !(ops[end - 1].flags & PY_STOP))
+        return 0;
+    /* No outside edge may enter the chain operand region, cleanup block, or
+     * either suite. Internal loop/branch edges inside a suite stay local. */
+    for (uint32_t j = 0; j < c->norm.count; ++j)
+    {
+        if (!s->work) return -1;
+        --s->work;
+        if (!(ops[j].flags & (PY_JUMP | PY_SETUP))) continue;
+        uint32_t t = ops[j].target;
+        if (j >= body && j < true_end && t >= body && t <= true_end) continue;
+        if (j >= else_start && j < no_end && t >= else_start && t <= no_end) continue;
+        bool known = j == pc || j == final || j == cleanup;
+        for (unsigned k = 0; k < count; ++k) known |= j == tests[k];
+        known |= jumped_body && j == final + 1 && t == body;
+        known |= jumped_body && j == cleanup + 1 && t == else_start;
+        known |= tail_jump != PY_NO_INDEX && j == tail_jump && t == join;
+        if (known) continue;
+        bool test_target = j == pc || j == final;
+        for (unsigned k = 0; k < count; ++k) test_target |= j == tests[k];
+        if (test_target && t == cleanup) continue;
+        if (j == final && t == else_start) continue;
+        if (j < pc || j >= end) continue;
+        return 0;
+    }
+    py_expr **stack_yes = py_items(s, PY_MAX_STACK), **stack_no = py_items(s, PY_MAX_STACK);
+    py_code yes, no; part(&yes, c); part(&no, c);
+    if (!stack_yes || !stack_no) return -1;
+    size_t yes_top = 0, no_top = 0;
+    if (!py_recover_range(s, &yes, index, body, true_end, stack_yes, &yes_top, loop, depth + 1)
+        || yes_top || !yes.first) return -1;
+    if (!py_recover_range(s, &no, index, else_start, no_end, stack_no, &no_top, loop, depth + 1)
+        || no_top || !no.first) return -1;
+    py_stmt *suffix = (tail_jump == PY_NO_INDEX && join == end && yes.seen_return && no.seen_return)
+        ? chain_factor_tail(c, &yes, &no) : NULL;
+    py_stmt *st = py_add_stmt(s, c, PS_IF, chain, NULL);
+    if (!st) return -1;
+    st->body = yes.first; st->orelse = no.first;
+    if (suffix)
+    {
+        st->next = suffix;
+        py_stmt *last = suffix;
+        while (last->next) last = last->next;
+        c->last = last;
+        c->seen_return = true;
+    }
+    c->owners[pc] = c->owners[final] = st->identity;
+    for (unsigned k = 0; k < count; ++k) c->owners[tests[k]] = st->identity;
+    c->owners[cleanup] = st->identity;
+    if (jumped_body)
+    {
+        c->owners[final + 1] = c->owners[cleanup + 1] = st->identity;
+        c->edges[cleanup + 1] = (py_edge_annotation){PY_EDGE_THREADED, else_start, st->identity};
+    }
+    if (tail_jump != PY_NO_INDEX)
+    {
+        c->owners[tail_jump] = st->identity;
+        c->edges[tail_jump] = (py_edge_annotation){PY_EDGE_THREADED, join, st->identity};
+    }
+    if (!suffix && yes.seen_return && no.seen_return && join == end) c->seen_return = true;
+    *top = 0; *after = join;
     return 1;
 }
 

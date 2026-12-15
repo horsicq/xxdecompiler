@@ -382,5 +382,6 @@ int py_k42_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t e
     int plain = py_plain_chain(s, c, index, pc, end, stack, top, loop, depth, after);
     if (!plain) plain = py_k59_loop_chain(s, c, index, pc, end, stack, top, loop, depth, after);
     if (!plain) plain = py_k53_chain_terminal(s, c, index, pc, end, stack, top, loop, depth, after); /* K53 */
-    return plain ? plain : py_k42_negated_chain(s, c, index, pc, end, stack, top, loop, depth, after);
+    if (!plain) plain = py_k42_negated_chain(s, c, index, pc, end, stack, top, loop, depth, after);
+    return plain ? plain : py_plain_chain_branch(s, c, index, pc, end, stack, top, loop, depth, after);
 }

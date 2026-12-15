@@ -771,7 +771,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                     size_t nops = 0;
                     for (size_t i = 0; i < c->norm.count; i++)
                         nops += c->norm.ops[i].id == OP(NOP);
-                    if (nops != 1)
+                    if (nops > 1)
                     {
                         py_reason(c->result, NULL, "metadata-only local has ambiguous dead-block position");
                         return false;
@@ -1482,7 +1482,11 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (!implicit && !stmt(s, c, PS_CONTINUE, NULL, NULL))
                     goto resource;
             }
-            else if (p->target == loop->exit)
+            else if (p->target == loop->exit
+                || (loop->form == 1 && loop->exit < c->norm.count
+                    && (c->norm.ops[loop->exit].flags & (PY_JUMP | PY_COND | PY_SETUP)) == PY_JUMP
+                    && c->norm.ops[loop->exit].target == p->target
+                    && py_shape_for_terminal(s, c, loop->header)))
             {
                 /* I14: 3.8/3.9 compile every break to JUMP_ABSOLUTE and the
                  * peephole pass never respells an absolute jump relative, so a
@@ -2667,6 +2671,22 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (assertion < 0 || !stmt(s, c, assertion ? PS_ASSERT : PS_RAISE,
                     assertion ? test : a, assertion ? message : b)) goto resource;
                 c->seen_return = true;
+                if (!assertion && c->dead_locals && pc + 1 == end)
+                {
+                    bool has_nop = false;
+                    for (size_t j = 0; j < c->norm.count; ++j)
+                        if (c->norm.ops[j].id == OP(NOP)) has_nop = true;
+                    if (!has_nop)
+                        for (size_t i = 0; i < c->dead_locals->count; ++i)
+                        {
+                            py_expr *value = py_new_expr(s, PE_NAME);
+                            if (!value) goto resource;
+                            value->text = "None";
+                            value->flags = 1;
+                            if (!stmt(s, c, PS_ASSIGN, c->dead_locals->items[i], value))
+                                goto resource;
+                        }
+                }
             }
             break;
         case OP(LOAD_ASSERTION_ERROR):
@@ -2778,6 +2798,23 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 a = POP();
                 if (!py_legacy_guard_statement(s, c, a, PS_PASS)) goto resource;
                 break;
+            }
+            bool module_clamped_exit = false;
+            if (threaded == PY_NO_INDEX && !keep && assert_target == PY_NO_INDEX && p->target > end
+                && index == s->root && !loop && !c->exception_count && !class_body
+                && p->target + 1 < c->norm.count && c->norm.ops[p->target].id == OP(LOAD_CONST)
+                && c->norm.ops[p->target + 1].id == OP(RETURN_VALUE) && (c->norm.ops[end - 1].flags & PY_STOP))
+            {
+                xxbyte_python_object object;
+                xxbyte_python_object_desc d;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS],
+                        c->norm.ops[p->target].arg, &object) == XXBYTE_STATUS_OK
+                    && xxbyte_python_object_info(s->file, object, &d) == XXBYTE_STATUS_OK
+                    && d.kind == XXBYTE_PYTHON_OBJECT_NONE)
+                {
+                    threaded = end;
+                    module_clamped_exit = true;
+                }
             }
             if (threaded == PY_NO_INDEX && (assert_target != PY_NO_INDEX || p->target <= pc + 1 || p->target > end))
             {
@@ -2948,7 +2985,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                         if ((x->flags & PY_JUMP) || x->id != y->id || x->arg != y->arg || x->flags != y->flags)
                             goto control;
                         if (x->id != OP(STORE_FAST) && x->id != OP(LOAD_FAST) && x->id != OP(LOAD_FAST_CHECK)
-                            && x->id != OP(LOAD_CONST) && x->id != OP(RETURN_VALUE))
+                            && x->id != OP(LOAD_CONST) && x->id != OP(RETURN_VALUE)
+                            && x->id != OP(POP_TOP) && x->id != OP(STORE_NAME))
                         {
                             py_reason(c->result, x, "chained-comparison continuation exceeds a proven exit stub");
                             return false;
@@ -3477,6 +3515,10 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     (void)py_k96_empty_arm(s, c, yes, a, (uint32_t)original_pc, body_start, target, yes_end, join, loop);
                 if (py_k96_open_arm(c, body_start, target, no->first != NULL)) /* K96 */
                     goto control;
+                if (!yes->first && !top && yes_top == top && no_top == top && join == end
+                    && index == s->root && yes->seen_return && (!no->first || no->seen_return)
+                    && !stmt(s, yes, PS_PASS, NULL, NULL))
+                    goto resource;
                 if (yes_top != top || no_top != top || top || !yes->first || !stmt(s, c, PS_IF, a, NULL))
                     goto control;
                 c->last->body = yes->first;
@@ -3489,7 +3531,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (k71_marker < 0) goto control;
                 if ((branch_join && loop && loop->form == 1 && join == loop->latch) || k71_marker > 0)
                     c->last->flags |= 1u;
-                if (yes->seen_return && no->seen_return && join != target)
+                if ((yes->seen_return && no->seen_return && join != target)
+                    || (module_clamped_exit && yes->seen_return))
                     c->seen_return = true;
             }
             if (yes_end != target)

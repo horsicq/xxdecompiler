@@ -22,6 +22,24 @@
 #include "xxdecompiler_python_legacy_handlers.h"
 #include "xxdecompiler_python_k87.h" /* K87 */
 #include <string.h>
+/* A leading NOP folded from a constant loop/branch can be spelled as a
+ * single pass only when the body has no return/yield continuation: every
+ * reachable exit already raises, so no shared implicit-return copy can
+ * distinguish the folded construct from the pass spelling. */
+static bool leading_raise_exit(const py_code *c, uint32_t first)
+{
+    bool raises = false;
+    if (!c || first >= c->norm.count || c->norm.generator) return false;
+    for (uint32_t i = first; i < c->norm.count; ++i)
+    {
+        const py_op *p = c->norm.ops + i;
+        if (p->id == XXBYTE_PYTHON_ID_RETURN_VALUE || p->id == XXBYTE_PYTHON_ID_RETURN_CONST
+            || p->id == XXBYTE_PYTHON_ID_YIELD_VALUE || p->id == XXBYTE_PYTHON_ID_YIELD_FROM
+            || p->id == XXBYTE_PYTHON_ID_RERAISE || (p->flags & PY_SETUP)) return false;
+        if (p->id == XXBYTE_PYTHON_ID_RAISE_VARARGS) raises = true;
+    }
+    return raises;
+}
 static bool local_layout(py_source *s, py_code *c)
 {
     bool modern = c->view.mode >= XXBYTE_PYTHON_MODE(3, 11);
@@ -207,7 +225,7 @@ static bool py_analyze_codes(py_source *s)
                     || c->norm.ops[first].id == XXBYTE_PYTHON_ID_MAKE_CELL || c->norm.ops[first].id == XXBYTE_PYTHON_ID_COPY_FREE_VARS))
                 ++first;
             if (!graph.exception_count && !loop && branch && first < c->norm.count && c->norm.ops[first].id == XXBYTE_PYTHON_ID_NOP
-                && !py_k75_leading_loop(s, c, (uint32_t)first)) /* K75 */
+                && !py_k75_leading_loop(s, c, (uint32_t)first) && !leading_raise_exit(c, (uint32_t)first)) /* K75 */
             {
                 py_reason(c->result, c->norm.ops + first, "folded leading block has no loop/exit provenance");
                 ok = false;
