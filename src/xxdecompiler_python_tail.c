@@ -1,6 +1,9 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_source.h"
+
+#include <string.h>
+
 #define OP(n) XXBYTE_PYTHON_ID_##n
 static bool expression_op(uint32_t id)
 {
