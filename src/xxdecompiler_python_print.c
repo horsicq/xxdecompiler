@@ -1013,7 +1013,9 @@ static bool print_statements(py_source *s, xdc_writer *w, py_code *c, py_stmt *f
             }
             if (!xdc_writer_indent(w, -1)) return false;
             if (st->orelse && (!wr(w, "else:\n") || !xdc_writer_indent(w, 1)
-                    || !print_statements(s, w, c, st->orelse, depth + 1, st->kind == PS_IF && terminal_branch) || !xdc_writer_indent(w, -1)))
+                    || !print_statements(s, w, c, st->orelse, depth + 1,
+                        (st->kind == PS_IF || st->kind == PS_FOR || st->kind == PS_WHILE) && terminal_branch)
+                    || !xdc_writer_indent(w, -1)))
                 return false;
             break;
         case PS_BREAK:

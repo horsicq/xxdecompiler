@@ -21,6 +21,7 @@ void py_tables_diagnostic(py_code *);
 bool py_tables_referenced(py_source *, py_code *, uint32_t, bool);
 bool py_tables_constant(py_source *, py_code *, uint32_t, uint32_t);
 bool py_tables_unused(py_source *, py_code *, uint32_t);
+bool py_tables_constant_loop_literal(py_source *, const py_code *, uint32_t);
 bool py_tables_preflight_done(py_source *, py_code *);
 bool py_tables_bridge(py_source *, py_code *, py_expr *, const uint8_t *);
 bool py_tables_complete(py_source *, const py_code *, const uint8_t *);

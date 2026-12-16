@@ -242,7 +242,7 @@ static int dropped(py_source *s, const py_code *c, const py_stmt *first, bool te
                 if (x <= 0) return x;
             }
             a = dropped(s, c, st->body, false, depth + 1);
-            b = dropped(s, c, st->orelse, false, depth + 1);
+            b = dropped(s, c, st->orelse, (st->kind == PS_FOR || st->kind == PS_WHILE) ? branch : false, depth + 1);
             f = dropped(s, c, st->finalbody, false, depth + 1);
         }
         if (a <= 0) return a;

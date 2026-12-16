@@ -49,7 +49,8 @@ static bool k85_collect(py_source *s, const py_stmt *st, k85_arms *out, unsigned
         /* I15: a linear walk over the recovered statements (each was charged
          * when it was built); only an exhausted budget stops it. */
         if (!s->work) return false;
-        if (st->kind == PS_IF && st->a && st->body && *n < K85_ARMS)
+        if (st->kind == PS_IF && st->a && st->body && *n < K85_ARMS
+            && !(st->orelse && !st->orelse->next && st->orelse->kind == PS_PASS))
         {
             k85_arms a = { st, st->a->identity + 1, k85_chain_hi(st->body), 1, 0 };
             bool ok = a.body_lo <= k85_chain_lo(st->body) && a.body_hi >= a.body_lo && a.body_hi < st->identity;

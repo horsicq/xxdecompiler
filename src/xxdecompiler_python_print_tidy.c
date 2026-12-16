@@ -48,6 +48,10 @@ static bool terminal_tree(py_source *s, const py_code *c, const py_stmt *first, 
         case PS_ASSERT: /* K95 */
             if (!py_k95_chain_implicit(c)) return false;
             break;
+        case PS_PASS:
+            if (!py_clone_map(s, c) && !py_k95_copies(s, c)) return false;
+            break;
+
         case PS_FOR: case PS_WHILE:
             /* K42: a loop whose exit was a redirected implicit-exit copy. */
             if (!py_clone_map(s, c)) return false;

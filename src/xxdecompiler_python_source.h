@@ -130,6 +130,10 @@ typedef struct py_handler
 #define PY_STMT_INLINE_JOIN UINT32_C(0x08000000)
 /* Synthetic always-false guard carrying dead-name references for co_names order. */
 #define PY_STMT_DEAD_NAMES_GUARD UINT32_C(0x10000000)
+/* Leading folded `if True:` wrapper reconstructed from a leading NOP marker. */
+#define PY_STMT_FOLDED_LEADING_IF UINT32_C(0x04000000)
+/* Synthetic dead-name test literal whose constant use is elided by the compiler. */
+#define PY_EXPR_FOLDED_DEAD_TEST UINT32_C(0x80000000)
 
 typedef struct py_stmt
 {
@@ -437,6 +441,7 @@ bool py_types_finish(py_source *, py_code *);
 bool py_type_parameters_print(py_source *, xdc_writer *, py_expr *, unsigned);
 bool py_type_alias_print(py_source *, xdc_writer *, py_expr *, unsigned);
 bool py_type_expression_print(py_source *, xdc_writer *, py_expr *, unsigned);
+bool py_leading_true_if(py_source *, const py_code *, uint32_t);
 /* Private Python 2.7 entry points; the printing contract is xxdecompiler_python_py27_print.h. */
 bool py27_source_module(const void *, const xxdecompiler_unit_options *, xxdecompiler_unit_result *, xdc_writer *);
 bool py27_source_selection(const void *, const xxdecompiler_unit_options *, size_t, xxdecompiler_unit_result *, xdc_writer *);

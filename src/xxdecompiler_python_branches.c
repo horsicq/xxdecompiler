@@ -238,7 +238,9 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
         }
         bool target_extends = probe < end && pop_test(ops + probe)
             && ops[probe].target > ops[ops[pc].target - 1].target;
-        if (simple && !target_extends && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && !positive_pair314) return 0;
+        bool identity_test = pc > 0 && (ops[pc - 1].id == OP(IS_OP) || ops[pc - 1].id == OP(CONTAINS_OP));
+        if (simple && !target_extends && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && !positive_pair314
+            && !identity_test) return 0;
     }
     tests[0] = (branch_test){(*value)->first_op, pc, 0, 0, 0, false};
     at = pc + 1;

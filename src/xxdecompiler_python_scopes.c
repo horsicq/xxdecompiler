@@ -581,7 +581,7 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
     case PE_NAME:
         /* 3.14: a keyword constant (e.g. a "while True" test) is generated even
          * when no load survives; it must not displace the retained slot zero. */
-        if (o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 14) && o->check_constants && !o->dead && (e->flags & 1)
+        if (o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 14) && o->check_constants && !o->dead && (e->flags & 1) && !(e->flags & PY_EXPR_FOLDED_DEAD_TEST)
             && (!strcmp(e->text, "True") || !strcmp(e->text, "False") || !strcmp(e->text, "None")))
         {
             xxbyte_python_object_kind kind = e->text[0] == 'T' ? XXBYTE_PYTHON_OBJECT_TRUE
@@ -600,7 +600,10 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
             if (slot == UINT32_MAX ? !o->generated : !ordered(o, slot)) return false;
             o->generated = true;
         }
-        if (o->check_constants && (e->flags & 1) && !strcmp(e->text, "None"))
+        bool keyword_constant = o->check_constants && (e->flags & 1) && !(e->flags & PY_EXPR_FOLDED_DEAD_TEST)
+            && (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 12) || o->c->view.mode == XXBYTE_PYTHON_MODE(3, 13))
+            && e->text && (!strcmp(e->text, "True") || !strcmp(e->text, "False") || !strcmp(e->text, "1"));
+        if (keyword_constant || (o->check_constants && (e->flags & 1) && !(e->flags & PY_EXPR_FOLDED_DEAD_TEST) && !strcmp(e->text, "None")))
             for (uint32_t i = 0; i < o->c->view.metadata.const_count; i++)
             {
                 xxbyte_python_object value;
@@ -609,7 +612,16 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
                 --o->s->work;
                 if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &value) != XXBYTE_STATUS_OK
                     || xxbyte_python_object_info(o->s->file, value, &d) != XXBYTE_STATUS_OK) return false;
-                if (d.kind == XXBYTE_PYTHON_OBJECT_NONE && !constant(o, value, depth + 1)) return false;
+                bool match = false;
+                if (keyword_constant)
+                {
+                    if (!strcmp(e->text, "True")) match = d.kind == XXBYTE_PYTHON_OBJECT_TRUE;
+                    else if (!strcmp(e->text, "False")) match = d.kind == XXBYTE_PYTHON_OBJECT_FALSE;
+                    else match = (d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+                        && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value == 1;
+                }
+                else match = d.kind == XXBYTE_PYTHON_OBJECT_NONE;
+                if (match && !constant(o, value, depth + 1)) return false;
             }
         return (!(e->flags & 0x100) || note(o, e->text)) && local(o, e);
     case PE_ATTR: return expr(o, e->a, depth + 1) && note(o, e->text);

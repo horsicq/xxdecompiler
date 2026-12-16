@@ -86,15 +86,31 @@ bool py_tables_preflight_done(py_source *s, py_code *c)
     if (limited) py_reason(c->result, NULL, "constant allocation preflight work limit");
     return !limited;
 }
+/* The constant-loop literal the pool chooser prints for this code object:
+ * the first TRUE constant, otherwise the first nonzero integer constant. */
+bool py_tables_constant_loop_literal(py_source *s, const py_code *c, uint32_t slot)
+{
+    if (!c->constant_loop || c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+        || c->view.mode >= XXBYTE_PYTHON_MODE(3, 12)
+        || slot >= c->view.metadata.const_count) return false;
+    uint32_t start = c == s->codes + s->root ? 0 : 1, integer = UINT32_MAX;
+    for (uint32_t j = start; j < c->view.metadata.const_count; j++)
+    {
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], j, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+        if (d.kind == XXBYTE_PYTHON_OBJECT_TRUE) return slot == j;
+        if (integer == UINT32_MAX && (d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value) integer = j;
+    }
+    return integer != UINT32_MAX && slot == integer;
+}
 bool py_tables_unused(py_source *s, py_code *c, uint32_t slot)
 {
-    xxbyte_python_object object;
-    xxbyte_python_object_desc d;
     /* Preserve the established constant-loop exception without treating it
      * as a new history admission or spending its budget on an alternative. */
-    if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12)
-        && xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) == XXBYTE_STATUS_OK
-        && xxbyte_python_object_info(s->file, object, &d) == XXBYTE_STATUS_OK && d.kind == XXBYTE_PYTHON_OBJECT_TRUE) return true;
+    if (py_tables_constant_loop_literal(s, c, slot)) return true;
     return py_tables_referenced(s, c, slot, false);
 }
 bool py_tables_constant(py_source *s, py_code *c, uint32_t pc, uint32_t slot)
@@ -313,11 +329,21 @@ py_expr *py_tables_discarded_constant(py_source *s, py_code *c, py_expr *value)
 }
 static bool seedable(py_source *s, py_code *c, uint32_t slot)
 {
-    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 10) && c->view.mode != XXBYTE_PYTHON_MODE(3, 11)) return false;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)) return false;
     xxbyte_python_object object;
     bool truth;
+    xxbyte_python_object_desc desc;
     if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK
-        || !seed_truth(s, object, &truth)) return false;
+        || xxbyte_python_object_info(s->file, object, &desc) != XXBYTE_STATUS_OK) return false;
+    if (!seed_truth(s, object, &truth))
+    {
+        if (desc.kind != XXBYTE_PYTHON_OBJECT_STR || !slot) return false;
+        xxbyte_python_object prior;
+        xxbyte_python_object_desc pd;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot - 1, &prior) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, prior, &pd) != XXBYTE_STATUS_OK
+            || (pd.kind != XXBYTE_PYTHON_OBJECT_TRUE && pd.kind != XXBYTE_PYTHON_OBJECT_FALSE)) return false;
+    }
     if (c->table_seeds) { c->table_seeds[slot] = 1; return true; }
     /* Existing scope padding has its own constant-allocation contract.
      * Do not mix it with this literal-only proof. */

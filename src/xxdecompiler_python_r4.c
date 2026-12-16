@@ -268,6 +268,7 @@ bool py_r4_tables(py_source *s, const py_code *c)
         if (c->table_references[slot]) return true;
         if (c->table_seeds[slot])
         {
+            if (py_tables_constant_loop_literal(s, c, slot)) continue;
             py_reason(c->result, NULL, "retained scalar history has an unused trailing constant that compilation trims");
             return false;
         }

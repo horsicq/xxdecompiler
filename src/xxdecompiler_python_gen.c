@@ -116,6 +116,28 @@ bool py_gen_prepare(py_source *s, py_code *c, xxbyte_python_code_view *graph_vie
         hidden[first] = hidden[first + 1] = 1;
         resume = first + 2;
     }
+    if (mode >= XXBYTE_PYTHON_MODE(3, 12) && mode <= XXBYTE_PYTHON_MODE(3, 13)
+        && flags == 0x20u && c->view.exception_table_size == 0)
+    {
+        const char *code_name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
+        if (code_name && !strcmp(code_name, "<lambda>") && n->count == resume + 5
+            && ops[resume].id == OP(RESUME) && ops[resume].arg == 0
+            && ops[resume + 1].id == OP(LOAD_CONST) && ops[resume + 2].id == OP(YIELD_VALUE)
+            && ops[resume + 3].id == OP(RESUME) && ops[resume + 3].arg == 1
+            && ops[resume + 4].id == OP(RETURN_VALUE))
+        {
+            /* An expression-body generator lambda returns the yield value and
+             * has no cleanup wrapper or exception table. */
+            c->suspension_level = 0;
+            hidden[resume + 3] = 1;
+            ops[resume + 2].flags |= PY_GEN_EXPR;
+            for (size_t i = 0; i < n->count; ++i)
+                if (hidden[i]) machinery(ops + i);
+            graph_view->exception_table = table;
+            graph_view->exception_table_size = 0;
+            return true;
+        }
+    }
     if (mode >= XXBYTE_PYTHON_MODE(3, 12))
     {
         if (n->count < 2 || ops[n->count - 2].id != OP(CALL_INTRINSIC_1) || ops[n->count - 2].arg != 3

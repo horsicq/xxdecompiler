@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_k84.h" /* K84 */
+#include "xxdecompiler_python_tables.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define FOLD_STACK 8u
@@ -798,7 +799,7 @@ static int pool_walk(py_source *s, py_code *c, const struct py_fold36 *f, uint32
         if (!s->work) return -1;
         --s->work;
         if (seen[slot] || kind == XXBYTE_PYTHON_OBJECT_CODE || kind == XXBYTE_PYTHON_OBJECT_NONE) continue;
-        if (c->constant_loop && kind == XXBYTE_PYTHON_OBJECT_TRUE) { seen[slot] = 1; continue; }
+        if (py_tables_constant_loop_literal(s, c, slot)) { seen[slot] = 1; continue; }
         py_reason(c->result, NULL, "constant first-use order retains optimizer history");
         return -1;
     }

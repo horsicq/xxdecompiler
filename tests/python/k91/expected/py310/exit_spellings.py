@@ -68,54 +68,14 @@ def set_tag(parser, amount=1):
     parser.depth += amount
     parser.tag = '' if parser.depth == 0 else 'l' + str(parser.depth)
 def throttle(link):
-    # FALLBACK code object 8; creation site recovered; body unavailable
-    # redirected terminal exit copies need the implicit-return spelling
-    ...
-    # CPython 3.10, first line 56; 88 code bytes
-    # 000000  LOAD_FAST 0 (link)
-    # 000002  LOAD_METHOD 0 (buffered)
-    # 000004  CALL_METHOD 0
-    # 000006  STORE_FAST 1 (size)
-    # 000008  LOAD_FAST 1 (size)
-    # 000010  LOAD_FAST 0 (link)
-    # 000012  LOAD_ATTR 1 (high)
-    # 000014  COMPARE_OP 5 (>=)
-    # 000016  POP_JUMP_IF_FALSE 22 (to 44)
-    # 000018  LOAD_FAST 0 (link)
-    # 000020  LOAD_ATTR 2 (paused)
-    # 000022  POP_JUMP_IF_TRUE 22 (to 44)
-    # 000024  LOAD_CONST 1 (True)
-    # 000026  LOAD_FAST 0 (link)
-    # 000028  STORE_ATTR 2 (paused)
-    # 000030  LOAD_FAST 0 (link)
-    # 000032  LOAD_ATTR 3 (transport)
-    # 000034  LOAD_METHOD 4 (pause)
-    # 000036  CALL_METHOD 0
-    # 000038  POP_TOP
-    # 000040  LOAD_CONST 0 (None)
-    # 000042  RETURN_VALUE
-    # 000044  LOAD_FAST 1 (size)
-    # 000046  LOAD_FAST 0 (link)
-    # 000048  LOAD_ATTR 5 (low)
-    # 000050  COMPARE_OP 1 (<=)
-    # 000052  POP_JUMP_IF_FALSE 40 (to 80)
-    # 000054  LOAD_FAST 0 (link)
-    # 000056  LOAD_ATTR 2 (paused)
-    # 000058  POP_JUMP_IF_FALSE 42 (to 84)
-    # 000060  LOAD_CONST 2 (False)
-    # 000062  LOAD_FAST 0 (link)
-    # 000064  STORE_ATTR 2 (paused)
-    # 000066  LOAD_FAST 0 (link)
-    # 000068  LOAD_ATTR 3 (transport)
-    # 000070  LOAD_METHOD 6 (resume)
-    # 000072  CALL_METHOD 0
-    # 000074  POP_TOP
-    # 000076  LOAD_CONST 0 (None)
-    # 000078  RETURN_VALUE
-    # 000080  LOAD_CONST 0 (None)
-    # 000082  RETURN_VALUE
-    # 000084  LOAD_CONST 0 (None)
-    # 000086  RETURN_VALUE
+    size = link.buffered()
+    if size >= link.high and not link.paused:
+        link.paused = True
+        link.transport.pause()
+    else:
+        if size <= link.low and link.paused:
+            link.paused = False
+            link.transport.resume()
 def explicit_returns(viewer, line):
     if viewer.stats:
         viewer.stats.reverse()

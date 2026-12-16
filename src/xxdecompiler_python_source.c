@@ -225,7 +225,8 @@ static bool py_analyze_codes(py_source *s)
                     || c->norm.ops[first].id == XXBYTE_PYTHON_ID_MAKE_CELL || c->norm.ops[first].id == XXBYTE_PYTHON_ID_COPY_FREE_VARS))
                 ++first;
             if (!graph.exception_count && !loop && branch && first < c->norm.count && c->norm.ops[first].id == XXBYTE_PYTHON_ID_NOP
-                && !py_k75_leading_loop(s, c, (uint32_t)first) && !leading_raise_exit(c, (uint32_t)first)) /* K75 */
+                && !py_k75_leading_loop(s, c, (uint32_t)first) && !leading_raise_exit(c, (uint32_t)first)
+                && !py_leading_true_if(s, c, (uint32_t)first)) /* K75 */
             {
                 py_reason(c->result, c->norm.ops + first, "folded leading block has no loop/exit provenance");
                 ok = false;

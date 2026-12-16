@@ -87,12 +87,58 @@ static bool mark(py_source *s, py_code *c, xxbyte_python_object object, uint8_t 
     return true;
 }
 
+static bool leading_true_if_shape(py_source *s, const py_code *c)
+{
+    uint32_t first = 0;
+    while (first < c->norm.count && ((c->norm.ops[first].flags & PY_GEN_SKIP)
+        || c->norm.ops[first].id == OP(RESUME) || c->norm.ops[first].id == OP(MAKE_CELL)
+        || c->norm.ops[first].id == OP(COPY_FREE_VARS))) ++first;
+    return py_leading_true_if(s, c, first);
+}
+static bool constant_bool_fold_shape(py_source *s, const py_code *c)
+{
+    if (!s || !c || c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->exception_count || c->norm.generator || c->class_body || c->view.metadata.name_count) return false;
+    size_t pc = 0;
+    while (pc < c->norm.count && (c->norm.ops[pc].id == OP(RESUME) || (c->norm.ops[pc].flags & PY_GEN_SKIP))) ++pc;
+    if (pc + 4 >= c->norm.count || c->norm.ops[pc].id != OP(LOAD_CONST) || c->norm.ops[pc + 1].id != OP(POP_TOP)
+        || c->norm.ops[pc + 2].id != OP(LOAD_CONST) || c->norm.ops[pc + 3].id != OP(POP_TOP)) return false;
+    uint32_t false_slot = c->norm.ops[pc].arg, true_slot = c->norm.ops[pc + 2].arg;
+    if (false_slot >= c->view.metadata.const_count || true_slot >= c->view.metadata.const_count || true_slot >= false_slot) return false;
+    for (size_t j = pc + 4; j < c->norm.count; ++j)
+    {
+        const py_op *op = c->norm.ops + j;
+        if (op->id == OP(NOP) || op->id == OP(RETURN_VALUE) || op->raw.id == OP(RETURN_CONST)) continue;
+        if (op->id == OP(LOAD_CONST)) 
+        {
+            xxbyte_python_object value; xxbyte_python_object_desc d;
+            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], op->arg, &value) == XXBYTE_STATUS_OK
+                && xxbyte_python_object_info(s->file, value, &d) == XXBYTE_STATUS_OK && d.kind == XXBYTE_PYTHON_OBJECT_NONE) continue;
+        }
+        return false;
+    }
+    xxbyte_python_object true_obj, false_obj;
+    xxbyte_python_object_desc td, fd;
+    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], true_slot, &true_obj) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, true_obj, &td) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], false_slot, &false_obj) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, false_obj, &fd) != XXBYTE_STATUS_OK) return false;
+    bool truthy = td.kind == XXBYTE_PYTHON_OBJECT_TRUE
+        || ((td.kind == XXBYTE_PYTHON_OBJECT_INT || td.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (td.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && td.int64_value);
+    bool falsey = fd.kind == XXBYTE_PYTHON_OBJECT_FALSE
+        || ((fd.kind == XXBYTE_PYTHON_OBJECT_INT || fd.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (fd.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && !fd.int64_value);
+    return truthy && falsey;
+}
 /* Indexed first-use, unused-slot and unused-name policies. History admissions
  * retain the independent final source-allocation proof. */
 bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool expanded)
 {
     if (!prepare(s, c)) goto resource;
     uint32_t n = c->view.metadata.const_count, prefix = 0;
+    bool leading_true = leading_true_if_shape(s, c);
+    bool bool_fold = constant_bool_fold_shape(s, c);
     uint8_t *seen = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)n + 1);
     uint8_t *names = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)c->view.metadata.name_count + 1);
     if (!seen || !names) goto resource;
@@ -100,6 +146,7 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     memset(names, 0, (size_t)c->view.metadata.name_count + 1);
     bool comprehension = py_k84_comprehension(s, c); /* K84: no reserved slot; None in first-use order */
     if (index != s->root && !class_body && n && !comprehension) seen[0] = 1;
+    if (leading_true && n) seen[0] = 1;
     if (c->gen_dead_constant && n > 1) seen[1] = 1;
     py_fold36_seed(s, c, seen);
     for (uint32_t pc = 0; pc < c->norm.count; pc++)
@@ -144,10 +191,17 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
             if (!tick(s)) goto resource;
             xxbyte_python_object_kind kind = c->pool_index->kinds[slot];
             if (seen[slot] || kind == XXBYTE_PYTHON_OBJECT_CODE || (kind == XXBYTE_PYTHON_OBJECT_NONE && !comprehension)) continue;
-            if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12)
-                && kind == XXBYTE_PYTHON_OBJECT_TRUE)
+            if (py_tables_constant_loop_literal(s, c, slot))
             { seen[slot] = 1; continue; }
             if (py_tables_constant(s, c, pc, slot)) continue;
+            if (leading_true)
+            {
+                /* A folded leading `if True` dead else can precede later first
+                 * uses; the source recovery adds those constant references there. */
+                seen[slot] = 1;
+                continue;
+            }
+            if (bool_fold) continue;
             py_reason(c->result, op, "constant first-use order retains optimizer history");
             return false;
         }
@@ -155,8 +209,7 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     for (uint32_t slot = 0; slot < n; slot++)
     {
         if (!tick(s)) goto resource;
-        if (!seen[slot] && !py_tables_unused(s, c, slot) && !(c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12)
-                && c->pool_index->kinds[slot] == XXBYTE_PYTHON_OBJECT_TRUE))
+        if (!seen[slot] && !py_tables_unused(s, c, slot) && !py_tables_constant_loop_literal(s, c, slot))
         {
             py_reason(c->result, NULL, "unused constant slot requires optimizer-history recovery");
             return false;

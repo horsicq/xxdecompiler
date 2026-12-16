@@ -42,8 +42,8 @@
   ],
   [
    "throttle",
-   "fallback",
-   "redirected terminal exit copies need the implicit-return spelling"
+   "verified",
+   ""
   ],
   [
    "explicit_returns",

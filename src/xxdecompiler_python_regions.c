@@ -68,6 +68,7 @@
 #include "xxdecompiler_python_k100.h" /* K100 */
 #include "xxdecompiler_python_k101.h" /* K101 */
 #include <string.h>
+#include <stdio.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 py_expr *py_new_expr(py_source *s, py_expr_kind kind)
 {
@@ -271,6 +272,338 @@ static bool dead_tail(py_source *s, const py_stmt *st, unsigned depth)
         return dead_tail(s, st->body, depth + 1) && dead_tail(s, st->orelse, depth + 1);
     return false;
 }
+bool py_leading_true_if(py_source *s, const py_code *c, uint32_t first)
+{
+    if (!s || !c || first >= c->norm.count
+        || c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->norm.generator || c->class_body || c->view.metadata.const_count == 0
+        || c->norm.ops[first].id != OP(NOP) || first + 1 >= c->norm.count
+        || c->norm.ops[first + 1].id == OP(NOP)) return false;
+    for (uint32_t i = 0; i < first; ++i)
+    {
+        const py_op *p = c->norm.ops + i;
+        if ((p->flags & PY_GEN_SKIP) || p->id == OP(RESUME) || p->id == OP(MAKE_CELL)
+            || p->id == OP(COPY_FREE_VARS)) continue;
+        return false;
+    }
+    for (size_t i = 0; i < c->norm.count; ++i)
+    {
+        if (!(c->norm.ops[i].flags & PY_JUMP)) continue;
+        if (c->norm.ops[i].target == first || c->norm.ops[i].target <= i) return false;
+    }
+    xxbyte_python_object object;
+    xxbyte_python_object_desc d;
+    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 0, &object) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+    return d.kind == XXBYTE_PYTHON_OBJECT_TRUE
+        || ((d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value);
+}
+static bool leading_true_if_apply(py_source *s, py_code *c)
+{
+    py_stmt *marker = NULL;
+    for (py_stmt *st = c->first; st; st = st->next)
+        if (st->flags & PY_STMT_FOLDED_LEADING_IF) { marker = st; break; }
+    if (!marker) return true;
+    if (marker->kind != PS_PASS || marker->a || marker->body) return false;
+    py_stmt *inner = marker->next;
+    if (!inner) return false;
+    if (inner->kind != PS_ASSIGN && inner->kind != PS_EXPR && inner->kind != PS_DELETE
+        && inner->kind != PS_RETURN && inner->kind != PS_RAISE && inner->kind != PS_ASSERT
+        && inner->kind != PS_IMPORT && inner->kind != PS_ANNOTATE && inner->kind != PS_TYPE_ALIAS
+        && inner->kind != PS_BREAK && inner->kind != PS_CONTINUE && inner->kind != PS_DEF) return false;
+    xxbyte_python_object object;
+    xxbyte_python_object_desc d;
+    if (c->view.metadata.const_count == 0
+        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 0, &object) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+    if (!(d.kind == XXBYTE_PYTHON_OBJECT_TRUE
+        || ((d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value))) return false;
+    py_expr *condition = py_new_expr(s, PE_CONST);
+    if (!condition) return false;
+    condition->object = object;
+    marker->kind = PS_IF;
+    marker->a = condition;
+    marker->b = NULL;
+    marker->c = NULL;
+    marker->body = inner;
+    marker->next = inner->next;
+    inner->next = NULL;
+    if (c->last == inner) c->last = marker;
+    /* Reconstruct folded dead-else references: constants first encountered
+     * out of bytecode order before a later load belonged to that dead suite. */
+    uint32_t const_count = c->view.metadata.const_count;
+    if (const_count)
+    {
+        uint8_t *seen = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)const_count + 1);
+        uint32_t *holes = (uint32_t *)xdc_arena_alloc(&s->arena, (size_t)const_count * sizeof(uint32_t));
+        if (!seen || !holes) return false;
+        memset(seen, 0, (size_t)const_count + 1);
+        seen[0] = 1;
+        size_t hole_count = 0;
+        for (size_t pc = 0; pc < c->norm.count; ++pc)
+        {
+            const py_op *op = c->norm.ops + pc;
+            if (op->id != OP(LOAD_CONST) && op->id != OP(KW_NAMES)) continue;
+            if (op->arg >= const_count) continue;
+            xxbyte_python_object loaded;
+            xxbyte_python_object_desc d;
+            if (!s->work) return false;
+            --s->work;
+            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], op->arg, &loaded) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(s->file, loaded, &d) != XXBYTE_STATUS_OK) return false;
+            if (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET
+                || d.kind == XXBYTE_PYTHON_OBJECT_SLICE || d.kind == XXBYTE_PYTHON_OBJECT_CODE) { seen[op->arg] = 1; continue; }
+            for (uint32_t slot = 0; slot < op->arg; ++slot)
+            {
+                if (seen[slot]) continue;
+                xxbyte_python_object prior;
+                xxbyte_python_object_desc pd;
+                if (!s->work) return false;
+                --s->work;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &prior) != XXBYTE_STATUS_OK
+                    || xxbyte_python_object_info(s->file, prior, &pd) != XXBYTE_STATUS_OK) return false;
+                if (pd.kind == XXBYTE_PYTHON_OBJECT_CODE || pd.kind == XXBYTE_PYTHON_OBJECT_NONE
+                    || pd.kind == XXBYTE_PYTHON_OBJECT_TUPLE || pd.kind == XXBYTE_PYTHON_OBJECT_FROZENSET
+                    || pd.kind == XXBYTE_PYTHON_OBJECT_SLICE) continue;
+                holes[hole_count++] = slot;
+                seen[slot] = 1;
+            }
+            seen[op->arg] = 1;
+        }
+        if (hole_count && c->dead_names)
+        {
+            py_code dead_else = {0};
+            size_t names_count = c->dead_names->count;
+            for (size_t i = 0; i < hole_count; ++i)
+            {
+                if (i >= names_count) return false;
+                py_expr *source_name = c->dead_names->items[i];
+                py_expr *target = py_new_expr(s, PE_NAME), *value = py_new_expr(s, PE_CONST);
+                if (!target || !value) return false;
+                target->text = source_name->text;
+                target->flags = source_name->flags;
+                target->arg = source_name->arg;
+                xxbyte_python_object hole;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], holes[i], &hole) != XXBYTE_STATUS_OK)
+                    return false;
+                value->object = hole;
+                if (!stmt(s, &dead_else, PS_ASSIGN, target, value)) return false;
+            }
+            for (size_t i = hole_count; i < names_count; ++i)
+            {
+                py_expr *source_name = c->dead_names->items[i];
+                py_expr *target = py_new_expr(s, PE_NAME);
+                if (!target) return false;
+                target->text = source_name->text;
+                target->flags = source_name->flags;
+                target->arg = source_name->arg;
+                if (!stmt(s, &dead_else, PS_EXPR, target, NULL)) return false;
+            }
+            marker->orelse = dead_else.first;
+        }
+    }
+    return true;
+}
+static py_stmt *find_named_assert(py_stmt *st, const char *name)
+{
+    for (; st; st = st->next)
+    {
+        if (st->kind == PS_ASSERT && st->a && st->a->kind == PE_NAME && st->a->text && !strcmp(st->a->text, name))
+            return st;
+        py_stmt *inner = find_named_assert(st->body, name);
+        if (!inner) inner = find_named_assert(st->orelse, name);
+        if (!inner) inner = find_named_assert(st->finalbody, name);
+        for (const py_handler *h = st->handlers; !inner && h; h = h->next)
+            inner = find_named_assert(h->body, name);
+        if (inner) return inner;
+    }
+    return NULL;
+}
+static bool false_seed_assert_apply(py_source *s, py_code *c)
+{
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->class_body || !c->table_seeds) return true;
+    xxbyte_python_object false_obj = 0;
+    bool needed = false;
+    for (uint32_t slot = 0; slot < c->view.metadata.const_count; ++slot)
+    {
+        if (!c->table_seeds[slot]) continue;
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (!s->work) return false;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+        if (d.kind == XXBYTE_PYTHON_OBJECT_FALSE) { false_obj = object; needed = true; }
+    }
+    if (!needed) return true;
+    py_stmt *assertion = find_named_assert(c->first, "__name__");
+    if (!assertion) return true;
+    py_expr *false_node = py_new_expr(s, PE_CONST);
+    py_expr *fold = py_new_expr(s, PE_BOOL);
+    if (!false_node || !fold) return false;
+    false_node->object = false_obj;
+    fold->a = assertion->a;
+    fold->b = false_node;
+    fold->text = "or";
+    fold->first_op = assertion->a->first_op;
+    assertion->a = fold;
+    return true;
+}
+static bool bool_fold_apply(py_source *s, py_code *c)
+{
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->class_body || c->exception_count || c->norm.generator) return true;
+    py_stmt *first = c->first, *second = first ? first->next : NULL;
+    if (!first || !second || second->next || first->kind != PS_EXPR || second->kind != PS_EXPR
+        || !first->a || !second->a || first->a->kind != PE_CONST || second->a->kind != PE_CONST) return true;
+    xxbyte_python_object first_obj = first->a->object, second_obj = second->a->object;
+    uint32_t first_slot = UINT32_MAX, second_slot = UINT32_MAX;
+    for (uint32_t slot = 0; slot < c->view.metadata.const_count; ++slot)
+    {
+        xxbyte_python_object value;
+        if (!s->work) return false;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &value) != XXBYTE_STATUS_OK) return false;
+        if (value == first_obj) first_slot = slot;
+        if (value == second_obj) second_slot = slot;
+    }
+    if (first_slot == UINT32_MAX || second_slot == UINT32_MAX || second_slot >= first_slot) return true;
+    xxbyte_python_object_desc td, fd;
+    if (xxbyte_python_object_info(s->file, second_obj, &td) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, first_obj, &fd) != XXBYTE_STATUS_OK) return false;
+    bool truthy = td.kind == XXBYTE_PYTHON_OBJECT_TRUE
+        || ((td.kind == XXBYTE_PYTHON_OBJECT_INT || td.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (td.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && td.int64_value);
+    bool falsey = fd.kind == XXBYTE_PYTHON_OBJECT_FALSE
+        || ((fd.kind == XXBYTE_PYTHON_OBJECT_INT || fd.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (fd.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && !fd.int64_value);
+    if (!truthy || !falsey) return true;
+    py_expr *t1 = py_new_expr(s, PE_CONST), *f1 = py_new_expr(s, PE_CONST);
+    py_expr *t2 = py_new_expr(s, PE_CONST), *f2 = py_new_expr(s, PE_CONST);
+    py_expr *and_expr = py_new_expr(s, PE_BOOL), *or_expr = py_new_expr(s, PE_BOOL);
+    if (!t1 || !f1 || !t2 || !f2 || !and_expr || !or_expr) return false;
+    t1->object = t2->object = second_obj;
+    f1->object = f2->object = first_obj;
+    and_expr->a = t1; and_expr->b = f1; and_expr->text = "and"; and_expr->first_op = first->a->first_op;
+    or_expr->a = t2; or_expr->b = f2; or_expr->text = "or"; or_expr->first_op = second->a->first_op;
+    first->a = and_expr;
+    second->a = or_expr;
+    return true;
+}
+static py_stmt *find_empty_branch(py_stmt *st)
+{
+    for (; st; st = st->next)
+    {
+        if (st->kind == PS_IF && st->body
+            && (!st->orelse || (st->orelse->kind == PS_PASS && !st->orelse->next)))
+            return st;
+        py_stmt *inner = find_empty_branch(st->body);
+        if (!inner) inner = find_empty_branch(st->orelse);
+        if (!inner) inner = find_empty_branch(st->finalbody);
+        for (const py_handler *h = st->handlers; !inner && h; h = h->next)
+            inner = find_empty_branch(h->body);
+        if (inner) return inner;
+    }
+    return NULL;
+}
+static bool seed_assert_else_apply(py_source *s, py_code *c)
+{
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 11)
+        || c->class_body || !c->table_seeds) return true;
+    xxbyte_python_object truth = 0, message = 0;
+    uint32_t truth_slot = UINT32_MAX;
+    bool needed = false;
+    for (uint32_t slot = 0; slot < c->view.metadata.const_count; ++slot)
+    {
+        if (!c->table_seeds[slot]) continue;
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (!s->work) return false;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+        if (d.kind == XXBYTE_PYTHON_OBJECT_TRUE) { truth = object; truth_slot = slot; needed = true; }
+    }
+    if (!needed) return true;
+    for (uint32_t slot = truth_slot + 1; slot < c->view.metadata.const_count && !message; ++slot)
+    {
+        if (!c->table_seeds[slot]) continue;
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (!s->work) return false;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+        if (d.kind == XXBYTE_PYTHON_OBJECT_STR) message = object;
+    }
+    py_stmt *branch = find_empty_branch(c->first);
+    if (!branch || !branch->body) return true;
+    py_stmt *tail = branch->body;
+    while (tail->next) tail = tail->next;
+    if (!message && tail->kind != PS_ASSERT) return true;
+    py_expr *test = py_new_expr(s, PE_CONST);
+    if (!test) return false;
+    test->object = truth;
+    py_expr *msg = NULL;
+    if (message)
+    {
+        msg = py_new_expr(s, PE_CONST);
+        if (!msg) return false;
+        msg->object = message;
+    }
+    py_code holder = {0};
+    py_stmt *assertion = stmt(s, &holder, PS_ASSERT, test, msg);
+    if (!assertion) return false;
+    branch->orelse = assertion;
+    return true;
+}
+static bool seed_empty_apply(py_source *s, py_code *c)
+{
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->first || !c->table_seeds) return true;
+    for (uint32_t slot = 0; slot < c->view.metadata.const_count; ++slot)
+    {
+        if (!c->table_seeds[slot]) continue;
+        bool loaded = false;
+        for (size_t pc = 0; pc < c->norm.count && !loaded; ++pc)
+        {
+            const py_op *op = c->norm.ops + pc;
+            if ((op->id == OP(LOAD_CONST) || op->id == OP(KW_NAMES)) && op->arg == slot) loaded = true;
+        }
+        if (loaded) continue;
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK
+            || d.kind == XXBYTE_PYTHON_OBJECT_NONE || d.kind == XXBYTE_PYTHON_OBJECT_FALSE
+            || ((d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+                && (!(d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) || !d.int64_value))) continue;
+        py_expr *dead = NULL;
+        if (c->dead_names)
+        {
+            if (c->dead_names->count != 1) continue;
+            py_expr *source_name = c->dead_names->items[0];
+            dead = py_new_expr(s, PE_NAME);
+            if (!dead) return false;
+            dead->text = source_name->text;
+            dead->flags = source_name->flags;
+            dead->arg = source_name->arg;
+        }
+        py_expr *test = py_new_expr(s, PE_CONST), *body = py_new_expr(s, PE_CONST), *other = py_new_expr(s, PE_CONST);
+        py_expr *fold = py_new_expr(s, PE_CONDITIONAL);
+        if (!test || !body || !other || !fold) return false;
+        test->object = body->object = other->object = object;
+        fold->a = test;
+        fold->b = body;
+        fold->c = dead ? dead : other;
+        if (!stmt(s, c, PS_EXPR, fold, NULL)) return false;
+        if (dead) c->dead_names = NULL;
+    }
+    return true;
+}
 typedef struct dead_name_scan
 {
     py_source *s;
@@ -341,6 +674,13 @@ static bool dead_names_place_holes(py_source *s, py_code *c)
             memset(present, 0, (size_t)name_count + 1);
             dead_name_scan scan = {s, c, present};
             if (!dead_name_stmt(&scan, *link, 0)) return false;
+            if (present[dead_slot])
+            {
+                for (uint32_t slot = 0; slot < name_count; ++slot)
+                    if (present[slot]) seen[slot] = 1;
+                placed = true;
+                break;
+            }
             bool has_greater = false, unseen_lower = false;
             for (uint32_t slot = 0; slot < name_count; ++slot)
             {
@@ -361,7 +701,7 @@ static bool dead_names_place_holes(py_source *s, py_code *c)
                 py_expr *test = py_new_expr(s, PE_NAME);
                 py_expr *fold = py_new_expr(s, PE_CONDITIONAL);
                 if (!test || !fold) return false;
-                test->text = "None"; test->flags = 1;
+                test->text = "None"; test->flags = 1 | PY_EXPR_FOLDED_DEAD_TEST;
                 fold->a = test; fold->b = item; fold->c = *slot;
                 *slot = fold;
                 placed = true;
@@ -543,6 +883,174 @@ static bool natural_member(const py_code *c, uint32_t header, uint32_t pc)
 {
     return c->loops && header < c->norm.count && pc < c->norm.count
         && c->loops[(size_t)c->block_at[header] * c->block_count + c->block_at[pc]];
+}
+/* 3.10-3.13: a constant `while 1:` whose every path leaves the loop by a
+ * break, raise or return has no back edge and therefore no natural-loop
+ * entry. The compiler still leaves the header NOP marker. Recognize the
+ * terminal-only shape and return the common forward break target. */
+static bool latchless_const_loop(const py_code *c, uint32_t pc, uint32_t end, uint32_t *exit)
+{
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->exception_count || c->norm.generator || pc + 2 >= end || end > c->norm.count
+        || c->norm.ops[pc].id != XXBYTE_PYTHON_ID_NOP || c->norm.ops[pc].raw.id != XXBYTE_PYTHON_ID_NOP)
+        return false;
+    const py_op *last = c->norm.ops + end - 1;
+    if (!(last->flags & PY_STOP)) return false;
+    uint32_t target = PY_NO_INDEX;
+    for (uint32_t j = pc + 1; j < end; j++)
+    {
+        const py_op *p = c->norm.ops + j;
+        if (!(p->flags & (PY_JUMP | PY_COND))) continue;
+        if (p->target <= pc || p->target > c->norm.count) return false;
+        if ((p->flags & PY_JUMP) && !(p->flags & PY_COND))
+        {
+            if (p->target < end || p->target >= c->norm.count) return false;
+            if (target != PY_NO_INDEX && target != p->target) return false;
+            target = p->target;
+        }
+        else if (p->target >= end) return false;
+    }
+    if (target == PY_NO_INDEX) return false;
+    if (exit) *exit = target;
+    return true;
+}
+/* 3.12/3.13 retarget the break of a terminal inner constant loop to the
+ * enclosing branch's join. All paths of the arm then stop or reach that one
+ * forward target, which skips the false suite. */
+static bool latchless_loop_join(py_source *s, const py_code *c, uint32_t first, uint32_t target, uint32_t end, uint32_t *join)
+{
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->exception_count || c->norm.generator || first >= target || target >= end || end > c->norm.count)
+        return false;
+    uint32_t candidate = PY_NO_INDEX;
+    for (uint32_t j = first; j < target; j++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *p = c->norm.ops + j;
+        if ((p->flags & (PY_JUMP | PY_COND)) != PY_JUMP) continue;
+        if (p->target <= target || p->target > end) continue;
+        if (candidate != PY_NO_INDEX && candidate != p->target) return false;
+        candidate = p->target;
+    }
+    if (candidate == PY_NO_INDEX || candidate <= target) return false;
+    /* The false suite must be a real terminal else block, not a loop latch
+     * or another control-flow edge back to the enclosing loop. */
+    const py_op *rest_last = c->norm.ops + candidate - 1;
+    if (!(rest_last->flags & PY_STOP)) return false;
+    for (uint32_t j = target; j < candidate; j++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (c->norm.ops[j].flags & (PY_JUMP | PY_COND | PY_SETUP)) return false;
+    }
+    uint8_t seen[4096];
+    uint32_t queue[4096];
+    size_t count = target - first, head = 0, tail = 1;
+    if (!count || count > sizeof(seen)) return false;
+    memset(seen, 0, count);
+    queue[0] = first;
+    seen[0] = 1;
+    bool reached = false;
+    while (head < tail)
+    {
+        if (!s->work) return false;
+        --s->work;
+        uint32_t at = queue[head++];
+        const py_op *p = c->norm.ops + at;
+        if (p->flags & PY_STOP) continue;
+        uint32_t next[2] = {at + 1, PY_NO_INDEX};
+        if (p->flags & (PY_JUMP | PY_COND))
+        {
+            next[0] = p->target;
+            if (p->flags & PY_COND) next[1] = at + 1;
+        }
+        for (unsigned edge = 0; edge < 2; edge++)
+        {
+            uint32_t to = next[edge];
+            if (to == PY_NO_INDEX) continue;
+            if (to == candidate) { reached = true; continue; }
+            if (to < first || to >= target) return false;
+            if (!seen[to - first])
+            {
+                if (tail == count) return false;
+                seen[to - first] = 1;
+                queue[tail++] = to;
+            }
+        }
+    }
+    if (!reached) return false;
+    *join = candidate;
+    return true;
+}
+/* Source spelling of the constant while test: pre-3.12 chooses the first
+ * TRUE or nonzero integer in the pool; 3.12/3.13 keep True (current
+ * behavior) and only select an integer literal when the pool has no TRUE. */
+static int loop_test_literal(py_source *s, py_code *c, size_t index, uint32_t pc, py_expr **out)
+{
+    py_expr *a = py_new_expr(s, PE_NAME);
+    if (!a) return 0;
+    a->text = "True";
+    a->flags = 1;
+    xxbyte_python_object chosen = 0, integer_object = 0;
+    uint32_t integer_slot = UINT32_MAX;
+    bool other_constant = false, has_true = false;
+    for (uint32_t j = index == s->root ? 0 : 1; j < c->view.metadata.const_count; j++)
+    {
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (!s->work) return 0;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], j, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK)
+            return 0;
+        if (d.kind == XXBYTE_PYTHON_OBJECT_TRUE)
+        {
+            has_true = true;
+            chosen = object;
+            if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12)) break;
+        }
+        other_constant |= d.kind != XXBYTE_PYTHON_OBJECT_NONE;
+        if (!chosen && (d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value)
+        {
+            chosen = object;
+            integer_object = object;
+            integer_slot = j;
+        }
+    }
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12))
+    {
+        if (chosen)
+        {
+            a->kind = PE_CONST;
+            a->object = chosen;
+        }
+        else if (other_constant && !py_loop_literal_trimmed(s, c, pc, index != s->root && !c->class_body))
+        {
+            py_reason(c->result, c->norm.ops + pc, "constant-loop literal is not proven by the pool");
+            return -1;
+        }
+    }
+    else if (chosen && !has_true)
+    {
+        bool referenced = false;
+        for (uint32_t j = 0; j < c->norm.count; j++)
+        {
+            if (!s->work) return 0;
+            --s->work;
+            const py_op *p = c->norm.ops + j;
+            if ((p->id == XXBYTE_PYTHON_ID_LOAD_CONST || p->id == XXBYTE_PYTHON_ID_KW_NAMES)
+                && p->arg == integer_slot) referenced = true;
+        }
+        if (integer_slot != UINT32_MAX && !referenced)
+        {
+            a->kind = PE_CONST;
+            a->object = integer_object;
+        }
+    }
+    *out = a;
+    return 1;
 }
 static bool handler_continue(py_source *s, const py_code *c, const py_loop *loop, uint32_t pc)
 {
@@ -827,7 +1335,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                         xxbyte_python_object_desc prior;
                         if (xxbyte_python_object_info(s->file, value, &prior) != XXBYTE_STATUS_OK)
                             goto resource;
-                        if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && prior.kind == XXBYTE_PYTHON_OBJECT_TRUE)
+                        if (py_tables_constant_loop_literal(s, c, slot))
                         {
                             seen[slot] = 1;
                             continue;
@@ -876,11 +1384,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
             }
             if (!used)
             {
-                xxbyte_python_object value;
-                xxbyte_python_object_desc d;
-                if (c->constant_loop && c->view.mode < XXBYTE_PYTHON_MODE(3, 12)
-                    && xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], constant, &value) == XXBYTE_STATUS_OK
-                    && xxbyte_python_object_info(s->file, value, &d) == XXBYTE_STATUS_OK && d.kind == XXBYTE_PYTHON_OBJECT_TRUE)
+                if (py_tables_constant_loop_literal(s, c, constant))
                     continue;
                 py_reason(c->result, NULL, "unused constant slot requires optimizer-history recovery");
                 return false;
@@ -963,7 +1467,9 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
             }
     }
     if (!py_source_edge_proof(s, c)
-        || !recover_range(s, c, index, 0, (uint32_t)c->norm.count, stack, &top, NULL, depth))
+        || !recover_range(s, c, index, 0, (uint32_t)c->norm.count, stack, &top, NULL, depth)
+        || !leading_true_if_apply(s, c) || !seed_empty_apply(s, c) || !seed_assert_else_apply(s, c)
+        || !bool_fold_apply(s, c) || !false_seed_assert_apply(s, c))
         return false;
     if (c->dead_names && !dead_names_append(s, c))
     {
@@ -1190,6 +1696,273 @@ resource:
     return false;
 }
 
+static int mixed_value_and(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
+    py_expr *first_value, py_expr **stack, size_t *top, py_loop *loop, unsigned depth, py_expr **result)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 11)
+        || c->exception_count || c->norm.generator || loop || index != s->root || c->class_body
+        || depth >= 60 || pc >= end || end > c->norm.count || *top != 0 || !first_value
+        || ops[pc].id != OP(POP_JUMP_IF_TRUE)) return 0;
+    uint32_t target = ops[pc].target;
+    if (target <= pc + 2 || target >= end) return 0;
+    /* `(a or x and y or z) and right`: the second or-clause is a two-term
+     * POP_JUMP_IF_FALSE/POP_JUMP_IF_TRUE conjunction whose failure enters the
+     * final JUMP_IF_FALSE_OR_POP clause. */
+    uint32_t first_test = pc + 1;
+    while (first_test < target && !(ops[first_test].flags & (PY_JUMP | PY_STOP)))
+    {
+        if (!s->work) return -1;
+        --s->work; ++first_test;
+    }
+    if (first_test < target && first_test > pc + 1 && ops[first_test].id == OP(POP_JUMP_IF_FALSE))
+    {
+        uint32_t clause3 = ops[first_test].target;
+        if (clause3 <= first_test + 1 || clause3 >= target) return 0;
+        uint32_t second_test = first_test + 1;
+        while (second_test < target && !(ops[second_test].flags & (PY_JUMP | PY_STOP)))
+        {
+            if (!s->work) return -1;
+            --s->work; ++second_test;
+        }
+        if (second_test >= target || second_test < second_test ||
+            second_test == first_test + 1 || ops[second_test].id != OP(POP_JUMP_IF_TRUE)
+            || ops[second_test].target != target || second_test + 1 != clause3) return 0;
+        uint32_t third_test = clause3;
+        while (third_test < target && !(ops[third_test].flags & (PY_JUMP | PY_STOP)))
+        {
+            if (!s->work) return -1;
+            --s->work; ++third_test;
+        }
+        if (third_test != target - 1 || ops[third_test].id != OP(JUMP_IF_FALSE_OR_POP)) return 0;
+        uint32_t join = ops[third_test].target;
+        if (join <= target || join >= c->norm.count) return 0;
+        for (uint32_t j = target; j < join; j++)
+        {
+            if (!s->work) return -1;
+            --s->work;
+            if (ops[j].flags & (PY_JUMP | PY_COND | PY_STOP | PY_SETUP)) return 0;
+        }
+        uint32_t known_tests[4] = {pc, first_test, second_test, third_test};
+        for (uint32_t j = 0; j < c->norm.count; j++)
+        {
+            if (!s->work) return -1;
+            --s->work;
+            const py_op *p = ops + j;
+            if (!(p->flags & (PY_JUMP | PY_SETUP))) continue;
+            bool known = false;
+            for (unsigned i = 0; i < 4; i++) if (j == known_tests[i]) known = true;
+            if (known) continue;
+            if (p->target > pc && p->target <= join) return 0;
+        }
+        py_expr **values = py_items(s, PY_MAX_STACK), *terms[4];
+        if (!values) return -1;
+        uint32_t starts[3] = {pc + 1, first_test + 1, clause3};
+        uint32_t stops[3] = {first_test, second_test, third_test};
+        for (unsigned i = 0; i < 3; i++)
+        {
+            py_code part;
+            part_code(&part, c);
+            size_t value_top = 0;
+            if (!py_recover_range(s, &part, index, starts[i], stops[i], values, &value_top, loop, depth + 1)
+                || part.first || value_top != 1) return -1;
+            terms[i] = values[0];
+        }
+        py_code right;
+        part_code(&right, c);
+        size_t right_top = 0;
+        if (!py_recover_range(s, &right, index, target, join, values, &right_top, loop, depth + 1)
+            || right.first || right_top != 1) return -1;
+        py_expr *conjunction = binary(s, PE_BOOL, terms[0], terms[1]);
+        if (!conjunction) return -1;
+        conjunction->text = "and";
+        conjunction->first_op = terms[0]->first_op;
+        py_expr *left = binary(s, PE_BOOL, first_value, conjunction);
+        if (!left) return -1;
+        left->text = "or";
+        left->first_op = first_value->first_op;
+        py_expr *outer_left = binary(s, PE_BOOL, left, terms[2]);
+        if (!outer_left) return -1;
+        outer_left->text = "or";
+        outer_left->first_op = first_value->first_op;
+        py_expr *value = binary(s, PE_BOOL, outer_left, values[0]);
+        if (!value) return -1;
+        value->text = "and";
+        value->first_op = first_value->first_op;
+        for (unsigned i = 0; i < 4; i++) c->owners[known_tests[i]] = value->identity;
+        *result = value;
+        return (int)join;
+    }
+    uint32_t join = PY_NO_INDEX, firsts[64], tests[64];
+    unsigned count = 0;
+    uint32_t at = pc + 1;
+    while (at < target)
+    {
+        if (count == 64) return 0;
+        uint32_t stop = at;
+        while (stop < target && !(ops[stop].flags & (PY_JUMP | PY_STOP)))
+        {
+            if (!s->work) return -1;
+            --s->work; ++stop;
+        }
+        if (stop == at || stop >= target) return 0;
+        const py_op *q = ops + stop;
+        if (q->id != OP(JUMP_IF_FALSE_OR_POP) || q->target <= target || q->target > end) return 0;
+        if (join == PY_NO_INDEX) join = q->target;
+        else if (join != q->target) return 0;
+        firsts[count] = at; tests[count] = stop; ++count;
+        at = stop + 1;
+    }
+    if (!count || at != target || tests[count - 1] != target - 1 || join <= target || join >= c->norm.count)
+        return 0;
+    for (uint32_t j = target; j < join; j++)
+    {
+        if (!s->work) return -1;
+        --s->work;
+        if (ops[j].flags & (PY_JUMP | PY_COND | PY_STOP | PY_SETUP)) return 0;
+    }
+    for (uint32_t j = 0; j < c->norm.count; j++)
+    {
+        if (!s->work) return -1;
+        --s->work;
+        const py_op *p = ops + j;
+        if (!(p->flags & (PY_JUMP | PY_SETUP)) || j == pc) continue;
+        bool known = false;
+        for (unsigned i = 0; i < count; i++) if (j == tests[i]) known = true;
+        if (known) continue;
+        if (p->target > pc && p->target <= join) return 0;
+    }
+    py_expr **values = py_items(s, PY_MAX_STACK), *terms[64];
+    if (!values) return -1;
+    for (unsigned i = 0; i < count; i++)
+    {
+        py_code part;
+        part_code(&part, c);
+        size_t value_top = 0;
+        if (!py_recover_range(s, &part, index, firsts[i], tests[i], values, &value_top, loop, depth + 1)
+            || part.first || value_top != 1) return -1;
+        terms[i] = values[0];
+    }
+    py_code right;
+    part_code(&right, c);
+    size_t right_top = 0;
+    if (!py_recover_range(s, &right, index, target, join, values, &right_top, loop, depth + 1)
+        || right.first || right_top != 1) return -1;
+    py_expr *fallthrough = terms[0];
+    for (unsigned i = 1; i < count; i++)
+    {
+        py_expr *e = binary(s, PE_BOOL, fallthrough, terms[i]);
+        if (!e) return -1;
+        e->text = "and";
+        e->first_op = fallthrough->first_op;
+        fallthrough = e;
+    }
+    py_expr *left = binary(s, PE_BOOL, first_value, fallthrough);
+    if (!left) return -1;
+    left->text = "or";
+    left->first_op = first_value->first_op;
+    py_expr *value = binary(s, PE_BOOL, left, values[0]);
+    if (!value) return -1;
+    value->text = "and";
+    value->first_op = first_value->first_op;
+    c->owners[pc] = value->identity;
+    for (unsigned i = 0; i < count; i++) c->owners[tests[i]] = value->identity;
+    *result = value;
+    return (int)join;
+}
+
+/* Module `if A or (B == C == D): suite`: the first OR test jumps straight
+ * to the suite, while the fallthrough contains a chained comparison whose
+ * middle value is duplicated on the stack. Its first test jumps to a cleanup
+ * POP_TOP after the suite, and the second test jumps directly to the join. */
+static int or_chained_compare(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
+    py_expr *first, py_expr **stack, size_t *top, py_loop *loop, unsigned depth)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || c->exception_count || c->norm.generator || index != s->root || c->class_body
+        || depth >= 60 || pc >= end || end > c->norm.count || *top != 0 || !first
+        || first->kind != PE_COMPARE || ops[pc].id != OP(POP_JUMP_IF_TRUE)) return 0;
+    uint32_t body = ops[pc].target;
+    if (body <= pc + 2 || body >= end) return 0;
+    uint32_t t1 = pc + 1;
+    while (t1 < end && !(ops[t1].flags & (PY_JUMP | PY_STOP)))
+    {
+        if (!s->work) return -1;
+        --s->work; ++t1;
+    }
+    if (t1 >= end || t1 == pc + 1 || ops[t1].id != OP(POP_JUMP_IF_FALSE)) return 0;
+    uint32_t cleanup = ops[t1].target;
+    uint32_t t2 = t1 + 1;
+    while (t2 < end && !(ops[t2].flags & (PY_JUMP | PY_STOP)))
+    {
+        if (!s->work) return -1;
+        --s->work; ++t2;
+    }
+    if (t2 >= end || t2 == t1 + 1 || ops[t2].id != OP(POP_JUMP_IF_FALSE)) return 0;
+    uint32_t join = ops[t2].target;
+    if (t2 + 1 >= cleanup || cleanup + 1 >= body || body >= join || join > end) return 0;
+    if ((ops[t2 + 1].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[t2 + 1].target != body
+        || ops[cleanup].id != OP(POP_TOP)
+        || (ops[cleanup + 1].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[cleanup + 1].target != join)
+        return 0;
+    for (uint32_t j = body; j < join; j++)
+    {
+        if (!s->work) return -1;
+        --s->work;
+        if (ops[j].flags & (PY_JUMP | PY_COND | PY_STOP | PY_SETUP)) return 0;
+    }
+    py_expr **values = py_items(s, PY_MAX_STACK);
+    if (!values) return -1;
+    py_code part;
+    part_code(&part, c);
+    size_t value_top = 0;
+    if (!py_recover_range(s, &part, index, pc + 1, t1, values, &value_top, loop, depth + 1)
+        || part.first || value_top != 2 || !values[0] || !values[1]
+        || values[1]->kind != PE_COMPARE || values[1]->b != values[0]) return -1;
+    py_expr *middle = values[0], *first_compare = values[1];
+    values[0] = middle;
+    value_top = 1;
+    part_code(&part, c);
+    if (!py_recover_range(s, &part, index, t1 + 1, t2, values, &value_top, loop, depth + 1)
+        || part.first || value_top != 1 || !values[0] || values[0]->kind != PE_COMPARE
+        || values[0]->a != middle) return -1;
+    py_expr *second_compare = values[0];
+    py_expr *chain = py_new_expr(s, PE_COMPARE_CHAIN);
+    if (!chain || !(chain->items = py_items(s, 2))) return -1;
+    chain->items[0] = first_compare; chain->items[1] = second_compare;
+    chain->count = 2; chain->first_op = first_compare->first_op;
+    py_expr *cond = binary(s, PE_BOOL, first, chain);
+    if (!cond) return -1;
+    cond->text = "or";
+    cond->first_op = first->first_op;
+    py_code body_code;
+    part_code(&body_code, c);
+    py_expr **body_stack = py_items(s, PY_MAX_STACK);
+    size_t body_top = 0;
+    if (!body_stack || !py_recover_range(s, &body_code, index, body, join, body_stack, &body_top, loop, depth)
+        || body_top || !body_code.first) return -1;
+    if (!stmt(s, c, PS_IF, cond, NULL)) return -1;
+    c->last->body = body_code.first;
+    c->owners[t1] = c->owners[t2] = c->owners[t2 + 1] = cond->identity;
+    c->owners[cleanup] = c->owners[cleanup + 1] = cond->identity;
+    return (int)join;
+}
+
+/* Guard proof for an infinite loop whose normal-flow skeleton lies inside
+ * an exception-protected suite: the normal graph alone proves the arm
+ * orientation; exception handlers are recovered separately by the protected
+ * region protocol. */
+static bool protected_skeleton_guard(py_source *s, const py_code *c, uint32_t pc,
+    uint32_t target, uint32_t end, const py_loop *loop)
+{
+    if (!c->exception_count || c->exception_count > 256) return false;
+    py_code plain = *c;
+    plain.exception_count = 0;
+    return py_skeleton_guard(s, &plain, pc, target, end, loop)
+        || py_branches_loop_guard(s, &plain, pc, target, end, loop);
+}
+
 static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first, uint32_t end,
     py_expr **stack, size_t *stack_depth, py_loop *loop, unsigned depth)
 {
@@ -1357,7 +2130,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             continue;
         }
         if (!top && p->id == OP(NOP) && !c->dead_locals && pc + 1 < end
-            && (natural_member(c, (uint32_t)pc, (uint32_t)pc) || natural_member(c, (uint32_t)pc + 1, (uint32_t)pc + 1))
+            && (natural_member(c, (uint32_t)pc, (uint32_t)pc) || natural_member(c, (uint32_t)pc + 1, (uint32_t)pc + 1)
+                || latchless_const_loop(c, (uint32_t)pc, end, NULL))
             && (!loop || loop->header != pc))
         {
             uint32_t header = natural_member(c, (uint32_t)pc, (uint32_t)pc) ? (uint32_t)pc : (uint32_t)pc + 1;
@@ -1437,51 +2211,39 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (!py_branches_loop_tail(s, c, &body, region_end, end)) goto control;
                 if (!py_k76_forever_exit(s, c, body_first, region_end, end, child.exit, loop ? loop->exit : PY_NO_INDEX))
                     goto control; /* K76 */
-                a = py_new_expr(s, PE_NAME);
-                if (!a)
+                int literal = loop_test_literal(s, c, index, (uint32_t)pc, &a);
+                if (literal < 0)
+                    return false;
+                if (!literal)
                     goto resource;
-                a->text = "True";
-                a->flags = 1;
-                if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12))
-                {
-                    xxbyte_python_object chosen = 0;
-                    bool other_constant = false;
-                    for (uint32_t j = index == s->root ? 0 : 1; j < c->view.metadata.const_count; j++)
-                    {
-                        xxbyte_python_object object;
-                        xxbyte_python_object_desc d;
-                        if (!s->work)
-                            goto resource;
-                        --s->work;
-                        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], j, &object) != XXBYTE_STATUS_OK
-                            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK)
-                            goto resource;
-                        if (d.kind == XXBYTE_PYTHON_OBJECT_TRUE)
-                        {
-                            chosen = object;
-                            break;
-                        }
-                        other_constant |= d.kind != XXBYTE_PYTHON_OBJECT_NONE;
-                        if (!chosen && (d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
-                            && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value)
-                            chosen = object;
-                    }
-                    if (chosen)
-                    {
-                        a->kind = PE_CONST;
-                        a->object = chosen;
-                    }
-                    else if (other_constant && !py_loop_literal_trimmed(s, c, (uint32_t)pc, index != s->root && !c->class_body))
-                    {
-                        py_reason(c->result, p, "constant-loop literal is not proven by the pool");
-                        return false;
-                    }
-                }
                 if (!stmt(s, c, PS_WHILE, a, NULL))
                     goto resource;
                 c->last->body = body.first;
                 c->owners[original_pc] = c->last->identity;
                 pc = region_end - 1;
+                continue;
+            }
+            uint32_t latchless_exit = PY_NO_INDEX;
+            if (latch == PY_NO_INDEX && latchless_const_loop(c, (uint32_t)pc, end, &latchless_exit))
+            {
+                py_loop child = {(uint32_t)pc, latchless_exit, end, PY_NO_INDEX, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 3, loop};
+                py_code body;
+                part_code(&body, c);
+                py_expr **inner_stack = py_items(s, PY_MAX_STACK);
+                size_t inner_top = 0;
+                if (!inner_stack || !subrange(s, &body, index, (uint32_t)pc + 1, end, inner_stack, &inner_top, &child, depth)
+                    || inner_top)
+                    goto control;
+                int literal = loop_test_literal(s, c, index, (uint32_t)pc, &a);
+                if (literal < 0)
+                    return false;
+                if (!literal)
+                    goto resource;
+                if (!stmt(s, c, PS_WHILE, a, NULL))
+                    goto resource;
+                c->last->body = body.first;
+                c->owners[original_pc] = c->last->identity;
+                pc = end - 1;
                 continue;
             }
         }
@@ -1747,6 +2509,13 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             {
                 py_reason(c->result, p, "NOP interleaves pending expression effects");
                 return false;
+            }
+            if (!c->dead_locals && py_leading_true_if(s, c, (uint32_t)pc))
+            {
+                if (!stmt(s, c, PS_PASS, NULL, NULL))
+                    goto resource;
+                c->last->flags |= PY_STMT_FOLDED_LEADING_IF;
+                break;
             }
             if (c->dead_locals)
             {
@@ -2763,7 +3532,12 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                          * Constant-pool order distinguishes an in-body return
                          * from an exit cloned after an else suite. */
                         if (!constant || constant <= first_other)
-                            break;
+                        {
+                            const uint8_t *implicit_exit = py_clone_map(s, c);
+                            if (!(implicit_exit && pc + 2 < c->norm.count
+                                && implicit_exit[pc + 1] && implicit_exit[pc + 2]))
+                                break;
+                        }
                     }
                     if (!py_k86_cloned_exit(s, c, (uint32_t)pc, finish)) goto shape; /* K86 */
                     if (loop->clone_first != PY_NO_INDEX)
@@ -3067,10 +3841,16 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             uint32_t body_start = (uint32_t)pc + 1;
             if (!keep && !duplicate && assert_target == PY_NO_INDEX && threaded == PY_NO_INDEX)
             {
+                int ored = or_chained_compare(s, c, index, (uint32_t)pc, end, a, stack, &top, loop, depth);
+                if (ored < 0) goto control;
+                if (ored > 0) { pc = (size_t)ored - 1; break; }
                 /* K84: a 3.6-3.9 and/or value whose left operands pop into the alternative. */
                 int chained = py_k84_value_chain(s, c, index, (uint32_t)pc, end, a, stack, top, loop, depth, &e);
                 if (chained < 0) { if (!s->work) goto resource; goto control; } /* I14: keep the work-limit reason */
                 if (chained > 0) { PUSH(e); pc = (size_t)chained - 1; break; }
+                int mixed = mixed_value_and(s, c, index, (uint32_t)pc, end, a, stack, &top, loop, depth, &e);
+                if (mixed < 0) goto control;
+                if (mixed > 0) { PUSH(e); pc = (size_t)mixed - 1; break; }
             }
             int legacy_chain = py_legacy_chain_test(s, c, index, (uint32_t)pc, end,
                 stack, &top, &a, &body_start, &target, loop, depth);
@@ -3609,7 +4389,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (loop && loop->form == 3
                     && !(c->exception_count && target == loop->latch && unconditional(c->norm.ops + target))
                     && !py_branches_loop_guard(s, c, (uint32_t)pc, target, end, loop)
-                    && !py_skeleton_guard(s, c, (uint32_t)pc, target, end, loop))
+                    && !py_skeleton_guard(s, c, (uint32_t)pc, target, end, loop)
+                    && !protected_skeleton_guard(s, c, (uint32_t)pc, target, end, loop))
                 {
                     py_reason(c->result, p, "infinite-loop exit orientation needs an edge proof");
                     return false;
@@ -3711,19 +4492,55 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 goto control; /* K80 */
             py_expr *yes_value = yes_top == top + 1 ? branch_stack[top] : NULL;
             memcpy(branch_stack, stack, top * sizeof(*stack));
+            if (join == target && !branch_join && latchless_loop_join(s, c, body_start, target, end, &join))
+                yes->region_exit = no->region_exit = join;
             if (join != target && !subrange(s, no, index, target, join, branch_stack, &no_top, loop, depth))
                 goto control;
-            if (index == s->root && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)
+            bool implicit_exit = index == s->root;
+            const uint8_t *clone_implicit = py_clone_map(s, c);
+            if (!implicit_exit && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)
+                && c->view.mode <= XXBYTE_PYTHON_MODE(3, 11) && clone_implicit
+                && yes_end >= 2 && yes_end <= c->norm.count
+                && clone_implicit[yes_end - 2] && clone_implicit[yes_end - 1]
+                && c->norm.ops[yes_end - 2].id == XXBYTE_PYTHON_ID_LOAD_CONST
+                && c->norm.ops[yes_end - 2].raw.id == XXBYTE_PYTHON_ID_LOAD_CONST
+                && c->norm.ops[yes_end - 1].id == XXBYTE_PYTHON_ID_RETURN_VALUE
+                && c->norm.ops[yes_end - 1].raw.id == XXBYTE_PYTHON_ID_RETURN_VALUE)
+            {
+                /* A rest that is only compiler exit copies is the function
+                 * falloff, not a source else suite. */
+                bool only_exit_copies = target < end && (end - target) % 2 == 0;
+                for (uint32_t j = target; only_exit_copies && j < end; j += 2)
+                {
+                    if (!clone_implicit[j] || !clone_implicit[j + 1]
+                        || c->norm.ops[j].id != XXBYTE_PYTHON_ID_LOAD_CONST
+                        || c->norm.ops[j].raw.id != XXBYTE_PYTHON_ID_LOAD_CONST
+                        || c->norm.ops[j + 1].id != XXBYTE_PYTHON_ID_RETURN_VALUE
+                        || c->norm.ops[j + 1].raw.id != XXBYTE_PYTHON_ID_RETURN_VALUE)
+                        only_exit_copies = false;
+                }
+                if (!only_exit_copies) implicit_exit = true;
+            }
+            if (implicit_exit && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)
                 && !loop && yes->seen_return && join == target && target < end && !top && !yes_value)
             {
-                /* Module RETURN None is implicit in source. Its taken branch
-                 * still bypasses the other terminal suite, which must remain
-                 * an else rather than an unconditional continuation. Before
-                 * 3.10 the compiler does not copy the module exit into an
-                 * arm, and an else after a terminal arm keeps a dead jump:
-                 * without that jump the rest is the continuation. */
+                /* Implicit RETURN None exits already sit at the end of the
+                 * taking arm. The taken branch still bypasses the other
+                 * terminal suite, which must remain an else rather than an
+                 * unconditional continuation. Before 3.10 the compiler does
+                 * not copy the exit into an arm, and an else after a terminal
+                 * arm keeps a dead jump: without that jump the rest is the
+                 * continuation. */
                 if (!subrange(s, no, index, target, end, branch_stack, &no_top, loop, depth) || !no->seen_return)
                     goto control;
+                if (!no->first && index == s->root && clone_implicit && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)
+                    && target >= 4 && target + 1 < c->norm.count
+                    && c->norm.ops[target].id == XXBYTE_PYTHON_ID_LOAD_CONST
+                    && c->norm.ops[target + 1].id == XXBYTE_PYTHON_ID_RETURN_VALUE
+                    && clone_implicit[target - 2] && clone_implicit[target - 1]
+                    && clone_implicit[target - 4] && clone_implicit[target - 3]
+                    && !stmt(s, no, PS_PASS, NULL, NULL))
+                    goto resource;
                 join = end;
             }
             if (join != target && !yes->first && !no->first && yes_value && no_top == top + 1)
@@ -3880,6 +4697,9 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if ((branch_join && loop && loop->form == 1 && join == loop->latch) || k71_marker > 0)
                     c->last->flags |= 1u;
                 if (yes->seen_return && no->seen_return && join != target)
+                    c->seen_return = true;
+                else if (join == target && target == end && yes->seen_return
+                    && index == s->root && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10))
                     c->seen_return = true;
             }
             if (yes_end != target)

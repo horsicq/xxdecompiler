@@ -83,7 +83,8 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
     if (f.depths[0])
         f.states[0] = (py_value) { UINT64_C(0x30000000000), 0, PY_VALUE };
     f.pending[0] = 1;
-    if (n->generator) maximum = v->mode >= XXBYTE_PYTHON_MODE(3, 12) ? 2 : 1;
+    if (n->generator) maximum = v->mode >= XXBYTE_PYTHON_MODE(3, 12)
+        ? (v->metadata.stacksize < 2 ? (size_t)v->metadata.stacksize : 2) : 1;
     while (pending)
     {
         pending = 0;
