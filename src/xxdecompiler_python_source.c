@@ -40,6 +40,64 @@ static bool leading_raise_exit(const py_code *c, uint32_t first)
     }
     return raises;
 }
+/* A run of leading NOPs before straight-line code is the compiler's
+ * spelling of one or more pass statements (or folded constant tests whose
+ * suites are empty). Emitting them as pass keeps the exact bytecode when the
+ * folded block allocated no name and every remaining constant/local is still
+ * referenced by the following body. */
+static bool leading_pass_nops(py_source *s, const py_code *c, uint32_t first)
+{
+    if (!s || !c || first >= c->norm.count
+        || c->norm.ops[first].id != XXBYTE_PYTHON_ID_NOP) return false;
+    uint32_t end = first;
+    while (end < c->norm.count && c->norm.ops[end].id == XXBYTE_PYTHON_ID_NOP)
+    {
+        if (!s->work) return false;
+        --s->work;
+        ++end;
+    }
+    if (end >= c->norm.count || c->view.metadata.name_count) return false;
+    for (uint32_t i = 0; i < c->norm.count; ++i)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *p = c->norm.ops + i;
+        if ((p->flags & PY_JUMP) && p->target >= first && p->target < end) return false;
+    }
+    for (uint32_t slot = 1; slot < c->view.metadata.const_count; ++slot)
+    {
+        bool used = false;
+        for (uint32_t i = end; i < c->norm.count && !used; ++i)
+        {
+            if (!s->work) return false;
+            --s->work;
+            const py_op *p = c->norm.ops + i;
+            if ((p->id == XXBYTE_PYTHON_ID_LOAD_CONST || p->id == XXBYTE_PYTHON_ID_KW_NAMES)
+                && p->arg == slot) used = true;
+        }
+        if (!used) return false;
+    }
+    uint32_t parameters = (uint32_t)c->view.metadata.argcount + (uint32_t)c->view.metadata.kwonlyargcount
+        + ((c->view.metadata.flags & 4u) ? 1u : 0u) + ((c->view.metadata.flags & 8u) ? 1u : 0u);
+    for (uint32_t local = parameters; local < c->view.metadata.fast_count; ++local)
+    {
+        bool used = false;
+        for (uint32_t i = end; i < c->norm.count && !used; ++i)
+        {
+            if (!s->work) return false;
+            --s->work;
+            const py_op *p = c->norm.ops + i;
+            if (p->arg != local) continue;
+            if (p->id == XXBYTE_PYTHON_ID_LOAD_FAST || p->id == XXBYTE_PYTHON_ID_LOAD_FAST_CHECK
+                || p->id == XXBYTE_PYTHON_ID_STORE_FAST || p->id == XXBYTE_PYTHON_ID_DELETE_FAST
+                || p->id == XXBYTE_PYTHON_ID_LOAD_DEREF || p->id == XXBYTE_PYTHON_ID_STORE_DEREF
+                || p->id == XXBYTE_PYTHON_ID_DELETE_DEREF || p->id == XXBYTE_PYTHON_ID_LOAD_CLOSURE
+                || p->id == XXBYTE_PYTHON_ID_MAKE_CELL || p->id == XXBYTE_PYTHON_ID_LOAD_CLASSDEREF) used = true;
+        }
+        if (!used) return false;
+    }
+    return true;
+}
 static bool local_layout(py_source *s, py_code *c)
 {
     bool modern = c->view.mode >= XXBYTE_PYTHON_MODE(3, 11);
@@ -226,7 +284,7 @@ static bool py_analyze_codes(py_source *s)
                 ++first;
             if (!graph.exception_count && !loop && branch && first < c->norm.count && c->norm.ops[first].id == XXBYTE_PYTHON_ID_NOP
                 && !py_k75_leading_loop(s, c, (uint32_t)first) && !leading_raise_exit(c, (uint32_t)first)
-                && !py_leading_true_if(s, c, (uint32_t)first)) /* K75 */
+                && !py_leading_true_if(s, c, (uint32_t)first) && !leading_pass_nops(s, c, (uint32_t)first)) /* K75 */
             {
                 py_reason(c->result, c->norm.ops + first, "folded leading block has no loop/exit provenance");
                 ok = false;

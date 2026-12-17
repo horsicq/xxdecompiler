@@ -6,6 +6,7 @@
 #include "xxdecompiler_python_k84.h" /* K84 */
 #include "xxdecompiler_python_k91.h"
 #include "xxdecompiler_python_k86.h" /* K86 */
+#include "xxdecompiler_python_k42.h"
 #include <stdlib.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -139,6 +140,8 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     uint32_t n = c->view.metadata.const_count, prefix = 0;
     bool leading_true = leading_true_if_shape(s, c);
     bool bool_fold = constant_bool_fold_shape(s, c);
+    int late_tuple = py_k42_late_tuple_start(s, c);
+    if (late_tuple < 0) goto resource;
     uint8_t *seen = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)n + 1);
     uint8_t *names = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)c->view.metadata.name_count + 1);
     if (!seen || !names) goto resource;
@@ -184,6 +187,7 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
                 || (c->pool_index->kinds[prefix] == XXBYTE_PYTHON_OBJECT_NONE && !comprehension))) ++prefix;
         int ordered = d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && d.count ? py_k86_ordered_tuple(s, c, pc) : 0; /* K86 */
         if (ordered < 0) goto resource;
+        if (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && d.count && expanded && (int)op->arg >= late_tuple) continue;
         if ((d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && !(expanded && d.count) && !ordered)
             || d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET || d.kind == XXBYTE_PYTHON_OBJECT_CODE) continue;
         for (uint32_t slot = prefix; slot < op->arg; slot++)

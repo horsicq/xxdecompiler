@@ -112,7 +112,7 @@ bool py_legacy_else_latch(const py_code *c, const struct py_loop *loop, uint32_t
 }
 bool py_legacy_empty_if(const py_code *c)
 {
-    return c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 9)
+    return c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 10)
         && !c->exception_count && !c->genexpr && !c->norm.generator;
 }
 bool py_legacy_guard_statement(py_source *s, py_code *c, py_expr *test, py_stmt_kind kind)

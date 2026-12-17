@@ -39,7 +39,9 @@ bool py_legacy_handler_terminal_try(const py_code *c, uint32_t setup, uint32_t d
     bool setup_ok = c->view.mode <= PY(7) ? c->norm.ops[setup].raw.id == OP(SETUP_EXCEPT)
         : c->norm.ops[setup].raw.id == OP(SETUP_FINALLY);
     return setup_ok && header
-        && (c->norm.ops[dispatch - 1].id == OP(RETURN_VALUE) || c->norm.ops[dispatch - 1].id == OP(RAISE_VARARGS));
+        && (c->norm.ops[dispatch - 1].id == OP(RETURN_VALUE) || c->norm.ops[dispatch - 1].id == OP(RAISE_VARARGS)
+            || ((c->norm.ops[dispatch - 1].flags & (PY_JUMP | PY_COND)) == PY_JUMP
+                && c->norm.ops[dispatch - 1].target < dispatch));
 }
 /* 3.6/3.7: the outer try's protected body is a terminal inner try/finally
  * whose final suite is empty. The inner block never sends a POP_BLOCK on

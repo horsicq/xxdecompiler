@@ -660,7 +660,7 @@ static bool tree_expr(tree_proof *t, const py_expr *e, uint32_t ctx, unsigned de
     if (depth > 64 || !spend(&t->table)) return false;
     if (e->first_op < t->table.c->norm.count && e->kind != PE_COMPREHENSION)
         t->source_owner[e->first_op] = ctx;
-    if (e->kind == PE_COMPREHENSION && !(e->flags & 1))
+    if (e->kind == PE_COMPREHENSION && !(e->flags & (1u | 16u)))
     {
         py_table_region *record = NULL;
         for (py_table_region *r = t->table.s->table_regions; r; r = r->next)
@@ -973,6 +973,10 @@ static bool region_owner(tree_proof *t, const py_table_region *record, uint32_t 
         }
         if (in_span(pc, record->comp_restore, record->comp_restore_end)
             || in_span(pc, record->comp_handler, record->comp_handler_end)) value = record->parent_label, found = true;
+        if (pc >= record->comp_restore_end && pc < record->comp_handler && n->ops[pc].id == OP(JUMP_BACKWARD)
+            && n->ops[pc].target >= record->comp_first && n->ops[pc].target < record->comp_end
+            && t->table.owner[pc] != PY_NO_INDEX)
+            value = label(t, record->comp_handler, record->comp_depth, 0), found = true;
         if (found) *role = 4;
     }
     if (cleanup)
@@ -1161,6 +1165,17 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
             }
             if (!exit_marker) return reject(&t.table, pc, "exception table retains a non-raising terminal marker");
         }
+        bool comp_latch = false;
+        if (c->norm.ops[pc].id == OP(JUMP_BACKWARD) && t.table.owner[pc] != PY_NO_INDEX)
+            for (size_t j = 0; j < t.region_count; j++)
+            {
+                if (!spend(&t.table)) goto limit;
+                const py_table_region *record = t.regions[j];
+                const py_expr *ce = record->comprehension;
+                if (ce && pc >= record->comp_restore_end && pc < record->comp_handler
+                    && c->norm.ops[pc].target >= record->comp_first && c->norm.ops[pc].target < record->comp_end)
+                { comp_latch = true; break; }
+            }
         uint32_t expected;
         uint32_t machine = t.base;
         unsigned machine_role = 0;
@@ -1317,12 +1332,14 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
             if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && e && e->exit_set
                 && e->statement_kind == PS_IF + 1u && op->id == OP(JUMP_FORWARD)) expected = e->exit_label;
             if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && t.table.empty[pc] && !popped_clause
+                && !op->comp_filter_jump
                 && (op->id == OP(JUMP_FORWARD) || op->id == OP(JUMP_BACKWARD_NO_INTERRUPT)) && !manager_exit_jump
                 && (!e || e->statement_kind != PS_IF + 1u)
                 && (!e || (e->statement_kind != PS_BREAK + 1u && e->statement_kind != PS_CONTINUE + 1u))
                 && !(pc && c->norm.ops[pc - 1].raw.id == OP(POP_EXCEPT))
                 && !(pc >= 4 && clear_name(&c->norm, pc - 4))) expected = PY_NO_INDEX;
-            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 12) && op->id == OP(JUMP_BACKWARD)
+            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 12) && op->id == OP(JUMP_BACKWARD) && !comp_latch
+                && !op->comp_filter_jump
                 && (!e || (e->statement_kind != PS_CONTINUE + 1u && e->statement_kind != PS_BREAK + 1u))
                 && t.table.empty[pc] && expected < t.table.count && !wrapper(&t.table, expected))
             {
@@ -1344,7 +1361,8 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
                 uint32_t pop = c->norm.ops[pc - 1].id == OP(POP_EXCEPT) ? pc - 1 : pc - 4;
                 expected = restored_jump_owner(&t.table, op, t.table.owner[pop]);
             }
-            else if (op->id == OP(JUMP_BACKWARD) && t.table.empty[pc]
+            else if (op->id == OP(JUMP_BACKWARD) && t.table.empty[pc] && !comp_latch
+                && !op->comp_filter_jump
                 && !popped_clause
                 && !(t.table.leaders[pc] & 2)
                 && !(pc && c->norm.ops[pc - 1].raw.id == OP(JUMP_FORWARD))
@@ -1384,6 +1402,7 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
                 if (r && r->with && in_span(pc, r->dispatch, r->handler_end))
                     expected = record->exit_set ? record->exit_label : record->parent_label;
             }
+        if (op->comp_filter_jump && actual == PY_NO_INDEX) expected = PY_NO_INDEX;
         if (equal_owner(&t.table, actual, expected)) continue;
         if ((c->norm.ops[pc].id == OP(SWAP) || (c->norm.ops[pc].id == OP(POP_TOP)
                 && (!e || !e->set || !e->statement_kind || e->statement_kind == PS_BREAK + 1u))) && return_plumbing(&t, pc))

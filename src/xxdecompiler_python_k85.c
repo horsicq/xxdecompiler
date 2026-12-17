@@ -214,6 +214,14 @@ bool py_k85_review(py_source *s, py_code *c)
             if (none < 0) goto limit;
             if (none)
             {
+                /* A chained comparison's success path jumps over its POP_TOP
+                 * cleanup and that cleanup's copy of the implicit return to
+                 * an empty true suite's own return block (source `if a < b: pass`). */
+                bool chain_pass = j && (ops[j - 1].flags & PY_COND) && ops[j - 1].target != p->target
+                    && p->target == j + 4 && ops[j + 1].id == OP(POP_TOP)
+                    && ops[j + 2].id == OP(LOAD_CONST) && k85_none(s, c, ops[j + 2].arg)
+                    && ops[j + 3].id == OP(RETURN_VALUE);
+                if (chain_pass) continue;
                 py_reason(c->result, p, "unconditional jump aims at a bare return None block the compiler copies into it");
                 return false;
             }

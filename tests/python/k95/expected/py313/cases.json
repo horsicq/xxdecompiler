@@ -222,8 +222,8 @@
   ],
   [
    "near_disjunction",
-   "fallback",
-   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge"
+   "verified",
+   ""
   ],
   [
    "near_return",

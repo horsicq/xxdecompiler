@@ -75,7 +75,7 @@ struct py_comp_clause
     uint8_t legacy_join;
     /* K33: rejection edge provenance of a filter and its proven line layout. */
     uint32_t branch;
-    bool plain_edge, latch_edge, line_break;
+    bool plain_edge, latch_edge, line_break, target_break;
 };
 struct py_expr
 {
@@ -132,8 +132,12 @@ typedef struct py_handler
 #define PY_STMT_DEAD_NAMES_GUARD UINT32_C(0x10000000)
 /* Leading folded `if True:` wrapper reconstructed from a leading NOP marker. */
 #define PY_STMT_FOLDED_LEADING_IF UINT32_C(0x04000000)
+/* 3.10: an empty if suite compiled on one line (no body NOP). */
+#define PY_STMT_INLINE_PASS UINT32_C(0x02000000)
 /* Synthetic dead-name test literal whose constant use is elided by the compiler. */
 #define PY_EXPR_FOLDED_DEAD_TEST UINT32_C(0x80000000)
+/* Proven source line boundary between two chained assertions joined by and. */
+#define PY_EXPR_ASSERT_AND_LINES UINT32_C(0x40000000)
 
 typedef struct py_stmt
 {
@@ -338,6 +342,9 @@ bool py_cleanup_branch_tail(const py_code *, uint32_t, uint32_t, uint32_t *);
 int py_cleanup_region(py_source *, py_code *, size_t, uint32_t, uint32_t, py_expr **, size_t *, py_loop *, unsigned, uint32_t *);
 bool py_exception_preflight(const py_norm *, xxdecompiler_unit_code_result *);
 void py_exception_returns(py_source *, py_code *);
+/* Factor a compiler-duplicated assignment tail from an if/else whose second
+ * arm is a bare try/except (with the return copy in the handler). */
+void py_exc_factor_if_try_none(py_source *, py_code *);
 int py_exception_region(py_source *, py_code *, size_t, uint32_t, uint32_t, py_loop *, unsigned, uint32_t *);
 bool py_exception_loop_latch(py_code *, py_loop *, uint32_t);
 bool py_exception_loop_exit(const py_code *, const py_loop *, uint32_t);
@@ -345,6 +352,7 @@ bool py_recover_range(py_source *, py_code *, size_t, uint32_t, uint32_t, py_exp
 bool py_comprehension_name(const char *);
 py_expr *py_comprehension_child(py_source *, py_expr *, py_expr *, unsigned);
 bool py_comprehension_inline(py_source *, py_code *, size_t, uint32_t, py_expr *, size_t, py_expr **, uint32_t *, bool *, unsigned);
+bool py_comprehension_inline_plain(py_source *, py_code *, size_t, uint32_t, py_expr *, size_t, py_expr **, uint32_t *, unsigned);
 bool py_legacy_class_qualname(py_source *, py_code *, const char *);
 bool py_print_comprehension(py_source *, xdc_writer *, py_expr *, unsigned);
 py_expr *py_new_expr(py_source *, py_expr_kind);

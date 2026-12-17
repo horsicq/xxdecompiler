@@ -46,6 +46,12 @@ bool py_source_edge_proof(py_source *s, py_code *c)
             || c->norm.ops[pc + 1].id != OP(NOP)) continue;
         const py_op *tail = c->norm.ops + p->target;
         if ((tail->flags & (PY_JUMP | PY_COND)) != PY_JUMP || tail->target >= pc) continue;
+        /* A distinct backward latch directly before the target is the split
+         * branch-exit latch whose placement and handler edges remain unproven.
+         * When the protected suite's own normal continuation falls through
+         * into the shared loop latch, the branch simply skips that suite. */
+        const py_op *before = c->norm.ops + p->target - 1;
+        if ((before->flags & (PY_JUMP | PY_COND)) != PY_JUMP) continue;
         for (size_t i = 0; i < c->exception_count; i++)
         {
             if (!s->work) goto limit;

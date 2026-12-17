@@ -29,6 +29,7 @@ typedef struct py_op
     bool gen_gap;
     bool cleanup_gap;
     bool cleanup_copy_gap;
+    bool comp_filter_jump; /* Comprehension filter jump retained in the protected range. */
     bool input_restore; /* R4: STORE_FAST consumes a possibly-unbound saved local. */
     xxbyte_instruction raw;
 } py_op;

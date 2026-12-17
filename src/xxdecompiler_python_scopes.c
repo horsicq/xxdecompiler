@@ -411,6 +411,13 @@ static bool pattern_keys(name_order *o, py_expr *e, unsigned depth)
     o->atomic_constant = saved;
     return ok;
 }
+/* A 3.10-3.13 folded positional tuple of an expanded call is printed as its
+ * separate positional arguments. Its original constant slot is a trailing
+ * peephole-folded tuple, not a source literal at the call position. */
+static bool expanded_call_tuple(const py_expr *e)
+{
+    return e && e->kind == PE_TUPLE && (e->flags & 2) && e->object;
+}
 static bool table_expression(void *context, py_expr *e, unsigned depth)
 {
     return expr((name_order *)context, e, depth);
@@ -438,8 +445,27 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
     py_table_visitor visitor = {o, table_expression, table_constant};
     int history = o->legacy ? 0 : py_tables_expression(o->s, o->c, e, depth, &visitor);
     if (history) return history > 0;
+    if (expanded_call_tuple(e) && o->check_constants && !o->dead && o->late_tuples)
+    {
+        /* The tuple slot belongs to the trailing folded suffix; the separate
+         * positional arguments below are the actual source constants. A
+         * folded call can also reuse a later literal tuple's constant slot,
+         * which is claimed by that literal at its own source position. */
+        uint32_t slot = 0;
+        int found = py_shape_constant_slot(o->s, o->c, e->object, &slot);
+        if (found < 0) return false;
+        if (found > 0 && slot < o->c->view.metadata.const_count && o->late_tuples[slot])
+        {
+            if (!o->constants[slot])
+            {
+                if (slot != o->late_next) return false;
+                o->constants[slot] = 1;
+                o->late_next = slot + 1;
+            }
+        }
+    }
     if (o->check_constants && (e->kind == PE_LIST || e->kind == PE_SET || e->kind == PE_TUPLE) && (e->flags & 0x400)) return false;
-    if ((e->kind == PE_LIST || e->kind == PE_SET || e->kind == PE_TUPLE) && e->object)
+    if ((e->kind == PE_LIST || e->kind == PE_SET || e->kind == PE_TUPLE) && e->object && !expanded_call_tuple(e))
     {
         if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && e->kind != PE_SET)
         {
@@ -630,8 +656,8 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
             && constant(o, o->s->codes[e->type_scope - 1].view.object, depth + 1);
         return defaults(o, e->a, depth + 1) && keyword_defaults(o, e->b, depth + 1)
             && (((o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !e->deferred_annotations)
-                    || o->c->view.mode <= XXBYTE_PYTHON_MODE(3, 11))
-                ? defaults(o, e->c, depth + 1)
+                    || o->c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
+                ? defaults(o, e->deferred_annotations ? e->deferred_annotations : e->c, depth + 1)
                 : expr(o, e->deferred_annotations ? e->deferred_annotations : e->c, depth + 1))
             && constant(o, o->s->codes[e->code].view.object, depth + 1)
             && (!e->object || constant(o, e->object, depth + 1));
@@ -708,7 +734,7 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
             /* K42: 3.10-3.13 fold the empty positional tuple of a keyword-only
              * expanded call after code generation; py_fold_call proved it is
              * the last pool slot, so it claims no source position here. */
-            int late = py_k42_late_empty_tuple(o->s, o->c, e, i, o->constants);
+            int late = py_k42_late_empty_tuple(o->s, o->c, e, i, o->constants, o->late_tuples, &o->late_next);
             if (late < 0) return false;
             if (late) continue;
             if (!expr(o, e->items[i], depth + 1)) return false;
@@ -717,7 +743,15 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
          * or True then False (any) before the slow path's call. */
         if (fast >= 3 && o->check_constants && !o->dead
             && (!bool_constant(o, fast == 4) || !bool_constant(o, fast == 3))) return false;
-        return !e->object || constant(o, e->object, depth + 1);
+        if (!e->object) return true;
+        {
+            /* CALL_FUNCTION_KW/CALL_KW key names are compiler-generated. */
+            bool saved = o->atomic_constant;
+            o->atomic_constant = true;
+            bool ok = constant(o, e->object, depth + 1);
+            o->atomic_constant = saved;
+            return ok;
+        }
     }
     case PE_WALRUS: return expr(o, e->b, depth + 1) && expr(o, e->a, depth + 1);
     case PE_AWAIT: case PE_YIELD_FROM: /* K91: 3.14 generates the None sent to the awaitable or subiterator here. */
@@ -1202,59 +1236,15 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
  * tuples; the traversal still has to encounter each slot in suffix order. */
 static uint8_t *late_tuple_suffix(py_source *s, py_code *c)
 {
-    if (!s || !c || c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
-        || !c->view.metadata.const_count || c->view.metadata.const_count > 4096) return NULL;
-    uint32_t count = c->view.metadata.const_count, start = count;
-    while (start)
-    {
-        uint32_t candidate = start - 1;
-        bool generated = false;
-        for (size_t pc = 0; pc < c->norm.count && !generated; ++pc)
-        {
-            const py_op *op = c->norm.ops + pc;
-            if (op->id == XXBYTE_PYTHON_ID_KW_NAMES && op->arg == candidate) generated = true;
-            else if (op->id == XXBYTE_PYTHON_ID_LOAD_CONST && op->arg == candidate && pc + 1 < c->norm.count)
-            {
-                uint32_t next_id = c->norm.ops[pc + 1].raw.id;
-                generated = next_id == XXBYTE_PYTHON_ID_CALL_FUNCTION_KW || next_id == XXBYTE_PYTHON_ID_BUILD_CONST_KEY_MAP
-                    || next_id == XXBYTE_PYTHON_ID_IMPORT_NAME || next_id == XXBYTE_PYTHON_ID_CALL_KW
-                    || next_id == XXBYTE_PYTHON_ID_MATCH_CLASS;
-            }
-        }
-        if (generated) break;
-        if (!s->work) return NULL;
-        --s->work;
-        xxbyte_python_object object;
-        xxbyte_python_object_desc d;
-        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], candidate, &object) != XXBYTE_STATUS_OK
-            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_TUPLE)
-            break;
-        bool flat = true;
-        for (uint32_t i = 0; flat && i < d.count; i++)
-        {
-            if (!s->work) return NULL;
-            --s->work;
-            xxbyte_python_object child;
-            xxbyte_python_object_desc cd;
-            if (xxbyte_python_object_child(s->file, object, i, &child) != XXBYTE_STATUS_OK
-                || xxbyte_python_object_info(s->file, child, &cd) != XXBYTE_STATUS_OK) return NULL;
-            switch (cd.kind)
-            {
-            case XXBYTE_PYTHON_OBJECT_INT: case XXBYTE_PYTHON_OBJECT_LONG: case XXBYTE_PYTHON_OBJECT_FLOAT:
-            case XXBYTE_PYTHON_OBJECT_STR: case XXBYTE_PYTHON_OBJECT_BYTES: case XXBYTE_PYTHON_OBJECT_NONE:
-            case XXBYTE_PYTHON_OBJECT_TRUE: case XXBYTE_PYTHON_OBJECT_FALSE:
-                break;
-            default: flat = false; break;
-            }
-        }
-        if (!flat) break;
-        --start;
-    }
-    if (start == count) return NULL;
+    int first = py_k42_late_tuple_start(s, c);
+    if (first < 0 || !c || !c->view.metadata.const_count
+        || c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)) return NULL;
+    uint32_t count = c->view.metadata.const_count;
+    if ((uint32_t)first >= count) return NULL;
     uint8_t *mask = (uint8_t *)xdc_arena_alloc(&s->arena, count + 1);
     if (!mask) return NULL;
     memset(mask, 0, count + 1);
-    for (uint32_t i = start; i < count; i++) mask[i] = 1;
+    for (uint32_t i = (uint32_t)first; i < count; i++) mask[i] = 1;
     return mask;
 }
 

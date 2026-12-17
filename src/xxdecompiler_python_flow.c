@@ -9,6 +9,7 @@
 #include "xxdecompiler_python_k74.h"
 #include "xxdecompiler_python_k83.h"
 #include "xxdecompiler_python_k89.h"
+#include "xxdecompiler_python_k42.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 typedef struct flow
@@ -348,6 +349,97 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
     return true;
 }
 
+static bool call_constant_slot(const py_code *c, const py_expr *e, uint32_t *slot)
+{
+    if (!e || e->kind != PE_CONST || e->first_op >= c->norm.count) return false;
+    const py_op *op = c->norm.ops + e->first_op;
+    if (op->id != OP(LOAD_CONST) || op->arg >= c->view.metadata.const_count) return false;
+    *slot = op->arg;
+    return true;
+}
+static int keyword_constants_before(py_source *s, py_code *c, const py_expr *e,
+    uint32_t limit, bool *any, unsigned depth)
+{
+    if (!e) return 1;
+    if (depth > 64) return -1;
+    if (!s->work) return -1;
+    --s->work;
+    if (e->kind == PE_CONST)
+    {
+        uint32_t slot = 0;
+        int found = py_shape_constant_slot(s, c, e->object, &slot);
+        if (found < 0) return -1;
+        if (!found || slot >= limit) return 0;
+        *any = true;
+        return 1;
+    }
+    if (e->kind == PE_FUNCTION || e->kind == PE_ANNOTATION || e->kind == PE_COMPREHENSION) return 1;
+    if (e->object)
+    {
+        uint32_t slot = 0;
+        int found = py_shape_constant_slot(s, c, e->object, &slot);
+        if (found < 0) return -1;
+        if (found && slot >= limit) return 0;
+    }
+    int sub = keyword_constants_before(s, c, e->a, limit, any, depth + 1);
+    if (sub <= 0) return sub;
+    sub = keyword_constants_before(s, c, e->b, limit, any, depth + 1);
+    if (sub <= 0) return sub;
+    sub = keyword_constants_before(s, c, e->c, limit, any, depth + 1);
+    if (sub <= 0) return sub;
+    for (size_t i = 0; i < e->count; ++i)
+    {
+        sub = keyword_constants_before(s, c, e->items[i], limit, any, depth + 1);
+        if (sub <= 0) return sub;
+    }
+    return 1;
+}
+/* 3.10-3.13 peephole-folded constant tuples used as an expanded call's
+ * positional arguments are appended to the constant-pool tuple suffix, or
+ * reuse an existing tuple constant from a later literal display. On
+ * 3.10/3.11 every element also retains its separate earlier scalar slot.
+ * Returns 1 for a proven folded positional tuple, 0 otherwise, -1 on a work
+ * limit. */
+static int folded_call_tuple(py_source *s, py_code *c, const py_expr *e,
+    const py_expr *keywords, uint32_t *slot)
+{
+    xxbyte_python_object_desc d;
+    if (!e || e->kind != PE_CONST) return 0;
+    if (xxbyte_python_object_info(s->file, e->object, &d) != XXBYTE_STATUS_OK) return 0;
+    if (d.kind != XXBYTE_PYTHON_OBJECT_TUPLE || !d.count || d.count > PY_MAX_STACK) return 0;
+    uint32_t tuple_slot;
+    if (!call_constant_slot(c, e, &tuple_slot)) return 0;
+    int late = py_k42_late_tuple_start(s, c);
+    if (late < 0) return -1;
+    bool tail = (int)tuple_slot >= late;
+    bool elements = true;
+    if (!tail || c->view.mode < XXBYTE_PYTHON_MODE(3, 12))
+        for (uint32_t i = 0; i < d.count; ++i)
+        {
+            xxbyte_python_object child;
+            uint32_t child_slot = 0;
+            int found;
+            if (xxbyte_python_object_child(s->file, e->object, i, &child) != XXBYTE_STATUS_OK) return 0;
+            found = py_shape_constant_slot(s, c, child, &child_slot);
+            if (found < 0) return -1;
+            if (!found || child_slot >= tuple_slot) { elements = false; break; }
+        }
+    if (tail)
+    {
+        if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12) && !elements) return 0;
+    }
+    else
+    {
+        bool any = false;
+        int ordered;
+        if (!elements || !keywords) return 0;
+        ordered = keyword_constants_before(s, c, keywords, tuple_slot, &any, 0);
+        if (ordered < 0) return -1;
+        if (!ordered || !any) return 0;
+    }
+    *slot = tuple_slot;
+    return 1;
+}
 /* Fold the call protocol with value identities still on the typed stack.
  * Region recovery decides whether the result is a definition or an expression. */
 py_expr *py_fold_call(py_source *s, py_code *c, const py_op *p, py_expr **stack, size_t *depth, py_expr **keywords)
@@ -422,20 +514,60 @@ py_expr *py_fold_call(py_source *s, py_code *c, const py_op *p, py_expr **stack,
     if (p->id == OP(CALL_FUNCTION_EX))
     {
         xxbyte_python_object_desc tuple;
-        xxbyte_python_object last;
         if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && argc == 2
             && e->items[0]->kind == PE_TUPLE && !e->items[0]->count)
             e->flags |= 4;
+        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && argc
+            && e->items[0]->kind == PE_CONST
+            && xxbyte_python_object_info(s->file, e->items[0]->object, &tuple) == XXBYTE_STATUS_OK
+            && tuple.kind == XXBYTE_PYTHON_OBJECT_TUPLE && tuple.count)
+        {
+            uint32_t slot = 0;
+            int folded = folded_call_tuple(s, c, e->items[0], argc == 2 ? e->items[1] : NULL, &slot);
+            if (folded < 0) return NULL;
+            if (folded)
+            {
+                py_expr *value = e->items[0], *expanded = py_new_expr(s, PE_TUPLE);
+                if (!expanded || !(expanded->items = py_items(s, tuple.count))) return NULL;
+                expanded->count = tuple.count;
+                expanded->flags |= 2;
+                expanded->object = value->object;
+                expanded->identity = value->identity;
+                expanded->first_op = value->first_op;
+                for (uint32_t i = 0; i < tuple.count; ++i)
+                {
+                    xxbyte_python_object child;
+                    if (xxbyte_python_object_child(s->file, value->object, i, &child) != XXBYTE_STATUS_OK
+                        || !(expanded->items[i] = py_constant(s, child))) return NULL;
+                }
+                e->items[0] = expanded;
+            }
+        }
         if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && argc == 2 && e->items[0]->kind == PE_CONST
             && xxbyte_python_object_info(s->file, e->items[0]->object, &tuple) == XXBYTE_STATUS_OK
             && tuple.kind == XXBYTE_PYTHON_OBJECT_TUPLE && !tuple.count)
         {
-            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->view.metadata.const_count - 1, &last)
-                    != XXBYTE_STATUS_OK
-                || last != e->items[0]->object)
+            if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
             {
-                py_reason(c->result, p, "empty positional tuple has ambiguous constant-pool creation order");
-                return NULL;
+                uint32_t slot = 0;
+                int late = py_k42_late_tuple_start(s, c);
+                if (late < 0) return NULL;
+                if (!call_constant_slot(c, e->items[0], &slot) || (int)slot < late)
+                {
+                    py_reason(c->result, p, "empty positional tuple has ambiguous constant-pool creation order");
+                    return NULL;
+                }
+            }
+            else
+            {
+                xxbyte_python_object last;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->view.metadata.const_count - 1, &last)
+                        != XXBYTE_STATUS_OK
+                    || last != e->items[0]->object)
+                {
+                    py_reason(c->result, p, "empty positional tuple has ambiguous constant-pool creation order");
+                    return NULL;
+                }
             }
             e->flags |= 4;
         }

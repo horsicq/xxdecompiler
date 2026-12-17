@@ -76,6 +76,15 @@ static bool none_return(py_source *s, const py_stmt *st)
         && d.kind == XXBYTE_PYTHON_OBJECT_NONE;
 }
 
+static bool k53_none_exit(py_source *s, const py_code *c, uint32_t at)
+{
+    if (at + 1 >= c->norm.count || c->norm.ops[at].id != OP(LOAD_CONST)
+        || c->norm.ops[at + 1].id != OP(RETURN_VALUE)) return false;
+    xxbyte_python_object object;
+    xxbyte_python_object_desc d;
+    return xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->norm.ops[at].arg, &object) == XXBYTE_STATUS_OK
+        && xxbyte_python_object_info(s->file, object, &d) == XXBYTE_STATUS_OK && d.kind == XXBYTE_PYTHON_OBJECT_NONE;
+}
 /* No exception-table producer: an await/yield (3.12+ SEND cleanup), an
  * inline comprehension (3.12+) or a nested protected statement would be laid
  * out among the handlers differently in the two spellings. */
@@ -275,7 +284,11 @@ int py_k53_chain_terminal(py_source *s, py_code *c, size_t index, uint32_t pc, u
     if (marker) ++body;
     /* The true suite follows the last test and ends in a frame exit. Its
      * edges stay inside it and it has no loop. */
-    if (!(ops[cleanup - 1].flags & PY_STOP) || failure <= cleanup || failure >= end) return 0;
+    bool at_or_beyond = failure >= end && failure + 2 <= c->norm.count
+        && k53_none_exit(s, c, cleanup + 1) && k53_none_exit(s, c, failure)
+        && (failure == end || (failure == end + 2 && k53_none_exit(s, c, end)));
+    uint32_t limit = at_or_beyond ? c->norm.count : end;
+    if (!(ops[cleanup - 1].flags & PY_STOP) || failure <= cleanup || failure >= limit) return 0;
     if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) /* K98: 3.14 has no RETURN_CONST */
         && cleanup >= 2 && ops[cleanup - 1].id == OP(RETURN_VALUE)
         && ops[cleanup - 2].id == OP(LOAD_CONST) && ops[cleanup - 1].raw.id != OP(RETURN_CONST))
@@ -313,8 +326,8 @@ int py_k53_chain_terminal(py_source *s, py_code *c, size_t index, uint32_t pc, u
     if (failure == origin && py_k98_copied_exit(s, c, origin)) return 0; /* K98: 3.14 copies a small exit into the jump */
     if (failure != origin)
     {
-        while (failure + length < end && length < K53_COPY_CAP && !(ops[failure + length].flags & PY_STOP)) ++length;
-        if (failure + length >= end || length >= K53_COPY_CAP) return 0;
+        while (failure + length < limit && length < K53_COPY_CAP && !(ops[failure + length].flags & PY_STOP)) ++length;
+        if (failure + length >= limit || length >= K53_COPY_CAP) return 0;
         ++length;
         if (origin + length > failure || !(ops[failure - 1].flags & PY_STOP)) return 0;
         for (uint32_t j = 0; j < length; ++j)
@@ -335,7 +348,8 @@ int py_k53_chain_terminal(py_source *s, py_code *c, size_t index, uint32_t pc, u
         bool test = j == pc || j == final;
         for (unsigned k = 0; k < count; ++k) test |= j == tests[k];
         if (t > pc && t <= cleanup && !(test && t == cleanup) && !(j >= body && j < cleanup && t >= body && t < cleanup)) return 0;
-        if (length && t >= failure && t < failure + length && !(j == final && t == failure)) return 0;
+        if (length && t >= failure && t < failure + length && !(j == final && t == failure)
+            && !(at_or_beyond && j < pc && t == failure)) return 0;
     }
     py_code *inner = py_part_code(s, c);
     if (!inner) return -1;

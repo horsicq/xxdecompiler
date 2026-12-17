@@ -15,9 +15,22 @@ uint32_t py_comp_value_join(const py_code *c, uint32_t pc, uint32_t end)
     if (previous && ops[previous - 1].id == OP(TO_BOOL)) --previous;
     if (previous && ops[previous - 1].id == OP(COPY) && ops[previous - 1].arg == 1
         && ops[pc + 1].id == OP(POP_TOP)) return p->target;
+    /* A chained comparison filter also places an unconditional body jump
+     * before its cleanup POP_TOP, but that cleanup jumps to the loop latch or
+     * header rather than joining a value: leave the test for the filter proof. */
+    if (ops[p->target].id == OP(POP_TOP) && p->target + 1 < end)
+    {
+        const py_op *cleanup = ops + p->target + 1;
+        if ((cleanup->flags & (PY_JUMP | PY_COND)) == PY_JUMP
+            && (cleanup->target == end - 1 || cleanup->target <= pc
+                || (cleanup->target < end && cleanup->target < c->norm.count
+                    && (ops[cleanup->target].flags & (PY_JUMP | PY_COND)) == PY_JUMP
+                    && ops[cleanup->target].target <= pc))) return pc;
+    }
     const py_op *tail = ops + p->target - 1;
     if ((tail->flags & (PY_JUMP | PY_COND)) == PY_JUMP
-        && tail->target > p->target && tail->target < end) return tail->target;
+        && tail->target > p->target && tail->target < end)
+        return tail == p + 1 ? pc : tail->target;
     return pc;
 }
 /* An OR filter has forward success edges to one body entry, and exactly
@@ -34,8 +47,11 @@ int py_comp_or_filter(py_source *s, py_code *c, size_t index, uint32_t branch,
         if (last == at) return 0;
         --last;
     }
+    bool latch_reject = !explicit_reject && end > 0 && end <= c->norm.count && last < end - 1
+        && ops[last].target == end - 1 && (ops[end - 1].flags & (PY_JUMP | PY_COND)) == PY_JUMP
+        && ops[end - 1].target == header;
     if (!py_comp_truth_test(ops + last)
-        || ops[last].target != (explicit_reject ? accept : header)) return 0;
+        || ops[last].target != (explicit_reject ? accept : latch_reject ? end - 1 : header)) return 0;
     py_expr *value = py_comp_or_term(s, p, left, true);
     if (!value) return -1;
     uint32_t claimed = branch;

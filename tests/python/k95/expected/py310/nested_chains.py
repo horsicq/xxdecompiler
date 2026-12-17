@@ -41,34 +41,11 @@ def elif_arm(c, enabled):
         finish(c)
     return 3
 def near_disjunction(c, enabled):
-    # FALLBACK code object 7; creation site recovered; body unavailable
-    # control-flow region is not a recovered branch/loop shape: conditional value/stack merge
-    ...
-    # CPython 3.10, first line 50; 48 code bytes
-    # 000000  LOAD_FAST 1 (enabled)
-    # 000002  POP_JUMP_IF_TRUE 14 (to 28)
-    # 000004  LOAD_CONST 1 (0)
-    # 000006  LOAD_FAST 0 (c)
-    # 000008  DUP_TOP
-    # 000010  ROT_THREE
-    # 000012  COMPARE_OP 1 (<=)
-    # 000014  POP_JUMP_IF_FALSE 12 (to 24)
-    # 000016  LOAD_CONST 2 (5)
-    # 000018  COMPARE_OP 1 (<=)
-    # 000020  POP_JUMP_IF_FALSE 18 (to 36)
-    # 000022  JUMP_FORWARD 2 (to 28)
-    # 000024  POP_TOP
-    # 000026  JUMP_FORWARD 4 (to 36)
-    # 000028  LOAD_GLOBAL 0 (notify)
-    # 000030  LOAD_FAST 0 (c)
-    # 000032  CALL_FUNCTION 1
-    # 000034  POP_TOP
-    # 000036  LOAD_GLOBAL 1 (finish)
-    # 000038  LOAD_FAST 0 (c)
-    # 000040  CALL_FUNCTION 1
-    # 000042  POP_TOP
-    # 000044  LOAD_CONST 3 (None)
-    # 000046  RETURN_VALUE
+    'Near miss: a chain after "or" keeps its fallback.'
+    if enabled or 0 <= c <= 5:
+        notify(c)
+    finish(c)
+    return None
 def near_return(c, enabled):
     # FALLBACK code object 8; creation site recovered; body unavailable
     # control-flow region is not a recovered branch/loop shape: conditional value/stack merge

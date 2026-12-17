@@ -7,6 +7,70 @@ static bool jump(const py_op *op)
 {
     return (op->flags & (PY_JUMP | PY_COND)) == PY_JUMP;
 }
+static bool same_op(const py_op *a, const py_op *b)
+{
+    return a->id == b->id && a->arg == b->arg && a->flags == b->flags && !(a->flags & PY_JUMP);
+}
+/* 3.10 copies a short terminal return expression into a handler that falls
+ * through to the continuation after an enclosing branch. Match the copy to
+ * the jump target outside the try; it proves the skipped else suite. */
+static uint32_t cloned_return_target(py_source *s, const py_code *c, const py_try_region *r,
+    const exception_handler *h, uint32_t first, uint32_t end)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 10) || h->tail == PY_NO_INDEX || h->tail == PY_NO_INDEX - 1
+        || h->end <= h->tail || h->end > c->norm.count || h->end - h->tail > 8 || h->end - h->tail < 2
+        || h->pop == PY_NO_INDEX || h->pop == PY_NO_INDEX - 1 || h->tail != h->pop + 1) return 0;
+    uint32_t length = h->end - h->tail;
+    if (ops[h->end - 1].id != OP(RETURN_VALUE)) return 0;
+    int depth = 0;
+    for (uint32_t j = 0; j < length; j++)
+    {
+        if (!s->work) return 0;
+        --s->work;
+        const py_op *p = ops + h->tail + j;
+        if (p->id == OP(RETURN_VALUE))
+        {
+            if (j + 1 != length || depth != 1) return 0;
+            --depth;
+            continue;
+        }
+        if (p->flags & (PY_JUMP | PY_SETUP | PY_COND | PY_STOP | PY_GEN_SKIP | PY_GEN_EXPR)) return 0;
+        switch (p->id)
+        {
+        case OP(LOAD_FAST): case OP(LOAD_FAST_CHECK): case OP(LOAD_CONST): case OP(LOAD_NAME):
+        case OP(LOAD_GLOBAL): case OP(LOAD_DEREF):
+            if (j + 1 == length || ++depth > 2) return 0;
+            break;
+        default:
+            return 0;
+        }
+    }
+    if (depth) return 0;
+    uint32_t target = 0;
+    for (uint32_t j = 0; j < c->norm.count; j++)
+    {
+        if (!s->work) return 0;
+        --s->work;
+        const py_op *q = ops + j;
+        if (!(q->flags & PY_JUMP) || q->target <= first || q->target + length > c->norm.count) continue;
+        uint32_t t = q->target;
+        if (t >= h->first && t < h->end) continue;
+        if (t >= r->first && t < r->dispatch) continue;
+        bool same = true;
+        for (uint32_t k = 0; k < length; k++)
+        {
+            if (!s->work) return 0;
+            --s->work;
+            if (!same_op(ops + t + k, ops + h->tail + k)) { same = false; break; }
+        }
+        if (!same) continue;
+        if (target && target != t) return 0;
+        target = t;
+    }
+    (void)end;
+    return target;
+}
 
 uint32_t py_protected_legacy_else(py_source *s, const py_code *c,
     const py_try_region *r, uint32_t first, uint32_t end)
@@ -28,7 +92,16 @@ uint32_t py_protected_legacy_else(py_source *s, const py_code *c,
                 || (join && join != tail->target)) return 0;
             join = tail->target;
         }
-        else if (tail->id != OP(RETURN_VALUE) && tail->id != OP(RAISE_VARARGS)) return 0;
+        else if (tail->id == OP(RETURN_VALUE))
+        {
+            uint32_t cloned = cloned_return_target(s, c, r, h, first, end);
+            if (cloned)
+            {
+                if (join && join != cloned) return 0;
+                join = cloned;
+            }
+        }
+        else if (tail->id != OP(RAISE_VARARGS)) return 0;
     }
     return join;
 }

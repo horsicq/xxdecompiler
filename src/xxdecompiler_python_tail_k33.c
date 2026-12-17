@@ -74,7 +74,24 @@ bool py_comp_latch_layout(py_source *s, const py_code *c, py_expr *e)
      * a proper prefix. The first threaded filter must be a direct comparison
      * test: starting it on a new line is then the only layout difference,
      * and every later test inherits that line. */
-    if (!legacy_threading(c) || loops != 1 || asynchronous || !plain || !ordered || latches >= filters) return false;
+    if (!legacy_threading(c) || !plain || !ordered || latches >= filters) return false;
+    if (loops > 1 && asynchronous)
+    {
+        /* A nested loop comprehension moves the current line after the
+         * latched prefix: 3.11 records a target NOP, while 3.10 needs the
+         * explicit break before the nested clause. The threaded rejection
+         * edge proves that the following clause is on a later source line. */
+        py_comp_clause *after = NULL;
+        unsigned seen = 0;
+        for (py_comp_clause *cl = e->clauses; cl; cl = cl->next)
+            if (cl->filter && ++seen == latches) { after = cl->next; break; }
+        if (!after) return false;
+        if (after->filter && !comparison_test(c, after->branch)) return false;
+        if (!after->filter && !after->asynchronous && !after->target_break) return false;
+        if (!after->line_break && !after->target_break) after->line_break = true;
+        return true;
+    }
+    if (loops != 1 || asynchronous) return false;
     loops = 0;
     for (uint32_t i = 0; i < c->norm.count; i++)
     {

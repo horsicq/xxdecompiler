@@ -19,6 +19,15 @@ static bool supported(const py_code *c)
     return !c->exception_count && !c->norm.generator
         && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13);
 }
+static bool chain_region_protected(const py_code *c, uint32_t first, uint32_t last)
+{
+    for (size_t i = 0; i < c->exception_count; i++)
+    {
+        const py_exception *e = c->exceptions + i;
+        if ((e->target >= first && e->target < last) || (e->first < last && e->end > first)) return true;
+    }
+    return false;
+}
 static bool pop_test(const py_op *p)
 {
     return p->id == OP(POP_JUMP_IF_FALSE) || p->id == OP(POP_JUMP_IF_TRUE)
@@ -326,7 +335,7 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
         if (ops[j].id == OP(FOR_ITER) || ((ops[j].flags & PY_JUMP) && ops[j].target <= j)) return 0;
     }
     if (!stub && length == 2 && ops[copy].id == OP(LOAD_CONST)
-        && ops[copy + 1].id == OP(RETURN_VALUE) && (loop || end != c->norm.count))
+        && ops[copy + 1].id == OP(RETURN_VALUE) && (loop || end != c->norm.count) && failure != end)
     {
         xxbyte_python_object object;
         xxbyte_python_object_desc d;
@@ -456,9 +465,11 @@ int py_plain_chain_branch(py_source *s, py_code *c, size_t index, uint32_t pc, u
     py_expr **stack, size_t *top, py_loop *loop, unsigned depth, uint32_t *after)
 {
     const py_op *ops = c->norm.ops;
-    if ((!supported(c) && !py314_unprotected_input(s, c)) || depth >= 64 || *top != 2 || pc >= end || end > c->norm.count
-        || ops[pc].id != OP(POP_JUMP_IF_FALSE) || !stack[1] || stack[1]->kind != PE_COMPARE
-        || stack[0] != stack[1]->b) return 0;
+    bool protected_input = c->exception_count && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)
+        && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13);
+    if ((!supported(c) && !py314_unprotected_input(s, c) && !protected_input) || depth >= 64 || *top != 2
+        || pc >= end || end > c->norm.count || ops[pc].id != OP(POP_JUMP_IF_FALSE) || !stack[1]
+        || stack[1]->kind != PE_COMPARE || stack[0] != stack[1]->b) return 0;
     uint32_t cleanup = ops[pc].target;
     if (cleanup <= pc + 2 || cleanup + 1 >= end || ops[cleanup].id != OP(POP_TOP)) return 0;
     py_expr *chain = py_new_expr(s, PE_COMPARE_CHAIN), **values = py_items(s, PY_MAX_STACK);
@@ -508,10 +519,11 @@ int py_plain_chain_branch(py_source *s, py_code *c, size_t index, uint32_t pc, u
         true_end = tail_jump;
         join = ops[tail_jump].target;
         no_end = join;
-        if (true_end <= body || no_end <= else_start) return 0;
+        if (true_end < body || no_end <= else_start) return 0;
     }
     else if (!(ops[true_end - 1].flags & PY_STOP) || !(ops[end - 1].flags & PY_STOP))
         return 0;
+    if (protected_input && chain_region_protected(c, pc, join)) return 0;
     /* No outside edge may enter the chain operand region, cleanup block, or
      * either suite. Internal loop/branch edges inside a suite stay local. */
     for (uint32_t j = 0; j < c->norm.count; ++j)
@@ -532,6 +544,11 @@ int py_plain_chain_branch(py_source *s, py_code *c, size_t index, uint32_t pc, u
         for (unsigned k = 0; k < count; ++k) test_target |= j == tests[k];
         if (test_target && t == cleanup) continue;
         if (j == final && t == else_start) continue;
+        if (j >= join)
+        {
+            if (t >= pc && t < join) return 0;
+            continue;
+        }
         if (j < pc || j >= end) continue;
         return 0;
     }
@@ -539,8 +556,10 @@ int py_plain_chain_branch(py_source *s, py_code *c, size_t index, uint32_t pc, u
     py_code yes, no; part(&yes, c); part(&no, c);
     if (!stack_yes || !stack_no) return -1;
     size_t yes_top = 0, no_top = 0;
-    if (!py_recover_range(s, &yes, index, body, true_end, stack_yes, &yes_top, loop, depth + 1)
-        || yes_top || !yes.first) return -1;
+    bool empty_body = true_end == body;
+    if ((!empty_body && (!py_recover_range(s, &yes, index, body, true_end, stack_yes, &yes_top, loop, depth + 1)
+            || yes_top || !yes.first))
+        || (empty_body && !py_add_stmt(s, &yes, PS_PASS, NULL, NULL))) return -1;
     if (!py_recover_range(s, &no, index, else_start, no_end, stack_no, &no_top, loop, depth + 1)
         || no_top || !no.first) return -1;
     py_stmt *suffix = (tail_jump == PY_NO_INDEX && join == end && yes.seen_return && no.seen_return)

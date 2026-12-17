@@ -899,6 +899,21 @@ static bool prepare_legacy(py_source *s, py_code *c)
                     && ops[tail].id != OP(POP_TOP) && ops[tail].id != OP(POP_BLOCK) && !nonjump(ops + tail))
                     h->effectful_tail = true;
             }
+            if (h->bare && c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && h->tail != PY_NO_INDEX
+                && h->tail != PY_NO_INDEX - 1 && h->tail < h->end && ops[h->tail].id == OP(RETURN_VALUE))
+            {
+                bound = h->end = h->next = h->tail + 1;
+                h->effectful_tail = false;
+            }
+            else if (h->bare && c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && h->tail != PY_NO_INDEX
+                && h->tail != PY_NO_INDEX - 1 && h->tail < h->end && r->dispatch
+                && (ops[r->dispatch - 1].flags & PY_STOP)
+                && (ops[h->tail].id == OP(SETUP_FINALLY) || ops[h->tail].id == OP(SETUP_LOOP)
+                    || ops[h->tail].id == OP(SETUP_WITH) || ops[h->tail].id == OP(SETUP_ASYNC_WITH)))
+            {
+                bound = h->end = h->next = h->tail;
+                h->effectful_tail = false;
+            }
             if (h->bare)
                 for (size_t header = 0; header < c->block_count; header++)
                     if (c->loops[header * c->block_count + c->block_at[setup]] && !py_tail_bare_loop(s, c, r, h)
@@ -1087,6 +1102,119 @@ static void part(py_code *dest, const py_code *source)
 static bool same_op(const py_op *a, const py_op *b)
 {
     return a->id == b->id && a->arg == b->arg && a->flags == b->flags && !(a->flags & PY_JUMP);
+}
+static bool cloned_exit_op(const py_op *a, const py_op *b)
+{
+    if (same_op(a, b)) return true;
+    /* 3.12+ checks a handler's local load when the protected assignment
+     * may not have bound the local on every exceptional path. */
+    return a->arg == b->arg && a->flags == b->flags && !(a->flags & PY_JUMP)
+        && ((a->id == OP(LOAD_FAST) && b->id == OP(LOAD_FAST_CHECK))
+            || (a->id == OP(LOAD_FAST_CHECK) && b->id == OP(LOAD_FAST)));
+}
+/* 3.10-3.13 copy a short terminal return expression into a handler that
+ * falls through to the continuation outside an enclosing branch. The copied
+ * block is not source in the handler: claim it as a cloned exit of the
+ * matching jump target outside the try region. */
+static bool handler_outer_clone(py_source *s, py_code *c, const py_try_region *r, exception_handler *h,
+    uint32_t suite_end)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || suite_end <= h->tail || suite_end > c->norm.count || suite_end - h->tail > 8
+        || suite_end - h->tail < 2) return false;
+    uint32_t length = suite_end - h->tail;
+    int depth = 0;
+    for (uint32_t j = 0; j < length; j++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *p = ops + h->tail + j;
+        if (p->id == OP(RETURN_VALUE))
+        {
+            if (j + 1 != length || depth != 1) return false;
+            --depth;
+            continue;
+        }
+        if (p->flags & (PY_JUMP | PY_SETUP | PY_COND | PY_STOP | PY_GEN_SKIP | PY_GEN_EXPR)) return false;
+        switch (p->id)
+        {
+        case OP(LOAD_FAST): case OP(LOAD_FAST_CHECK): case OP(LOAD_CONST): case OP(LOAD_NAME):
+        case OP(LOAD_GLOBAL): case OP(LOAD_DEREF):
+            if (j + 1 == length || ++depth > 2) return false;
+            break;
+        default:
+            return false;
+        }
+    }
+    if (depth) return false;
+    uint32_t source = PY_NO_INDEX;
+    for (uint32_t j = 0; j < c->norm.count; j++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *q = ops + j;
+        if (!(q->flags & PY_JUMP) || q->target >= c->norm.count || q->target + length > c->norm.count) continue;
+        uint32_t t = q->target;
+        if (t >= h->first && t < h->end) continue;
+        if (t >= r->first && t < r->dispatch) continue;
+        if (t >= r->after && t < r->after) continue;
+        bool same = true;
+        for (uint32_t k = 0; k < length; k++)
+        {
+            if (!s->work) return false;
+            --s->work;
+            if (!same_op(ops + t + k, ops + h->tail + k)) { same = false; break; }
+        }
+        if (!same) continue;
+        if (source == PY_NO_INDEX) source = t;
+        else if (source != t) return false;
+    }
+    if (source == PY_NO_INDEX) return false;
+    for (uint32_t j = 0; j < length; j++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        c->owners[h->tail + j] = PY_NO_INDEX;
+        c->exc_skip[h->tail + j] = 1;
+        c->edges[h->tail + j] = (py_edge_annotation){PY_EDGE_CLONED_EXIT, source + j, PY_NO_INDEX};
+    }
+    return true;
+}
+/* 3.13 appends class plumbing (__static_attributes__ tuple and the implicit
+ * None return) behind a terminal protected suite. The handler's fallthrough
+ * copy belongs to the class body, not the handler; the printed class
+ * regenerates it from the recovered suite. */
+static bool class_static_tail(py_source *s, py_code *c, exception_handler *h, uint32_t suite_end)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 13) || !c->class_body || h->tail == PY_NO_INDEX
+        || h->tail == PY_NO_INDEX - 1 || suite_end <= h->tail || suite_end - h->tail != 4) return false;
+    uint32_t at = h->tail;
+    if (ops[at].id != OP(LOAD_CONST) || ops[at + 1].id != OP(STORE_NAME) || ops[at + 2].id != OP(LOAD_CONST)
+        || ops[at + 3].id != OP(RETURN_VALUE) || !(ops[at + 3].flags & PY_STOP)) return false;
+    for (uint32_t j = at; j < suite_end; j++)
+        if (!s->work) return false;
+        else --s->work;
+    xxbyte_python_object object, attributes;
+    xxbyte_python_object name;
+    xxbyte_python_object_desc d;
+    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[at].arg, &attributes) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, attributes, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_TUPLE
+        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[at + 2].arg, &object) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_NONE
+        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_NAMES], ops[at + 1].arg, &name) != XXBYTE_STATUS_OK)
+        return false;
+    const char *text = py_text(s, name, false);
+    if (!text || strcmp(text, "__static_attributes__")) return false;
+    c->static_attributes = attributes;
+    for (uint32_t j = at; j < suite_end; j++)
+    {
+        c->owners[j] = PY_NO_INDEX;
+        c->exc_skip[j] = 1;
+        c->edges[j] = (py_edge_annotation){PY_EDGE_NONE, PY_NO_INDEX, PY_NO_INDEX};
+    }
+    return true;
 }
 static py_stmt *append_try(py_source *s, py_code *c)
 {
@@ -1331,7 +1459,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         {
             if (h->pop == PY_NO_INDEX || h->pop == PY_NO_INDEX - 1 || h->tail >= h->end) continue;
             uint32_t n = 0;
-            while (n < common && n < h->end - h->tail && same_op(ops + normal_end - 1 - n, ops + h->end - 1 - n)) ++n;
+            while (n < common && n < h->end - h->tail && cloned_exit_op(ops + normal_end - 1 - n, ops + h->end - 1 - n)) ++n;
             if (n < common) common = n;
         }
         bool tail = false;
@@ -1417,7 +1545,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                 {
                     if (!s->work) goto refuse;
                     --s->work;
-                    cloned = same_op(ops + normal_end - common + j, ops + h->tail + j);
+                    cloned = cloned_exit_op(ops + normal_end - common + j, ops + h->tail + j);
                 }
                 normal_common = !cloned && py_k71_separate_tail(s, c, region, h, protected_end, normal_end) ? 0 : common;
                 if (cloned)
@@ -1511,7 +1639,46 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         --s->work;
         ++literal_first;
     }
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && normal_end <= region->dispatch
+    bool return_provenance = true;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && otherwise.first && otherwise.first->kind == PS_RETURN)
+    {
+        py_expr *value = otherwise.first->a;
+        xxbyte_python_object_desc vd;
+        if (!value || value->kind != PE_CONST
+            || xxbyte_python_object_info(s->file, value->object, &vd) != XXBYTE_STATUS_OK)
+            return_provenance = false;
+        else if (vd.kind != XXBYTE_PYTHON_OBJECT_NONE)
+        {
+            uint32_t slot = UINT32_MAX;
+            for (uint32_t i = 0; i < c->view.metadata.const_count; ++i)
+            {
+                xxbyte_python_object child;
+                if (!s->work) goto refuse;
+                --s->work;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &child)
+                        != XXBYTE_STATUS_OK) goto refuse;
+                if (child == value->object) { slot = i; break; }
+            }
+            if (slot == UINT32_MAX) return_provenance = false;
+            for (exception_handler *h = region->handlers; return_provenance && h; h = h->following)
+                for (uint32_t j = h->first; return_provenance && j < h->end && j < c->norm.count; ++j)
+                {
+                    xxbyte_python_object child;
+                    xxbyte_python_object_desc hd;
+                    if (!s->work) goto refuse;
+                    --s->work;
+                    if (ops[j].id != OP(LOAD_CONST) || ops[j].arg == slot) continue;
+                    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[j].arg, &child)
+                            != XXBYTE_STATUS_OK
+                        || xxbyte_python_object_info(s->file, child, &hd) != XXBYTE_STATUS_OK) goto refuse;
+                    if (hd.kind != XXBYTE_PYTHON_OBJECT_NONE && hd.kind != XXBYTE_PYTHON_OBJECT_CODE
+                        && ops[j].arg < slot) return_provenance = false;
+                }
+        }
+    }
+    if ((c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+            || (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && return_provenance))
+        && normal_end <= region->dispatch
         && normal_end == literal_first + 2 && ops[literal_first].id == OP(LOAD_CONST)
         && ops[literal_first + 1].id == OP(RETURN_VALUE)
         && otherwise.first && otherwise.first == otherwise.last && otherwise.first->kind == PS_RETURN)
@@ -1555,7 +1722,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         {
             bool same = suite_end >= h->tail && suite_end - h->tail >= common;
             for (uint32_t j = 0; same && j < common; j++)
-                same = same_op(ops + tail_first + j, ops + suite_end - common + j);
+                same = cloned_exit_op(ops + tail_first + j, ops + suite_end - common + j);
             if (same && !py_legacy_proof_handler_return(c, suite_end - common, suite_end))
             {
                 claim(c, suite_end - common, suite_end);
@@ -1585,6 +1752,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (h->effectful_tail && h->tail != PY_NO_INDEX && h->tail != PY_NO_INDEX - 1 && suite_end > h->tail)
         {
             if (py_legacy_protected_return(s, c, loop, h->tail, suite_end)) claim(c, h->tail, h->tail + 2);
+            else if (handler_outer_clone(s, c, region, h, suite_end)) { }
+            else if (class_static_tail(s, c, h, suite_end)) { }
             else
             {
                 py_reason(c->result, ops + h->tail, "effectful continuation after restoring exception state is not factored");
@@ -1690,4 +1859,77 @@ refuse:
     region->active = false;
     py_reason(c->result, ops + first, "try/except region, exit continuation or exact handler cleanup is not proven");
     return -1;
+}
+
+static bool factor_expr_same(const py_expr *a, const py_expr *b, unsigned depth)
+{
+    if (a == b) return true;
+    if (!a || !b || depth > 16 || a->kind != b->kind || a->flags != b->flags || a->arg != b->arg
+        || a->count != b->count) return false;
+    switch (a->kind)
+    {
+    case PE_NAME:
+        return a->text && b->text && !strcmp(a->text, b->text);
+    case PE_CONST:
+        return a->object == b->object;
+    case PE_ATTR:
+        return a->text && b->text && !strcmp(a->text, b->text) && factor_expr_same(a->a, b->a, depth + 1);
+    case PE_SUB:
+        return factor_expr_same(a->a, b->a, depth + 1) && factor_expr_same(a->b, b->b, depth + 1);
+    default:
+        return false;
+    }
+}
+static bool factor_assign_same(const py_stmt *a, const py_stmt *b)
+{
+    return a && b && a->kind == PS_ASSIGN && b->kind == PS_ASSIGN && !a->flags && !b->flags
+        && !a->body && !b->body && !a->orelse && !b->orelse && !a->handlers && !b->handlers
+        && !a->finalbody && !b->finalbody && factor_expr_same(a->a, b->a, 0)
+        && factor_expr_same(a->b, b->b, 0);
+}
+static bool factor_none_return(py_source *s, const py_stmt *st)
+{
+    xxbyte_python_object_desc d;
+    if (!st || st->kind != PS_RETURN) return false;
+    if (!st->a) return true;
+    if (st->a->kind == PE_NAME && st->a->text && !strcmp(st->a->text, "None")) return true;
+    return st->a->kind == PE_CONST
+        && xxbyte_python_object_info(s->file, st->a->object, &d) == XXBYTE_STATUS_OK
+        && d.kind == XXBYTE_PYTHON_OBJECT_NONE;
+}
+void py_exc_factor_if_try_none(py_source *s, py_code *c)
+{
+    if (!s || !c || !c->first) return;
+    py_stmt *first = c->first, *second = first->next;
+    if (first->kind != PS_IF || first->flags || first->orelse || !first->body
+        || !second || second->kind != PS_TRY || (second->flags & 2u) || second->finalbody || second->next
+        || !second->handlers || second->handlers->next || second->handlers->type || second->handlers->name
+        || !second->body || !second->orelse || second->orelse->next) return;
+    py_stmt *items[5];
+    size_t count = 0;
+    for (py_stmt *st = first->body; st; st = st->next)
+    {
+        if (count == 5) return;
+        items[count++] = st;
+    }
+    /* [.., assign, tail-assign, return None]. */
+    if (count < 3) return;
+    py_stmt *prev = items[count - 3], *tail = items[count - 2], *ret = items[count - 1];
+    if (prev->next != tail || tail->next != ret || ret->next
+        || !factor_assign_same(tail, second->orelse) || !factor_none_return(s, ret)) return;
+    py_handler *h = second->handlers;
+    if (!h->body) return;
+    py_stmt *hlast = h->body;
+    while (hlast->next) hlast = hlast->next;
+    if (hlast->kind == PS_RETURN || hlast->kind == PS_RAISE) return;
+    /* Rewrite: if C: A else: try/except (with handler return) / tail. */
+    prev->next = NULL;
+    tail->next = NULL;
+    ret->next = NULL;
+    hlast->next = ret;
+    second->orelse = NULL;
+    first->orelse = second;
+    first->next = tail;
+    tail->next = NULL;
+    c->last = tail;
 }

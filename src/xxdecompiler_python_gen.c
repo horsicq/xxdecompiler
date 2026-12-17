@@ -444,7 +444,7 @@ bool py_genexpr_recover(py_source *s, py_code *c)
             if (!clause) return false;
             clause->a = st->a;
             clause->b = st->b;
-            clause->flags = st->flags & 1;
+            clause->flags = st->flags & 3;
             *tail = clause;
             tail = &clause->c;
             st = st->body;
@@ -609,7 +609,7 @@ bool py_gen_print(py_source *s, xdc_writer *w, py_expr *e, unsigned depth)
         if (clause->kind == PE_GEN_FOR)
         {
             ok = (!(clause->flags & 1) || py_syntax_async_comprehension(s, parent))
-                && (!c->gen_filter_lines || xdc_writer_write(w, "\n"))
+                && ((!(clause->flags & 2) && !c->gen_filter_lines) || xdc_writer_write(w, "\n"))
                 && xdc_writer_write(w, clause->flags & 1 ? " async for " : " for ") && py_static_target(s, clause->a, 0)
                 && py_print_expr(s, w, clause->a, depth + 1) && xdc_writer_write(w, " in ");
             if (outer) s->current_code = parent;

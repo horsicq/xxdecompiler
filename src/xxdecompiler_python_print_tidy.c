@@ -21,6 +21,7 @@ static bool returns_at_end(py_source *s, const py_stmt *st)
 static bool terminal_tree(py_source *s, const py_code *c, const py_stmt *first, unsigned depth)
 {
     if (depth > 64) return false;
+    bool leading = true;
     for (const py_stmt *st = first; st; st = st->next)
     {
         if (!s->print_work) return false;
@@ -49,7 +50,7 @@ static bool terminal_tree(py_source *s, const py_code *c, const py_stmt *first, 
             if (!py_k95_chain_implicit(c)) return false;
             break;
         case PS_PASS:
-            if (!py_clone_map(s, c) && !py_k95_copies(s, c)) return false;
+            if (!py_clone_map(s, c) && !py_k95_copies(s, c) && depth == 0 && !leading) return false;
             break;
 
         case PS_FOR: case PS_WHILE:
@@ -63,6 +64,7 @@ static bool terminal_tree(py_source *s, const py_code *c, const py_stmt *first, 
             break;
         default: return false;
         }
+        if (st->kind != PS_PASS) leading = false;
     }
     return true;
 }

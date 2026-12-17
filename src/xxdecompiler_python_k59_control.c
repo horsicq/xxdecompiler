@@ -69,7 +69,7 @@ int py_k59_loop_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
         || c->norm.count != s->codes[index].norm.count || !test(c, pc, false)) return 0;
     const py_op *ops = c->norm.ops;
     uint32_t cleanup = ops[pc].target;
-    if (cleanup <= pc + 5 || cleanup + 2 >= end || ops[cleanup].id != OP(POP_TOP)
+    if (cleanup <= pc + 5 || cleanup + 2 > end || ops[cleanup].id != OP(POP_TOP)
         || ops[cleanup].raw.id != OP(POP_TOP) || ops[cleanup].raw_arg || ops[cleanup].flags
         || !back(ops + cleanup + 1, loop->header) || !py_input_proof(s, c) || !locals(s, c)) return 0;
     py_expr *chain = py_new_expr(s, PE_COMPARE_CHAIN), **values = py_items(s, PY_MAX_STACK);
@@ -103,6 +103,60 @@ int py_k59_loop_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
         }
         if (vt != 1 || values[0] != comparison->b || !test(c, next, false) || ops[next].target != cleanup) return 0;
         at = next + 1;
+    }
+    /* A terminal true suite between the tests' false latch and the cleanup
+     * (3.12/3.13 `if a == d[i] != 2: return 5` inside a for loop):
+     *   final POP_JUMP_IF_TRUE -> true_start
+     *   final+1 JUMP_BACKWARD header   (false latch)
+     *   true_start [NOP] POP_TOP; RETURN ...
+     *   cleanup POP_TOP; JUMP_BACKWARD header */
+    if (final != PY_NO_INDEX && cleanup + 2 == end && ops[cleanup].id == OP(POP_TOP)
+        && back(ops + cleanup + 1, loop->header) && back(ops + final + 1, loop->header)
+        && ops[final].id == OP(POP_JUMP_IF_TRUE) && ops[final].target > final + 1
+        && ops[final].target < cleanup)
+    {
+        uint32_t true_start = ops[final].target, suite = true_start;
+        if (suite < cleanup && ops[suite].id == OP(NOP)) ++suite;
+        if (suite >= cleanup || ops[suite].id != OP(POP_TOP) || suite + 1 >= cleanup) return 0;
+        ++suite;
+        for (uint32_t j = 0; j < c->norm.count; ++j)
+        {
+            if (!s->work) return -1;
+            --s->work;
+            const py_op *p = ops + j;
+            if (!(p->flags & PY_JUMP) || p->id == OP(FOR_ITER)) continue;
+            bool inside = j >= pc && j < cleanup + 2;
+            bool known = j == pc || j == final || j == final + 1 || j == cleanup + 1;
+            for (unsigned k = 0; k < count; ++k) known |= j == tests[k];
+            if (inside && !known) return 0;
+            if (p->target >= pc && p->target < cleanup + 2)
+            {
+                bool allowed = false;
+                if (j == pc || (j != final && (j < final || j > final))) allowed = p->target == cleanup;
+                if (j == final) allowed = p->target == true_start;
+                if (j == final + 1 || j == cleanup + 1) allowed = p->target == loop->header;
+                if (!allowed) return 0;
+            }
+        }
+        for (uint32_t j = suite; j < cleanup; ++j)
+            if (ops[j].flags & (PY_JUMP | PY_SETUP)) return 0;
+        py_code *inner = py_part_code(s, c);
+        if (!inner) return -1;
+        py_expr **values = py_items(s, PY_MAX_STACK);
+        size_t vt = 0;
+        if (!values || !py_recover_range(s, inner, index, suite, cleanup, values, &vt, loop, depth + 1)
+            || vt || !inner->first) return -1;
+        py_stmt *st = py_add_stmt(s, c, PS_IF, chain, NULL);
+        if (!st) return -1;
+        st->body = inner->first;
+        c->owners[pc] = c->owners[cleanup] = c->owners[final + 1] = c->owners[cleanup + 1] = st->identity;
+        for (unsigned k = 0; k < count; ++k) c->owners[tests[k]] = st->identity;
+        for (uint32_t j = true_start; j < suite; ++j) c->owners[j] = st->identity;
+        c->edges[final + 1] = (py_edge_annotation){PY_EDGE_LATCH, loop->header, st->identity};
+        c->edges[cleanup + 1] = (py_edge_annotation){PY_EDGE_LATCH, loop->header, st->identity};
+        *top = 0;
+        *after = end;
+        return 1;
     }
     if (final == PY_NO_INDEX || final + 3 != cleanup || ops[final].target != final + 2
         || !back(ops + final + 1, loop->header) || ops[final + 2].id != OP(JUMP_FORWARD)

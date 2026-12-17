@@ -83,7 +83,7 @@ static bool expression_op(uint32_t id)
     {
     case OP(LOAD_FAST): case OP(LOAD_FAST_CHECK): case OP(LOAD_GLOBAL): case OP(LOAD_NAME):
     case OP(LOAD_DEREF): case OP(LOAD_CONST): case OP(LOAD_ATTR): case OP(LOAD_METHOD):
-    case OP(PUSH_NULL): case OP(CALL): case OP(PRECALL): case OP(KW_NAMES): case OP(CALL_KW):
+    case OP(PUSH_NULL): case OP(CALL): case OP(PRECALL): case OP(KW_NAMES): case OP(CALL_KW): case OP(CALL_FUNCTION):
     case OP(BINARY_OP): case OP(BINARY_SUBSCR): case OP(TO_BOOL): case OP(COMPARE_OP):
     case OP(IS_OP): case OP(CONTAINS_OP): case OP(UNARY_NOT): case OP(UNARY_NEGATIVE):
         return true;

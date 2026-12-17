@@ -518,6 +518,10 @@ static bool print_expr_inner(py_source *s, xdc_writer *w, py_expr *e, unsigned d
             return py_print_operand(s, w, e->a->a, depth + 1, PP_COMPARE + 1) && wr(w, " ") && wr(w, e->a->text)
                 && wr(w, " ") && py_print_operand(s, w, e->a->b, depth + 1, PP_COMPARE + 1) && wr(w, " ") && wr(w, e->b->text)
                 && wr(w, " ") && py_print_operand(s, w, e->b->b, depth + 1, PP_COMPARE + 1);
+        if (e->flags & PY_EXPR_ASSERT_AND_LINES)
+            return py_print_operand(s, w, e->a, depth + 1, py_expr_precedence(s, e) + 1) && wr(w, " ")
+                && wr(w, e->text) && wr(w, " \\\n        ")
+                && py_print_operand(s, w, e->b, depth + 1, py_expr_precedence(s, e) + 1);
         return py_print_operand(s, w, e->a, depth + 1, py_expr_precedence(s, e) + 1) && wr(w, " ") && wr(w, e->text)
             && wr(w, " ") && py_print_operand(s, w, e->b, depth + 1, py_expr_precedence(s, e) + 1);
     case PE_COMPARE_CHAIN:
@@ -806,6 +810,9 @@ static bool print_if(py_source *s, xdc_writer *w, py_code *c, py_stmt *st, unsig
 {
     if (depth > 64 || !s->print_work) return false;
     --s->print_work;
+    if ((st->flags & PY_STMT_INLINE_PASS) && st->body && st->body->kind == PS_PASS
+        && !st->body->next && !st->body->flags && !st->orelse)
+        return wr(w, elif ? "elif " : "if ") && py_print_expr(s, w, st->a, 0) && wr(w, ": pass\n");
     if (!wr(w, elif ? "elif " : "if ") || !py_print_expr(s, w, st->a, 0) || !wr(w, ":\n")
         || !xdc_writer_indent(w, 1) || !print_statements(s, w, c, st->body, depth + 1, terminal && !(st->flags & PY_VALUES_EXPLICIT_RETURN))
         || !xdc_writer_indent(w, -1)) return false;

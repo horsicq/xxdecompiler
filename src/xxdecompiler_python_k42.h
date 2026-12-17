@@ -64,12 +64,18 @@ unsigned py_k42_return_pops(const py_code *, uint32_t pc, uint32_t end, const py
  * innermost loop header; claims the 2 * expression_base pop ops as machinery. */
 bool py_k42_return_claim(py_code *, uint32_t pc, uint32_t end, const py_loop *);
 
+/* 3.10-3.13 peephole folding appends flat scalar tuple constants to the
+ * constant pool as a contiguous suffix in code order. Returns the first slot
+ * of that suffix, the constant count when there is none, or -1 on a work
+ * limit. */
+int py_k42_late_tuple_start(py_source *, const py_code *);
+
 /* Table order: item `index` of call `e` is the empty positional tuple of a
- * keyword-only expanded call (3.10-3.13, flagged by py_fold_call only when
- * it is the last constant slot). The compiler folds BUILD_TUPLE 0 after code
- * generation, so the slot is marked used (`constants[last] = 1`) without a
- * source position. Returns 1 when handled, 0 otherwise, -1 on an error. */
-int py_k42_late_empty_tuple(py_source *, const py_code *, const py_expr *e, size_t index, uint8_t *constants);
+ * keyword-only expanded call (3.10-3.13). The compiler folds BUILD_TUPLE 0
+ * into the trailing folded-tuple suffix, so the slot is claimed in suffix
+ * order without a source position. Returns 1 when handled, 0 otherwise. */
+int py_k42_late_empty_tuple(py_source *, const py_code *, const py_expr *e, size_t index,
+    uint8_t *constants, const uint8_t *late_tuples, uint32_t *late_next);
 
 /* A None test keeps its operand's first op, so the rotated-while proof can
  * compare the entry test with its cloned latch: 3.11 (K33) and unprotected
@@ -89,5 +95,12 @@ int py_k42_negated_chain(py_source *, py_code *, size_t, uint32_t pc, uint32_t e
  * the recursive frame unchanged). */
 int py_k42_chain(py_source *, py_code *, size_t, uint32_t pc, uint32_t end,
     py_expr **stack, size_t *top, py_loop *, unsigned, uint32_t *after);
+
+/* `if a or (b < c < d): body` where the chained comparison follows an initial
+ * truth test and its false cleanup either jumps to, or copies, the terminal
+ * continuation. Returns 1 when recovered, 0 when not this shape, -1 on a work
+ * limit. */
+int py_k42_or_chain_if(py_source *, py_code *, size_t, uint32_t pc, uint32_t end, py_expr *value,
+    py_loop *, unsigned, uint32_t *after);
 
 #endif
