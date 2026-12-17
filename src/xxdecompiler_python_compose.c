@@ -59,6 +59,9 @@ bool py_compose_legacy_exits(py_source *s, py_code *c, py_try_region *r)
         if (!s->work) return false;
         --s->work;
         if (ops[pc].id != OP(POP_BLOCK) || ops[pc + 1].id == OP(LOAD_CONST)) continue;
+        if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && pc + 3 < r->protected_end
+            && ops[pc + 1].id == OP(POP_TOP) && ops[pc + 2].id == OP(LOAD_CONST)
+            && ops[pc + 3].id == OP(RETURN_VALUE)) continue;
         bool value = false;
         for (uint32_t at = pc + 1; at < r->protected_end; at++)
         {

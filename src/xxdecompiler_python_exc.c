@@ -1386,7 +1386,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (!legacy_join) legacy_join = py_legacy_else64(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_k69_else(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_k81_else(s, c, region, join, end); /* K81 */
-        if (join < region->after || (join > end && join != c->region_exit)) goto refuse;
+        if (join < region->after || (join > end && join != c->region_exit
+            && !(loop && join == loop->exit && end == loop->normal_exit))) goto refuse;
         claim(c, normal_end - 1, normal_end);
         --normal_end;
         if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 10) && protected_end + 1 == normal_end
@@ -1547,6 +1548,20 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                     --s->work;
                     cloned = cloned_exit_op(ops + normal_end - common + j, ops + h->tail + j);
                 }
+                if (!cloned && c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && common == 3
+                    && h->end == h->tail + 3 && normal_end >= protected_end + 3
+                    && ops[h->tail].id == OP(POP_TOP) && ops[h->tail + 1].id == OP(LOAD_CONST)
+                    && ops[h->tail + 2].id == OP(RETURN_VALUE)
+                    && ops[normal_end - 3].id == OP(POP_TOP) && ops[normal_end - 2].id == OP(LOAD_CONST)
+                    && ops[normal_end - 1].id == OP(RETURN_VALUE))
+                {
+                    /* 3.10: distinct literal returns of the protected suite
+                     * and a looping handler share the instruction schedule,
+                     * not a source suffix. Keep both as their own returns. */
+                    common = normal_common = 0;
+                    tail_first = tail_end = normal_end;
+                    break;
+                }
                 normal_common = !cloned && py_k71_separate_tail(s, c, region, h, protected_end, normal_end) ? 0 : common;
                 if (cloned)
                     for (uint32_t j = 0; j < common; ++j)
@@ -1566,6 +1581,10 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (!py_recover_range(s, &otherwise, index, protected_end, normal_end - normal_common, stack, &top, loop, depth + 1) || top) goto refuse;
     if (legacy_else_end > legacy_else_first)
         if (!py_recover_range(s, &otherwise, index, legacy_else_first, legacy_else_end, stack, &top, loop, depth + 1) || top) goto refuse;
+    if (!otherwise.first && loop_control == PY_NO_INDEX && loop && join == loop->exit && end == loop->normal_exit)
+    {
+        if (!py_add_stmt(s, &otherwise, PS_BREAK, NULL, NULL)) goto refuse;
+    }
     if (!body.deferred_end && !legacy_tail_end) (void)py_k80_else_tail(s, c, &otherwise, protected_end, normal_end, join, &common, &tail_first, &tail_end); /* K80 */
     if ((c->view.mode == XXBYTE_PYTHON_MODE(3, 11) || c->view.mode == XXBYTE_PYTHON_MODE(3, 12)) && protected_end < normal_end
         && otherwise.first && otherwise.first->kind == PS_PASS && ops[protected_end].id == OP(NOP)
@@ -1676,11 +1695,15 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                 }
         }
     }
+    bool literal_return = normal_end == literal_first + 2 && ops[literal_first].id == OP(LOAD_CONST)
+        && ops[literal_first + 1].id == OP(RETURN_VALUE);
+    bool literal_loop_return = normal_end == literal_first + 3 && loop && loop->form == 1
+        && ops[literal_first].id == OP(POP_TOP) && ops[literal_first + 1].id == OP(LOAD_CONST)
+        && ops[literal_first + 2].id == OP(RETURN_VALUE);
     if ((c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
             || (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && return_provenance))
         && normal_end <= region->dispatch
-        && normal_end == literal_first + 2 && ops[literal_first].id == OP(LOAD_CONST)
-        && ops[literal_first + 1].id == OP(RETURN_VALUE)
+        && (literal_return || literal_loop_return)
         && otherwise.first && otherwise.first == otherwise.last && otherwise.first->kind == PS_RETURN)
     {
         if (body.last) body.last->next = otherwise.first;

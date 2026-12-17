@@ -104,8 +104,12 @@ uint32_t py_tail_legacy_handler_bound(py_source *s, const py_code *c, const py_t
     {
         if (!spend(s)) return end;
         const py_op *p = c->norm.ops + pc;
+        bool back = p[1].target < r->first && p[1].target < c->norm.count
+            && c->norm.ops[p[1].target].id == OP(FOR_ITER)
+            && c->norm.ops[p[1].target].raw.id == OP(FOR_ITER)
+            && c->norm.ops[p[1].target].target == pc + 2;
         if (p->id != OP(POP_EXCEPT) || p->restore_target != r->dispatch || !jump(p + 1)
-            || !loop_target(c, r->first, p[1].target)) continue;
+            || (!back && !loop_target(c, r->first, p[1].target))) continue;
         uint32_t bound = pc + 2;
         bool closed = true;
         for (uint32_t j = first; j < bound; j++)

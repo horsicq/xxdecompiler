@@ -229,7 +229,7 @@ bool py_k79_else_latch(py_source *s, const py_code *c, const py_try_region *r, c
 bool py_k79_for_break(py_source *s, const py_code *c, uint32_t header, uint32_t pc)
 {
     const py_op *ops = c->norm.ops;
-    if (!k79_release(c, 12, 13) || header >= c->norm.count || pc <= header + 1 || pc >= c->norm.count
+    if (!k79_release(c, 11, 13) || header >= c->norm.count || pc <= header + 1 || pc >= c->norm.count
         || ops[header].id != OP(FOR_ITER)) return false;
     uint32_t end = ops[header].target, after = end;
     if (end >= c->norm.count || pc >= end) return false;

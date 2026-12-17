@@ -17,7 +17,6 @@
 #include "xxdecompiler_python_k86.h" /* K86 */
 #include "xxdecompiler_python_k92.h" /* K92 */
 #include <string.h>
-#include <stdio.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
 static bool spend(py_source *s)
@@ -234,7 +233,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     const py_op *ops = c->norm.ops;
     bool legacy = c->view.mode < XXBYTE_PYTHON_MODE(3, 11);
     struct py_cleanup_region *r = region(s, c);
-    if (!r) { fprintf(stderr,"WF %d\n", 237); return false; }
+    if (!r) return false;
     r->with = true;
     r->first = enter;
     r->body_first = enter + 1;
@@ -243,13 +242,13 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     if (r->asynchronous)
     {
         uint32_t pc = enter + 1;
-        if (pc >= c->norm.count || ops[pc].id != OP(GET_AWAITABLE) || (!legacy && ops[pc].arg != 1) || !(ops[pc].flags & PY_GEN_EXPR)) { fprintf(stderr,"WF %d\n", 246); return false; }
+        if (pc >= c->norm.count || ops[pc].id != OP(GET_AWAITABLE) || (!legacy && ops[pc].arg != 1) || !(ops[pc].flags & PY_GEN_EXPR)) return false;
         ++pc;
         while (pc < c->norm.count && (ops[pc].flags & PY_GEN_SKIP)) ++pc;
         r->body_first = pc;
         if (legacy)
         {
-            if (ops[pc].id != OP(SETUP_ASYNC_WITH)) { fprintf(stderr,"WF %d\n", 252); return false; }
+            if (ops[pc].id != OP(SETUP_ASYNC_WITH)) return false;
             r->dispatch = ops[pc].target;
             claim(c, pc, pc + 1);
             ++r->body_first;
@@ -263,20 +262,20 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
             r->dispatch = e->target, r->depth = e->depth;
     }
     uint32_t h = r->dispatch;
-    if (h >= c->norm.count) { fprintf(stderr,"WF %d\n", 266); return false; }
+    if (h >= c->norm.count) return false;
     uint32_t pc = h;
-    if (!legacy && ops[pc++].id != OP(PUSH_EXC_INFO)) { fprintf(stderr,"WF %d\n", 268); return false; }
-    if (pc >= c->norm.count || ops[pc++].id != OP(WITH_EXCEPT_START)) { fprintf(stderr,"WF %d\n", 269); return false; }
+    if (!legacy && ops[pc++].id != OP(PUSH_EXC_INFO)) return false;
+    if (pc >= c->norm.count || ops[pc++].id != OP(WITH_EXCEPT_START)) return false;
     if (r->asynchronous)
     {
-        if (pc >= c->norm.count || ops[pc].id != OP(GET_AWAITABLE) || (!legacy && ops[pc].arg != 2) || !(ops[pc].flags & PY_GEN_EXPR)) { fprintf(stderr,"WF %d\n", 272); return false; }
+        if (pc >= c->norm.count || ops[pc].id != OP(GET_AWAITABLE) || (!legacy && ops[pc].arg != 2) || !(ops[pc].flags & PY_GEN_EXPR)) return false;
         ++pc;
         while (pc < c->norm.count && (ops[pc].flags & PY_GEN_SKIP)) ++pc;
     }
     if (pc < c->norm.count && ops[pc].id == OP(TO_BOOL)) ++pc;
     if (pc + 1 >= c->norm.count || ops[pc].id != OP(POP_JUMP_IF_TRUE)
         || ops[pc + 1].id != OP(RERAISE)
-        || ops[pc + 1].arg != (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) ? 0u : legacy ? 1u : 2u)) { fprintf(stderr,"WF %d\n", 279); return false; }
+        || ops[pc + 1].arg != (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) ? 0u : legacy ? 1u : 2u)) return false;
     uint32_t suppress = ops[pc].target;
     r->unwind = 0;
     if (!legacy)
@@ -288,7 +287,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         }
         if (!r->unwind || r->unwind + 3 > c->norm.count || ops[r->unwind].id != OP(COPY) || ops[r->unwind].arg != 3
             || ops[r->unwind + 1].id != OP(POP_EXCEPT) || ops[r->unwind + 2].id != OP(RERAISE)
-            || ops[r->unwind + 2].arg != 1) { fprintf(stderr,"WF %d\n", 291); return false; }
+            || ops[r->unwind + 2].arg != 1) return false;
         claim(c, r->unwind, r->unwind + 3);
     }
     uint32_t tail = suppress;
@@ -296,7 +295,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     const uint32_t legacy_pop[] = {OP(POP_TOP), OP(POP_TOP), OP(POP_TOP), OP(POP_EXCEPT), OP(POP_TOP)};
     unsigned pops = legacy ? 5 : py314_with_pops(c);
     for (unsigned i = 0; i < pops; i++)
-        if (tail >= c->norm.count || ops[tail++].id != (legacy ? legacy_pop[i] : modern_pop[i])) { fprintf(stderr,"WF %d\n", 299); return false; }
+        if (tail >= c->norm.count || ops[tail++].id != (legacy ? legacy_pop[i] : modern_pop[i])) return false;
     uint32_t marker = PY_NO_INDEX;
     if (c->view.mode == XXBYTE_PYTHON_MODE(3, 11) && tail < c->norm.count && ops[tail].id == OP(NOP))
         marker = tail;
@@ -309,10 +308,10 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     uint32_t final_cleanup_end = 0;
     for (size_t i = 0; i < c->exception_count; i++)
     {
-        if (!spend(s)) { fprintf(stderr,"WF %d\n", 312); return false; }
+        if (!spend(s)) return false;
         const py_exception *e = c->exceptions + i;
         if (e->target != h || e->depth != r->depth || e->lasti != (legacy ? 0u : 1u)) continue;
-        if (e->first < r->body_first || e->end > h) { fprintf(stderr,"WF %d\n", 315); return false; }
+        if (e->first < r->body_first || e->end > h) return false;
         c->exception_claimed[i] = 1;
         uint32_t begin = e->end, finish = begin;
         if (legacy)
@@ -341,12 +340,12 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         }
         if (r->asynchronous)
         {
-            if (ops[finish].id != OP(GET_AWAITABLE) || (!legacy && ops[finish].arg != 2) || !(ops[finish].flags & PY_GEN_EXPR)) { fprintf(stderr,"WF %d\n", 344); return false; }
+            if (ops[finish].id != OP(GET_AWAITABLE) || (!legacy && ops[finish].arg != 2) || !(ops[finish].flags & PY_GEN_EXPR)) return false;
             ++finish;
             while (finish < c->norm.count && (ops[finish].flags & PY_GEN_SKIP)) ++finish;
         }
         if (finish >= c->norm.count || ops[finish++].id != OP(POP_TOP)) continue;
-        if (!copy(s, c, r, begin, finish, enter, EXIT_NORMAL)) { fprintf(stderr,"WF %d\n", 349); return false; }
+        if (!copy(s, c, r, begin, finish, enter, EXIT_NORMAL)) return false;
         if (begin > r->body_end) r->body_end = begin, final_cleanup_end = finish;
     }
     /* A protected branch can reach an empty source arm after protection
@@ -357,24 +356,24 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         if (e->target != h || e->depth != r->depth || e->lasti != (legacy ? 0u : 1u)) continue;
         for (uint32_t edge = e->first; edge < e->end; edge++)
         {
-            if (!spend(s)) { fprintf(stderr,"WF %d\n", 360); return false; }
+            if (!spend(s)) return false;
             if (!(ops[edge].flags & PY_COND) || (ops[edge].flags & PY_GEN_SKIP)) continue;
             uint32_t begin = ops[edge].target, finish;
             if (begin < r->body_first || begin >= h) continue;
             bool covered = false;
             for (size_t j = 0; j < c->exception_count; j++)
             {
-                if (!spend(s)) { fprintf(stderr,"WF %d\n", 367); return false; }
+                if (!spend(s)) return false;
                 const py_exception *x = c->exceptions + j;
                 if (x->target == h && begin >= x->first && begin < x->end) covered = true;
             }
             for (cleanup_copy *m = r->copies; m; m = m->next)
             {
-                if (!spend(s)) { fprintf(stderr,"WF %d\n", 373); return false; }
+                if (!spend(s)) return false;
                 if (begin >= m->first && begin < m->end) covered = true;
             }
             if (covered || !py_cleanup_with_copy(s, c, r, begin, &finish)) continue;
-            if (!copy(s, c, r, begin, finish, enter, EXIT_NORMAL)) { fprintf(stderr,"WF %d\n", 377); return false; }
+            if (!copy(s, c, r, begin, finish, enter, EXIT_NORMAL)) return false;
             if (begin > r->body_end) r->body_end = begin, final_cleanup_end = finish;
         }
     }
@@ -388,7 +387,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         uint32_t call = begin < h && ops[begin].id == OP(NOP) ? begin + 1 : begin;
         for (cleanup_copy *m = r->copies; m; m = m->next)
         {
-            if (!spend(s)) { fprintf(stderr,"WF %d\n", 391); return false; }
+            if (!spend(s)) return false;
             if ((begin >= m->first && begin < m->end) || (call >= m->first && call < m->end)) covered = true;
         }
         if (covered || !py_cleanup_with_copy(s, c, r, begin, &finish)) continue;
@@ -397,16 +396,16 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         if (ops[begin].id != OP(NOP) && finish + 1 < c->norm.count
             && (ops[finish].id == OP(LOAD_CONST) || ops[finish].id == OP(LOAD_SMALL_INT)) && !none_at(s, c, finish)
             && ops[finish + 1].id == OP(RETURN_VALUE)) continue;
-        if (!copy(s, c, r, begin, finish, enter, EXIT_NORMAL)) { fprintf(stderr,"WF %d\n", 400); return false; }
+        if (!copy(s, c, r, begin, finish, enter, EXIT_NORMAL)) return false;
         if (begin > r->body_end || py_k52_with_final_exit(s, c, begin, dispatch, h, r->depth))
             r->body_end = begin, final_cleanup_end = finish;
     }
     bool k87_terminal = !r->body_end && !r->copies && py_k87_with_terminal(s, c, r->first, r->body_first, h, tail); /* K87 */
     if (k87_terminal) r->body_end = h, final_cleanup_end = tail;
-    if (!r->body_end) { fprintf(stderr,"WF %d\n", 406); return false; }
+    if (!r->body_end) return false;
     /* K66: a constant returned behind an earlier 3.10 copy is a return inside the suite. */
     for (cleanup_copy *m = r->copies; legacy && m; m = m->next)
-        if (m->source == enter && m->end < r->body_end && !py_k66_with_return_marker(s, c, m->first, m->end)) { fprintf(stderr,"WF %d\n", 409); return false; }
+        if (m->source == enter && m->end < r->body_end && !py_k66_with_return_marker(s, c, m->first, m->end)) return false;
     for (size_t i = 0; i < c->exception_count; i++)
     {
         const py_exception *e = c->exceptions + i;
@@ -418,7 +417,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     if (!py_k58_return_copy(c, final_cleanup_end, tail))
     {
         py_reason(c->result, ops + final_cleanup_end, "context-manager return copies have different raw return spelling");
-        { fprintf(stderr,"WF %d\n", 421); return false; }
+        return false;
     }
     if (legacy)
         for (cleanup_copy *m = r->copies; m; m = m->next)
@@ -450,14 +449,14 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         && !py314_with_loop_prepare(s, c, r, final_cleanup_end, tail))
     {
         py_reason(c->result, ops + tail, "3.14 with suppression shares a loop backedge");
-        { fprintf(stderr,"WF %d\n", 453); return false; }
+        return false;
     }
     if (k87_terminal) {} /* K87: suppression resumes at tail, already r->after */
     else if (py_cleanup_shared_backedge(s, c, r->first, final_cleanup_end, tail))
     {
         for (cleanup_copy *m = r->copies; m; m = m->next)
         {
-            if (!spend(s)) { fprintf(stderr,"WF %d\n", 460); return false; }
+            if (!spend(s)) return false;
             if (m->source == enter && m->end < r->body_end && m->first
                 && ops[m->first - 1].id == OP(NOP)
                 && (py_cleanup_completed_backedge(s, c, r, m->end)
@@ -491,35 +490,35 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
                 uint32_t a = r->after, b = tail;
                 while (a < c->norm.count && b < r->after && same(ops + a, ops + b))
                 {
-                    if (!spend(s)) { fprintf(stderr,"WF %d\n", 494); return false; }
+                    if (!spend(s)) return false;
                     bool stop = (ops[a].flags & PY_STOP) != 0;
                     ++a; ++b;
                     if (stop) break;
                 }
-                if (a == r->after || !(ops[a - 1].flags & PY_STOP)) { fprintf(stderr,"WF %d\n", 499); return false; }
+                if (a == r->after || !(ops[a - 1].flags & PY_STOP)) return false;
                 if (legacy && ops[tail].id == OP(POP_BLOCK) && a >= 2 && none_at(s, c, a - 2)
                     && ops[a - 1].id == OP(RETURN_VALUE))
                 {
                     bool ordinary_parent = false, branched = false;
                     for (size_t i = 0; i < c->exception_count; i++)
                     {
-                        if (!spend(s)) { fprintf(stderr,"WF %d\n", 506); return false; }
+                        if (!spend(s)) return false;
                         const py_exception *e = c->exceptions + i;
                         if (tail >= e->first && tail < e->end && (ops[e->target].id == OP(COPY)
                             || ops[e->target].id == OP(POP_TOP))) ordinary_parent = true;
                     }
                     for (uint32_t pc = 0; pc < r->first; pc++)
                     {
-                        if (!spend(s)) { fprintf(stderr,"WF %d\n", 513); return false; }
+                        if (!spend(s)) return false;
                         if ((ops[pc].flags & PY_COND) && ops[pc].target > r->after) branched = true;
                     }
                     if (ordinary_parent && branched)
                     {
                         py_reason(c->result, ops + tail, "legacy branched context exit shares a cloned terminal continuation with an enclosing try");
-                        { fprintf(stderr,"WF %d\n", 519); return false; }
+                        return false;
                     }
                 }
-                if (!copy(s, c, r, tail, b, r->after, EXIT_NORMAL)) { fprintf(stderr,"WF %d\n", 522); return false; }
+                if (!copy(s, c, r, tail, b, r->after, EXIT_NORMAL)) return false;
             }
         }
         else claim(c, tail, tail + 1);
@@ -531,12 +530,12 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
          * Suppression resumes after the with and must return None. */
         /* K52: or at any statement the suppression epilogue runs into. */
         if ((!none_at(s, c, tail) || tail + 1 >= c->norm.count || ops[tail + 1].id != OP(RETURN_VALUE))
-            && !py_k52_with_return_resume(s, c, r->first, h, tail)) { fprintf(stderr,"WF %d\n", 534); return false; }
+            && !py_k52_with_return_resume(s, c, r->first, h, tail)) return false;
         r->after = tail;
         if (!legacy && jump(ops + tail) && ops[tail].target >= r->handler_end && ops[tail].target <= c->norm.count)
         {
             /* The epilogue jumps over the unwind island to that statement. */
-            if (!py_k52_with_resume_jump(s, c, tail, ops[tail].target)) { fprintf(stderr,"WF %d\n", 539); return false; }
+            if (!py_k52_with_resume_jump(s, c, tail, ops[tail].target)) return false;
             claim(c, tail, tail + 1);
             r->after = ops[tail].target;
         }
@@ -550,7 +549,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         && (ops[final_cleanup_end].id == OP(LOAD_CONST) || ops[final_cleanup_end].id == OP(LOAD_SMALL_INT)) && !none_at(s, c, final_cleanup_end)
         && final_cleanup_end + 1 < h && ops[final_cleanup_end + 1].id == OP(RETURN_VALUE))
     {
-        if (legacy && !py_k66_with_return_marker(s, c, r->body_end, final_cleanup_end)) { fprintf(stderr,"WF %d\n", 553); return false; }
+        if (legacy && !py_k66_with_return_marker(s, c, r->body_end, final_cleanup_end)) return false;
         r->return_constant = true;
         r->after = tail;
         if (r->body_end && ops[r->body_end - 1].id == OP(NOP)) claim(c, r->body_end - 1, r->body_end);
@@ -582,9 +581,9 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
                 if (!c->exceptions[i].lasti)
                 {
                     py_reason(c->result, ops + r->body_end - 1, "terminal context-manager marker shares an unproven protected continuation");
-                    { fprintf(stderr,"WF %d\n", 585); return false; }
+                    return false;
                 }
-            if (!copy(s, c, r, tail, tail + 2, final_cleanup_end, EXIT_NORMAL)) { fprintf(stderr,"WF %d\n", 587); return false; }
+            if (!copy(s, c, r, tail, tail + 2, final_cleanup_end, EXIT_NORMAL)) return false;
         }
     }
     else if (jump(ops + tail) && ops[tail].target == final_cleanup_end)
@@ -618,19 +617,19 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         uint32_t a = final_cleanup_end, b = tail;
         while (a < h && b < c->norm.count && same(ops + a, ops + b))
         {
-            if (!spend(s)) { fprintf(stderr,"WF %d\n", 621); return false; }
+            if (!spend(s)) return false;
             bool stop = (ops[a].flags & PY_STOP) != 0;
             ++a; ++b;
             if (stop) break;
         }
-        if (a == final_cleanup_end || !(ops[a - 1].flags & PY_STOP)) { fprintf(stderr,"WF %d\n", 626); return false; }
+        if (a == final_cleanup_end || !(ops[a - 1].flags & PY_STOP)) return false;
         bool shared = false;
         for (uint32_t origin = 0; origin < enter; origin++)
         {
-            if (!spend(s)) { fprintf(stderr,"WF %d\n", 630); return false; }
+            if (!spend(s)) return false;
             const py_op *edge = ops + origin;
             if (!(edge->flags & PY_JUMP) || edge->target < tail || edge->target >= b) continue;
-            if (edge->target != tail) { fprintf(stderr,"WF %d\n", 633); return false; }
+            if (edge->target != tail) return false;
             shared = true;
         }
         /* A branch outside the manager also reaches this continuation.
@@ -638,10 +637,10 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
          * Claiming the shared join would move its return inside the branch. */
         if (shared)
         {
-            if (!copy(s, c, r, final_cleanup_end, a, tail, EXIT_NORMAL)) { fprintf(stderr,"WF %d\n", 641); return false; }
+            if (!copy(s, c, r, final_cleanup_end, a, tail, EXIT_NORMAL)) return false;
             r->after = tail;
         }
-        else if (!copy(s, c, r, tail, b, final_cleanup_end, EXIT_NORMAL)) { fprintf(stderr,"WF %d\n", 644); return false; }
+        else if (!copy(s, c, r, tail, b, final_cleanup_end, EXIT_NORMAL)) return false;
         uint32_t count = a - final_cleanup_end;
         for (cleanup_copy *m = r->copies; m; m = m->next)
         {
@@ -649,21 +648,21 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
             bool matched = true;
             for (uint32_t j = 0; matched && j < count; j++)
             {
-                if (!spend(s)) { fprintf(stderr,"WF %d\n", 652); return false; }
+                if (!spend(s)) return false;
                 matched = same(ops + m->end + j, ops + final_cleanup_end + j);
             }
-            if (matched && !copy(s, c, r, m->end, m->end + count, final_cleanup_end, EXIT_NORMAL)) { fprintf(stderr,"WF %d\n", 655); return false; }
+            if (matched && !copy(s, c, r, m->end, m->end + count, final_cleanup_end, EXIT_NORMAL)) return false;
         }
         }
     }
     for (pc = r->body_first; pc < r->body_end; pc++)
     {
-        if (!spend(s)) { fprintf(stderr,"WF %d\n", 661); return false; }
+        if (!spend(s)) return false;
         if (!(ops[pc].flags & PY_JUMP) || (ops[pc].flags & PY_GEN_SKIP) || c->exc_skip[pc]) continue;
         bool protected = false;
         for (size_t i = 0; i < c->exception_count; i++)
         {
-            if (!spend(s)) { fprintf(stderr,"WF %d\n", 666); return false; }
+            if (!spend(s)) return false;
             const py_exception *e = c->exceptions + i;
             if (pc >= e->first && pc < e->end) protected = true;
         }
@@ -677,20 +676,20 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
             for (size_t i = 0; i < c->exception_count; i++)
             {
                 const py_exception *e = c->exceptions + i;
-                if (!spend(s)) { fprintf(stderr,"WF %d\n", 680); return false; }
+                if (!spend(s)) return false;
                 if (e->lasti || e->first >= r->body_first || e->target > pc
                     || ops[e->target].id != OP(PUSH_EXC_INFO)) continue;
                 for (size_t j = 0; j < c->exception_count; j++)
                 {
                     const py_exception *h = c->exceptions + j;
-                    if (!spend(s)) { fprintf(stderr,"WF %d\n", 686); return false; }
+                    if (!spend(s)) return false;
                     if (h->lasti && h->first <= e->target && h->end > e->target
                         && h->target + 3 > pc && ops[h->target].id == OP(COPY)) outside = true;
                 }
             }
             if (outside) continue;
             py_reason(c->result, ops + pc, "context-manager branch has line-dependent exception-table gaps");
-            { fprintf(stderr,"WF %d\n", 693); return false; }
+            return false;
         }
     }
     return record(s, c, r, h, tail, enter, EXIT_EXCEPTION);

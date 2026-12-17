@@ -29,7 +29,8 @@ bool py_protected_loop_for(py_source *s, const py_code *c, uint32_t header)
         --s->work;
         if (r->first <= header || r->first >= end) continue;
         if (r->depth != 1 || r->protected_end > end || r->first >= r->protected_end
-            || r->dispatch >= c->norm.count || r->after > c->norm.count || r->dispatch <= r->protected_end
+            || r->dispatch >= c->norm.count || r->after > c->norm.count || r->dispatch < r->protected_end
+            || (r->dispatch == r->protected_end && !(ops[r->dispatch - 1].flags & PY_STOP))
             || (r->dispatch < end && r->after > end)) return false;
         for (const exception_handler *h = r->handlers; h; h = h->following)
         {

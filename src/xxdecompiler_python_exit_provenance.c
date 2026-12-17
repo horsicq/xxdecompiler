@@ -12,13 +12,25 @@ uint32_t py_legacy_handler_bound(py_source *s, const py_code *c, const py_try_re
     {
         if (!s->work) return end;
         --s->work;
-        if (c->norm.ops[pc].id != OP(POP_EXCEPT) || c->norm.ops[pc].restore_target != r->dispatch
-            || c->norm.ops[pc + 1].id != OP(LOAD_CONST) || c->norm.ops[pc + 2].id != OP(RETURN_VALUE)) continue;
-        xxbyte_python_object object;
-        xxbyte_python_object_desc d;
-        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->norm.ops[pc + 1].arg, &object) != XXBYTE_STATUS_OK
-            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_NONE) continue;
-        uint32_t bound = pc + 3;
+        if (c->norm.ops[pc].id != OP(POP_EXCEPT) || c->norm.ops[pc].restore_target != r->dispatch) continue;
+        uint32_t bound = PY_NO_INDEX;
+        if (c->norm.ops[pc + 1].id == OP(LOAD_CONST) && c->norm.ops[pc + 2].id == OP(RETURN_VALUE))
+        {
+            xxbyte_python_object object;
+            xxbyte_python_object_desc d;
+            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], c->norm.ops[pc + 1].arg, &object) == XXBYTE_STATUS_OK
+                && xxbyte_python_object_info(s->file, object, &d) == XXBYTE_STATUS_OK && d.kind == XXBYTE_PYTHON_OBJECT_NONE)
+                bound = pc + 3;
+        }
+        else if (pc + 3 < end && c->norm.ops[pc + 1].id == OP(POP_TOP)
+            && c->norm.ops[pc + 2].id == OP(LOAD_CONST) && c->norm.ops[pc + 3].id == OP(RETURN_VALUE))
+        {
+            uint32_t next = pc + 4;
+            for (uint32_t j = 0; j < r->first && j < c->norm.count; j++)
+                if (c->norm.ops[j].id == OP(FOR_ITER) && c->norm.ops[j].raw.id == OP(FOR_ITER)
+                    && c->norm.ops[j].target == next) bound = next;
+        }
+        if (bound == PY_NO_INDEX) continue;
         bool closed = true;
         for (uint32_t j = first; j < bound; j++)
         {

@@ -167,7 +167,8 @@ static const py_try_region *island(py_source *s, const py_code *c, uint32_t head
 }
 bool py_k96_for_terminal(py_source *s, const py_code *c, uint32_t header)
 {
-    if (!legacy(c) || !c->exception_count || c->norm.generator || c->cleanups || c->stars || header >= c->norm.count) return false;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 10)
+        || !c->exception_count || c->norm.generator || c->cleanups || c->stars || header >= c->norm.count) return false;
     const py_op *ops = c->norm.ops;
     uint32_t end = ops[header].target;
     if (ops[header].id != OP(FOR_ITER) || ops[header].raw.id != OP(FOR_ITER) || (ops[header].flags & PY_ASYNC_FOR)
@@ -245,7 +246,8 @@ bool py_k96_for_terminal(py_source *s, const py_code *c, uint32_t header)
 }
 bool py_k96_handler_continue(py_source *s, const py_code *c, const struct py_loop *loop, uint32_t pc)
 {
-    if (!legacy(c) || !loop || loop->form != 1 || pc >= c->norm.count || loop->header >= c->norm.count
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 10)
+        || !loop || loop->form != 1 || pc >= c->norm.count || loop->header >= c->norm.count
         || c->norm.ops[pc].target != loop->header || (c->norm.ops[pc].flags & (PY_JUMP | PY_COND | PY_SETUP)) != PY_JUMP) return false;
     uint32_t end = c->norm.ops[loop->header].target;
     if (pc <= loop->header || pc >= end || !island(s, c, loop->header, end, pc)) return false;
