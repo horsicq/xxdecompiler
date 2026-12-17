@@ -36,28 +36,13 @@ def try_two(jobs, run, log):
         continue
     return None
 def try_bare(jobs, run, log):
-    # FALLBACK code object 5; creation site recovered; body unavailable
-    # jump enters the exit jump of a protected block; the compiler keeps it in one block
-    ...
-    # CPython 3.10, first line 47; 36 code bytes
-    # 000000  LOAD_FAST 0 (jobs)
-    # 000002  GET_ITER
-    # 000004  FOR_ITER 13 (to 32)
-    # 000006  STORE_FAST 3 (job)
-    # 000008  SETUP_FINALLY 6 (to 22)
-    # 000010  LOAD_FAST 1 (run)
-    # 000012  LOAD_FAST 3 (job)
-    # 000014  CALL_FUNCTION 1
-    # 000016  POP_TOP
-    # 000018  POP_BLOCK
-    # 000020  JUMP_FORWARD 4 (to 30)
-    # 000022  POP_TOP
-    # 000024  POP_TOP
-    # 000026  POP_TOP
-    # 000028  POP_EXCEPT
-    # 000030  JUMP_ABSOLUTE 2 (to 4)
-    # 000032  LOAD_CONST 0 (None)
-    # 000034  RETURN_VALUE
+    for job in jobs:
+        try:
+            run(job)
+        except:
+            pass
+        continue
+    return None
 def try_in_if(jobs, run, log):
     for job in jobs:
         if job:
@@ -271,35 +256,14 @@ def loop_break(jobs, run, log):
                 break
     return None
 def match_plain(jobs, run, log):
-    # FALLBACK code object 33; creation site recovered; body unavailable
-    # match pattern stack operation is not modelled faithfully
-    ...
-    # CPython 3.10, first line 291; 50 code bytes
-    # 000000  LOAD_FAST 0 (jobs)
-    # 000002  GET_ITER
-    # 000004  FOR_ITER 20 (to 46)
-    # 000006  STORE_FAST 3 (job)
-    # 000008  LOAD_FAST 3 (job)
-    # 000010  DUP_TOP
-    # 000012  LOAD_CONST 1 (1)
-    # 000014  COMPARE_OP 2 (==)
-    # 000016  POP_JUMP_IF_FALSE 15 (to 30)
-    # 000018  POP_TOP
-    # 000020  LOAD_FAST 1 (run)
-    # 000022  LOAD_FAST 3 (job)
-    # 000024  CALL_FUNCTION 1
-    # 000026  POP_TOP
-    # 000028  JUMP_FORWARD 7 (to 44)
-    # 000030  LOAD_CONST 2 (2)
-    # 000032  COMPARE_OP 2 (==)
-    # 000034  POP_JUMP_IF_FALSE 22 (to 44)
-    # 000036  LOAD_FAST 2 (log)
-    # 000038  LOAD_FAST 3 (job)
-    # 000040  CALL_FUNCTION 1
-    # 000042  POP_TOP
-    # 000044  JUMP_ABSOLUTE 2 (to 4)
-    # 000046  LOAD_CONST 0 (None)
-    # 000048  RETURN_VALUE
+    for job in jobs:
+        match job:
+            case 1:
+                run(job)
+            case 2:
+                log(job)
+        continue
+    return None
 def match_default(jobs, run, log):
     for job in jobs:
         if job == 1:
@@ -310,38 +274,15 @@ def match_default(jobs, run, log):
         pass
     return None
 def match_in_if(jobs, run, log):
-    # FALLBACK code object 35; creation site recovered; body unavailable
-    # match pattern stack operation is not modelled faithfully
-    ...
-    # CPython 3.10, first line 311; 56 code bytes
-    # 000000  LOAD_FAST 0 (jobs)
-    # 000002  GET_ITER
-    # 000004  FOR_ITER 23 (to 52)
-    # 000006  STORE_FAST 3 (job)
-    # 000008  LOAD_FAST 1 (run)
-    # 000010  POP_JUMP_IF_FALSE 25 (to 50)
-    # 000012  LOAD_FAST 3 (job)
-    # 000014  DUP_TOP
-    # 000016  LOAD_CONST 1 (1)
-    # 000018  COMPARE_OP 2 (==)
-    # 000020  POP_JUMP_IF_FALSE 17 (to 34)
-    # 000022  POP_TOP
-    # 000024  LOAD_FAST 1 (run)
-    # 000026  LOAD_FAST 3 (job)
-    # 000028  CALL_FUNCTION 1
-    # 000030  POP_TOP
-    # 000032  JUMP_FORWARD 7 (to 48)
-    # 000034  LOAD_CONST 2 (2)
-    # 000036  COMPARE_OP 2 (==)
-    # 000038  POP_JUMP_IF_FALSE 24 (to 48)
-    # 000040  LOAD_FAST 2 (log)
-    # 000042  LOAD_FAST 3 (job)
-    # 000044  CALL_FUNCTION 1
-    # 000046  POP_TOP
-    # 000048  JUMP_ABSOLUTE 2 (to 4)
-    # 000050  JUMP_ABSOLUTE 2 (to 4)
-    # 000052  LOAD_CONST 0 (None)
-    # 000054  RETURN_VALUE
+    for job in jobs:
+        if run:
+            match job:
+                case 1:
+                    run(job)
+                case 2:
+                    log(job)
+            continue
+    return None
 def control_no_continue(jobs, run, log):
     for job in jobs:
         if job and not log:
@@ -389,6 +330,8 @@ def in_try(jobs, run, log):
             continue
         except KeyError:
             continue
+        else:
+            break
     return None
 def in_with(jobs, run, log):
     for job in jobs:

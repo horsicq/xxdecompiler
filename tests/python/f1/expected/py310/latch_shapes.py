@@ -416,7 +416,7 @@ def try_return_handler(jobs, run, log):
     # 000052  RETURN_VALUE
 def try_raise_body(jobs, run, log):
     # FALLBACK code object 38; creation site recovered; body unavailable
-    # legacy handler header or cleanup is not proven
+    # control-flow region over exception-protected (try/except) code is not recovered
     ...
     # CPython 3.10, first line 333; 38 code bytes
     # 000000  LOAD_FAST 0 (jobs)

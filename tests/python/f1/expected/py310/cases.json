@@ -1,12 +1,12 @@
 {
  "edits-controls-getter_loop": {
   "reasons": {
+   "3.10 forward jump is spelled JUMP_ABSOLUTE; the compiler emits JUMP_FORWARD": 1,
    "3.10/3.12 copy a short return block into every jump to it": 2,
    "control-flow region is not a recovered branch/loop shape: backward conditional edge": 4,
    "control-flow region is not a recovered branch/loop shape: backward jump/continue target": 9,
-   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 2,
+   "control-flow region is not a recovered branch/loop shape: conditional value/stack merge": 1,
    "control-flow region is not a recovered branch/loop shape: forward jump/join/exit": 1,
-   "control-flow region is not a recovered branch/loop shape: loop-body condition/latch": 1,
    "irreducible normal-flow graph": 1,
    "return retains an unproven stack or handler state": 1,
    "stack depth differs at control-flow join": 101,
@@ -16,8 +16,8 @@
   },
   "statuses": {
    "failed": 6,
-   "fallback": 131,
-   "verified": 8
+   "fallback": 130,
+   "verified": 9
   }
  },
  "edits-finally_marker-call_pass_finally": {
@@ -36,26 +36,26 @@
  "edits-finally_marker-if_continue_finally": {
   "reasons": {
    "3.10/3.12 copy a short return block into every jump to it": 1,
-   "control-flow region over exception-protected (try/except) code is not recovered": 5,
+   "control-flow region over exception-protected (try/except) code is not recovered": 4,
    "exception stacksize retains unproven optimizer history": 4,
    "legacy block stack or value depth differs at join": 71,
    "legacy raw stack effect underflow": 1
   },
   "statuses": {
-   "fallback": 82,
-   "verified": 3
+   "fallback": 81,
+   "verified": 4
   }
  },
  "edits-finally_marker-no_loop_pass_finally": {
   "reasons": {
-   "control-flow region over exception-protected (try/except) code is not recovered": 2,
+   "control-flow region over exception-protected (try/except) code is not recovered": 1,
    "exception stacksize retains unproven optimizer history": 4,
    "legacy block stack or value depth differs at join": 28,
    "try/finally body has no line to tell a trailing pass at its join": 1
   },
   "statuses": {
-   "fallback": 35,
-   "verified": 2
+   "fallback": 34,
+   "verified": 3
   }
  },
  "edits-latch_try-if_else": {
@@ -95,7 +95,7 @@
   "reasons": {
    "3.10/3.12 copy a short return block into every jump to it": 3,
    "POP_EXCEPT does not restore an exact legacy handler state": 2,
-   "control-flow region over exception-protected (try/except) code is not recovered": 32,
+   "control-flow region over exception-protected (try/except) code is not recovered": 30,
    "exception stacksize retains unproven optimizer history": 2,
    "irreducible normal-flow graph": 1,
    "legacy block stack or value depth differs at join": 171,
@@ -104,8 +104,8 @@
    "unreachable compiler block requires scope/exit provenance": 6
   },
   "statuses": {
-   "fallback": 221,
-   "verified": 7
+   "fallback": 219,
+   "verified": 9
   }
  },
  "fixture-closure_call": {
@@ -471,7 +471,7 @@
   ],
   "try_raise_body": [
    "refused",
-   "legacy handler header or cleanup is not proven"
+   "control-flow region over exception-protected (try/except) code is not recovered"
   ],
   "try_return_handler": [
    "refused",
@@ -684,12 +684,12 @@
    ""
   ],
   "match_in_if": [
-   "refused",
-   "match pattern stack operation is not modelled faithfully"
+   "verified",
+   ""
   ],
   "match_plain": [
-   "refused",
-   "match pattern stack operation is not modelled faithfully"
+   "verified",
+   ""
   ],
   "mid_continue": [
    "verified",
@@ -720,8 +720,8 @@
    ""
   ],
   "try_bare": [
-   "refused",
-   "jump enters the exit jump of a protected block; the compiler keeps it in one block"
+   "verified",
+   ""
   ],
   "try_else": [
    "verified",
@@ -790,8 +790,8 @@
  },
  "fixture-threaded_try": {
   "attempt": [
-   "refused",
-   "unreachable instructions require metadata/dead-code recovery"
+   "verified",
+   ""
   ],
   "classify": [
    "refused",

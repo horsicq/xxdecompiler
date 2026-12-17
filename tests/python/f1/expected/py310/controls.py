@@ -59,6 +59,8 @@ def try_if(jobs, run, log):
             continue
         except AttributeError:
             continue
+        else:
+            break
     return None
 def try_if_else(jobs, run, log):
     for job in jobs:

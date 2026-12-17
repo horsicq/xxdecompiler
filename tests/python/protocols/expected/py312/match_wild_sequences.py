@@ -7,7 +7,6 @@ def star(value):
     match value:
         case [*tail]:
             return tail
-        case _: return None
 def wildcard_star(value):
     match value:
         case [*_, _, _]:

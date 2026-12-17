@@ -370,6 +370,7 @@ bool py_shape_assert_history(py_source *, py_code *);
 bool py_shape_parallel_candidate(const py_code *, uint32_t, uint32_t);
 bool py_shape_raised_exit(py_source *, const py_stmt *);
 bool py_shape_for_terminal(py_source *, const py_code *, uint32_t);
+bool py_shape_async_for_terminal(const py_code *, uint32_t);
 bool py_shape_empty_continue(const py_code *, uint32_t, const py_loop *);
 bool py_shape_loop_join(py_source *, const py_code *, uint32_t, uint32_t, uint32_t, const py_loop *);
 bool py_shape_local_call(py_source *, const py_code *, py_expr *);

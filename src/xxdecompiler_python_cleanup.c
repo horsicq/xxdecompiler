@@ -226,6 +226,44 @@ static bool prologues(py_source *s, py_code *c)
     }
     return true;
 }
+/* A modern with whose suite always raises has no normal exit copy. The
+ * only non-exception path is the suppression epilogue, which resumes at the
+ * proven continuation after the handler. */
+static bool with_terminal_raise(const py_source *s, const py_code *c, const struct py_cleanup_region *r,
+    uint32_t h, uint32_t body_first)
+{
+    (void)s;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || !r->with || r->asynchronous || r->copies
+        || body_first >= h || h > c->norm.count || c->norm.ops[h - 1].id != XXBYTE_PYTHON_ID_RAISE_VARARGS)
+        return false;
+    bool covered = false;
+    for (size_t i = 0; i < c->exception_count; i++)
+    {
+        const py_exception *e = c->exceptions + i;
+        if (e->target == h && e->depth == r->depth && e->lasti && e->first == body_first && e->end == h) covered = true;
+    }
+    if (!covered) return false;
+    for (uint32_t pc = body_first; pc < h; pc++)
+    {
+        const py_op *op = c->norm.ops + pc;
+        if (op->flags & (PY_JUMP | PY_COND | PY_SETUP)) return false;
+        if (pc + 1 < h && (op->flags & PY_STOP)) return false;
+    }
+    return true;
+}
+static bool with_none_tail(py_source *s, const py_code *c, uint32_t resume)
+{
+    if (resume >= c->norm.count || c->norm.count - resume < 2) return false;
+    for (uint32_t pc = resume; pc + 2 < c->norm.count; pc++)
+    {
+        const py_op *op = c->norm.ops + pc;
+        if (op->flags & (PY_JUMP | PY_COND | PY_SETUP | PY_STOP)) return false;
+    }
+    return c->norm.ops[c->norm.count - 1].id == XXBYTE_PYTHON_ID_RETURN_VALUE
+        && c->norm.ops[c->norm.count - 2].id == XXBYTE_PYTHON_ID_LOAD_CONST
+        && none_at(s, c, (uint32_t)(c->norm.count - 2));
+}
+
 /* The full call, suppression branch, saved exception restoration and unwind
  * epilogue must agree. Nothing is inferred from a WITH opcode in isolation. */
 static bool with_region(py_source *s, py_code *c, uint32_t enter)
@@ -306,6 +344,8 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     if (tail > r->handler_end) r->handler_end = tail;
     r->body_end = 0;
     uint32_t final_cleanup_end = 0;
+    bool terminal_raise = false;
+    uint32_t terminal_resume = PY_NO_INDEX;
     for (size_t i = 0; i < c->exception_count; i++)
     {
         if (!spend(s)) return false;
@@ -400,6 +440,17 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         if (begin > r->body_end || py_k52_with_final_exit(s, c, begin, dispatch, h, r->depth))
             r->body_end = begin, final_cleanup_end = finish;
     }
+    if (!r->body_end && with_terminal_raise(s, c, r, h, r->body_first))
+    {
+        uint32_t resume = jump(c->norm.ops + tail) ? c->norm.ops[tail].target : tail;
+        if (with_none_tail(s, c, resume))
+        {
+            r->body_end = h;
+            final_cleanup_end = tail;
+            terminal_raise = true;
+            terminal_resume = resume;
+        }
+    }
     bool k87_terminal = !r->body_end && !r->copies && py_k87_with_terminal(s, c, r->first, r->body_first, h, tail); /* K87 */
     if (k87_terminal) r->body_end = h, final_cleanup_end = tail;
     if (!r->body_end) return false;
@@ -452,6 +503,12 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         return false;
     }
     if (k87_terminal) {} /* K87: suppression resumes at tail, already r->after */
+    else if (terminal_raise)
+    {
+        if (jump(ops + tail)) claim(c, tail, tail + 1);
+        r->normal_tail = tail;
+        r->after = terminal_resume;
+    }
     else if (py_cleanup_shared_backedge(s, c, r->first, final_cleanup_end, tail))
     {
         for (cleanup_copy *m = r->copies; m; m = m->next)
@@ -552,6 +609,17 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         if (legacy && !py_k66_with_return_marker(s, c, r->body_end, final_cleanup_end)) return false;
         r->return_constant = true;
         r->after = tail;
+        if (r->body_end && ops[r->body_end - 1].id == OP(NOP)) claim(c, r->body_end - 1, r->body_end);
+    }
+    else if (r->with && !legacy && !r->asynchronous
+        && (ops[final_cleanup_end].id == OP(LOAD_CONST) || ops[final_cleanup_end].id == OP(LOAD_SMALL_INT)) && !none_at(s, c, final_cleanup_end)
+        && final_cleanup_end + 1 < h && ops[final_cleanup_end + 1].id == OP(RETURN_VALUE)
+        && (terminal_resume = jump(ops + tail) ? ops[tail].target : tail) >= tail
+        && with_none_tail(s, c, terminal_resume))
+    {
+        if (jump(ops + tail)) claim(c, tail, tail + 1);
+        r->return_constant = true;
+        r->after = terminal_resume;
         if (r->body_end && ops[r->body_end - 1].id == OP(NOP)) claim(c, r->body_end - 1, r->body_end);
     }
     else if (py_k87_with_constant_resume(s, c, r->first, h, final_cleanup_end, tail)

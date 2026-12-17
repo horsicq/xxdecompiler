@@ -4,4 +4,3 @@ def f(x):
             return whole
         case ({'a': value} as whole):
             return value
-        case _: return None

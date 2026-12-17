@@ -1490,7 +1490,9 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                     && c->norm.ops[pc].target < c->norm.count && c->norm.ops[c->norm.ops[pc].target].id == OP(FOR_ITER)))
             && c->edges[pc].kind != PY_EDGE_LATCH
             && !(c->edges[pc].kind == PY_EDGE_CLONED_EXIT && c->edges[pc].target < c->norm.count
-                && c->edges[c->edges[pc].target].kind == PY_EDGE_LATCH))
+                && c->edges[c->edges[pc].target].kind == PY_EDGE_LATCH)
+            && !(c->edges[pc].kind == PY_EDGE_CONTINUE && c->norm.ops[pc].target < c->norm.count
+                && c->norm.ops[c->norm.ops[pc].target].id == OP(FOR_ITER)))
         {
             py_reason(c->result, c->norm.ops + pc, c->norm.ops[pc].gen_gap
                 ? "generator wrapper has unproven line-dependent loop-jump coverage"
@@ -2116,6 +2118,28 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         }
         if (!top)
         {
+            /* 3.10-3.13 compile a standalone `while True: pass` as a single
+             * unconditional jump to itself. It has no body bytecode and no
+             * enclosing loop context; keep the one-statement source loop. */
+            if (index == s->root && !c->class_body && !loop && !c->genexpr && !c->norm.generator
+                && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)
+                && (p->flags & (PY_JUMP | PY_COND)) == PY_JUMP && p->target == pc
+                && (p->id == OP(JUMP_BACKWARD) || p->id == OP(JUMP_ABSOLUTE)))
+            {
+                py_expr *test = py_new_expr(s, PE_NAME);
+                py_code body;
+                if (!test) goto resource;
+                test->text = "True";
+                test->flags = 1;
+                if (!stmt(s, c, PS_WHILE, test, NULL)) goto resource;
+                part_code(&body, c);
+                if (!py_add_stmt(s, &body, PS_PASS, NULL, NULL)) goto resource;
+                c->last->body = body.first;
+                c->last->flags |= PY_STMT_INLINE_PASS;
+                c->owners[pc] = c->last->identity;
+                c->edges[pc] = (py_edge_annotation){PY_EDGE_LATCH, (uint32_t)pc, c->last->identity};
+                continue;
+            }
             /* K40: `while 1:` / `while True:` of 3.6-3.9 first, then the loop-else proof. */
             uint32_t after;
             int legacy = py_legacy_infinite_loop(s, c, index, (uint32_t)pc, end, loop, depth, &after);
@@ -2326,7 +2350,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 || (!natural_member(c, (uint32_t)pc, (uint32_t)pc) && !py_shape_for_terminal(s, c, (uint32_t)pc)
                     && !py_protected_loop_for(s, c, (uint32_t)pc) && !py_k75_for_latch(s, c, (uint32_t)pc)
                     && !py_k77_for(s, c, (uint32_t)pc) && !py_k87_for_latch(s, c, (uint32_t)pc) /* K77, K87 */
-                    && !py_k96_for_terminal(s, c, (uint32_t)pc))) /* K96 */
+                    && !py_k96_for_terminal(s, c, (uint32_t)pc)
+                    && !py_shape_async_for_terminal(c, (uint32_t)pc))) /* K96 */
                 goto control;
             uint32_t normal = p->target, after = normal;
             uint32_t legacy_exit = after;

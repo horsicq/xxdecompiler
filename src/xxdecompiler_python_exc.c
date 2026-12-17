@@ -1106,6 +1106,24 @@ static bool same_op(const py_op *a, const py_op *b)
 {
     return a->id == b->id && a->arg == b->arg && a->flags == b->flags && !(a->flags & PY_JUMP);
 }
+static bool same_exit_sequence(const py_code *c, uint32_t a, uint32_t b, uint32_t *length)
+{
+    const py_op *ops = c->norm.ops;
+    if (length) *length = 0;
+    if (a >= c->norm.count || b >= c->norm.count || a == b) return false;
+    for (uint32_t n = 0; n < 16 && a + n < c->norm.count && b + n < c->norm.count; n++)
+    {
+        const py_op *x = ops + a + n, *y = ops + b + n;
+        if (!same_op(x, y) || (x->flags & (PY_JUMP | PY_SETUP))) return false;
+        if (x->flags & PY_STOP)
+        {
+            if (!n) return false;
+            if (length) *length = n + 1;
+            return true;
+        }
+    }
+    return false;
+}
 static bool cloned_exit_op(const py_op *a, const py_op *b)
 {
     if (same_op(a, b)) return true;
@@ -1296,6 +1314,37 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     bool sequential_context = false, literal_tail = false;
     int composed = py_compose_try_bounds(s, c, region, end, loop, &protected_end, &normal_end, &join);
     if (composed < 0) goto refuse;
+    /* Out-of-line handlers after a modern for body: the protected suite's
+     * conditional exit and break path continue through the loop latch before
+     * the body end. Keep that compiler loop-control tail inside the suite
+     * bound so branch recovery can prove the break/continue edges. */
+    if (composed == 1 && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && loop && loop->form == 1
+        && protected_end == normal_end && normal_end == join && protected_end < end && region->dispatch > end)
+    {
+        unsigned exits = 0, latches = 0;
+        bool loop_tail = true, tail_content = false;
+        for (uint32_t pc = protected_end; pc < end; pc++)
+        {
+            const py_op *q = ops + pc;
+            if ((q->flags & (PY_JUMP | PY_COND)) == PY_JUMP)
+            {
+                if (q->id == OP(JUMP_BACKWARD) && q->target == loop->header) ++latches;
+                else if (q->target == loop->exit) ++exits;
+                else loop_tail = false;
+            }
+            else if (q->flags & (PY_JUMP | PY_COND | PY_SETUP | PY_GEN_SKIP)) loop_tail = false;
+            else if (q->flags & PY_STOP)
+            {
+                if (q->id != OP(RETURN_VALUE) && q->id != OP(RAISE_VARARGS) && q->id != OP(RERAISE)) loop_tail = false;
+                tail_content = true;
+            }
+            else if (q->id == OP(POP_TOP)) tail_content = true;
+            else if (q->id == OP(LOAD_CONST) || q->id == OP(LOAD_SMALL_INT)) tail_content = true;
+            else if (q->id != OP(NOP)) loop_tail = false;
+        }
+        if (loop_tail && tail_content && exits <= 1 && latches <= 1 && exits + latches >= 1)
+            protected_end = normal_end = join = end;
+    }
     if (py_protected_loop_return(s, c, loop, protected_end, end)
         || py_k79_try_return(s, c, region, loop, protected_end, end)) /* K79: the same suffix in a natural for loop */
     {
@@ -1767,11 +1816,16 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                 suite_end -= common;
             }
         }
-        else if (suite_end > h->first && nonjump(ops + suite_end - 1)
+        uint32_t copy_len = 0;
+        bool same_copy = suite_end > h->first && nonjump(ops + suite_end - 1)
+            && same_exit_sequence(c, ops[suite_end - 1].target, join, &copy_len);
+        if (same_copy)
+            claim(c, ops[suite_end - 1].target, ops[suite_end - 1].target + copy_len);
+        if (same_copy || (suite_end > h->first && nonjump(ops + suite_end - 1)
             && (ops[suite_end - 1].target == join || py_k69_same_label(c, ops[suite_end - 1].target, join)
                 || py_k77_same_exit(c, suite_end - 1, join) /* K77 */
                 || py_k81_same_label(c, region, ops[suite_end - 1].target, join) /* K81 */ || py_k92_same_label(c, ops[suite_end - 1].target, join) /* K92 */ || (py_cleanup_continuation(c, join)
-                && py_cleanup_continuation(c, ops[suite_end - 1].target))))
+                && py_cleanup_continuation(c, ops[suite_end - 1].target)))))
         {
             if (py_k77_unthreaded_exit(s, c, suite_end - 1, join)) /* K77 */
             {
@@ -1789,7 +1843,12 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         top = 0;
         if (h->effectful_tail && h->tail != PY_NO_INDEX && h->tail != PY_NO_INDEX - 1 && suite_end > h->tail)
         {
-            if (py_legacy_protected_return(s, c, loop, h->tail, suite_end)) claim(c, h->tail, h->tail + 2);
+            if (py_legacy_protected_return(s, c, loop, h->tail, suite_end)
+                || (py_bare_handler_return_tail(s, c, region, h) && suite_end == h->end))
+            {
+                claim(c, h->tail, h->tail + 2);
+                h->effectful_tail = false;
+            }
             else if (handler_outer_clone(s, c, region, h, suite_end)) { }
             else if (class_static_tail(s, c, h, suite_end)) { }
             else
@@ -1799,7 +1858,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             }
         }
         if (!py_recover_range(s, &suite, index, h->first, suite_end, stack, &top, loop, depth + 1) || top) goto refuse;
-        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && suite.deferred_end > suite.deferred_first)
+        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && suite.deferred_end > suite.deferred_first)
         {
             py_code deferred;
             part(&deferred, c);
@@ -1820,6 +1879,12 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                 suite.return_value = deferred.return_value;
             }
             suite.deferred_first = suite.deferred_end = 0;
+        }
+        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && h->name)
+        {
+            return_tail(s, c, &suite.first, 0);
+            suite.last = NULL;
+            for (py_stmt *tail = suite.first; tail; tail = tail->next) suite.last = tail;
         }
         if (!py_legacy_terminal_suite(s, c, &suite, h, region->dispatch)) goto refuse;
         if (!py_legacy_protected_trim(s, c, &suite, loop, region, end)) goto refuse;

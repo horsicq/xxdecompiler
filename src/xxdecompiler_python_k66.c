@@ -117,7 +117,9 @@ static bool exits310(py_source *s, const py_code *c)
             return false;
         }
         if (target && unconditional(ops + target)
-            && (ops[target - 1].raw.id == OP(POP_BLOCK) || ops[target - 1].raw.id == OP(POP_EXCEPT)))
+            && (ops[target - 1].raw.id == OP(POP_BLOCK) || ops[target - 1].raw.id == OP(POP_EXCEPT))
+            && !(ops[target - 1].raw.id == OP(POP_EXCEPT) && ops[target].raw.id == OP(JUMP_ABSOLUTE)
+                && jt(c, ops + target) < target))
         {
             py_reason(c->result, ops + pc, "jump enters the exit jump of a protected block; the compiler keeps it in one block");
             return false;

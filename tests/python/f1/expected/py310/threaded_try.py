@@ -1,34 +1,14 @@
 # INCOMPLETE Python module; marked fallback bodies are not recovered source
 def attempt(jobs, run):
-    # FALLBACK code object 1; creation site recovered; body unavailable
-    # unreachable instructions require metadata/dead-code recovery
-    ...
-    # CPython 3.10, first line 7; 50 code bytes
-    # 000000  LOAD_FAST 0 (jobs)
-    # 000002  GET_ITER
-    # 000004  FOR_ITER 20 (to 46)
-    # 000006  STORE_FAST 2 (job)
-    # 000008  SETUP_FINALLY 2 (to 14)
-    # 000010  POP_BLOCK
-    # 000012  JUMP_ABSOLUTE 2 (to 4)
-    # 000014  DUP_TOP
-    # 000016  LOAD_GLOBAL 0 (KeyError)
-    # 000018  JUMP_IF_NOT_EXC_MATCH 19 (to 38)
-    # 000020  POP_TOP
-    # 000022  POP_TOP
-    # 000024  POP_TOP
-    # 000026  LOAD_FAST 1 (run)
-    # 000028  LOAD_FAST 2 (job)
-    # 000030  CALL_FUNCTION 1
-    # 000032  POP_TOP
-    # 000034  POP_EXCEPT
-    # 000036  JUMP_ABSOLUTE 2 (to 4)
-    # 000038  POP_TOP
-    # 000040  POP_TOP
-    # 000042  POP_TOP
-    # 000044  RAISE_VARARGS 0
-    # 000046  LOAD_CONST 0 (None)
-    # 000048  RETURN_VALUE
+    for job in jobs:
+        try:
+            pass
+        except KeyError:
+            run(job)
+            continue
+        except:
+            raise
+    return None
 def keep_going(jobs, run, log):
     for job in jobs:
         try:

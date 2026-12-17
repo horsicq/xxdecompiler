@@ -143,8 +143,8 @@
     },
     {
       "path": "expected/py310/match_as.py",
-      "sha256": "328a46884957fcb4bbb3d9efaac247af424d106d0d911e4d6c802823a4c42f22",
-      "size": 175
+      "sha256": "a166b0d11a6d9708f634a5bf769594d2ccd5758ef7db671a1b233ff47645d46d",
+      "size": 147
     },
     {
       "path": "expected/py310/match_captures.py",
@@ -248,13 +248,13 @@
     },
     {
       "path": "expected/py310/match_wild_sequences.py",
-      "sha256": "f1fa7de76b3d8f2fb19d089e8658d41660d75008acf59289d33b0ec9dabd90c7",
-      "size": 430
+      "sha256": "0a54fc8c3dcfebff861edf4c878d8f8941b799aa5cfba296fad02e7032142b81",
+      "size": 402
     },
     {
       "path": "expected/py311/match_as.py",
-      "sha256": "328a46884957fcb4bbb3d9efaac247af424d106d0d911e4d6c802823a4c42f22",
-      "size": 175
+      "sha256": "a166b0d11a6d9708f634a5bf769594d2ccd5758ef7db671a1b233ff47645d46d",
+      "size": 147
     },
     {
       "path": "expected/py311/match_captures.py",
@@ -358,13 +358,13 @@
     },
     {
       "path": "expected/py311/match_wild_sequences.py",
-      "sha256": "f1fa7de76b3d8f2fb19d089e8658d41660d75008acf59289d33b0ec9dabd90c7",
-      "size": 430
+      "sha256": "0a54fc8c3dcfebff861edf4c878d8f8941b799aa5cfba296fad02e7032142b81",
+      "size": 402
     },
     {
       "path": "expected/py312/match_as.py",
-      "sha256": "328a46884957fcb4bbb3d9efaac247af424d106d0d911e4d6c802823a4c42f22",
-      "size": 175
+      "sha256": "a166b0d11a6d9708f634a5bf769594d2ccd5758ef7db671a1b233ff47645d46d",
+      "size": 147
     },
     {
       "path": "expected/py312/match_captures.py",
@@ -468,8 +468,8 @@
     },
     {
       "path": "expected/py312/match_wild_sequences.py",
-      "sha256": "f1fa7de76b3d8f2fb19d089e8658d41660d75008acf59289d33b0ec9dabd90c7",
-      "size": 430
+      "sha256": "0a54fc8c3dcfebff861edf4c878d8f8941b799aa5cfba296fad02e7032142b81",
+      "size": 402
     },
     {
       "path": "expected/py312/pep_aliases.py",
@@ -503,8 +503,8 @@
     },
     {
       "path": "expected/py313/match_as.py",
-      "sha256": "328a46884957fcb4bbb3d9efaac247af424d106d0d911e4d6c802823a4c42f22",
-      "size": 175
+      "sha256": "a166b0d11a6d9708f634a5bf769594d2ccd5758ef7db671a1b233ff47645d46d",
+      "size": 147
     },
     {
       "path": "expected/py313/match_captures.py",
@@ -608,8 +608,8 @@
     },
     {
       "path": "expected/py313/match_wild_sequences.py",
-      "sha256": "f1fa7de76b3d8f2fb19d089e8658d41660d75008acf59289d33b0ec9dabd90c7",
-      "size": 430
+      "sha256": "0a54fc8c3dcfebff861edf4c878d8f8941b799aa5cfba296fad02e7032142b81",
+      "size": 402
     },
     {
       "path": "expected/py313/pep_aliases.py",
@@ -643,8 +643,8 @@
     },
     {
       "path": "expected/py314/match_as.py",
-      "sha256": "a059787af7fc764d575ff2bfe03c0eb8e58d4050a5d0f231b91976c1943e76e2",
-      "size": 163
+      "sha256": "a60bdd402f1720d58e0a67f7728b8e7eef8e1961b32a972f76b68164ad74f1e3",
+      "size": 135
     },
     {
       "path": "expected/py314/match_captures.py",
@@ -748,8 +748,8 @@
     },
     {
       "path": "expected/py314/match_wild_sequences.py",
-      "sha256": "6e4420b6660d2c500db27d9dd13aea7cc651482487e40c4a8044fc5f3c283f36",
-      "size": 418
+      "sha256": "52de8b01117a564e13cdc1e41c05f1ab44e39f4bbc4d0412c43b87091ffb1103",
+      "size": 390
     },
     {
       "path": "expected/py314/pep_aliases.py",

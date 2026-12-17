@@ -999,6 +999,12 @@ static bool print_statements(py_source *s, xdc_writer *w, py_code *c, py_stmt *f
         case PS_WHILE:
         case PS_FOR:
             if (st->kind == PS_FOR && !py_static_target(s, st->a, 0)) return false;
+            if (st->kind == PS_WHILE && (st->flags & PY_STMT_INLINE_PASS) && st->body && st->body->kind == PS_PASS
+                && !st->body->next && !st->body->flags && !st->orelse)
+            {
+                if (!wr(w, "while ") || !py_print_expr(s, w, st->a, 0) || !wr(w, ": pass\n")) return false;
+                break;
+            }
             if (!wr(w, st->kind == PS_IF ? "if " : st->kind == PS_WHILE ? "while " : st->flags & 1 ? "async for " : "for ")
                 || !py_print_expr(s, w, st->a, 0))
                 return false;

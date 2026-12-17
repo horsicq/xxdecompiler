@@ -36,7 +36,7 @@ static bool push(match_vm *v, unsigned kind, py_expr *e)
 }
 static bool failure(match_vm *v, uint32_t pc)
 {
-    if (v->failure_count == MATCH_LIMIT || pc >= v->end || pc <= v->pc) return false;
+    if (v->failure_count == MATCH_LIMIT || pc > v->end || pc <= v->pc || (pc == v->end && v->count)) return false;
     match_failure *f = v->failures + v->failure_count++;
     f->pc = pc;
     f->count = v->count;
@@ -461,6 +461,7 @@ static int step(match_vm *v)
     v->c->owners[v->pc++] = v->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && v->pattern ? v->pattern->identity : PY_NO_INDEX;
     return 1;
 }
+static bool none_tail(py_source *s, const py_code *c, uint32_t pc, uint32_t end);
 static bool parse_pattern(match_vm *v, uint32_t *next, size_t *remaining)
 {
     py_expr *alternatives[MATCH_LIMIT];
@@ -581,14 +582,24 @@ static bool parse_pattern(match_vm *v, uint32_t *next, size_t *remaining)
             same_subject &= f.stack[k].kind == MV_PATTERN && f.stack[k].e == v->pattern;
         bool duplicate_subject = f.count == 2 && f.pc < v->end && v->c->norm.ops[f.pc].id == OP(COPY)
             && v->c->norm.ops[f.pc].arg == 1;
-        if (!same_subject || (f.count == 2 && !duplicate_subject)
-            || (*next != PY_NO_INDEX && (*next != f.pc || *remaining != f.count)))
+        if (*next != PY_NO_INDEX && (*next != f.pc || *remaining != f.count))
         {
-
+            bool same_none = f.count == 0 && *remaining == 0 && none_tail(v->s, v->c, *next, v->end)
+                && none_tail(v->s, v->c, f.pc, v->end);
+            if (!same_none)
+            {
+                py_reason(v->c->result, v->c->norm.ops + v->failures[i].pc, "match failure cleanup does not preserve the same subject");
+                return false;
+            }
+            if (f.pc < *next) *next = f.pc;
+            else v->c->owners[f.pc] = v->c->owners[f.pc + 1] = PY_NO_INDEX;
+        }
+        if (!same_subject || (f.count == 2 && !duplicate_subject))
+        {
             py_reason(v->c->result, v->c->norm.ops + v->failures[i].pc, "match failure cleanup does not preserve the same subject");
             return false;
         }
-        *next = f.pc;
+        if (*next == PY_NO_INDEX || f.pc < *next) *next = f.pc;
         *remaining = f.count;
     }
     return true;
@@ -921,6 +932,32 @@ int py_match_recover(py_source *s, py_code *c, size_t index, uint32_t *pc, uint3
         {
             py_reason(c->result, c->norm.ops + at, "capture guard and body branch boundary is not proven");
             goto refuse;
+        }
+        /* The compiler's unmatched match falloff can be a bare return-None
+         * copy with no source line. Do not turn that machinery into a
+         * wildcard case: the last explicit case plus normal falloff emits the
+         * same copies. */
+        if (!remaining && !guard && v->pattern->arg == MP_ANY && !v->pattern->c
+            && at < c->norm.count && c->norm.ops[at].id != OP(NOP)
+            && body.first && body.first == body.last && body.first->kind == PS_RETURN
+            && (!body.first->a || (body.first->a->kind == PE_CONST && body.first->a->object)))
+        {
+            bool none_return = !body.first->a;
+            if (!none_return)
+            {
+                xxbyte_python_object_desc d;
+                none_return = xxbyte_python_object_info(s->file, body.first->a->object, &d) == XXBYTE_STATUS_OK
+                    && d.kind == XXBYTE_PYTHON_OBJECT_NONE;
+            }
+            if (none_return)
+            {
+                for (uint32_t q = at; q < body_end; q++) c->owners[q] = PY_NO_INDEX;
+                if (!cloned_alternatives(s, c, match)) goto refuse;
+                c->seen_return = all_terminal;
+                *top = 0;
+                *pc = finish - 1;
+                return 1;
+            }
         }
         bool terminal = body.seen_return || (body.last && (body.last->kind == PS_BREAK || body.last->kind == PS_CONTINUE));
         py_stmt *case_node = py_add_stmt(s, &body, PS_CASE, v->pattern, guard);

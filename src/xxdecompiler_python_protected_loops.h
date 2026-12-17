@@ -13,4 +13,7 @@ bool py_protected_loop_handler(py_source *, const py_code *, const py_loop *, ui
 bool py_protected_loop_continuation(py_source *, const py_code *, const py_try_region *, const py_loop *, uint32_t, uint32_t);
 /* Membership of a validated inline handler island in a terminal for suite. */
 bool py_protected_loop_island(py_source *, const py_code *, uint32_t, uint32_t);
+/* A bare handler evaluates a return value before POP_EXCEPT and ends with
+ * SWAP 2; POP_TOP; RETURN_VALUE at the handler boundary. */
+bool py_bare_handler_return_tail(py_source *, const py_code *, const py_try_region *, const exception_handler *);
 #endif

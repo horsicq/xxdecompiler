@@ -361,6 +361,37 @@ bool py_shape_for_terminal(py_source *s, const py_code *c, uint32_t header)
     return good[1] != 0;
 }
 
+/* An async-for suite whose every visible path terminates without a latch:
+ * the generator step machinery is hidden and the remaining body ends in a
+ * return/break discard. */
+bool py_shape_async_for_terminal(const py_code *c, uint32_t header)
+{
+    const py_op *ops = c->norm.ops;
+    if (!c->norm.generator || header >= c->norm.count || ops[header].id != OP(FOR_ITER)
+        || !(ops[header].flags & PY_ASYNC_FOR)) return false;
+    uint32_t end = ops[header].target;
+    if (end <= header + 1 || end >= c->norm.count || ops[end].raw.id != OP(END_ASYNC_FOR)) return false;
+    bool capture = false, terminal = false;
+    for (uint32_t pc = header + 1; pc < end; pc++)
+    {
+        const py_op *p = ops + pc;
+        if (p->flags & PY_GEN_SKIP) continue;
+        if (terminal) return false;
+        if (p->id == OP(YIELD_VALUE) || p->id == OP(FOR_ITER) || p->id == OP(SEND)) return false;
+        if (p->flags & PY_JUMP) return false;
+        if (p->flags & PY_STOP)
+        {
+            if (p->id != OP(RETURN_VALUE) && p->id != OP(RAISE_VARARGS) && p->id != OP(RERAISE)) return false;
+            terminal = true;
+            continue;
+        }
+        if (p->flags & (PY_COND | PY_SETUP | PY_GEN_EXPR)) return false;
+        if (p->id == OP(STORE_FAST) || p->id == OP(STORE_DEREF) || p->id == OP(STORE_NAME)
+            || p->id == OP(STORE_GLOBAL)) capture = true;
+    }
+    return capture && terminal;
+}
+
 /* CPython 3.12-3.14 thread an explicit continue and the implicit latch into
  * adjacent identical backedges. Its conditional optimizer reverses the test
  * when that source is compiled again. Preserve the source orientation with

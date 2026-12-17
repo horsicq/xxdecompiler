@@ -117,6 +117,33 @@ bool py_protected_loop_for(py_source *s, const py_code *c, uint32_t header)
     }
     return good[1] != 0 && (!k79 || py_k79_admit(s, c));
 }
+bool py_bare_handler_return_tail(py_source *s, const py_code *c, const py_try_region *r, const exception_handler *h)
+{
+    const py_op *ops = c->norm.ops;
+    if (!r || !h || !h->bare || !c->exception_count || c->norm.generator
+        || h->tail == PY_NO_INDEX || h->tail == PY_NO_INDEX - 1 || h->end > c->norm.count
+        || h->tail + 3 != h->end || h->pop == PY_NO_INDEX || h->pop == PY_NO_INDEX - 1
+        || h->tail != h->pop + 1) return false;
+    const py_op *tail = ops + h->tail;
+    if (tail[0].id != OP(SWAP) || tail[0].arg != 2 || tail[1].id != OP(POP_TOP)
+        || tail[2].id != OP(RETURN_VALUE) || !(tail[2].flags & PY_STOP)
+        || (tail[0].flags & (PY_JUMP | PY_COND | PY_SETUP)) || (tail[1].flags & (PY_JUMP | PY_COND | PY_SETUP))) return false;
+    for (size_t i = 0; i < c->exception_count; i++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_exception *e = c->exceptions + i;
+        if ((e->first < h->end && e->end > h->tail) || (e->target >= h->tail && e->target < h->end)) return false;
+    }
+    for (uint32_t pc = 0; pc < c->norm.count; pc++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *q = ops + pc;
+        if ((q->flags & (PY_JUMP | PY_SETUP)) && q->target >= h->tail && q->target < h->end) return false;
+    }
+    return true;
+}
 bool py_protected_loop_return(py_source *s, const py_code *c, const py_loop *loop, uint32_t pc, uint32_t end)
 {
     if (!modern(c) || !loop || loop->form != 1 || loop->parent || c->expression_base != 1
