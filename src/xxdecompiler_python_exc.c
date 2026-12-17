@@ -1785,6 +1785,28 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             }
         }
         if (!py_recover_range(s, &suite, index, h->first, suite_end, stack, &top, loop, depth + 1) || top) goto refuse;
+        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && suite.deferred_end > suite.deferred_first)
+        {
+            py_code deferred;
+            part(&deferred, c);
+            top = 0;
+            if (!py_recover_range(s, &deferred, index, suite.deferred_first, suite.deferred_end, stack, &top, loop, depth + 1) || top) goto refuse;
+            return_tail(s, c, &deferred.first, 0);
+            deferred.last = NULL;
+            for (py_stmt *tail = deferred.first; tail; tail = tail->next) deferred.last = tail;
+            if (deferred.first)
+            {
+                if (suite.last) suite.last->next = deferred.first;
+                else suite.first = deferred.first;
+                suite.last = deferred.last;
+            }
+            if (deferred.seen_return)
+            {
+                suite.seen_return = true;
+                suite.return_value = deferred.return_value;
+            }
+            suite.deferred_first = suite.deferred_end = 0;
+        }
         if (!py_legacy_terminal_suite(s, c, &suite, h, region->dispatch)) goto refuse;
         if (!py_legacy_protected_trim(s, c, &suite, loop, region, end)) goto refuse;
         /* A module or class body cannot spell its RETURN None. Inside a loop

@@ -37,8 +37,13 @@ bool py_protected_loop_for(py_source *s, const py_code *c, uint32_t header)
             if (!s->work) return false;
             --s->work;
             if (h->tail >= c->norm.count || h->tail + 1 != h->end || h->pop >= h->tail
-                || h->effectful_tail || !back(ops + h->tail, header)) return false;
-            latch = true;
+                || h->effectful_tail) return false;
+            bool back_to_header = back(ops + h->tail, header);
+            bool forward = (ops[h->tail].flags & (PY_JUMP | PY_COND)) == PY_JUMP
+                && ops[h->tail].target > h->tail && ops[h->tail].target >= r->after
+                && ops[h->tail].target < end;
+            if (!back_to_header && !forward) return false;
+            latch |= back_to_header;
         }
     }
     if (!latch) return false;
@@ -89,6 +94,26 @@ bool py_protected_loop_for(py_source *s, const py_code *c, uint32_t header)
         }
         else if (!exit) exit = pc + 1 < end && good[pc + 1 - header];
         good[pc - header] = (uint8_t)exit;
+    }
+    /* A handler may fall forward to the next statement of the loop body
+     * (a sequential try statement) instead of continuing the loop. */
+    for (const py_try_region *r = c->tries; r; r = r->next)
+    {
+        if (r->first <= header || r->first >= end) continue;
+        for (const exception_handler *h = r->handlers; h; h = h->following)
+        {
+            if (!s->work) return false;
+            --s->work;
+            if (back(ops + h->tail, header)) continue;
+            uint32_t target = ops[h->tail].target;
+            if (target <= header || target >= end || !good[target - header]) return false;
+            for (const py_try_region *other = c->tries; other; other = other->next)
+            {
+                if (!s->work) return false;
+                --s->work;
+                if (target >= other->dispatch && target < other->after) return false;
+            }
+        }
     }
     return good[1] != 0 && (!k79 || py_k79_admit(s, c));
 }
