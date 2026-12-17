@@ -109,6 +109,24 @@ uint32_t py_protected_legacy_else(py_source *s, const py_code *c,
 bool py_protected_manager_gap(py_source *s, py_code *c,
     const struct py_cleanup_region *r, uint32_t pc)
 {
+    if (r->with && !r->asynchronous && c->view.mode >= XXBYTE_PYTHON_MODE(3, 11)
+        && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && pc < c->norm.count
+        && c->norm.ops[pc].id == OP(FOR_ITER) && (c->norm.ops[pc].flags & PY_ASYNC_FOR))
+    {
+        /* An async-for header inside a with body keeps its own loop
+         * handler; the compiler starts the context-manager lasti range at
+         * the following loop body instead of covering GET_ANEXT itself. */
+        bool before = false, after = false;
+        for (size_t i = 0; i < c->exception_count; ++i)
+        {
+            if (!s->work) return false;
+            --s->work;
+            const py_exception *e = c->exceptions + i;
+            if (e->target == r->dispatch && e->lasti && e->end == pc && e->first < pc) before = true;
+            if (e->target == r->dispatch && e->lasti && e->first > pc && e->first < r->body_end) after = true;
+        }
+        if (before && after) return true;
+    }
     if (!r->with || c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || !pc
         || pc + 1 >= c->norm.count || !c->block_at || !c->loops || !c->dominators
         || c->block_count > XDC_GRAPH_MAX_BLOCKS) return false;

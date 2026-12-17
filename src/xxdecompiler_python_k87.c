@@ -421,7 +421,7 @@ bool py_k87_setup_in_suite(py_source *s, const py_code *c, uint32_t pc, uint32_t
 uint32_t py_k87_bare_while_join(py_source *s, const py_code *c, const py_try_region *r)
 {
     const py_op *ops = c->norm.ops;
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
         || !c->block_count || !c->loops
         || !c->block_first || r->first >= r->protected_end || r->protected_end >= r->dispatch || r->dispatch > c->norm.count) return PY_NO_INDEX;
     uint32_t join = r->protected_end;
@@ -457,7 +457,10 @@ uint32_t py_k87_bare_while_join(py_source *s, const py_code *c, const py_try_reg
                 uint32_t id = p->raw.id;
                 if (id != OP(JUMP_BACKWARD) && id != OP(JUMP_BACKWARD_NO_INTERRUPT) && id != OP(POP_JUMP_BACKWARD_IF_TRUE)
                     && id != OP(POP_JUMP_BACKWARD_IF_FALSE) && id != OP(POP_JUMP_BACKWARD_IF_NONE)
-                    && id != OP(POP_JUMP_BACKWARD_IF_NOT_NONE)) return PY_NO_INDEX;
+                    && id != OP(POP_JUMP_BACKWARD_IF_NOT_NONE)
+                    && !(c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && (id == OP(JUMP_ABSOLUTE)
+                        || id == OP(POP_JUMP_IF_TRUE) || id == OP(POP_JUMP_IF_FALSE)
+                        || id == OP(POP_JUMP_IF_NONE) || id == OP(POP_JUMP_IF_NOT_NONE)))) return PY_NO_INDEX;
                 /* The edge returns into the loop body: no loop test between
                  * its target and the try leaves the loop (3.11/3.12 test a
                  * while condition again at the bottom). */
@@ -479,7 +482,11 @@ uint32_t py_k87_bare_while_join(py_source *s, const py_code *c, const py_try_reg
     for (size_t i = 0; i < c->exception_count; i++)
     {
         const py_exception *e = c->exceptions + i;
-        if (e->target == r->dispatch && e->first < r->dispatch && e->end > join) return PY_NO_INDEX;
+        /* 3.10 uses a legacy SETUP_FINALLY model where the protected range
+         * is already closed by the block join; the modern table coverage
+         * check applies only to the block-handler releases. */
+        if (c->view.mode != XXBYTE_PYTHON_MODE(3, 10)
+            && e->target == r->dispatch && e->first < r->dispatch && e->end > join) return PY_NO_INDEX;
     }
     return join;
 }
