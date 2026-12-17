@@ -1581,7 +1581,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (!py_recover_range(s, &otherwise, index, protected_end, normal_end - normal_common, stack, &top, loop, depth + 1) || top) goto refuse;
     if (legacy_else_end > legacy_else_first)
         if (!py_recover_range(s, &otherwise, index, legacy_else_first, legacy_else_end, stack, &top, loop, depth + 1) || top) goto refuse;
-    if (!otherwise.first && loop_control == PY_NO_INDEX && loop && join == loop->exit && end == loop->normal_exit)
+    if (!otherwise.first && loop_control == PY_NO_INDEX && loop && loop->form == 1
+        && join == loop->exit && end == loop->normal_exit)
     {
         if (!py_add_stmt(s, &otherwise, PS_BREAK, NULL, NULL)) goto refuse;
     }
