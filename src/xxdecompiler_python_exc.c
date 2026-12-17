@@ -359,8 +359,11 @@ bool py_legacy_exceptions(const xxbyte_python_code_view *v, const py_norm *n, xd
             }
             if ((p->flags & PY_JUMP) && !(p->flags & PY_SETUP))
             {
-                /* K83: a 3.6/3.7 async-for step leaves through its cleanup without the iterator. */
-                if ((p->flags & PY_ASYNC_FOR) && v->mode <= XXBYTE_PYTHON_MODE(3, 7)) memset(&effect, 0, sizeof(effect)), effect.net = -1;
+                /* K83: a 3.6/3.7 async-for step leaves through its cleanup without the iterator.
+                 * 3.8-3.10 hide the async-for SETUP_FINALLY and rewrite GET_ANEXT to FOR_ITER;
+                 * its exhausted edge discards the async iterator as well. */
+                if ((p->flags & PY_ASYNC_FOR) && v->mode <= XXBYTE_PYTHON_MODE(3, 10))
+                    memset(&effect, 0, sizeof(effect)), effect.net = -1, effect.minimum_depth = 1;
                 else if (xxbyte_python_stack_effect(v->mode, &p->raw, 1, &effect) != XXBYTE_STATUS_OK)
                 { py_reason(r, p, "legacy raw jump stack effect unavailable"); return false; } /* R9 */
                 if (!legacy_merge(states, count, p->target, unwound >= 0 ? unwound : (int64_t)states[pc].depth + effect.net, block, v, r)) return false;
@@ -1360,6 +1363,17 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     {
         /* K79: the else suite ends at the threaded latch (3.11, try/except/else last in a loop body). */
         loop_control = --normal_end;
+        join = region->after;
+    }
+    else if (loop && normal_end > protected_end + 1
+        && (ops[normal_end - 1].flags & (PY_JUMP | PY_COND)) == PY_JUMP
+        && (ops[normal_end - 1].id == OP(JUMP_BACKWARD) || ops[normal_end - 1].id == OP(JUMP_ABSOLUTE))
+        && ops[normal_end - 1].target == loop->header)
+    {
+        /* The try suite's normal completion reaches the loop latch; a branch
+         * of the suite may return through an unprotected tail before it. */
+        loop_control = normal_end - 1;
+        protected_end = normal_end = loop_control;
         join = region->after;
     }
     else if (normal_end > protected_end && nonjump(ops + normal_end - 1))

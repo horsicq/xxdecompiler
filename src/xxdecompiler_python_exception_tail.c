@@ -79,7 +79,7 @@ bool py_tail_bare_loop(py_source *s, const py_code *c, const py_try_region *r, c
     {
         if (!spend(s)) return false;
         const py_op *p = c->norm.ops + pc;
-        if (p->id == OP(SETUP_FINALLY)) return false;
+        if (p->id == OP(SETUP_FINALLY) && c->view.mode != XXBYTE_PYTHON_MODE(3, 10)) return false;
         if (p->id == OP(PUSH_EXC_INFO))
         {
             bool nested = false;
@@ -93,7 +93,10 @@ bool py_tail_bare_loop(py_source *s, const py_code *c, const py_try_region *r, c
             if (!nested) return false;
         }
         if (!(p->flags & PY_JUMP) || (p->target >= h->first && p->target < h->end)) continue;
-        if (!jump(p) || (p->target != r->after && p->target != k87_join && !loop_target(c, r->first, p->target))) return false;
+        bool forward = c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && jump(p)
+            && p->target > h->end && p->target < c->norm.count;
+        if (!jump(p) || (p->target != r->after && p->target != k87_join && !loop_target(c, r->first, p->target)
+            && !forward)) return false;
     }
     return true;
 }

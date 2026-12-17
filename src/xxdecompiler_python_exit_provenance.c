@@ -8,6 +8,9 @@ uint32_t py_legacy_handler_bound(py_source *s, const py_code *c, const py_try_re
     uint32_t loop_end = py_tail_legacy_handler_bound(s, c, r, first, end);
     if (loop_end < end) return loop_end;
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 10) || py_tail_cleanup_overlap(s, c, first, end)) return end;
+    if (first < end && (c->norm.ops[first].flags & PY_STOP)
+        && (c->norm.ops[first].id == OP(RAISE_VARARGS) || c->norm.ops[first].id == OP(RERAISE)
+            || c->norm.ops[first].id == OP(RETURN_VALUE))) return first + 1;
     for (uint32_t pc = first; pc + 2 < end; pc++)
     {
         if (!s->work) return end;

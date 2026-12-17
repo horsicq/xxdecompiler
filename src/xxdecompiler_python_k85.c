@@ -250,6 +250,11 @@ bool py_k85_review(py_source *s, py_code *c)
             int tail_of_else = skipped ? k85_else_tail(s, c->first, skipped, 0) : 0;
             if (tail_of_else < 0) goto limit;
             if (tail_of_else) continue;
+            bool skipped_handler = false;
+            for (const py_try_region *r = c->tries; r && !skipped_handler; r = r->next)
+                for (const exception_handler *h = r->handlers; h && !skipped_handler; h = h->following)
+                    if (h->tail == p->target - 1) skipped_handler = true;
+            if (skipped_handler) continue;
             /* Rule X. */
             py_reason(c->result, p, "forward jump skips one backward jump to reach an equal one behind it");
             return false;
