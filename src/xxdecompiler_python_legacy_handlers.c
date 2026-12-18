@@ -199,6 +199,21 @@ static int constant_expression(py_source *s, const py_expr *e, unsigned depth)
     }
     return 1;
 }
+/* The compiler leaves a constant division/modulo by a numeric zero as a
+ * runtime operation because folding it would raise. Such a statement is not
+ * erased like other constant expression statements. */
+static bool division_by_zero(py_source *s, const py_expr *e)
+{
+    if (!e || e->kind != PE_BINARY || (e->arg != 2 && e->arg != 6 && e->arg != 11)
+        || !e->b || e->b->kind != PE_CONST) return false;
+    xxbyte_python_object_desc d;
+    if (xxbyte_python_object_info(s->file, e->b->object, &d) != XXBYTE_STATUS_OK) return false;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+        return (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value == 0;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_FLOAT || d.kind == XXBYTE_PYTHON_OBJECT_FLOAT_TEXT)
+        return (d.flags & XXBYTE_PYTHON_OBJECT_HAS_FLOAT) && d.real == 0.0;
+    return false;
+}
 static bool spelling(py_source *s, py_code *c, const py_expr *e, unsigned depth)
 {
     if (!e) return true;
@@ -241,7 +256,7 @@ static bool statements(py_source *s, py_code *c, const py_stmt *first, unsigned 
         --s->work;
         if (!spelling(s, c, st->a, 0) || !spelling(s, c, st->b, 0) || !spelling(s, c, st->c, 0)) return false;
         if (st->kind == PS_EXPR && !(st == c->first && py_legacy_comp65_docstring(s, c, st))
-            && constant_expression(s, st->a, 0) != 0)
+            && constant_expression(s, st->a, 0) != 0 && !division_by_zero(s, st->a))
         {
             py_reason(c->result, NULL, "legacy protected constant expression has unproven compiler statement spelling");
             return false;

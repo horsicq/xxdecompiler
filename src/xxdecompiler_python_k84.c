@@ -576,7 +576,7 @@ bool py_k84_suspension_none(const py_code *c, const py_op *op)
     /* I14: K83's 3.6/3.7 async-for step (GET_ANEXT recovered as an async
      * FOR_ITER) and 3.6 awaited GET_AITER hide the same compiler LOAD_CONST
      * None, a first use of None (comprehensions keep None in first-use order). */
-    if (get->raw.id == OP(GET_ANEXT) && (get->flags & PY_ASYNC_FOR) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 7)) return true;
+    if (get->raw.id == OP(GET_ANEXT) && (get->flags & PY_ASYNC_FOR) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 10)) return true;
     if (get->raw.id == OP(GET_AITER) && c->view.mode == XXBYTE_PYTHON_MODE(3, 6)) return true;
     return (get->raw.id == OP(GET_AWAITABLE) || get->raw.id == OP(GET_YIELD_FROM_ITER)) && (get->flags & PY_GEN_EXPR);
 }

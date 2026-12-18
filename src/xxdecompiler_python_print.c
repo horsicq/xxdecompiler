@@ -105,7 +105,7 @@ static bool float_expr(py_source *s, xdc_writer *w, double x)
     if (s->current_code >= s->count)
         return false;
     const uint32_t mode = s->codes[s->current_code].view.mode;
-    if (mode < XXBYTE_PYTHON_MODE(3, 10) || mode > XXBYTE_PYTHON_MODE(3, 13))
+    if (mode < XXBYTE_PYTHON_MODE(3, 7) || mode > XXBYTE_PYTHON_MODE(3, 13))
         return false;
     if (isinf(x))
         return wr(w, signbit(x) ? "(-1e309)" : "(1e309)");
@@ -123,7 +123,7 @@ static bool complex_expr(py_source *s, xdc_writer *w, xxbyte_python_object_desc 
     if (s->current_code >= s->count)
         return false;
     const uint32_t mode = s->codes[s->current_code].view.mode;
-    if (mode < XXBYTE_PYTHON_MODE(3, 10) || mode > XXBYTE_PYTHON_MODE(3, 13))
+    if (mode < XXBYTE_PYTHON_MODE(3, 7) || mode > XXBYTE_PYTHON_MODE(3, 13))
         return false;
     double real = d.real, imag = d.imag;
     if (real == 0.0 && imag == 0.0 && signbit(real) && signbit(imag))

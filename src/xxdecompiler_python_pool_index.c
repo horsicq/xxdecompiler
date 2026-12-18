@@ -7,6 +7,7 @@
 #include "xxdecompiler_python_k91.h"
 #include "xxdecompiler_python_k86.h" /* K86 */
 #include "xxdecompiler_python_k42.h"
+#include "xxdecompiler_python_legacy_proof.h"
 #include <stdlib.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -139,6 +140,7 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     if (!prepare(s, c)) goto resource;
     uint32_t n = c->view.metadata.const_count, prefix = 0;
     bool leading_true = leading_true_if_shape(s, c);
+    bool legacy_true = py_legacy_folded_true_return(s, c, 1);
     bool bool_fold = constant_bool_fold_shape(s, c);
     int late_tuple = py_k42_late_tuple_start(s, c);
     if (late_tuple < 0) goto resource;
@@ -150,6 +152,7 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     bool comprehension = py_k84_comprehension(s, c); /* K84: no reserved slot; None in first-use order */
     if (index != s->root && !class_body && n && !comprehension) seen[0] = 1;
     if (leading_true && n) seen[0] = 1;
+    if (legacy_true) seen[1] = 1;
     if (c->gen_dead_constant && n > 1) seen[1] = 1;
     py_fold36_seed(s, c, seen);
     for (uint32_t pc = 0; pc < c->norm.count; pc++)
@@ -195,6 +198,9 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
             if (!tick(s)) goto resource;
             xxbyte_python_object_kind kind = c->pool_index->kinds[slot];
             if (seen[slot] || kind == XXBYTE_PYTHON_OBJECT_CODE || (kind == XXBYTE_PYTHON_OBJECT_NONE && !comprehension)) continue;
+            uint32_t folded_condition = UINT32_MAX;
+            if (py_legacy_folded_true_stmt(s, c, (uint32_t)pc, &folded_condition) && slot == folded_condition)
+            { seen[slot] = 1; continue; }
             if (py_tables_constant_loop_literal(s, c, slot))
             { seen[slot] = 1; continue; }
             if (py_tables_constant(s, c, pc, slot)) continue;
@@ -215,6 +221,12 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
         if (!tick(s)) goto resource;
         if (!seen[slot] && !py_tables_unused(s, c, slot) && !py_tables_constant_loop_literal(s, c, slot))
         {
+            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 8) && c->pool_index->kinds[slot] == XXBYTE_PYTHON_OBJECT_NONE
+                && !c->dead_none_guard && slot + 1 == n)
+            {
+                c->dead_none_guard = true;
+                continue;
+            }
             py_reason(c->result, NULL, "unused constant slot requires optimizer-history recovery");
             return false;
         }
@@ -229,8 +241,8 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     }
     if (holes || suffix < c->view.metadata.name_count)
     {
-        if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
-            || c->view.mode > XXBYTE_PYTHON_MODE(3, 13))
+        if ((c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+            || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)) && c->view.mode != XXBYTE_PYTHON_MODE(3, 8))
         {
             py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery");
             return false;

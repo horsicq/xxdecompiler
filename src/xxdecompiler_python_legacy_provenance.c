@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_legacy_provenance.h"
+#include "xxdecompiler_python_legacy_proof.h"
 #include "xxdecompiler_python_legacy_cleanup.h"
 #include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_legacy_placement.h"
@@ -103,6 +104,8 @@ static bool candidate(py_source *s, const py_code *c, const py_cfg *g, size_t bl
 {
     uint32_t first = g->blocks[block].first, end = g->blocks[block].end;
     return !g->flow_reachable[block] && first < end && !(c->norm.ops[first].flags & PY_LEGACY_DEAD)
+        && !(first == 2 && end == 4 && py_legacy_folded_true_return(s, c, 1))
+        && !(end == first + 1 && first >= 2 && py_legacy_folded_true_stmt(s, c, first - 2, NULL))
         && !py_gen_unreachable(&c->norm, first, end) && !py_star_orphan(c, first, end)
         && !py_legacy_finally_exit_epilogue(s, c, g, first, end);
 }

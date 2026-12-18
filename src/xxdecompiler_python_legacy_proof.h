@@ -19,4 +19,12 @@ bool py_legacy_proof_handler_return(const py_code *c, uint32_t first, uint32_t e
 int py_legacy_proof_loop(py_source *s, py_code *c, size_t index, uint32_t first, uint32_t end,
     py_loop *outer, unsigned depth, uint32_t *after);
 py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e);
+/* 3.6-3.9: the compiler leaves the selected constant return of a truthy
+ * constant conditional followed by its dead constant else return, while the
+ * condition constant keeps the earlier pool slot. */
+bool py_legacy_folded_true_return(py_source *s, const py_code *c, uint32_t pc);
+/* A truthy constant conditional statement keeps its true arm, a jump over
+ * the dead else arm and its final POP_TOP after the peephole pass deletes
+ * the constant test. */
+bool py_legacy_folded_true_stmt(py_source *s, const py_code *c, uint32_t pc, uint32_t *condition_slot);
 #endif

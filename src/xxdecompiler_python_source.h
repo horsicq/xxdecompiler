@@ -218,6 +218,7 @@ typedef struct py_code
     py_expr *dead_locals;
     py_expr *dead_names;
     bool dead_name_holes; /* unused co_names slot before a later used name */
+    bool dead_none_guard; /* compiler keeps the constant of an unreachable folded if None after return */
     uint8_t *table_seeds;
     uint8_t *table_references;
     uint8_t *late_tuples; /* temporary 3.10-3.13 peephole-folded tuple suffix mask during table-order proof */
@@ -374,7 +375,6 @@ bool py_shape_async_for_terminal(const py_code *, uint32_t);
 bool py_shape_empty_continue(const py_code *, uint32_t, const py_loop *);
 bool py_shape_loop_join(py_source *, const py_code *, uint32_t, uint32_t, uint32_t, const py_loop *);
 bool py_shape_local_call(py_source *, const py_code *, py_expr *);
-bool py_shape_except_return(py_source *, const py_code *, const py_try_region *, uint32_t);
 bool py_shape_qualnames(py_source *);
 bool py_shape_pool(py_source *, py_code *, size_t, bool, bool);
 int py_shape_constant_slot(py_source *, py_code *, xxbyte_python_object, uint32_t *);

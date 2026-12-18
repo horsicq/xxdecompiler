@@ -137,7 +137,8 @@ static int tuple_chunk(py_source *s, const py_expr *display, const py_expr *part
 {
     py_code *c = s->codes + s->current_code;
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 7) || c->view.mode >= XXBYTE_PYTHON_MODE(3, 9)
-        || part->kind != PE_STAR || !part->a || part->a->kind != PE_CONST) return 0;
+        || part->kind != PE_STAR || !part->a || part->a->kind != PE_CONST
+        || !display->items || display->items[0] != part) return 0;
     if (xxbyte_python_object_info(s->file, part->a->object, tuple) != XXBYTE_STATUS_OK) return -1;
     if (tuple->kind != XXBYTE_PYTHON_OBJECT_TUPLE || !tuple->count) return 0;
     uint32_t slot = c->view.metadata.const_count;
@@ -150,6 +151,19 @@ static int tuple_chunk(py_source *s, const py_expr *display, const py_expr *part
         if (object == part->a->object) { slot = i; break; }
     }
     if (slot == c->view.metadata.const_count) return -1;
+    uint32_t suffix = c->view.metadata.const_count;
+    while (suffix)
+    {
+        xxbyte_python_object object;
+        xxbyte_python_object_desc trailing;
+        if (!s->print_work) return -1;
+        --s->print_work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], suffix - 1, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &trailing) != XXBYTE_STATUS_OK
+            || trailing.kind != XXBYTE_PYTHON_OBJECT_TUPLE || !trailing.count || trailing.count > 64) break;
+        --suffix;
+    }
+    if (slot < suffix) return 0;
     size_t pc = 0;
     while (pc < c->norm.count)
     {

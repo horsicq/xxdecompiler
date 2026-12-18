@@ -8,6 +8,7 @@
 #include "xxdecompiler_python_damaged.h"
 #include "xxdecompiler_python_creation.h"
 #include "xxdecompiler_python_legacy_history.h"
+#include "xxdecompiler_python_legacy_proof.h"
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_k84.h" /* K84 */
 #include "xxdecompiler_python_legacy_defaults.h"
@@ -263,6 +264,9 @@ static bool py_analyze_codes(py_source *s)
                     && !py_k87_dead_source(c, graph.blocks[j].first) /* K87 */
                     && !py_gen_unreachable(&c->norm, graph.blocks[j].first, graph.blocks[j].end)
                     && !py_star_orphan(c, graph.blocks[j].first, graph.blocks[j].end)
+                    && !(graph.blocks[j].first == 2 && graph.blocks[j].end == 4 && py_legacy_folded_true_return(s, c, 1))
+                    && !(graph.blocks[j].end == graph.blocks[j].first + 1 && graph.blocks[j].first >= 2
+                        && py_legacy_folded_true_stmt(s, c, graph.blocks[j].first - 2, NULL))
                     && !py_legacy_finally_exit_epilogue(s, c, &graph, graph.blocks[j].first, graph.blocks[j].end))
                 {
                     py_reason(c->result, c->norm.ops + graph.blocks[j].first,

@@ -214,8 +214,10 @@ bool py_legacy_cleanup_return(const xxbyte_python_code_view *v, const py_norm *n
         if (!py_legacy_cleanup_regions(n)) return false;
         if (py_k92_cleanup_return(n, pc, values, count)) return true; /* K92 */
         for (const py_legacy_cleanup *r = py_legacy_cleanup_regions(n); r; r = r->next)
-            if (r->async_return && r->return_tail == pc && count == 1
-                && values[0].type == PY_WITH_EXIT && values[0].effect == r->first - 4) return true;
+            if (r->async_return && (r->return_tail == pc
+                    || (r->return_tail + 1 == pc && r->return_tail < n->count
+                        && n->ops[r->return_tail].raw.id == OP(LOAD_CONST)))
+                && count == 1 && values[0].type == PY_WITH_EXIT && values[0].effect == r->first - 4) return true;
         return false;
     }
     if (v->mode < PY(6) || v->mode > PY(7) || !py_legacy_cleanup_regions(n)) return false;
@@ -313,7 +315,13 @@ bool py_legacy_cleanup_prepare(py_source *s, py_code *c)
         r->dispatch = p->dispatch; r->handler_end = p->end + 1;
         r->cleanup_first = p->dispatch; r->cleanup_end = p->end;
         r->normal_tail = r->after = p->end + 1; r->cleanup_return = p->terminal ? p->end : PY_NO_INDEX;
-        if (p->async_return) r->normal_tail = p->return_tail, r->async_return_copy = true;
+        if (p->async_return)
+        {
+            r->normal_tail = p->return_tail;
+            if (p->return_tail + 1 < c->norm.count && c->norm.ops[p->return_tail].raw.id == OP(LOAD_CONST)
+                && c->norm.ops[p->return_tail + 1].raw.id == OP(RETURN_VALUE)) r->return_constant = true;
+            else r->async_return_copy = true;
+        }
         r->with = p->with; r->next = c->cleanups; c->cleanups = r;
         if (py_k70_async(&c->norm, p))
         {
@@ -332,7 +340,8 @@ bool py_legacy_cleanup_prepare(py_source *s, py_code *c)
         c->owners[p->first] = PY_NO_INDEX;
         for (uint32_t pc = p->body_end; pc < p->dispatch; ++pc)
         {
-            if (p->async_return && pc == p->return_tail) continue;
+            if (p->async_return && (pc == p->return_tail
+                || (r->return_constant && pc == p->return_tail + 1))) continue;
             c->exc_skip[pc] = 1, c->owners[pc] = PY_NO_INDEX;
         }
         for (uint32_t pc = p->dispatch; pc <= p->end; ++pc)

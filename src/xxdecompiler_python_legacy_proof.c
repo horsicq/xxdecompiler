@@ -548,6 +548,133 @@ static bool scalar_equal(py_source *s, xxbyte_python_object a, xxbyte_python_obj
     }
 }
 
+/* Multiple peephole-folded positional tuples form one trailing suffix of the
+ * legacy constant pool. Expand every suffix load in bytecode order and prove
+ * that the earlier constants retain their exact source first-use order. */
+static py_expr *legacy_multi_proof_tuple(py_source *s, py_code *c, py_expr *e, uint32_t base)
+{
+    uint32_t count = c->view.metadata.const_count;
+    if (base >= count || count - base > 64) return NULL;
+    uint32_t tuples = count - base, total = 0, *offsets, *counts, *elements;
+    for (uint32_t i = 0; i < tuples; ++i)
+    {
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (!s->work) return NULL;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], base + i, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK
+            || d.kind != XXBYTE_PYTHON_OBJECT_TUPLE || !d.count || d.count > PY_MAX_STACK
+            || total > PY_MAX_STACK * 64u - d.count) return NULL;
+        total += d.count;
+    }
+    offsets = xdc_arena_alloc(&s->arena, tuples * sizeof(*offsets));
+    counts = xdc_arena_alloc(&s->arena, tuples * sizeof(*counts));
+    elements = xdc_arena_alloc(&s->arena, total * sizeof(*elements));
+    if (!offsets || !counts || !elements) return NULL;
+    total = 0;
+    for (uint32_t i = 0; i < tuples; ++i)
+    {
+        xxbyte_python_object tuple_object;
+        xxbyte_python_object_desc d;
+        if (!s->work) return NULL;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], base + i, &tuple_object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, tuple_object, &d) != XXBYTE_STATUS_OK) return NULL;
+        offsets[i] = total;
+        counts[i] = d.count;
+        for (uint32_t j = 0; j < d.count; ++j)
+        {
+            xxbyte_python_object child, candidate;
+            xxbyte_python_object_desc value;
+            if (!s->work) return NULL;
+            --s->work;
+            if (xxbyte_python_object_child(s->file, tuple_object, j, &child) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(s->file, child, &value) != XXBYTE_STATUS_OK) return NULL;
+            if (value.kind != XXBYTE_PYTHON_OBJECT_NONE && value.kind != XXBYTE_PYTHON_OBJECT_TRUE
+                && value.kind != XXBYTE_PYTHON_OBJECT_FALSE && value.kind != XXBYTE_PYTHON_OBJECT_ELLIPSIS
+                && value.kind != XXBYTE_PYTHON_OBJECT_STR && value.kind != XXBYTE_PYTHON_OBJECT_BYTES
+                && value.kind != XXBYTE_PYTHON_OBJECT_FLOAT
+                && !((value.kind == XXBYTE_PYTHON_OBJECT_INT || value.kind == XXBYTE_PYTHON_OBJECT_LONG)
+                    && (value.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64))) return NULL;
+            uint32_t found = PY_NO_INDEX;
+            for (uint32_t k = 0; k < base; ++k)
+            {
+                if (!s->work) return NULL;
+                --s->work;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], k, &candidate) != XXBYTE_STATUS_OK)
+                    return NULL;
+                if (scalar_equal(s, child, candidate)) { found = k; break; }
+            }
+            if (found == PY_NO_INDEX) return NULL;
+            elements[total++] = found;
+        }
+    }
+    for (size_t j = 0; j < c->view.line_table_size; j += 2)
+    {
+        if (!s->work) return NULL;
+        --s->work;
+        if (c->view.line_table[j] == 255) return NULL;
+    }
+    uint8_t *seen = xdc_arena_alloc(&s->arena, count);
+    uint8_t *loaded = xdc_arena_alloc(&s->arena, tuples);
+    if (!seen || !loaded) return NULL;
+    memset(seen, 0, count);
+    memset(loaded, 0, tuples);
+    uint32_t next = 0, next_tuple = base;
+    if ((c->view.metadata.flags & 1) && c != s->codes + s->root) seen[0] = 1, next = 1;
+    for (size_t j = 0; j < c->norm.count; ++j)
+    {
+        const py_op *op = c->norm.ops + j;
+        if (!s->work) return NULL;
+        --s->work;
+        if (op->flags & (PY_JUMP | PY_SETUP))
+        {
+            if ((op->flags & PY_SETUP) || !(op->flags & PY_COND) || op->target <= j || op->target > c->norm.count) return NULL;
+            for (uint32_t k = (uint32_t)j + 1; k < op->target; ++k)
+            {
+                if (!s->work) return NULL;
+                --s->work;
+                if (c->norm.ops[k].id == OP(LOAD_CONST)) return NULL;
+            }
+            continue;
+        }
+        if (op->id != OP(LOAD_CONST)) continue;
+        uint32_t at = op->arg;
+        if (at >= count) return NULL;
+        if (at >= base)
+        {
+            uint32_t index = at - base;
+            if (loaded[index] || at != next_tuple) return NULL;
+            loaded[index] = 1;
+            ++next_tuple;
+            for (uint32_t k = 0; k < counts[index]; ++k)
+            {
+                uint32_t slot = elements[offsets[index] + k];
+                if (!s->work) return NULL;
+                --s->work;
+                if (!seen[slot]) { if (slot != next) return NULL; seen[slot] = 1; ++next; }
+            }
+        }
+        else if (!seen[at]) { if (at != next) return NULL; seen[at] = 1; ++next; }
+    }
+    if (next != base || next_tuple != count) return NULL;
+    xxbyte_python_object_desc d;
+    if (xxbyte_python_object_info(s->file, e->object, &d) != XXBYTE_STATUS_OK) return NULL;
+    py_expr *tuple = py_new_expr(s, PE_TUPLE);
+    if (!tuple || !(tuple->items = py_items(s, d.count))) return NULL;
+    tuple->count = d.count;
+    tuple->identity = e->identity;
+    tuple->first_op = e->first_op;
+    for (uint32_t j = 0; j < d.count; ++j)
+    {
+        xxbyte_python_object child;
+        if (xxbyte_python_object_child(s->file, e->object, j, &child) != XXBYTE_STATUS_OK
+            || !(tuple->items[j] = py_constant(s, child))) return NULL;
+    }
+    return tuple;
+}
+
 py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e)
 {
     xxbyte_python_object_desc d;
@@ -557,6 +684,21 @@ py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e)
         || xxbyte_python_object_info(s->file, e->object, &d) != XXBYTE_STATUS_OK
         || d.kind != XXBYTE_PYTHON_OBJECT_TUPLE || !d.count || d.count > PY_MAX_STACK) return NULL;
     uint32_t slot = c->norm.ops[e->first_op].arg;
+    uint32_t suffix = count;
+    while (suffix)
+    {
+        xxbyte_python_object object;
+        xxbyte_python_object_desc trailing;
+        if (!s->work) return NULL;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], suffix - 1, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &trailing) != XXBYTE_STATUS_OK
+            || trailing.kind != XXBYTE_PYTHON_OBJECT_TUPLE || !trailing.count || trailing.count > PY_MAX_STACK) break;
+        --suffix;
+    }
+    if (slot < suffix && c->view.mode >= PY(7)) return e;
+    if (c->view.mode != PY(6) && count - suffix >= 2 && slot >= suffix)
+        return legacy_multi_proof_tuple(s, c, e, suffix);
     uint32_t *slots = xdc_arena_alloc(&s->arena, d.count * sizeof(*slots));
     if (!slots) return NULL;
     size_t found = 0;
@@ -588,33 +730,36 @@ py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e)
     /* AST-folded tuple literals have no separate element slots. Keeping the
      * literal then preserves the original compiler's constant insertion. */
     if (!found && c->view.mode >= PY(7)) return e;
-    if (found != d.count || slot != count - 1) return NULL;
-    for (size_t j = 0; j < c->view.line_table_size; j += 2)
-    { if (!s->work) return NULL; --s->work; if (c->view.line_table[j] == 255) return NULL; }
-    uint8_t *seen = xdc_arena_alloc(&s->arena, count);
-    if (!seen) return NULL;
-    memset(seen, 0, count);
-    uint32_t next = 0, loads = 0;
-    if ((c->view.metadata.flags & 1) && c != s->codes + s->root) seen[0] = 1, next = 1;
-    for (size_t j = 0; j < c->norm.count; ++j)
+    if (found != d.count || (slot != count - 1 && c->view.mode != PY(6))) return NULL;
+    if (slot == count - 1)
     {
-        const py_op *op = c->norm.ops + j;
-        if (!s->work) return NULL;
-        --s->work;
-        if ((op->flags & PY_JUMP) || op->raw.id == OP(SETUP_FINALLY) || op->raw.id == OP(SETUP_EXCEPT)) return NULL;
-        if (op->id != OP(LOAD_CONST)) continue;
-        bool expand = op->arg == slot;
-        if (expand) ++loads;
-        for (uint32_t k = 0; k < (expand ? d.count : 1); ++k)
+        for (size_t j = 0; j < c->view.line_table_size; j += 2)
+        { if (!s->work) return NULL; --s->work; if (c->view.line_table[j] == 255) return NULL; }
+        uint8_t *seen = xdc_arena_alloc(&s->arena, count);
+        if (!seen) return NULL;
+        memset(seen, 0, count);
+        uint32_t next = 0, loads = 0;
+        if ((c->view.metadata.flags & 1) && c != s->codes + s->root) seen[0] = 1, next = 1;
+        for (size_t j = 0; j < c->norm.count; ++j)
         {
+            const py_op *op = c->norm.ops + j;
             if (!s->work) return NULL;
             --s->work;
-            uint32_t at = expand ? slots[k] : op->arg;
-            if (at >= count) return NULL;
-            if (!seen[at]) { if (at != next) return NULL; seen[at] = 1; ++next; }
+            if ((op->flags & PY_JUMP) || op->raw.id == OP(SETUP_FINALLY) || op->raw.id == OP(SETUP_EXCEPT)) return NULL;
+            if (op->id != OP(LOAD_CONST)) continue;
+            bool expand = op->arg == slot;
+            if (expand) ++loads;
+            for (uint32_t k = 0; k < (expand ? d.count : 1); ++k)
+            {
+                if (!s->work) return NULL;
+                --s->work;
+                uint32_t at = expand ? slots[k] : op->arg;
+                if (at >= count) return NULL;
+                if (!seen[at]) { if (at != next) return NULL; seen[at] = 1; ++next; }
+            }
         }
+        if (loads != 1 || next != slot) return NULL;
     }
-    if (loads != 1 || next != slot) return NULL;
     py_expr *tuple = py_new_expr(s, PE_TUPLE);
     if (!tuple || !(tuple->items = py_items(s, d.count))) return NULL;
     tuple->count = d.count;
@@ -627,6 +772,64 @@ py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e)
             || !(tuple->items[j] = py_constant(s, child))) return NULL;
     }
     return tuple;
+}
+
+bool py_legacy_folded_true_return(py_source *s, const py_code *c, uint32_t pc)
+{
+    if (!s || !c || pc != 1 || c->view.mode < PY(6) || c->view.mode > PY(9)
+        || c->norm.count != 4 || c->view.metadata.const_count != 4) return false;
+    const py_op *o = c->norm.ops;
+    if (o[0].raw.id != OP(LOAD_CONST) || o[0].arg != 2 || o[1].raw.id != OP(RETURN_VALUE)
+        || o[2].raw.id != OP(LOAD_CONST) || o[2].arg != 3 || o[3].raw.id != OP(RETURN_VALUE)) return false;
+    xxbyte_python_object objects[4];
+    xxbyte_python_object_desc d[4];
+    for (uint32_t i = 0; i < 4; ++i)
+    {
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &objects[i]) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, objects[i], &d[i]) != XXBYTE_STATUS_OK) return false;
+    }
+    if (d[0].kind != XXBYTE_PYTHON_OBJECT_NONE) return false;
+    if (!(d[1].kind == XXBYTE_PYTHON_OBJECT_TRUE
+        || ((d[1].kind == XXBYTE_PYTHON_OBJECT_INT || d[1].kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (d[1].flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d[1].int64_value))) return false;
+    for (uint32_t i = 2; i < 4; ++i)
+    {
+        if (!((d[i].kind == XXBYTE_PYTHON_OBJECT_TRUE || d[i].kind == XXBYTE_PYTHON_OBJECT_FALSE)
+            || ((d[i].kind == XXBYTE_PYTHON_OBJECT_INT || d[i].kind == XXBYTE_PYTHON_OBJECT_LONG)
+                && (d[i].flags & XXBYTE_PYTHON_OBJECT_HAS_INT64)))) return false;
+    }
+    return objects[1] != objects[2] && objects[1] != objects[3] && objects[2] != objects[3];
+}
+
+bool py_legacy_folded_true_stmt(py_source *s, const py_code *c, uint32_t pc, uint32_t *condition_slot)
+{
+    if (!s || !c || pc + 3 >= c->norm.count || c->view.mode < PY(6) || c->view.mode > PY(9)) return false;
+    const py_op *o = c->norm.ops;
+    if (o[pc].raw.id != OP(LOAD_CONST) || o[pc + 1].raw.id != OP(JUMP_FORWARD)
+        || o[pc + 2].raw.id != OP(LOAD_CONST) || o[pc + 3].raw.id != OP(POP_TOP)
+        || o[pc + 1].target != pc + 3) return false;
+    uint32_t true_slot = o[pc].arg, dead_slot = o[pc + 2].arg;
+    if (true_slot < 1 || dead_slot != true_slot + 1 || dead_slot >= c->view.metadata.const_count) return false;
+    uint32_t slots[3] = { true_slot - 1, true_slot, dead_slot };
+    xxbyte_python_object objects[3];
+    xxbyte_python_object_desc d[3];
+    for (uint32_t i = 0; i < 3; ++i)
+    {
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slots[i], &objects[i]) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, objects[i], &d[i]) != XXBYTE_STATUS_OK) return false;
+    }
+    if (!(d[0].kind == XXBYTE_PYTHON_OBJECT_TRUE
+        || ((d[0].kind == XXBYTE_PYTHON_OBJECT_INT || d[0].kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (d[0].flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d[0].int64_value))) return false;
+    for (uint32_t i = 1; i < 3; ++i)
+    {
+        if (!((d[i].kind == XXBYTE_PYTHON_OBJECT_TRUE || d[i].kind == XXBYTE_PYTHON_OBJECT_FALSE)
+            || ((d[i].kind == XXBYTE_PYTHON_OBJECT_INT || d[i].kind == XXBYTE_PYTHON_OBJECT_LONG)
+                && (d[i].flags & XXBYTE_PYTHON_OBJECT_HAS_INT64)))) return false;
+    }
+    if (!(objects[0] != objects[1] && objects[0] != objects[2] && objects[1] != objects[2])) return false;
+    if (condition_slot) *condition_slot = slots[0];
+    return true;
 }
 
 /* R6: a 3.6 comprehension child is recovered by py_comprehension_child, which

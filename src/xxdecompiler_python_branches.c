@@ -311,8 +311,16 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
     bool k84_last = !latch && !boundary && !last_not && count >= 2 && stub == PY_NO_INDEX
         && py_k84_last_not(c, tests[count - 1].test, ops[tests[count - 1].test].target, end);
     last_not |= k84_last;
-    if ((!latch && count < 3 && !terminal_pair314 && !(positive_pair314 && count == 2) && !k84_last)
-        || (ops[tests[count - 1].test].id == OP(POP_JUMP_IF_TRUE) && stub == PY_NO_INDEX && !last_not)) return 0;
+    /* 3.7-3.9 loop-tail `if not (a and b): body`: every test fixes the
+     * negated condition, so the final true test is threaded to the loop
+     * latch while false falls through to the suite after all tests. */
+    bool inverted_tail = !latch && !boundary && !last_not && count >= 2 && stub == PY_NO_INDEX
+        && c->view.mode >= XXBYTE_PYTHON_MODE(3, 7) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 9)
+        && !c->exception_count && !c->norm.generator && loop
+        && ops[tests[count - 1].test].id == OP(POP_JUMP_IF_TRUE)
+        && py_legacy_latch_target(c, loop, tests[count - 1].test, end) != PY_NO_INDEX;
+    if ((!latch && count < 3 && !terminal_pair314 && !(positive_pair314 && count == 2) && !k84_last && !inverted_tail)
+        || (ops[tests[count - 1].test].id == OP(POP_JUMP_IF_TRUE) && stub == PY_NO_INDEX && !last_not && !inverted_tail)) return 0;
     if (c->exception_count && !(latch
             ? py_protected_flow_loop(s, c, tests[0].first, end, tests[count - 1].test, stub, loop->header)
             : (py_protected_flow_uniform(s, c, tests[0].first, at)
@@ -409,7 +417,11 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
         }
         if (!progress) return 0;
     }
-    if (reduced[0].yes != at || reduced[0].no != outside) return 0;
+    if (inverted_tail)
+    {
+        if (reduced[0].yes != outside || reduced[0].no != at) return 0;
+    }
+    else if (reduced[0].yes != at || reduced[0].no != outside) return 0;
     values[0] = predicate(s, ops + pc, *value, tests[0].invert_none);
     if (!values[0]) return -1;
     for (unsigned i = 1; i < count; ++i)
@@ -445,6 +457,13 @@ static int condition(py_source *s, py_code *c, size_t index, uint32_t pc, uint32
         e->first_op = e->a->first_op; values[i] = e;
     }
     *value = values[reduced[0].tree];
+    if (inverted_tail)
+    {
+        py_expr *negated = py_new_expr(s, PE_UNARY);
+        if (!negated) return -1;
+        negated->a = *value; negated->text = "not "; negated->first_op = (*value)->first_op;
+        *value = negated;
+    }
     for (unsigned i = 1; i < count; ++i) c->owners[tests[i].test] = (*value)->identity;
     *body = at; *target = outside;
     if (false_latch) *false_latch = stub;

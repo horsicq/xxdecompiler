@@ -281,32 +281,6 @@ bool py_shape_raised_exit(py_source *s, const py_stmt *st)
     return last->kind == PS_RAISE;
 }
 
-/* The canonical empty bare handler has a POP_EXCEPT followed by a constant
- * return. Distinct integer/None exits cannot be copies of one constant
- * finally-return suite. No effectful or branching handler is admitted here. */
-bool py_shape_except_return(py_source *s, const py_code *c, const py_try_region *r, uint32_t normal)
-{
-    const py_op *ops = c->norm.ops;
-    uint32_t at = r->dispatch;
-    if (c->cleanups || at > c->norm.count || c->norm.count - at < 5
-        || ops[at].id != OP(PUSH_EXC_INFO) || ops[at + 1].id != OP(POP_TOP)
-        || ops[at + 2].id != OP(POP_EXCEPT) || ops[at + 3].id != OP(LOAD_CONST)
-        || ops[at + 4].id != OP(RETURN_VALUE)) return false;
-    xxbyte_python_object a, b;
-    xxbyte_python_object_desc x, y;
-    if (!s->work) return false;
-    --s->work;
-    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[normal].arg, &a) != XXBYTE_STATUS_OK
-        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[at + 3].arg, &b) != XXBYTE_STATUS_OK
-        || xxbyte_python_object_info(s->file, a, &x) != XXBYTE_STATUS_OK || xxbyte_python_object_info(s->file, b, &y) != XXBYTE_STATUS_OK) return false;
-    bool xi = (x.kind == XXBYTE_PYTHON_OBJECT_INT || x.kind == XXBYTE_PYTHON_OBJECT_LONG) && (x.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64);
-    bool yi = (y.kind == XXBYTE_PYTHON_OBJECT_INT || y.kind == XXBYTE_PYTHON_OBJECT_LONG) && (y.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64);
-    bool xb = x.kind == XXBYTE_PYTHON_OBJECT_TRUE || x.kind == XXBYTE_PYTHON_OBJECT_FALSE;
-    bool yb = y.kind == XXBYTE_PYTHON_OBJECT_TRUE || y.kind == XXBYTE_PYTHON_OBJECT_FALSE;
-    return (xi && ((yi && x.int64_value != y.int64_value) || y.kind == XXBYTE_PYTHON_OBJECT_NONE))
-        || (xb && yb && x.kind != y.kind);
-}
-
 /* FOR_ITER remains a source loop when every body path terminates before a
  * backedge. Prove this forward DAG instead of requiring a natural-loop latch. */
 bool py_shape_for_terminal(py_source *s, const py_code *c, uint32_t header)

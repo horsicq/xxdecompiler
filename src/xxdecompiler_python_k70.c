@@ -64,10 +64,19 @@ bool py_k70_async_plan(py_source *s, py_code *c)
             && none(s, c, h - 5) && p[h - 4].raw.id == OP(YIELD_FROM)
             && p[h - 3].raw.id == OP(WITH_CLEANUP_FINISH) && p[h - 2].raw.id == OP(POP_FINALLY)
             && p[h - 1].raw.id == OP(RETURN_VALUE);
-        if (!normal && !return_copy
+        /* A constant return in a 3.8 async with loads the constant after the
+         * inline normal exit cleanup and then returns it. */
+        bool return_const = c->view.mode == PY(8) && !normal && h >= pc + 11
+            && p[h - 10].raw.id == OP(POP_BLOCK) && p[h - 9].raw.id == OP(BEGIN_FINALLY)
+            && p[h - 8].raw.id == OP(WITH_CLEANUP_START) && p[h - 7].raw.id == OP(GET_AWAITABLE)
+            && (p[h - 7].flags & PY_GEN_EXPR) && none(s, c, h - 6)
+            && p[h - 5].raw.id == OP(YIELD_FROM) && p[h - 4].raw.id == OP(WITH_CLEANUP_FINISH)
+            && p[h - 3].raw.id == OP(POP_FINALLY) && p[h - 2].raw.id == OP(LOAD_CONST)
+            && p[h - 1].raw.id == OP(RETURN_VALUE);
+        if (!normal && !return_copy && !return_const
             && (c->view.mode >= PY(8) || p[h - 1].raw.id != OP(RETURN_VALUE))) goto refuse;
         uint32_t entry = pc - 4;
-        uint32_t body_end = normal ? h - 2 : return_copy ? h - 10 : h, end = h + 5;
+        uint32_t body_end = normal ? h - 2 : (return_copy || return_const) ? h - 10 : h, end = h + 5;
         for (uint32_t j = 0; j < n->count; ++j)
         {
             if (!tick(s)) goto refuse;
@@ -82,6 +91,7 @@ bool py_k70_async_plan(py_source *s, py_code *c)
         if (!r) goto refuse;
         *r = (py_legacy_cleanup){pc, body_end, h, end, true, false, false, 0, facts->regions};
         if (return_copy) r->async_return = true, r->return_tail = h - 1;
+        else if (return_const) r->async_return = true, r->return_tail = h - 2;
         facts->regions = r;
         if (!facts->roles)
         {
@@ -98,6 +108,10 @@ bool py_k70_async_plan(py_source *s, py_code *c)
         else if (return_copy)
         {
             for (uint32_t j = body_end; j < h; ++j) facts->roles[j] = 1;
+        }
+        else if (return_const)
+        {
+            for (uint32_t j = body_end; j < h - 2; ++j) facts->roles[j] = 1;
         }
         for (uint32_t j = h; j <= end; ++j) facts->roles[j] = 1;
         n->ops[end].flags &= ~PY_STOP;

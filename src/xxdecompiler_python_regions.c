@@ -718,41 +718,113 @@ static bool dead_names_place_holes(py_source *s, py_code *c)
 }
 static bool dead_names_append(py_source *s, py_code *c)
 {
-    if (!c->dead_names || !c->dead_names->count) return true;
-    if (c->dead_name_holes) return dead_names_place_holes(s, c);
-    if (c->last && dead_tail(s, c->last, 0))
+    bool has_names = c->dead_names && c->dead_names->count;
+    if (!has_names && !c->dead_none_guard) return true;
+    if (c->dead_none_guard && (!c->last || !dead_tail(s, c->last, 0))) return false;
+    if (has_names)
     {
-        for (size_t i = 0; i < c->dead_names->count; ++i)
-            if (!stmt(s, c, PS_EXPR, c->dead_names->items[i], NULL)) return false;
-        return true;
+        if (c->dead_name_holes)
+        {
+            if (!dead_names_place_holes(s, c)) return false;
+        }
+        else if (c->last && dead_tail(s, c->last, 0))
+        {
+            for (size_t i = 0; i < c->dead_names->count; ++i)
+                if (!stmt(s, c, PS_EXPR, c->dead_names->items[i], NULL)) return false;
+        }
+        else
+        {
+            /* Without a terminal last statement, bare dead-name expressions would
+             * add load/pop bytecode. An always-false `if None:` guard still records
+             * the names in symtable/co_names order, while the compiler folds the
+             * branch away without emitting code or allocating another constant. */
+            xxbyte_python_object none = 0;
+            bool have_none = false;
+            for (uint32_t slot = 0; slot < c->view.metadata.const_count && !have_none; ++slot)
+            {
+                xxbyte_python_object value;
+                xxbyte_python_object_desc d;
+                if (!s->work) return false;
+                --s->work;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &value) != XXBYTE_STATUS_OK
+                    || xxbyte_python_object_info(s->file, value, &d) != XXBYTE_STATUS_OK) return false;
+                if (d.kind == XXBYTE_PYTHON_OBJECT_NONE) { none = value; have_none = true; }
+            }
+            if (!have_none) return false;
+            py_expr *condition = py_new_expr(s, PE_CONST);
+            if (!condition) return false;
+            condition->object = none;
+            py_code body = {0};
+            for (size_t i = 0; i < c->dead_names->count; ++i)
+                if (!stmt(s, &body, PS_EXPR, c->dead_names->items[i], NULL)) return false;
+            py_stmt *branch = stmt(s, c, PS_IF, condition, NULL);
+            if (!branch) return false;
+            branch->flags |= PY_STMT_DEAD_NAMES_GUARD;
+            branch->body = body.first;
+        }
     }
-    /* Without a terminal last statement, bare dead-name expressions would
-     * add load/pop bytecode. An always-false `if None:` guard still records
-     * the names in symtable/co_names order, while the compiler folds the
-     * branch away without emitting code or allocating another constant. */
-    xxbyte_python_object none = 0;
-    bool have_none = false;
-    for (uint32_t slot = 0; slot < c->view.metadata.const_count && !have_none; ++slot)
+    if (c->dead_none_guard)
     {
-        xxbyte_python_object value;
-        xxbyte_python_object_desc d;
-        if (!s->work) return false;
-        --s->work;
-        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &value) != XXBYTE_STATUS_OK
-            || xxbyte_python_object_info(s->file, value, &d) != XXBYTE_STATUS_OK) return false;
-        if (d.kind == XXBYTE_PYTHON_OBJECT_NONE) { none = value; have_none = true; }
+        xxbyte_python_object none = 0;
+        bool have_none = false;
+        for (uint32_t slot = 0; slot < c->view.metadata.const_count && !have_none; ++slot)
+        {
+            xxbyte_python_object value;
+            xxbyte_python_object_desc d;
+            if (!s->work) return false;
+            --s->work;
+            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &value) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(s->file, value, &d) != XXBYTE_STATUS_OK) return false;
+            if (d.kind == XXBYTE_PYTHON_OBJECT_NONE) { none = value; have_none = true; }
+        }
+        if (!have_none) return false;
+        py_expr *condition = py_new_expr(s, PE_CONST);
+        if (!condition) return false;
+        condition->object = none;
+        py_code body = {0};
+        if (!stmt(s, &body, PS_PASS, NULL, NULL)) return false;
+        py_stmt *branch = stmt(s, c, PS_IF, condition, NULL);
+        if (!branch) return false;
+        branch->flags |= PY_STMT_DEAD_NAMES_GUARD;
+        branch->body = body.first;
     }
-    if (!have_none) return false;
-    py_expr *condition = py_new_expr(s, PE_CONST);
-    if (!condition) return false;
-    condition->object = none;
-    py_code body = {0};
-    for (size_t i = 0; i < c->dead_names->count; ++i)
-        if (!stmt(s, &body, PS_EXPR, c->dead_names->items[i], NULL)) return false;
-    py_stmt *branch = stmt(s, c, PS_IF, condition, NULL);
-    if (!branch) return false;
-    branch->flags |= PY_STMT_DEAD_NAMES_GUARD;
-    branch->body = body.first;
+    return true;
+}
+/* 3.6 spells `import a.b.c as alias` as IMPORT_NAME 'a.b.c' followed by a
+ * LOAD_ATTR chain for the dotted suffix and one STORE_NAME for the alias. */
+static bool import_attr_alias(py_source *s, const py_code *c, py_expr **value)
+{
+    if (!c || c->view.mode != XXBYTE_PYTHON_MODE(3, 6) || !value || !*value || (*value)->kind != PE_ATTR)
+        return false;
+    const char *parts[64];
+    unsigned count = 0;
+    py_expr *cur = *value;
+    while (cur && cur->kind == PE_ATTR)
+    {
+        if (!cur->text || count == 64) return false;
+        parts[count++] = cur->text;
+        cur = cur->a;
+    }
+    if (!cur || cur->kind != PE_IMPORT || cur->arg || !is_none(s, cur->b) || !cur->text) return false;
+    const char *dot = strchr(cur->text, '.');
+    if (!dot) return false;
+    const char *suffix = dot + 1;
+    size_t suffix_len = strlen(suffix), pos = 0;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        if (i)
+        {
+            if (pos >= suffix_len || suffix[pos] != '.') return false;
+            ++pos;
+        }
+        const char *part = parts[count - 1 - i];
+        size_t length = strlen(part);
+        if (length > suffix_len - pos || memcmp(suffix + pos, part, length) != 0) return false;
+        pos += length;
+    }
+    if (pos != suffix_len) return false;
+    *value = cur;
+    cur->flags |= 4;
     return true;
 }
 static bool assign(py_source *s, py_code *c, py_expr *target, py_expr *value, py_expr **stack, size_t top)
@@ -770,6 +842,7 @@ static bool assign(py_source *s, py_code *c, py_expr *target, py_expr *value, py
     }
     if (value->kind == PE_BINARY && (value->flags & PY_INPLACE) && !same_target(target, value->a))
         return false;
+    if (value->kind == PE_ATTR) (void)import_attr_alias(s, c, &value);
     if (value->kind == PE_IMPORT_FROM && top == 1 && stack[0] == value->a)
         top = 0;
     py_expr *import_root = value;
@@ -1472,7 +1545,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
         || !leading_true_if_apply(s, c) || !seed_empty_apply(s, c) || !seed_assert_else_apply(s, c)
         || !bool_fold_apply(s, c) || !false_seed_assert_apply(s, c))
         return false;
-    if (c->dead_names && !dead_names_append(s, c))
+    if ((c->dead_names || c->dead_none_guard) && !dead_names_append(s, c))
     {
         py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery");
         return false;
@@ -2287,6 +2360,26 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 continue;
             }
         }
+        if (top == 1 && pc && p->id == OP(JUMP_FORWARD))
+        {
+            uint32_t condition_slot = UINT32_MAX;
+            if (py_legacy_folded_true_stmt(s, c, (uint32_t)pc - 1, &condition_slot))
+            {
+                xxbyte_python_object condition_object, dead_object;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], condition_slot, &condition_object) != XXBYTE_STATUS_OK
+                    || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], condition_slot + 2, &dead_object) != XXBYTE_STATUS_OK)
+                    goto resource;
+                py_expr *condition = py_constant(s, condition_object), *dead = py_constant(s, dead_object);
+                py_expr *fold = py_new_expr(s, PE_CONDITIONAL);
+                if (!condition || !dead || !fold) goto resource;
+                fold->a = condition; fold->b = stack[top - 1]; fold->c = dead;
+                fold->first_op = stack[top - 1]->first_op;
+                stack[top - 1] = fold;
+                c->owners[pc] = c->owners[pc + 1] = PY_NO_INDEX;
+                pc = p->target - 1;
+                continue;
+            }
+        }
         int release = (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)) ? 0 : py_release_expr(s, c, p, stack, &top);
         if (release < 0) goto shape;
         if (release > 0) goto accounted;
@@ -2354,6 +2447,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !py_shape_async_for_terminal(c, (uint32_t)pc))) /* K96 */
                 goto control;
             uint32_t normal = p->target, after = normal;
+            bool threaded_break = false;
             uint32_t legacy_exit = after;
             bool legacy_boundary = py_legacy_loop_boundary(s, c, (uint32_t)pc, normal, end, &legacy_exit);
             if (legacy_boundary) c->owners[after++] = PY_NO_INDEX;
@@ -2385,8 +2479,10 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (unconditional(c->norm.ops + i) && c->norm.ops[i].target > normal)
                 {
                     uint32_t exit = c->norm.ops[i].target;
-                    if (exit < after || exit > end || (child.exit != after && child.exit != exit))
+                    bool region_break = c->region_exit != PY_NO_INDEX && exit == c->region_exit && exit > end;
+                    if (exit < after || (exit > end && !region_break) || (child.exit != after && child.exit != exit))
                         goto control;
+                    if (region_break) threaded_break = true;
                     child.exit = exit;
                 }
             }
@@ -2413,6 +2509,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
             inner_top = 0;
             uint32_t suite_end = child.clone_first != PY_NO_INDEX ? end : child.exit;
+            if (threaded_break) suite_end = after;
             if (suite_end > after && (!subrange(s, &otherwise, index, after, suite_end, inner_stack, &inner_top, loop, depth)
                     || inner_top))
                 goto control;
@@ -2450,7 +2547,10 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 pc = suite_end - 1;
             }
             else
-                pc = child.exit - 1;
+            {
+                uint32_t resume = threaded_break ? (normal < end ? normal : end) : child.exit;
+                pc = resume - 1;
+            }
             break;
         }
         case OP(JUMP_FORWARD):
@@ -3652,6 +3752,21 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         case OP(RETURN_VALUE):
             NEED(1);
             a = POP();
+            if (a->kind == PE_CONST && py_legacy_folded_true_return(s, c, (uint32_t)pc))
+            {
+                xxbyte_python_object condition_object, dead_object;
+                if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 1, &condition_object) != XXBYTE_STATUS_OK
+                    || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 3, &dead_object) != XXBYTE_STATUS_OK)
+                    goto resource;
+                py_expr *condition = py_constant(s, condition_object), *dead = py_constant(s, dead_object);
+                py_expr *fold = py_new_expr(s, PE_CONDITIONAL);
+                if (!condition || !dead || !fold) goto resource;
+                fold->a = condition; fold->b = a; fold->c = dead;
+                fold->first_op = a->first_op;
+                a = fold;
+                c->owners[pc + 1] = c->owners[pc + 2] = PY_NO_INDEX;
+                pc += 2;
+            }
             if (a->kind == PE_CONST && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12)
                 && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && p->raw.id != OP(RETURN_CONST))
             {
@@ -3885,7 +4000,9 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 pc = (size_t)c->region_exit - 1;
                 break;
             }
-            if (threaded == PY_NO_INDEX && (assert_target != PY_NO_INDEX || p->target <= pc + 1 || p->target > end))
+            bool keep_cross_exit = keep && assert_target == PY_NO_INDEX && p->target > end
+                && c->region_exit != PY_NO_INDEX && p->target == c->region_exit && c->region_exit < c->norm.count;
+            if (!keep_cross_exit && threaded == PY_NO_INDEX && (assert_target != PY_NO_INDEX || p->target <= pc + 1 || p->target > end))
             {
                 if ((c->genexpr || (c->norm.generator && !c->exception_count && c->view.mode <= XXBYTE_PYTHON_MODE(3, 11)))
                     && !keep && loop && p->target == loop->header)
@@ -3934,9 +4051,20 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
             int legacy_chain = py_legacy_chain_test(s, c, index, (uint32_t)pc, end,
                 stack, &top, &a, &body_start, &target, loop, depth);
+            if (legacy_chain == 2) truth = false;
             if (!legacy_chain && !top) legacy_chain = py_legacy_while_test(s, c, index, (uint32_t)pc, end,
                 &a, &body_start, &target, loop, depth);
             if (legacy_chain < 0) goto control;
+            if (legacy_chain == 3)
+            {
+                py_code empty = *c;
+                empty.first = empty.last = NULL;
+                if (!py_add_stmt(s, c, PS_IF, a, NULL) || !py_add_stmt(s, &empty, PS_PASS, NULL, NULL))
+                    goto resource;
+                c->last->body = empty.first;
+                pc = target - 1;
+                break;
+            }
             if (!top && (c->exception_count || (c->norm.generator && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12))))
             {
                 int composed = py_compose_latch_if(s, c, index, (uint32_t)pc, end, a, loop, depth);
@@ -4174,11 +4302,13 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
             if (keep || duplicate)
             {
+                uint32_t right_end = keep && p->target > end && c->region_exit != PY_NO_INDEX
+                    && p->target == c->region_exit ? end : target;
                 py_code rhs;
                 part_code(&rhs, c);
                 size_t right_top = top;
                 memcpy(branch_stack, stack, top * sizeof(*stack));
-                if (!subrange(s, &rhs, index, (uint32_t)pc + (duplicate ? 2 : 1), target,
+                if (!subrange(s, &rhs, index, (uint32_t)pc + (duplicate ? 2 : 1), right_end,
                         branch_stack, &right_top, loop, depth) || rhs.first || right_top != top + 1)
                     goto control;
                 e = binary(s, PE_BOOL, a, branch_stack[top]);
@@ -4186,7 +4316,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     goto resource;
                 e->text = truth ? "or" : "and";
                 PUSH(e);
-                pc = target - 1;
+                pc = right_end - 1;
                 break;
             }
             bool lifted_condition = legacy_chain > 0;
@@ -4511,8 +4641,11 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 join = loop->latch;
             }
             if ((c->tries || c->cleanups) && !py_compose_branch_tail(s, c, body_start, target, &branch_tail)) branch_tail = target - 1;
+            bool empty_else_jump = (c->view.mode == XXBYTE_PYTHON_MODE(3, 7) || c->view.mode == XXBYTE_PYTHON_MODE(3, 8))
+                && !c->exception_count && c->norm.ops[branch_tail].raw.id == OP(JUMP_FORWARD)
+                && c->norm.ops[branch_tail].target == target;
             if (target > pc + 1 && unconditional(c->norm.ops + branch_tail)
-                && (c->norm.ops[branch_tail].target > target
+                && (c->norm.ops[branch_tail].target > target || empty_else_jump
                     || (c->exception_count && c->region_exit && c->norm.ops[branch_tail].target == c->region_exit
                         && c->region_exit < first))
                 && (c->norm.ops[branch_tail].target <= end || c->norm.ops[branch_tail].target == c->region_exit
@@ -4576,6 +4709,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 yes->region_exit = no->region_exit = join;
             if (join != target && !subrange(s, no, index, target, join, branch_stack, &no_top, loop, depth))
                 goto control;
+            if (empty_else_jump && branch_join && join == target && !no->first && no_top == top
+                && !stmt(s, no, PS_PASS, NULL, NULL)) goto resource;
             bool implicit_exit = index == s->root;
             const uint8_t *clone_implicit = py_clone_map(s, c);
             if (!implicit_exit && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)

@@ -184,7 +184,7 @@ static int chain_filter(py_source *s, py_code *c, size_t index, py_expr *e, uint
     py_expr **out_test, uint32_t *out_body, uint32_t *out_branch, bool *out_multiline)
 {
     const py_op *ops = c->norm.ops;
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 7) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
         || !values || values[1]->kind != PE_COMPARE || values[0] != values[1]->b
         || t1 >= stop || stop > c->norm.count) return 0;
     const py_op *first = ops + t1;

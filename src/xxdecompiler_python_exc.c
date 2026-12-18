@@ -1013,13 +1013,6 @@ bool py_exception_prepare(py_source *s, py_code *c)
                 py_reason(c->result, c->norm.ops + normal_end, "finally exit marker requires P8 pending-exit recovery");
                 return false;
             }
-            if (normal_end + 2 == r->dispatch && c->norm.ops[normal_end].id == OP(LOAD_CONST)
-                && c->norm.ops[normal_end + 1].id == OP(RETURN_VALUE) && !none_constant(s, c, normal_end)
-                && r->handlers->bare && !r->handlers->following && !py_shape_except_return(s, c, r, normal_end))
-            {
-                py_reason(c->result, c->norm.ops + normal_end, "duplicated constant exit may require P8 finally recovery");
-                return false;
-            }
             for (exception_handler *h = r->handlers; h; h = h->following)
                 if (h->bare)
                     for (size_t header = 0; header < c->block_count; header++)

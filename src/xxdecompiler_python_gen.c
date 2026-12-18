@@ -471,6 +471,39 @@ bool py_genexpr_recover(py_source *s, py_code *c)
                 clause->a = st->a->kind == PE_UNARY && !strcmp(st->a->text, "not ") ? st->a->a : condition;
                 st = st->next;
             }
+            else if (st->next && c->view.mode >= XXBYTE_PYTHON_MODE(3, 7)
+                && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
+            {
+                /* A filter condition reached through a chain of nested
+                 * branches that continue skips the yielded value when every
+                 * condition holds: "if A: if B: continue; yield" is the
+                 * filter "not (A and B)". In 3.7+ the compiler jumps a
+                 * negated Boolean directly, preserving the source layout. */
+                py_stmt *inner = st->body;
+                py_expr *combined = st->a;
+                unsigned depth = 0;
+                while (inner && inner->kind == PS_IF && !inner->orelse && !inner->next
+                    && inner->a && inner->body && ++depth < 64)
+                {
+                    if (!s->work) return false;
+                    --s->work;
+                    py_expr *pair = py_new_expr(s, PE_BOOL);
+                    if (!pair) return false;
+                    pair->a = combined;
+                    pair->b = inner->a;
+                    pair->text = "and";
+                    pair->first_op = combined->first_op;
+                    combined = pair;
+                    inner = inner->body;
+                }
+                if (!depth || !inner || inner->kind != PS_CONTINUE || inner->next) return false;
+                py_expr *condition = py_new_expr(s, PE_UNARY);
+                if (!condition) return false;
+                condition->text = "not ";
+                condition->a = combined;
+                clause->a = condition;
+                st = st->next;
+            }
             else
             {
                 if (st->next) return false;

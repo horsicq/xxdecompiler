@@ -248,7 +248,7 @@ int py_compose_try_bounds(py_source *s, py_code *c, const py_try_region *r, uint
             }
             if (tail == h->end || !jump(ops + tail)) continue;
             uint32_t target = ops[tail].target;
-            if (target < bound || target >= r->dispatch || py_exception_loop_exit(c, loop, tail)) continue;
+            if (target < r->protected_end || target >= r->dispatch || py_exception_loop_exit(c, loop, tail)) continue;
             if (continuation != PY_NO_INDEX && continuation != target)
             {
                 py_reason(c->result, ops + tail, "out-of-line handlers have distinct normal continuations");
@@ -317,7 +317,7 @@ int py_compose_try_bounds(py_source *s, py_code *c, const py_try_region *r, uint
     }
     *normal_end = continuation;
     *join = continuation;
-    *protected_end = bound;
+    *protected_end = continuation < bound ? continuation : bound;
     if (continuation > end && end < c->norm.count && jump(ops + end) && ops[end].target == continuation)
         *normal_end = end;
     uint32_t pc = bound;

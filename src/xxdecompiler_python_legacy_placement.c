@@ -7,7 +7,7 @@
 #include "xxdecompiler_python_k96.h" /* K96 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
-enum { SLOT_NONE, SLOT_ELSE, SLOT_LATCH, SLOT_EXIT };
+enum { SLOT_NONE, SLOT_ELSE, SLOT_LATCH, SLOT_EXIT, SLOT_PASS_ELSE };
 typedef struct placement
 {
     py_source *s;
@@ -110,6 +110,19 @@ static int else_body(placement *p, py_stmt *body, bool loop_tail, unsigned depth
     if (dead(p, at + 1)) return 1;
     return tail->kind == PS_CONTINUE && loop_tail ? 2 : 0;
 }
+/* A compiler else jump that lands on the instruction directly behind it
+ * belongs to an empty else suite: with the suite optimized away only the
+ * zero-width jump survives. Printing `else: pass` recreates that jump. */
+static bool empty_else(placement *p, py_stmt *st)
+{
+    if (!st || st->kind != PS_IF || st->orelse || !st->body || p->why) return false;
+    uint32_t at = suite_end(p, st->body, 1);
+    if (p->why || at == PY_NO_INDEX) return false;
+    uint32_t edge = at + 1;
+    if (edge >= p->c->norm.count || !dead(p, edge) || p->explained[edge]) return false;
+    const py_op *op = p->c->norm.ops + edge;
+    return (op->flags & (PY_JUMP | PY_COND)) == PY_JUMP && op->target == edge + 1;
+}
 static bool fix(placement *p, py_stmt **head, int slot, bool loop_tail, unsigned depth)
 {
     if (depth > 64) return refuse(p, "legacy placement proof exceeds its nesting limit");
@@ -139,27 +152,35 @@ static bool fix(placement *p, py_stmt **head, int slot, bool loop_tail, unsigned
                 if (p->why) return false;
                 if (form) { owner = st; owner_form = form; }
             }
-            if (!owner) return refuse(p, "legacy multi-test dead edge requires a source-suite placement proof");
-            owner->orelse = owner->next;
-            owner->next = NULL;
-            last = owner;
-            if (owner_form == 2)
+            if (!owner)
             {
-                /* One jump cannot be both a continue and the else jump that
-                 * follows it. At the loop tail the two mean the same, and
-                 * the compiler threads the else jump to the loop header. */
-                py_stmt *tail = last_of(p, owner->body);
-                if (!tail) return false;
-                if (tail == owner->body) tail->kind = PS_PASS;
-                else
+                if (slot != SLOT_PASS_ELSE) return refuse(p, "legacy multi-test dead edge requires a source-suite placement proof");
+                if (p->explained[at + 1]) return refuse(p, "legacy multi-test dead edge requires a source-suite placement proof");
+                p->explained[at + 1] = 1;
+            }
+            else
+            {
+                owner->orelse = owner->next;
+                owner->next = NULL;
+                last = owner;
+                if (owner_form == 2)
                 {
-                    py_stmt *before = owner->body;
-                    while (before->next != tail)
+                    /* One jump cannot be both a continue and the else jump that
+                     * follows it. At the loop tail the two mean the same, and
+                     * the compiler threads the else jump to the loop header. */
+                    py_stmt *tail = last_of(p, owner->body);
+                    if (!tail) return false;
+                    if (tail == owner->body) tail->kind = PS_PASS;
+                    else
                     {
-                        if (!tick(p)) return false;
-                        before = before->next;
+                        py_stmt *before = owner->body;
+                        while (before->next != tail)
+                        {
+                            if (!tick(p)) return false;
+                            before = before->next;
+                        }
+                        before->next = NULL;
                     }
-                    before->next = NULL;
                 }
             }
         }
@@ -206,9 +227,22 @@ static bool fix(placement *p, py_stmt **head, int slot, bool loop_tail, unsigned
         switch (st->kind)
         {
         case PS_IF:
-            if (!fix(p, &st->body, st->orelse ? SLOT_ELSE : SLOT_NONE, tail, depth + 1)
+        {
+            bool injected = false;
+            if (!st->orelse && empty_else(p, st))
+            {
+                py_code empty = *p->c;
+                empty.first = empty.last = NULL;
+                py_stmt *pass = py_add_stmt(p->s, &empty, PS_PASS, NULL, NULL);
+                if (!pass) return false;
+                st->orelse = pass;
+                injected = true;
+            }
+            int body_slot = st->orelse ? (injected ? SLOT_PASS_ELSE : SLOT_ELSE) : SLOT_NONE;
+            if (!fix(p, &st->body, body_slot, tail, depth + 1)
                 || !fix(p, &st->orelse, SLOT_NONE, tail, depth + 1)) return false;
             break;
+        }
         case PS_WHILE:
         case PS_FOR:
             if (!fix(p, &st->body, SLOT_LATCH, true, depth + 1)

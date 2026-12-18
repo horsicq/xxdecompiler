@@ -400,6 +400,50 @@ static bool keyword_defaults(name_order *o, py_expr *e, unsigned depth)
     o->atomic_constant = saved;
     return ok;
 }
+/* Pre-3.10 function annotations arrive as a flat key/value tuple after the
+ * legacy dictionary validation. The compiler evaluates annotation values in
+ * signature order and then allocates one generated tuple of key names for
+ * BUILD_CONST_KEY_MAP; the individual key strings are not source literals. */
+static bool annotation_values(name_order *o, py_expr *e, unsigned depth)
+{
+    if (!e) return true;
+    if (o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) || !o->check_constants
+        || e->kind != PE_TUPLE || !e->items || (e->count & 1) || !e->count)
+        return defaults(o, e, depth);
+    size_t keys = e->count / 2;
+    for (size_t i = 0; i < keys; ++i)
+    {
+        py_expr *key = e->items[i * 2];
+        if (!key || key->kind != PE_CONST || !py_text(o->s, key->object, false)) return false;
+    }
+    for (size_t i = 0; i < keys; ++i)
+        if (!expr(o, e->items[i * 2 + 1], depth + 1)) return false;
+    for (uint32_t slot = 0; slot < o->c->view.metadata.const_count; ++slot)
+    {
+        xxbyte_python_object value;
+        xxbyte_python_object_desc d;
+        if (!o->s->work) return false;
+        --o->s->work;
+        if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &value) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(o->s->file, value, &d) != XXBYTE_STATUS_OK) return false;
+        if (d.kind != XXBYTE_PYTHON_OBJECT_TUPLE || d.count != keys) continue;
+        bool match = true;
+        for (uint32_t i = 0; i < d.count && match; ++i)
+        {
+            xxbyte_python_object child;
+            xxbyte_python_object_desc cd;
+            const char *want = py_text(o->s, e->items[i * 2]->object, false), *got;
+            if (xxbyte_python_object_child(o->s->file, value, i, &child) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(o->s->file, child, &cd) != XXBYTE_STATUS_OK) return false;
+            got = cd.kind == XXBYTE_PYTHON_OBJECT_STR ? py_text(o->s, child, false) : NULL;
+            if (!got || !want || strcmp(got, want)) match = false;
+        }
+        if (!match) continue;
+        if (!o->constants[slot] && !constant_claim(o, slot)) return false;
+        return true;
+    }
+    return false;
+}
 static bool pattern_keys(name_order *o, py_expr *e, unsigned depth)
 {
     if (!e || e->kind != PE_CONST) return expr(o, e, depth);
@@ -657,7 +701,7 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
         return defaults(o, e->a, depth + 1) && keyword_defaults(o, e->b, depth + 1)
             && (((o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !e->deferred_annotations)
                     || o->c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
-                ? defaults(o, e->deferred_annotations ? e->deferred_annotations : e->c, depth + 1)
+                ? annotation_values(o, e->deferred_annotations ? e->deferred_annotations : e->c, depth + 1)
                 : expr(o, e->deferred_annotations ? e->deferred_annotations : e->c, depth + 1))
             && constant(o, o->s->codes[e->code].view.object, depth + 1)
             && (!e->object || constant(o, e->object, depth + 1));
