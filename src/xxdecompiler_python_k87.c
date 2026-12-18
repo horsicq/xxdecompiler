@@ -253,7 +253,9 @@ static bool k87_finally_else(py_source *s, const py_stmt *first, unsigned depth)
 }
 bool py_k87_finally_else(py_source *s, const py_code *c, const py_stmt *first)
 {
-    return c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 8) && k87_finally_else(s, first, 0);
+    bool mode = (c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 8))
+        || c->view.mode == XXBYTE_PYTHON_MODE(3, 10);
+    return mode && k87_finally_else(s, first, 0);
 }
 
 /* The handler range [first, end) meets a legacy cleanup region only as a part

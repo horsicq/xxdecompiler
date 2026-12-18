@@ -440,7 +440,15 @@ bool py_proof_code(py_source *s, py_code *c)
                 if (!work(s)) return false;
                 if (!seen[slot]) continue;
                 if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &prior) != XXBYTE_STATUS_OK) return false;
-                if (py_legacy_constant_match(s, prior, object))
+                bool nan_value = (value.kind == XXBYTE_PYTHON_OBJECT_FLOAT
+                        && (value.real_bits & UINT64_C(0x7ff0000000000000)) == UINT64_C(0x7ff0000000000000)
+                        && (value.real_bits & UINT64_C(0x000fffffffffffff)))
+                    || (value.kind == XXBYTE_PYTHON_OBJECT_COMPLEX
+                        && (((value.real_bits & UINT64_C(0x7ff0000000000000)) == UINT64_C(0x7ff0000000000000)
+                                && (value.real_bits & UINT64_C(0x000fffffffffffff)))
+                            || ((value.imag_bits & UINT64_C(0x7ff0000000000000)) == UINT64_C(0x7ff0000000000000)
+                                && (value.imag_bits & UINT64_C(0x000fffffffffffff)))));
+                if (!nan_value && py_legacy_constant_match(s, prior, object))
                 {
                     py_reason(c->result, op, "legacy duplicate constant slots lack compiler deduplication provenance");
                     return false;

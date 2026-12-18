@@ -1010,7 +1010,24 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
         if (legacy)
         {
             if (begin && ops[begin - 1].id == OP(POP_BLOCK)) --begin, --candidate;
-            if (ops[candidate].id != OP(POP_BLOCK)) return false;
+            if (ops[candidate].id != OP(POP_BLOCK))
+            {
+                /* 3.10 splits a finally's protection around a named handler's
+                 * binding cleanup. The gap before that SETUP_FINALLY is not
+                 * a normal exit copy; it carries no source continuation. */
+                const py_op *gap = ops + candidate;
+                uint32_t restore = gap->target;
+                bool binding = c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && candidate < c->norm.count
+                    && gap->id == OP(SETUP_FINALLY) && restore + 3 < c->norm.count && none_at(s, c, restore)
+                    && ops[restore + 3].id == OP(RERAISE) && ops[restore + 3].arg == 1
+                    && ((ops[restore + 1].id == OP(STORE_FAST) && ops[restore + 2].id == OP(DELETE_FAST))
+                        || (ops[restore + 1].id == OP(STORE_NAME) && ops[restore + 2].id == OP(DELETE_NAME))
+                        || (ops[restore + 1].id == OP(STORE_GLOBAL) && ops[restore + 2].id == OP(DELETE_GLOBAL))
+                        || (ops[restore + 1].id == OP(STORE_DEREF) && ops[restore + 2].id == OP(DELETE_DEREF)))
+                    && ops[restore + 1].arg == ops[restore + 2].arg;
+                if (binding) continue;
+                return false;
+            }
             ++candidate;
         }
         else if (ops[candidate].id == OP(NOP)) ++candidate;
@@ -1476,7 +1493,7 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
         body.last = NULL;
         for (py_stmt *node = body.first; node; node = node->next) body.last = node;
         body.seen_return = false;
-        if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) && body.first && body.first->orelse)
+        if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && body.first && body.first->orelse)
         {
             py_reason(c->result, c->norm.ops + first, "legacy else/finally continuation requires additional exit provenance");
             goto refuse;

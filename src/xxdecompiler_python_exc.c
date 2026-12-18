@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_f1.h"
 #include "xxdecompiler_python_protected_loops.h"
 #include "xxdecompiler_python_protected.h"
 #include "xxdecompiler_python_exception_tail.h"
@@ -739,6 +740,15 @@ static bool prepare_legacy(py_source *s, py_code *c)
         for (uint32_t i = 0; i < setup; i++)
             if (ops[i].id == OP(SETUP_FINALLY) && ops[i].target > r->dispatch && ops[i].target < bound)
                 bound = ops[i].target;
+        /* A nested try inside an enclosing handler chain cannot cross the
+         * enclosing clause's next-handler boundary. */
+        for (py_try_region *outer = c->tries; outer; outer = outer->next)
+        {
+            if (outer == r || outer->first >= setup) continue;
+            for (const exception_handler *h = outer->handlers; h; h = h->following)
+                if (h->first <= setup && setup < h->next && h->next > r->dispatch && h->next < bound)
+                    bound = h->next;
+        }
         if (r->dispatch > stop + 1 && nonjump(ops + r->dispatch - 1)
             && ops[r->dispatch - 1].target > r->dispatch && ops[r->dispatch - 1].target < bound)
             bound = ops[r->dispatch - 1].target;
@@ -1008,7 +1018,8 @@ bool py_exception_prepare(py_source *s, py_code *c)
             }
             r->protected_end = normal_end;
             if (normal_end < r->dispatch && c->norm.ops[normal_end].id == OP(NOP) && r->handlers->bare && !r->handlers->following
-                && !py_k80_next_try(s, c, r, normal_end) && !py_k80_nop_try_marker(s, c, r, normal_end))
+                && !py_k80_next_try(s, c, r, normal_end) && !py_k80_nop_try_marker(s, c, r, normal_end)
+                && !py_k80_nested_try_marker(s, c, r, normal_end))
             {
                 py_reason(c->result, c->norm.ops + normal_end, "finally exit marker requires P8 pending-exit recovery");
                 return false;
@@ -1230,6 +1241,60 @@ static bool class_static_tail(py_source *s, py_code *c, exception_handler *h, ui
     }
     return true;
 }
+static bool handler_for_header(const py_code *c, uint32_t pc, uint32_t normal)
+{
+    if (!c || c->view.mode != XXBYTE_PYTHON_MODE(3, 10) || pc + 2 >= normal || normal > c->norm.count
+        || c->norm.ops[pc].id != OP(FOR_ITER) || c->norm.ops[pc].raw.id != OP(FOR_ITER)) return false;
+    uint32_t setup = pc + 2;
+    uint32_t store = c->norm.ops[pc + 1].id;
+    if (store != OP(STORE_FAST) && store != OP(STORE_NAME) && store != OP(STORE_GLOBAL)
+        && store != OP(STORE_DEREF)) return false;
+    if (c->norm.ops[setup].id != OP(SETUP_FINALLY)) return false;
+    uint32_t dispatch = c->norm.ops[setup].target;
+    if (dispatch <= setup || dispatch >= normal) return false;
+    for (uint32_t j = dispatch; j < normal; j++)
+    {
+        const py_op *p = c->norm.ops + j;
+        if ((p->flags & (PY_JUMP | PY_COND)) == PY_JUMP && p->target == pc) return true;
+    }
+    return false;
+}
+/* 3.10 legacy: at the end of a bare handler containing a nested try, the
+ * compiler emits the nested handler's restore POP_EXCEPT followed by the
+ * enclosing handler's exit POP_EXCEPT and the implicit return None. The
+ * handler parser counts the first and leaves the second at h->tail. When the
+ * line table has no new source line on that exit and the trailing constant is
+ * None, the copy is compiler cleanup, not a source statement. */
+static bool legacy_handler_implicit_tail(py_source *s, py_code *c, const py_try_region *r,
+    exception_handler *h, uint32_t suite_end)
+{
+    const py_op *ops = c->norm.ops;
+    if (!r || !h || c->view.mode != XXBYTE_PYTHON_MODE(3, 10) || !h->bare
+        || h->tail == PY_NO_INDEX || h->tail == PY_NO_INDEX - 1 || h->pop == PY_NO_INDEX
+        || h->pop == PY_NO_INDEX - 1 || h->tail != h->pop + 1
+        || suite_end != h->end || h->tail + 3 != suite_end) return false;
+    uint32_t at = h->tail;
+    if (!at || ops[at - 1].id != OP(POP_EXCEPT) || ops[at].id != OP(POP_EXCEPT)
+        || ops[at + 1].id != OP(LOAD_CONST) || ops[at + 2].id != OP(RETURN_VALUE)
+        || !(ops[at + 2].flags & PY_STOP) || !py_handler_nested_restore(s, c, r, at)) return false;
+    xxbyte_python_object object;
+    xxbyte_python_object_desc d;
+    if (ops[at + 1].arg >= c->view.metadata.const_count
+        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[at + 1].arg, &object) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK
+        || d.kind != XXBYTE_PYTHON_OBJECT_NONE) return false;
+    if (py_f1_same_line(s, c, at, at - 1) != 1) return false;
+    for (uint32_t j = at; j < suite_end; ++j)
+    {
+        if (!s->work) return false;
+        --s->work;
+        c->owners[j] = PY_NO_INDEX;
+        c->exc_skip[j] = 1;
+        c->edges[j] = (py_edge_annotation){PY_EDGE_NONE, PY_NO_INDEX, PY_NO_INDEX};
+    }
+    h->effectful_tail = false;
+    return true;
+}
 static py_stmt *append_try(py_source *s, py_code *c)
 {
     py_stmt *st = (py_stmt *)xdc_arena_alloc(&s->arena, sizeof(*st));
@@ -1368,6 +1433,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             && (r->dispatch < normal_end || (composed == 2 && r->dispatch == normal_end)))
             normal_end = r->dispatch, sequential_context = true;
     uint32_t loop_control = PY_NO_INDEX;
+    bool early_outer = false;
     uint32_t legacy_else_first = 0, legacy_else_end = 0, legacy_tail_first = 0, legacy_tail_end = 0;
     if (!stack || depth > 64 || protected_end > normal_end) goto refuse;
     part(&body, c); part(&otherwise, c); part(&continuation, c);
@@ -1442,7 +1508,17 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (!legacy_join) legacy_join = py_legacy_else64(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_k69_else(s, c, region, join, end);
         if (!legacy_join) legacy_join = py_k81_else(s, c, region, join, end); /* K81 */
-        if (join < region->after || (join > end && join != c->region_exit
+        if (join < region->after && join < region->first)
+            for (py_try_region *outer = c->tries; outer; outer = outer->next)
+            {
+                if (!s->work) goto refuse;
+                --s->work;
+                if (outer != region && outer->active && outer->depth < region->depth
+                    && outer->dispatch < region->first && region->after <= outer->cleanup
+                    && outer->cleanup < c->norm.count && join == outer->protected_end)
+                    early_outer = true;
+            }
+        if ((join < region->after && !early_outer) || (join > end && join != c->region_exit
             && !(loop && join == loop->exit && end == loop->normal_exit))) goto refuse;
         claim(c, normal_end - 1, normal_end);
         --normal_end;
@@ -1572,6 +1648,25 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         ++protected_end;
     }
     if (top) goto refuse;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && loop && loop->form == 3 && join == loop->exit && protected_end < c->norm.count
+        && nonjump(ops + protected_end) && ops[protected_end].target == join
+        && (!body.last || body.last->kind != PS_BREAK))
+    {
+        if (!py_add_stmt(s, &body, PS_BREAK, NULL, NULL)) goto refuse;
+    }
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && loop && loop->form == 1 && join == loop->exit && end == loop->normal_exit
+        && normal_end < c->norm.count && nonjump(ops + normal_end) && ops[normal_end].target == join
+        && (!body.last || body.last->kind != PS_BREAK))
+    {
+        bool pop_top = false;
+        for (uint32_t j = protected_end; j < normal_end; j++)
+        {
+            if (!s->work) goto refuse;
+            --s->work;
+            if (ops[j].id == OP(POP_TOP)) pop_top = true;
+        }
+        if (pop_top && !py_add_stmt(s, &body, PS_BREAK, NULL, NULL)) goto refuse;
+    }
     uint32_t tail_first = normal_end - common, tail_end = normal_end;
     if (legacy_tail_end) tail_first = legacy_tail_first, tail_end = legacy_tail_end;
     if (body.deferred_end > body.deferred_first)
@@ -1638,7 +1733,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     if (legacy_else_end > legacy_else_first)
         if (!py_recover_range(s, &otherwise, index, legacy_else_first, legacy_else_end, stack, &top, loop, depth + 1) || top) goto refuse;
     if (!otherwise.first && loop_control == PY_NO_INDEX && loop && loop->form == 1
-        && join == loop->exit && end == loop->normal_exit)
+        && join == loop->exit && end == loop->normal_exit
+        && !(body.last && body.last->kind == PS_BREAK))
     {
         if (!py_add_stmt(s, &otherwise, PS_BREAK, NULL, NULL)) goto refuse;
     }
@@ -1816,7 +1912,12 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (same_copy)
             claim(c, ops[suite_end - 1].target, ops[suite_end - 1].target + copy_len);
         if (same_copy || (suite_end > h->first && nonjump(ops + suite_end - 1)
-            && (ops[suite_end - 1].target == join || py_k69_same_label(c, ops[suite_end - 1].target, join)
+            && (ops[suite_end - 1].target == join || (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && loop && loop->form == 3
+                    && ops[suite_end - 1].target == loop->latch)
+                || (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && loop && loop->form == 1
+                    && join == loop->exit && ops[suite_end - 1].target == loop->header
+                    && handler_for_header(c, loop->header, c->norm.ops[loop->header].target))
+                || py_k69_same_label(c, ops[suite_end - 1].target, join)
                 || py_k77_same_exit(c, suite_end - 1, join) /* K77 */
                 || py_k81_same_label(c, region, ops[suite_end - 1].target, join) /* K81 */ || py_k92_same_label(c, ops[suite_end - 1].target, join) /* K92 */ || (py_cleanup_continuation(c, join)
                 && py_cleanup_continuation(c, ops[suite_end - 1].target)))))
@@ -1845,6 +1946,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             }
             else if (handler_outer_clone(s, c, region, h, suite_end)) { }
             else if (class_static_tail(s, c, h, suite_end)) { }
+            else if (legacy_handler_implicit_tail(s, c, region, h, suite_end)) { }
             else
             {
                 py_reason(c->result, ops + h->tail, "effectful continuation after restoring exception state is not factored");
@@ -1975,7 +2077,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 9) && skip_end > end) skip_end = (uint32_t)end;
         for (uint32_t i = h->type_first; i < skip_end; i++) c->exc_skip[i] = 1;
     }
-    *after = join > end && join == c->region_exit ? end : join;
+    *after = early_outer ? end : join > end && join == c->region_exit ? end : join;
     region->active = false;
     return 1;
 refuse:

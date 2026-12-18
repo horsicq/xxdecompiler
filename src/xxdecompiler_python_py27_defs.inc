@@ -367,6 +367,10 @@ static p27_value *defs_lambda_tree(p27_source *s, p27_value *st, p27_value *tail
         if (none(s, st->a) && (st->a->flags & N_OPTIONAL) && !(st->a->flags & N_TOKEN)) return NULL;
         return st->a;
     }
+    if (st->kind == S_EXPR && st->a && st->a->kind == V_YIELD27 && st->next
+        && (st->next->kind == S_RETURN || st->next->kind == S_RETURNX) && !st->next->next
+        && none(s, st->next->a) && (st->next->a->flags & N_OPTIONAL)
+        && !(st->next->a->flags & N_TOKEN)) return st->a;
     if (st->kind != S_IF || !st->b || st->b->kind != V_ITEM) return NULL;
     p27_value *following = st->next ? defs_lambda_tree(s, st->next, tail, depth + 1) : tail;
     p27_value *yes = defs_lambda_tree(s, st->b->next, following, depth + 1);

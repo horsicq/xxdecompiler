@@ -144,6 +144,30 @@ bool py_k80_nop_try_marker(py_source *s, py_code *c, const py_try_region *r, uin
     return acyclic(s, c) && marker_line(s, c, at, true) && py_input_proof(s, c);
 }
 
+bool py_k80_nested_try_marker(py_source *s, py_code *c, const py_try_region *r, uint32_t at)
+{
+    const py_op *ops = c->norm.ops;
+    if (!s || !c || !r || !c->exception_count || c->exception_count > 1024 || c->norm.count > K80_MAX_OPS
+        || c->norm.generator || c->class_body || c->type_scope || c->type_class || c->cleanups
+        || c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
+        || !at || at >= r->dispatch || at + 1 >= c->norm.count
+        || ops[at].raw.id != OP(NOP) || ops[at].id != OP(NOP) || ops[at].flags || ops[at].raw_arg
+        || !r->handlers || !r->handlers->bare || r->handlers->following) return false;
+    bool next = false;
+    for (size_t i = 0; i < c->exception_count && !next; i++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_exception *e = c->exceptions + i;
+        next = !e->lasti && e->first == at + 1 && e->depth == r->depth && e->target > at + 1
+            && e->target < c->norm.count && e->target != r->dispatch
+            && ops[e->target].id == OP(PUSH_EXC_INFO);
+    }
+    if (!next) return false;
+    /* The NOP is the line of the nested try statement, between the previous
+     * statement's line and the first statement of that try's suite. */
+    return acyclic(s, c) && marker_line(s, c, at, true) && py_input_proof(s, c);
+}
 bool py_k80_return_end(py_source *s, py_code *c, uint32_t at, uint32_t end)
 {
     const py_op *ops = c->norm.ops;

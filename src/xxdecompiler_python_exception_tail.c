@@ -30,8 +30,11 @@ bool py_tail_cleanup_overlap(py_source *s, const py_code *c, uint32_t first, uin
         if (!spend(s)) return true;
         /* Handler islands of an earlier try may lie between a cleanup's
          * normal body and its exceptional dispatch. That gap is not pending
-         * cleanup state. Retain the actual body, dispatch and copy spans. */
-        if ((r->first < end && first < r->body_end)
+         * cleanup state. Retain the actual body, dispatch and copy spans.
+         * A range fully inside the protected body (such as a nested handler
+         * that stays protected by the enclosing finally) does not itself
+         * cross a pending cleanup copy or dispatch. */
+        if ((r->first < end && first < r->body_end && (first < r->first || end > r->body_end))
             || (r->dispatch < end && first < r->handler_end)
             || (r->cleanup_first < r->cleanup_end && r->cleanup_first < end && first < r->cleanup_end)) return true;
         for (const cleanup_copy *m = r->copies; m; m = m->next)

@@ -27,7 +27,7 @@ static size_t p27_else_continue_label(p27_source *s, p27_code *c, size_t pc,
         if (flow_control(c->ops[q].id) || c->ops[q].id == OP(RETURN_VALUE)
             || c->ops[q].id == OP(RAISE_VARARGS)) return SIZE_MAX;
     }
-    if (exit == SIZE_MAX || exit == pc + 1 || c->count > s->work) return SIZE_MAX;
+    if (exit == SIZE_MAX || c->count > s->work) return SIZE_MAX;
     s->work -= c->count;
     /* No original edge may enter the then suite or its dead continue. */
     for (size_t i = 0; i < c->count; i++) {

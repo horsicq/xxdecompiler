@@ -957,6 +957,53 @@ static bool natural_member(const py_code *c, uint32_t header, uint32_t pc)
     return c->loops && header < c->norm.count && pc < c->norm.count
         && c->loops[(size_t)c->block_at[header] * c->block_count + c->block_at[pc]];
 }
+/* 3.10-3.13: a for loop whose protected suite breaks/returns on the normal
+ * path and whose handler path jumps back to the FOR_ITER header also lacks
+ * natural-loop membership because the normal CFG omits the exception edge.
+ * Require the protected SETUP_FINALLY immediately after the target store and
+ * an unconditional handler back edge to the FOR_ITER header. */
+static bool handler_for_header(const py_code *c, uint32_t pc, uint32_t normal)
+{
+    if (!c || c->view.mode != XXBYTE_PYTHON_MODE(3, 10) || pc + 2 >= normal || normal > c->norm.count
+        || c->norm.ops[pc].id != OP(FOR_ITER) || c->norm.ops[pc].raw.id != OP(FOR_ITER)) return false;
+    uint32_t setup = pc + 2;
+    uint32_t store = c->norm.ops[pc + 1].id;
+    if (store != OP(STORE_FAST) && store != OP(STORE_NAME) && store != OP(STORE_GLOBAL)
+        && store != OP(STORE_DEREF)) return false;
+    if (c->norm.ops[setup].id != OP(SETUP_FINALLY)) return false;
+    uint32_t dispatch = c->norm.ops[setup].target;
+    if (dispatch <= setup || dispatch >= normal) return false;
+    for (uint32_t j = dispatch; j < normal; j++)
+    {
+        const py_op *p = c->norm.ops + j;
+        if ((p->flags & (PY_JUMP | PY_COND)) == PY_JUMP && p->target == pc) return true;
+    }
+    return false;
+}
+/* 3.10-3.13: a leading `while True:` whose try body leaves the loop
+ * (break or return) and whose only back edge comes from the handler's
+ * normal path has no natural-loop block membership: the normal CFG omits
+ * the implicit exception edge. The NOP header, the SETUP_FINALLY body and
+ * an unconditional back edge to the protected body still prove the header
+ * candidate; the usual loop recovery and exit proofs judge the rest.
+ * A module needs an explicit forward break jump in the protected body;
+ * returning None there is left to the established refusal. */
+static bool handler_loop_header(const py_code *c, uint32_t pc, uint32_t end)
+{
+    if (!c || c->view.mode != XXBYTE_PYTHON_MODE(3, 10) || pc + 1 >= end || pc + 1 >= c->norm.count || end > c->norm.count
+        || c->norm.ops[pc].id != OP(NOP) || c->norm.ops[pc].raw.id != OP(NOP)
+        || c->norm.ops[pc + 1].id != OP(SETUP_FINALLY)) return false;
+    bool back = false, forward = false;
+    uint32_t setup_target = c->norm.ops[pc + 1].target;
+    for (uint32_t j = pc + 2; j < end; j++)
+    {
+        const py_op *p = c->norm.ops + j;
+        if ((p->flags & (PY_JUMP | PY_COND)) != PY_JUMP) continue;
+        if (p->target == pc || p->target == pc + 1) back = true;
+        else if (j < setup_target && p->target >= setup_target) forward = true;
+    }
+    return back && ((c->view.metadata.flags & 1u) || forward);
+}
 /* 3.10-3.13: a constant `while 1:` whose every path leaves the loop by a
  * break, raise or return has no back edge and therefore no natural-loop
  * entry. The compiler still leaves the header NOP marker. Recognize the
@@ -2239,7 +2286,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         }
         if (!top && p->id == OP(NOP) && !c->dead_locals && pc + 1 < end
             && (natural_member(c, (uint32_t)pc, (uint32_t)pc) || natural_member(c, (uint32_t)pc + 1, (uint32_t)pc + 1)
-                || latchless_const_loop(c, (uint32_t)pc, end, NULL))
+                || latchless_const_loop(c, (uint32_t)pc, end, NULL) || handler_loop_header(c, (uint32_t)pc, end))
             && (!loop || loop->header != pc))
         {
             uint32_t header = natural_member(c, (uint32_t)pc, (uint32_t)pc) ? (uint32_t)pc : (uint32_t)pc + 1;
@@ -2250,7 +2297,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     goto resource;
                 --s->work;
                 if (unconditional(c->norm.ops + j) && (c->norm.ops[j].target == header || c->norm.ops[j].target == body_first)
-                    && natural_member(c, c->norm.ops[j].target, j))
+                    && (natural_member(c, c->norm.ops[j].target, j) || handler_loop_header(c, (uint32_t)pc, end)))
                     latch = j;
             }
             /* Multiple compiler headers can share one latch, for example
@@ -2316,6 +2363,14 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (!inner_stack || !subrange(s, &body, index, body_first, region_end, inner_stack, &inner_top, &child, depth)
                     || inner_top)
                     goto control;
+                if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && latch < c->norm.count && !c->owners[latch]
+                    && unconditional(c->norm.ops + latch)
+                    && (c->norm.ops[latch].target == header || c->norm.ops[latch].target == body_first))
+                {
+                    uint32_t owner = c->last ? c->last->identity : PY_NO_INDEX;
+                    c->owners[latch] = owner;
+                    c->edges[latch] = (py_edge_annotation){PY_EDGE_LATCH, c->norm.ops[latch].target, owner};
+                }
                 if (!py_branches_loop_tail(s, c, &body, region_end, end)) goto control;
                 if (!py_k76_forever_exit(s, c, body_first, region_end, end, child.exit, loop ? loop->exit : PY_NO_INDEX))
                     goto control; /* K76 */
@@ -2453,6 +2508,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !py_protected_loop_for(s, c, (uint32_t)pc) && !py_k75_for_latch(s, c, (uint32_t)pc)
                     && !py_k77_for(s, c, (uint32_t)pc) && !py_k87_for_latch(s, c, (uint32_t)pc) /* K77, K87 */
                     && !py_k96_for_terminal(s, c, (uint32_t)pc)
+                    && !handler_for_header(c, (uint32_t)pc, p->target)
                     && !py_shape_async_for_terminal(c, (uint32_t)pc))) /* K96 */
                 goto control;
             uint32_t normal = p->target, after = normal;
@@ -2570,6 +2626,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 goto control;
             if ((p->target == loop->header || (loop->form == 3 && pc == loop->latch))
                 && (natural_member(c, p->target, (uint32_t)pc) || loop->form == 2 || handler_continue(s, c, loop, (uint32_t)pc)
+                    || (loop->form == 3 && (uint32_t)pc == loop->latch && handler_loop_header(c, loop->header, c->norm.count))
                     || py_protected_loop_handler(s, c, loop, (uint32_t)pc)
                     || py_k96_handler_continue(s, c, loop, (uint32_t)pc) /* K96 */
                     || (loop->form == 1 && pc == loop->latch && py_k75_for_latch(s, c, loop->header))

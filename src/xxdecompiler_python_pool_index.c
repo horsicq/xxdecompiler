@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_cleanup.h"
 #include "xxdecompiler_python_tables.h"
 #include "xxdecompiler_python_fold36.h"
 #include "xxdecompiler_python_k84.h" /* K84 */
@@ -138,14 +139,14 @@ static bool constant_bool_fold_shape(py_source *s, const py_code *c)
  * pool keeps the constants of a trailing `return <constant>` (the peephole
  * pass removes its instructions). The cleanup facts prove one terminal
  * finally return; the trailing line entry proves source follows it. */
-static bool dead_constant_proof(py_source *s, const py_code *c, uint32_t slot)
+static bool dead_constant_proof(py_source *s, py_code *c, uint32_t slot)
 {
     const py_norm *n = &c->norm;
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 7) || !c->cleanups || c->cleanups->next || c->cleanups->with
         || c->cleanups->cleanup_return == PY_NO_INDEX || c->cleanups->cleanup_return >= n->count
         || n->ops[c->cleanups->cleanup_return].id != OP(RETURN_VALUE)
-        || c->cleanups->cleanup_return + 1 != c->cleanups->cleanup_end
-        || c->cleanups->dispatch >= c->cleanups->cleanup_end) return false;
+        || c->cleanups->cleanup_return != c->cleanups->cleanup_end
+        || c->cleanups->dispatch + 1 != c->cleanups->cleanup_end) return false;
     if (slot >= c->view.metadata.const_count) return false;
     xxbyte_python_object object;
     xxbyte_python_object_desc d;

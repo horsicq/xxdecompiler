@@ -932,8 +932,19 @@ static uint32_t restore_label(tree_proof *t, uint32_t value)
         if (!spend(&t->table)) return UNPROVEN;
         const py_table_region *record = t->regions[i];
         const py_try_region *r = record->try_region;
-        if (r && value < t->table.count && t->table.entries[value].target == r->cleanup)
-            return record->try_parent_label;
+        if (!r || value >= t->table.count) continue;
+        if (t->table.entries[value].target == r->cleanup) return record->try_parent_label;
+        for (const exception_handler *h = r->handlers; h; h = h->following)
+        {
+            if (!spend(&t->table)) return UNPROVEN;
+            /* A named handler's exception-edge epilogue (its validated
+             * LOAD_CONST/STORE/DELETE/RERAISE restoration block) is the
+             * cleanup target of the handler suite label. Popping that
+             * handler returns to the try statement's parent context. */
+            if (h->name && h->end + 4 == h->next && t->table.entries[value].target == h->end
+                && t->table.entries[value].lasti && t->table.entries[value].depth == r->depth + 1)
+                return record->try_parent_label;
+        }
     }
     return UNPROVEN;
 }
@@ -1391,7 +1402,7 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
                 if (!spend(&t.table)) goto limit;
                 const py_try_region *r = record->try_region;
                 if (record->ops != c->norm.ops || record->proof_serial != t.serial || !r || pc < r->first || pc > r->protected_end
-                    || op->target < r->protected_end || op->target >= r->dispatch) continue;
+                    || op->target <= r->protected_end || op->target >= r->dispatch) continue;
                 if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && expected < t.table.count && t.table.entries[expected].target == r->dispatch
                     && record->parent_label < t.table.count && t.table.entries[record->parent_label].lasti)
                     expected = record->parent_label;

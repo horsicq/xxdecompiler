@@ -6,6 +6,8 @@
 /* A following try prologue, with a terminal bare handler on the first try. */
 bool py_k80_next_try(py_source *, py_code *, const py_try_region *, uint32_t);
 bool py_k80_nop_try_marker(py_source *, py_code *, const py_try_region *, uint32_t);
+/* A line-marked NOP that starts a nested try at the head of an else suite. */
+bool py_k80_nested_try_marker(py_source *, py_code *, const py_try_region *, uint32_t);
 /* A raw value return immediately following its protected call evaluation. */
 bool py_k80_return_end(py_source *, py_code *, uint32_t, uint32_t);
 /* Ordinary conditional continuations outside every active protected region. */
