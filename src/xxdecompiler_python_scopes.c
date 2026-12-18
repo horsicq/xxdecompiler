@@ -1292,6 +1292,97 @@ static uint8_t *late_tuple_suffix(py_source *s, py_code *c)
     return mask;
 }
 
+/* 3.12/3.13 compile `while 1:` and `while True:` to the same loop instructions.
+ * The constant pool still records the chosen spelling: `while 1:` allocates
+ * the integer one in source order (usually shared with a later `return 1`),
+ * while `while True:` allocates no condition constant. Recovered loops use
+ * `while True:`; when the pool retains integer one before the first body
+ * constant, retry the table proof with the equivalent `while 1:` spelling. */
+typedef struct while_one_edit { py_stmt *st; py_expr *saved; } while_one_edit;
+#define WHILE_ONE_EDITS 64u
+static bool while_one_collect(py_source *s, py_stmt *st, py_stmt **loops, unsigned *count, unsigned depth)
+{
+    if (depth > 64) return false;
+    for (; st; st = st->next)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (st->kind == PS_WHILE && st->a && st->a->kind == PE_NAME && (st->a->flags & 1)
+            && st->a->text && !strcmp(st->a->text, "True"))
+        {
+            if (*count == WHILE_ONE_EDITS) return false;
+            loops[(*count)++] = st;
+        }
+        if (!while_one_collect(s, st->body, loops, count, depth + 1)
+            || !while_one_collect(s, st->orelse, loops, count, depth + 1)
+            || !while_one_collect(s, st->finalbody, loops, count, depth + 1)) return false;
+        for (py_handler *h = st->handlers; h; h = h->next)
+            if (!while_one_collect(s, h->body, loops, count, depth + 1)) return false;
+    }
+    return true;
+}
+static bool while_one_tables(py_source *s, py_code *c)
+{
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 12) && c->view.mode != XXBYTE_PYTHON_MODE(3, 13)) return false;
+    if (c->result->reason[0] || c->table_failure != 1) return false;
+    xxbyte_python_object one = 0;
+    bool found = false;
+    for (uint32_t slot = 0; slot < c->view.metadata.const_count && !found; slot++)
+    {
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (!s->work) return false;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+        if ((d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+            && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value == 1)
+        {
+            one = object;
+            found = true;
+        }
+    }
+    if (!found) return false;
+    py_stmt *loops[WHILE_ONE_EDITS];
+    unsigned count = 0;
+    if (!while_one_collect(s, c->first, loops, &count, 0) || !count) return false;
+    while_one_edit edits[WHILE_ONE_EDITS];
+    for (unsigned i = 0; i < count; i++)
+    {
+        py_expr *spelling = py_constant(s, one);
+        if (!spelling) { while (i) loops[--i]->a = edits[i].saved; return false; }
+        spelling->first_op = loops[i]->a->first_op;
+        edits[i] = (while_one_edit){loops[i], loops[i]->a};
+        loops[i]->a = spelling;
+    }
+    xxdecompiler_unit_code_result saved_result = *c->result;
+    uint32_t saved_failure = c->table_failure, saved_expected = c->table_expected, saved_actual = c->table_actual;
+    uint32_t saved_legacy = c->table_legacy;
+    bool saved_gain = c->table_gain, ok = false;
+    for (unsigned attempt = 0; attempt < 4 && !ok; attempt++)
+    {
+        bool legacy = attempt < 2, map_keys = (attempt & 1u) != 0;
+        if (attempt == 1 && c->exception_count && (c->view.metadata.flags & 1u)) continue;
+        if (attempt == 3 && c->exception_count && (c->view.metadata.flags & 1u)) continue;
+        *c->result = saved_result;
+        if (s->work && s->arena.status == XXDECOMPILER_OK && scope_order(s, c, legacy, map_keys))
+        {
+            c->table_legacy = legacy ? 2u : 1u;
+            ok = true;
+        }
+    }
+    if (!ok)
+    {
+        for (unsigned i = count; i; i--) loops[i - 1]->a = edits[i - 1].saved;
+        *c->result = saved_result;
+        c->table_failure = saved_failure;
+        c->table_expected = saved_expected;
+        c->table_actual = saved_actual;
+        c->table_legacy = saved_legacy;
+        c->table_gain = saved_gain;
+    }
+    return ok;
+}
 /* Preserve the established traversal, then try bounded allocation alternatives. */
 bool py_scope_order(py_source *s, py_code *c)
 {
@@ -1342,6 +1433,8 @@ bool py_scope_order(py_source *s, py_code *c)
         ok = py_k59_fold_tables(s, c, scope_order);
     if (!ok && s->k91_folds && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
         ok = py_k91_fold_tables(s, c, scope_order); /* K91 */
+    if (!ok && !c->result->reason[0] && s->work && s->arena.status == XXDECOMPILER_OK)
+        ok = while_one_tables(s, c);
     bool limited = !s->work;
     s->work = available - (cap - s->work);
     if (limited) { c->table_failure = 4; c->table_expected = (uint32_t)cap; }

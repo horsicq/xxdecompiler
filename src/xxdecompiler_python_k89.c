@@ -304,10 +304,14 @@ bool py_k89_dead_resume(const py_code *c, uint32_t pc)
     if (!f || !f->k87_marks || !f->k87_source || c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 8)
         || !pc || pc >= c->norm.count || c->norm.generator || (c->owners && c->owners[pc])) return false;
     /* The 3.6-3.8 peephole pass removes everything behind RETURN_VALUE up to
-     * the next block start; only a raise keeps the statements behind it. */
+     * the next block start; only a raise keeps the statements behind it.
+     * A finally copy that consumes a terminal protected suite (its END_FINALLY
+     * is already claimed as cleanup machinery) also stops the pass, leaving
+     * the following source statement in place. */
     const py_op *before = c->norm.ops + pc - 1;
-    return py_k87_dead_source(c, pc) && f->k87_marks[pc] && !py_k87_dead_source(c, pc - 1)
-        && before->raw.id == OP(RAISE_VARARGS);
+    if (!py_k87_dead_source(c, pc) || !f->k87_marks[pc]) return false;
+    if (before->raw.id == OP(END_FINALLY) && c->exc_skip && c->exc_skip[pc - 1]) return true;
+    return !py_k87_dead_source(c, pc - 1) && before->raw.id == OP(RAISE_VARARGS);
 }
 uint32_t py_k89_threaded_latch(py_source *s, const py_code *c, const struct py_loop *loop, uint32_t pc, uint32_t end)
 {

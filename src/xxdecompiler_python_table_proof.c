@@ -1192,6 +1192,13 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
         else expected = e->label;
         if (machine_found && machine_role >= 5) expected = machine;
         if (c->norm.ops[pc].raw.id == OP(RETURN_CONST)) expected = t.base;
+        /* 3.12/3.13 pop a loop iterator in front of a constant return or jump;
+         * the block optimizer drops the exception edge of the non-raising
+         * POP_TOP / RETURN_CONST or POP_TOP / jump terminal block. */
+        if (actual == PY_NO_INDEX && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12)
+            && c->norm.ops[pc].id == OP(POP_TOP) && pc + 1 < c->norm.count
+            && (c->norm.ops[pc + 1].raw.id == OP(RETURN_CONST) || raw_jump(c->norm.ops + pc + 1)))
+            expected = PY_NO_INDEX;
         if (c->norm.ops[pc].raw.id == OP(COPY_FREE_VARS) || c->norm.ops[pc].raw.id == OP(MAKE_CELL)) expected = PY_NO_INDEX;
         /* Restoration instructions are compared to their complete COPY /
          * POP_EXCEPT / RERAISE epilogues by the input kernel. The source walk
@@ -1249,6 +1256,13 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
             && (e->statement_kind == PS_BREAK + 1u || e->statement_kind == PS_CONTINUE + 1u)) expected = e->entry_label;
         if (c->norm.ops[pc].id == OP(NOP) && e && e->set
             && (e->statement_kind == PS_TRY + 1u || e->statement_kind == PS_FINALLY + 1u)) expected = PY_NO_INDEX;
+        /* The 3.12/3.13 block optimizer drops the handler of an empty
+         * NOP-only block; a break/continue line marker then has no entry. */
+        if (actual == PY_NO_INDEX && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12)
+            && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)
+            && c->norm.ops[pc].id == OP(NOP) && t.table.empty[pc] && e && e->set
+            && (e->statement_kind == PS_BREAK + 1u || e->statement_kind == PS_CONTINUE + 1u))
+            expected = PY_NO_INDEX;
         if (c->norm.ops[pc].id == OP(NOP))
         {
             if ((!e || !e->set || !e->statement_kind) && pc && raw_stop(c->norm.ops + pc - 1)

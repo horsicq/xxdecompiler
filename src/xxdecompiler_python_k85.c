@@ -222,6 +222,12 @@ bool py_k85_review(py_source *s, py_code *c)
                     && ops[j + 2].id == OP(LOAD_CONST) && k85_none(s, c, ops[j + 2].arg)
                     && ops[j + 3].id == OP(RETURN_VALUE);
                 if (chain_pass) continue;
+                uint32_t own = c->owners ? c->owners[j] : 0;
+                const py_stmt *owner = own && own != PY_NO_INDEX ? k85_find(s, c->first, own, 0) : NULL;
+                if (!s->work) goto limit;
+                /* A module-level break exits through the implicit module
+                 * return None; 3.13 copies that return block to the jump. */
+                if (owner && owner->kind == PS_BREAK) continue;
                 py_reason(c->result, p, "unconditional jump aims at a bare return None block the compiler copies into it");
                 return false;
             }

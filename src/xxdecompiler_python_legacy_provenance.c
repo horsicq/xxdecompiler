@@ -100,10 +100,49 @@ static bool vocabulary(uint32_t raw)
         return false;
     }
 }
+/* The graph reaches the dispatch of an empty finally (3.6/3.7) through the
+ * exceptional edge although its protected suite always leaves: the END_FINALLY
+ * never falls through, so the source behind it is dead just as behind a
+ * return. The legacy cleanup facts prove the suite terminal and the cleanup
+ * empty; only the setup itself may name the dispatch. */
+static bool empty_finally_dispatch(py_source *s, const py_code *c, const py_cfg *g, size_t block)
+{
+    const py_norm *n = &c->norm;
+    uint32_t first = g->blocks[block].first, end = g->blocks[block].end;
+    if (c->view.mode < PY(6) || c->view.mode > PY(7) || first >= end || end > n->count || !g->flow_reachable[block])
+        return false;
+    const py_op *p = n->ops + first;
+    if (p->raw.id != OP(END_FINALLY)
+        || (p->flags & (PY_JUMP | PY_SETUP | PY_STOP | PY_GEN_SKIP | PY_GEN_EXPR | PY_LEGACY_DEAD))) return false;
+    const py_legacy_cleanup *r = NULL;
+    for (const py_legacy_cleanup *q = py_legacy_cleanup_regions(n); q; q = q->next)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (!q->with && q->first < q->dispatch && q->dispatch == first && q->end == first
+            && q->body_end == q->dispatch)
+        {
+            r = q;
+            break;
+        }
+    }
+    if (!r || !r->dispatch) return false;
+    const py_op *before = n->ops + r->dispatch - 1;
+    if (before->raw.id != OP(RETURN_VALUE) && before->raw.id != OP(RAISE_VARARGS)) return false;
+    for (uint32_t pc = 0; pc < n->count; ++pc)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *q = n->ops + pc;
+        if (pc != r->first && (q->flags & (PY_JUMP | PY_SETUP)) && q->target == first) return false;
+    }
+    return true;
+}
 static bool candidate(py_source *s, const py_code *c, const py_cfg *g, size_t block)
 {
     uint32_t first = g->blocks[block].first, end = g->blocks[block].end;
-    return !g->flow_reachable[block] && first < end && !(c->norm.ops[first].flags & PY_LEGACY_DEAD)
+    if (g->flow_reachable[block] && !empty_finally_dispatch(s, c, g, block)) return false;
+    return first < end && !(c->norm.ops[first].flags & PY_LEGACY_DEAD)
         && !(first == 2 && end == 4 && py_legacy_folded_true_return(s, c, 1))
         && !(end == first + 1 && first >= 2 && py_legacy_folded_true_stmt(s, c, first - 2, NULL))
         && !py_gen_unreachable(&c->norm, first, end) && !py_star_orphan(c, first, end)

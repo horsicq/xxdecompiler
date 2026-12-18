@@ -219,6 +219,8 @@ typedef struct py_code
     py_expr *dead_names;
     bool dead_name_holes; /* unused co_names slot before a later used name */
     bool dead_none_guard; /* compiler keeps the constant of an unreachable folded if None after return */
+    bool dead_constant_guard; /* 3.7 terminal finally return leaves an unused trailing source return constant */
+    xxbyte_python_object dead_constant;
     uint8_t *table_seeds;
     uint8_t *table_references;
     uint8_t *late_tuples; /* temporary 3.10-3.13 peephole-folded tuple suffix mask during table-order proof */

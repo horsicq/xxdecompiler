@@ -133,6 +133,40 @@ static bool constant_bool_fold_shape(py_source *s, const py_code *c)
             && (fd.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && !fd.int64_value);
     return truthy && falsey;
 }
+/* A 3.7 try/finally whose finally suite returns a constant discards the
+ * statements behind it, but the line table keeps their source line and the
+ * pool keeps the constants of a trailing `return <constant>` (the peephole
+ * pass removes its instructions). The cleanup facts prove one terminal
+ * finally return; the trailing line entry proves source follows it. */
+static bool dead_constant_proof(py_source *s, const py_code *c, uint32_t slot)
+{
+    const py_norm *n = &c->norm;
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 7) || !c->cleanups || c->cleanups->next || c->cleanups->with
+        || c->cleanups->cleanup_return == PY_NO_INDEX || c->cleanups->cleanup_return >= n->count
+        || n->ops[c->cleanups->cleanup_return].id != OP(RETURN_VALUE)
+        || c->cleanups->cleanup_return + 1 != c->cleanups->cleanup_end
+        || c->cleanups->dispatch >= c->cleanups->cleanup_end) return false;
+    if (slot >= c->view.metadata.const_count) return false;
+    xxbyte_python_object object;
+    xxbyte_python_object_desc d;
+    if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], slot, &object) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK
+        || (d.kind != XXBYTE_PYTHON_OBJECT_INT && d.kind != XXBYTE_PYTHON_OBJECT_LONG)
+        || !(d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64)) return false;
+    if (!c->view.line_table || (c->view.line_table_size & 1) || c->view.line_table_size < 2) return false;
+    uint32_t address = 0;
+    int last = 0;
+    for (size_t i = 0; i + 1 < c->view.line_table_size; i += 2)
+    {
+        if (!tick(s)) return false;
+        address += c->view.line_table[i];
+        last = c->view.line_table[i + 1];
+        if (last > 127) last -= 256;
+    }
+    if (address != c->view.metadata.code_size || last <= 0) return false;
+    c->dead_constant = object;
+    return true;
+}
 /* Indexed first-use, unused-slot and unused-name policies. History admissions
  * retain the independent final source-allocation proof. */
 bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool expanded)
@@ -225,6 +259,11 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
                 && !c->dead_none_guard && slot + 1 == n)
             {
                 c->dead_none_guard = true;
+                continue;
+            }
+            if (!c->dead_constant_guard && slot + 1 == n && dead_constant_proof(s, c, slot))
+            {
+                c->dead_constant_guard = true;
                 continue;
             }
             py_reason(c->result, NULL, "unused constant slot requires optimizer-history recovery");

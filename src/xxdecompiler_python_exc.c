@@ -1798,6 +1798,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             goto refuse;
         }
         uint32_t suite_end = py_legacy_bare_suite_end(c, h);
+        if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 9) && suite_end > end) suite_end = end;
         if (common && h->pop != PY_NO_INDEX && h->pop != PY_NO_INDEX - 1 && h->tail < h->end)
         {
             bool same = suite_end >= h->tail && suite_end - h->tail >= common;
@@ -1969,7 +1970,11 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     /* The out-of-line handlers have already been recovered. They can occur
      * later in the enclosing physical instruction range. */
     for (exception_handler *h = region->handlers; h; h = h->following)
-        for (uint32_t i = h->type_first; i < h->next; i++) c->exc_skip[i] = 1;
+    {
+        uint32_t skip_end = h->next;
+        if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 9) && skip_end > end) skip_end = (uint32_t)end;
+        for (uint32_t i = h->type_first; i < skip_end; i++) c->exc_skip[i] = 1;
+    }
     *after = join > end && join == c->region_exit ? end : join;
     region->active = false;
     return 1;

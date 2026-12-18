@@ -1550,6 +1550,15 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
         py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery");
         return false;
     }
+    if (c->dead_constant_guard)
+    {
+        py_expr *value = py_constant(s, c->dead_constant);
+        if (!c->last || !value || !stmt(s, c, PS_RETURN, value, NULL))
+        {
+            py_reason(c->result, NULL, "unused constant slot requires optimizer-history recovery");
+            return false;
+        }
+    }
     chain_copy_apply(c);
     py_exception_returns(s, c);
     py_exc_factor_if_try_none(s, c);
@@ -2624,6 +2633,15 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 c->edges[pc].kind = PY_EDGE_BREAK;
                 if (!stmt(s, c, PS_BREAK, NULL, NULL))
                     goto resource;
+                if (index == s->root && c->view.mode == XXBYTE_PYTHON_MODE(3, 13)
+                    && p->target + 1 < c->norm.count
+                    && c->norm.ops[p->target].raw.id == OP(RETURN_CONST)
+                    && c->norm.ops[p->target + 1].raw.id == OP(RETURN_CONST))
+                {
+                    c->owners[p->target] = c->owners[p->target + 1] = c->last->identity;
+                    c->edges[p->target] = c->edges[p->target + 1] =
+                        (py_edge_annotation){PY_EDGE_BREAK, p->target, c->last->identity};
+                }
             }
             else
                 goto control;
@@ -4676,7 +4694,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     if (!s->work) goto resource;
                     --s->work;
                     const py_op *q = c->norm.ops + j;
-                    if ((q->flags & PY_COND) && (q->flags & PY_JUMP)
+                    if ((q->flags & PY_JUMP)
                         && q->target > target && q->target < end)
                     {
                         if (cross_join != PY_NO_INDEX && cross_join != q->target)
@@ -4905,6 +4923,17 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     goto control;
                 c->last->body = yes->first;
                 c->last->orelse = no->first;
+                /* 3.12/3.13 at module level compile `if cond: break` inside a
+                 * loop as the branch path's implicit RETURN None plus its line
+                 * marker NOP. The root parser drops the module return and
+                 * keeps the marker as pass; restore the source break. */
+                if (index == s->root && loop && !no->first && yes->seen_return
+                    && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)
+                    && yes->first && !yes->first->next && yes->first->kind == PS_PASS)
+                {
+                    yes->first->kind = PS_BREAK;
+                    yes->first->flags = 0;
+                }
                 py_k80_branch_deferred(s, c, yes, no, join, end); /* K80 */
                 /* The shared latch needs a source marker after this branch.
                  * Without it CPython threads the forward join into separate
