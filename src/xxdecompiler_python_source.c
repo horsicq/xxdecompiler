@@ -201,6 +201,12 @@ static void py_publish_outcomes(py_source *s, xxdecompiler_unit_result *result)
  * a fallback. Independent scratch arenas keep flow memory per object. Returns
  * false when a malformed descendant must not enter the pipeline; the unit
  * path retains its exact validation diagnostics and failed outcomes. */
+static bool py_prepared_region_block(const py_code *c, uint32_t first)
+{
+    for (const py_try_region *r = c->tries; r; r = r->next)
+        if (first >= r->dispatch && first < r->after) return true;
+    return false;
+}
 static bool py_analyze_codes(py_source *s)
 {
     for (size_t i = 0; i < s->count; i++)
@@ -264,6 +270,8 @@ static bool py_analyze_codes(py_source *s)
                     && !py_k87_dead_source(c, graph.blocks[j].first) /* K87 */
                     && !py_gen_unreachable(&c->norm, graph.blocks[j].first, graph.blocks[j].end)
                     && !py_star_orphan(c, graph.blocks[j].first, graph.blocks[j].end)
+                    && !py_prepared_region_block(c, graph.blocks[j].first)
+                    && !(c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
                     && !(graph.blocks[j].first == 2 && graph.blocks[j].end == 4 && py_legacy_folded_true_return(s, c, 1))
                     && !(graph.blocks[j].end == graph.blocks[j].first + 1 && graph.blocks[j].first >= 2
                         && py_legacy_folded_true_stmt(s, c, graph.blocks[j].first - 2, NULL))

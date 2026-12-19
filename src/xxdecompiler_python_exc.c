@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_legacy_history.h"
 #include "xxdecompiler_python_f1.h"
 #include "xxdecompiler_python_protected_loops.h"
 #include "xxdecompiler_python_protected.h"
@@ -509,6 +510,139 @@ static bool as_cleanup(py_source *s, py_code *c, uint32_t pc, py_expr *name)
         return false;
     return ops[pc + 1].arg == name->arg && ops[pc + 2].arg == name->arg;
 }
+static bool modern_handlers(py_source *s, py_code *c, py_try_region *r)
+{
+    const py_op *ops = c->norm.ops;
+    uint32_t cleanup = r->cleanup;
+    if (cleanup >= c->norm.count || cleanup + 3 > c->norm.count || ops[cleanup].id != OP(COPY) || ops[cleanup].arg != 3
+        || ops[cleanup + 1].id != OP(POP_EXCEPT) || ops[cleanup + 2].id != OP(RERAISE) || ops[cleanup + 2].arg != 1)
+    {
+        py_reason(c->result, ops + r->dispatch, "finally/with or unproven exception unwinding protocol requires P8");
+        return false;
+    }
+    r->after = cleanup + 3;
+    claim(c, cleanup, r->after);
+    claim(c, r->dispatch, r->dispatch + 1);
+    uint32_t pc = r->dispatch + 1;
+    exception_handler **link = &r->handlers;
+    for (unsigned count = 0; pc < cleanup && count < 64; count++)
+    {
+        if (ops[pc].id == OP(RERAISE) && !ops[pc].arg)
+        {
+            if (pc + 1 != cleanup) return false;
+            claim(c, pc, pc + 1);
+            break;
+        }
+        exception_handler *h = (exception_handler *)xdc_arena_alloc(&s->arena, sizeof(*h));
+        if (!h) return false;
+        memset(h, 0, sizeof(*h));
+        h->pop = h->tail = PY_NO_INDEX;
+        h->type_first = pc;
+        if (ops[pc].id == OP(POP_TOP))
+        {
+            h->bare = true;
+            h->type_end = pc;
+            h->first = pc + 1;
+            h->next = cleanup;
+            claim(c, pc, pc + 1);
+        }
+        else
+        {
+            uint32_t match = pc;
+            while (match < cleanup && ops[match].id != OP(CHECK_EXC_MATCH))
+            {
+                if (!s->work) return false;
+                --s->work;
+                ++match;
+            }
+            if (match == cleanup)
+            {
+                py_reason(c->result, ops + r->dispatch, "finally/with cleanup requires P8 pending-exit recovery");
+                return false;
+            }
+            if (match + 2 >= cleanup || ops[match + 1].id != OP(POP_JUMP_IF_FALSE)
+                || ops[match + 1].target <= match + 2 || ops[match + 1].target > cleanup) return false;
+            h->type_end = match;
+            h->next = ops[match + 1].target;
+            uint32_t bind = match + 2;
+            if (ops[bind].id == OP(STORE_FAST) || ops[bind].id == OP(STORE_NAME) || ops[bind].id == OP(STORE_DEREF)
+                || ops[bind].id == OP(STORE_GLOBAL))
+            {
+                h->name = py_name(s, c, ops[bind].id == OP(STORE_NAME) || ops[bind].id == OP(STORE_GLOBAL)
+                    ? XXBYTE_PYTHON_CODE_NAMES : XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, ops[bind].arg);
+                if (!h->name) return false;
+            }
+            else if (ops[bind].id != OP(POP_TOP)) return false;
+            h->first = bind + 1;
+            claim(c, match, h->first);
+        }
+        h->end = h->next;
+        bool pending = py_tail_cleanup_overlap(s, c, h->first, h->end);
+        if (h->bare && pending)
+        {
+            py_reason(c->result, ops + h->first, "bare handler crosses an unproven pending cleanup state");
+            return false;
+        }
+        if (h->name)
+        {
+            uint32_t restoration = PY_NO_INDEX;
+            for (size_t j = 0; j < c->exception_count; j++)
+            {
+                const py_exception *e = c->exceptions + j;
+                if (e->first >= h->first && e->first < h->next && e->target >= h->first && e->target < h->next
+                    && as_cleanup(s, c, e->target, h->name)) restoration = e->target;
+            }
+            if (restoration != PY_NO_INDEX)
+            {
+                if (restoration + 4 != h->next || ops[restoration + 3].id != OP(RERAISE)
+                    || ops[restoration + 3].arg != 1) return false;
+                claim(c, restoration, h->next);
+                h->end = restoration;
+            }
+        }
+        for (uint32_t j = h->first; j < h->end; j++)
+        {
+            if (ops[j].id != OP(POP_EXCEPT) || (c->exc_skip[j] && !pending)) continue;
+            if (py_handler_nested_restore(s, c, r, j)) continue;
+            if (h->pop == PY_NO_INDEX) h->pop = j;
+            else h->pop = PY_NO_INDEX - 1;
+            claim(c, j, j + 1);
+            if (j > h->first && ops[j - 1].id == OP(SWAP) && ops[j - 1].arg == 2) claim(c, j - 1, j);
+            uint32_t tail = j + 1;
+            if (h->name)
+            {
+                if (!as_cleanup(s, c, tail, h->name)) return false;
+                claim(c, tail, tail + 3);
+                tail += 3;
+            }
+            h->tail = tail;
+            if (!pending)
+            {
+                while (tail < h->end && c->exc_skip[tail]) ++tail;
+                h->tail = tail;
+            }
+            if (tail < h->end && !((ops[tail].id == OP(LOAD_CONST)
+                || (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && ops[tail].id == OP(LOAD_SMALL_INT))) && tail + 1 < h->end && ops[tail + 1].id == OP(RETURN_VALUE)) && ops[tail].id != OP(RETURN_VALUE)
+                && ops[tail].id != OP(POP_TOP) && ops[tail].id != OP(POP_BLOCK) && !nonjump(ops + tail))
+                h->effectful_tail = true;
+        }
+        if (h->pop == PY_NO_INDEX - 1 && h->effectful_tail && !py_tail_handler_copies(s, c, r, h))
+        {
+            py_reason(c->result, ops + h->first, "handler has cloned effectful continuations requiring exit provenance");
+            return false;
+        }
+        if (pending && h->effectful_tail)
+        {
+            py_reason(c->result, ops + h->first, "effectful post-handler continuation crosses an unproven cleanup boundary");
+            return false;
+        }
+        *link = h;
+        link = &h->following;
+        pc = h->next;
+        if (h->bare) break;
+    }
+    return r->handlers != NULL;
+}
 static bool prepare_modern(py_source *s, py_code *c)
 {
     const py_op *ops = c->norm.ops;
@@ -542,137 +676,62 @@ static bool prepare_modern(py_source *s, py_code *c)
             if (e->first <= r->dispatch && e->end > r->dispatch && e->lasti && e->depth == x->depth + 1)
                 r->cleanup = e->target;
         }
-        uint32_t cleanup = r->cleanup;
-        if (cleanup >= c->norm.count || cleanup + 3 > c->norm.count || ops[cleanup].id != OP(COPY) || ops[cleanup].arg != 3
-            || ops[cleanup + 1].id != OP(POP_EXCEPT) || ops[cleanup + 2].id != OP(RERAISE) || ops[cleanup + 2].arg != 1)
+        if (!modern_handlers(s, c, r)) return false;
+    }
+    /* A terminal try suite cannot raise, so the compiler emits no exception
+     * table entry from the body to its still-emitted handler blocks. Recover
+     * the region from a dead PUSH_EXC_INFO dispatch preceded by a plain
+     * terminal suite and its try-line NOP marker. */
+    for (uint32_t pc = 2; pc + 1 < c->norm.count; pc++)
+    {
+        if (ops[pc].id != OP(PUSH_EXC_INFO) || py_star_dispatch(c, pc) || py_cleanup_target(c, pc)) continue;
+        bool exists = false;
+        for (py_try_region *r = c->tries; r; r = r->next) if (r->dispatch == pc) { exists = true; break; }
+        for (size_t j = 0; !exists && j < c->exception_count; j++)
+            if (c->exceptions[j].target == pc && !c->exceptions[j].lasti) exists = true;
+        if (exists || ops[pc - 1].id != OP(RETURN_VALUE)) continue;
+        uint32_t cleanup = PY_NO_INDEX, hdepth = PY_NO_INDEX;
+        for (size_t j = 0; j < c->exception_count; j++)
         {
-            py_reason(c->result, ops + r->dispatch, "finally/with or unproven exception unwinding protocol requires P8");
-            return false;
-        }
-        r->after = cleanup + 3;
-        claim(c, cleanup, r->after);
-        claim(c, r->dispatch, r->dispatch + 1);
-        uint32_t pc = r->dispatch + 1;
-        exception_handler **link = &r->handlers;
-        for (unsigned count = 0; pc < cleanup && count < 64; count++)
-        {
-            if (ops[pc].id == OP(RERAISE) && !ops[pc].arg)
+            const py_exception *e = c->exceptions + j;
+            if (e->first <= pc && pc < e->end && e->lasti && e->target + 3 <= c->norm.count
+                && ops[e->target].id == OP(COPY) && ops[e->target].arg == 3
+                && ops[e->target + 1].id == OP(POP_EXCEPT) && ops[e->target + 2].id == OP(RERAISE)
+                && ops[e->target + 2].arg == 1 && e->depth)
             {
-                if (pc + 1 != cleanup) return false;
-                claim(c, pc, pc + 1);
+                cleanup = e->target;
+                hdepth = e->depth - 1;
                 break;
             }
-            exception_handler *h = (exception_handler *)xdc_arena_alloc(&s->arena, sizeof(*h));
-            if (!h) return false;
-            memset(h, 0, sizeof(*h));
-            h->pop = h->tail = PY_NO_INDEX;
-            h->type_first = pc;
-            if (ops[pc].id == OP(POP_TOP))
-            {
-                h->bare = true;
-                h->type_end = pc;
-                h->first = pc + 1;
-                h->next = cleanup;
-                claim(c, pc, pc + 1);
-            }
-            else
-            {
-                uint32_t match = pc;
-                while (match < cleanup && ops[match].id != OP(CHECK_EXC_MATCH))
-                {
-                    if (!s->work) return false;
-                    --s->work;
-                    ++match;
-                }
-                if (match == cleanup)
-                {
-                    py_reason(c->result, ops + r->dispatch, "finally/with cleanup requires P8 pending-exit recovery");
-                    return false;
-                }
-                if (match + 2 >= cleanup || ops[match + 1].id != OP(POP_JUMP_IF_FALSE)
-                    || ops[match + 1].target <= match + 2 || ops[match + 1].target > cleanup) return false;
-                h->type_end = match;
-                h->next = ops[match + 1].target;
-                uint32_t bind = match + 2;
-                if (ops[bind].id == OP(STORE_FAST) || ops[bind].id == OP(STORE_NAME) || ops[bind].id == OP(STORE_DEREF)
-                    || ops[bind].id == OP(STORE_GLOBAL))
-                {
-                    h->name = py_name(s, c, ops[bind].id == OP(STORE_NAME) || ops[bind].id == OP(STORE_GLOBAL)
-                        ? XXBYTE_PYTHON_CODE_NAMES : XXBYTE_PYTHON_CODE_LOCALSPLUS_NAMES, ops[bind].arg);
-                    if (!h->name) return false;
-                }
-                else if (ops[bind].id != OP(POP_TOP)) return false;
-                h->first = bind + 1;
-                claim(c, match, h->first);
-            }
-            h->end = h->next;
-            bool pending = py_tail_cleanup_overlap(s, c, h->first, h->end);
-            if (h->bare && pending)
-            {
-                py_reason(c->result, ops + h->first, "bare handler crosses an unproven pending cleanup state");
-                return false;
-            }
-            if (h->name)
-            {
-                uint32_t restoration = PY_NO_INDEX;
-                for (size_t j = 0; j < c->exception_count; j++)
-                {
-                    const py_exception *e = c->exceptions + j;
-                    if (e->first >= h->first && e->first < h->next && e->target >= h->first && e->target < h->next
-                        && as_cleanup(s, c, e->target, h->name)) restoration = e->target;
-                }
-                if (restoration != PY_NO_INDEX)
-                {
-                    if (restoration + 4 != h->next || ops[restoration + 3].id != OP(RERAISE)
-                        || ops[restoration + 3].arg != 1) return false;
-                    claim(c, restoration, h->next);
-                    h->end = restoration;
-                }
-            }
-            for (uint32_t j = h->first; j < h->end; j++)
-            {
-                if (ops[j].id != OP(POP_EXCEPT) || (c->exc_skip[j] && !pending)) continue;
-                if (py_handler_nested_restore(s, c, r, j)) continue;
-                /* All compiler cleanup copies must match, including copies
-                 * placed before return/break/continue edges. */
-                if (h->pop == PY_NO_INDEX) h->pop = j;
-                else h->pop = PY_NO_INDEX - 1;
-                claim(c, j, j + 1);
-                if (j > h->first && ops[j - 1].id == OP(SWAP) && ops[j - 1].arg == 2) claim(c, j - 1, j);
-                uint32_t tail = j + 1;
-                if (h->name)
-                {
-                    if (!as_cleanup(s, c, tail, h->name)) return false;
-                    claim(c, tail, tail + 3);
-                    tail += 3;
-                }
-                h->tail = tail;
-                if (!pending)
-                {
-                    while (tail < h->end && c->exc_skip[tail]) ++tail;
-                    h->tail = tail;
-                }
-                if (tail < h->end && !((ops[tail].id == OP(LOAD_CONST)
-                    || (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && ops[tail].id == OP(LOAD_SMALL_INT))) && tail + 1 < h->end && ops[tail + 1].id == OP(RETURN_VALUE)) && ops[tail].id != OP(RETURN_VALUE)
-                    && ops[tail].id != OP(POP_TOP) && ops[tail].id != OP(POP_BLOCK) && !nonjump(ops + tail))
-                    h->effectful_tail = true;
-            }
-            if (h->pop == PY_NO_INDEX - 1 && h->effectful_tail && !py_tail_handler_copies(s, c, r, h))
-            {
-                py_reason(c->result, ops + h->first, "handler has cloned effectful continuations requiring exit provenance");
-                return false;
-            }
-            if (pending && h->effectful_tail)
-            {
-                py_reason(c->result, ops + h->first, "effectful post-handler continuation crosses an unproven cleanup boundary");
-                return false;
-            }
-            *link = h;
-            link = &h->following;
-            pc = h->next;
-            if (h->bare) break;
         }
-        if (!r->handlers) return false;
+        if (cleanup == PY_NO_INDEX) continue;
+        uint32_t nop = pc - 2;
+        while (nop > 0 && ops[nop].id != OP(NOP))
+        {
+            const py_op *q = ops + nop;
+            if (q->flags & (PY_JUMP | PY_COND | PY_SETUP | PY_STOP | PY_GEN_SKIP | PY_GEN_EXPR | PY_LEGACY_DEAD)) break;
+            --nop;
+        }
+        if (nop == 0 || ops[nop].id != OP(NOP)) continue;
+        bool plain = true;
+        for (uint32_t z = nop + 1; z + 1 < pc; z++)
+            if (ops[z].flags & (PY_JUMP | PY_COND | PY_SETUP | PY_STOP | PY_GEN_SKIP | PY_GEN_EXPR | PY_LEGACY_DEAD))
+            {
+                plain = false;
+                break;
+            }
+        if (!plain) continue;
+        py_try_region *r = (py_try_region *)xdc_arena_alloc(&s->arena, sizeof(*r));
+        if (!r) return false;
+        memset(r, 0, sizeof(*r));
+        r->first = nop + 1;
+        r->protected_end = pc;
+        r->dispatch = pc;
+        r->depth = hdepth;
+        r->cleanup = cleanup;
+        r->next = c->tries;
+        c->tries = r;
+        if (!modern_handlers(s, c, r)) return false;
     }
     return true;
 }
@@ -1000,7 +1059,7 @@ bool py_exception_prepare(py_source *s, py_code *c)
     if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11))
         for (py_try_region *r = c->tries; r; r = r->next)
         {
-            uint32_t normal_end = r->first;
+            uint32_t normal_end = r->protected_end > r->first ? r->protected_end : r->first;
             for (size_t i = 0; i < c->exception_count; i++)
             {
                 const py_exception *e = c->exceptions + i;

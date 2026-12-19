@@ -57,6 +57,96 @@ static bool merge(flow *f, size_t block, const py_value *stack, size_t depth, xx
     }
     return true;
 }
+/* 3.11-3.13 compiler stackdepth over the final CFG plus exception table
+ * handler entries. Compiler handler targets are reached from setup pseudo
+ * instructions, even when the protected body has no raising instruction;
+ * the table records each target's entry depth. */
+static bool py_exception_stacksize311(const xxbyte_python_code_view *v, const py_norm *n,
+    const py_cfg *g, xdc_arena *a)
+{
+    if (v->mode < XXBYTE_PYTHON_MODE(3, 11) || v->mode > XXBYTE_PYTHON_MODE(3, 13)
+        || !g->exception_count) return false;
+    size_t blocks = g->normal.count;
+    if (!blocks || blocks > 100000) return false;
+    int32_t *depths = (int32_t *)xdc_arena_alloc(a, blocks * sizeof(*depths));
+    uint8_t *pending = (uint8_t *)xdc_arena_alloc(a, blocks);
+    if (!depths || !pending) return false;
+    for (size_t b = 0; b < blocks; b++) depths[b] = -1;
+    memset(pending, 0, blocks);
+    size_t peak = 0;
+    int32_t entry_depth = !n->generator && (v->metadata.flags & (0x20u | 0x80u | 0x200u)) ? 1 : 0;
+    depths[0] = entry_depth; pending[0] = 1;
+    if ((size_t)entry_depth > peak) peak = (size_t)entry_depth;
+    for (size_t j = 0; j < g->exception_count; j++)
+    {
+        const py_exception *x = g->exceptions + j;
+        if (x->target >= n->count) return false;
+        size_t tb = g->block_at[x->target];
+        if (tb >= blocks) return false;
+        int32_t hd = (int32_t)(x->depth + x->lasti + x->handler_items);
+        if (hd < 0 || hd >= 4096) return false;
+        if (depths[tb] >= 0 && depths[tb] != hd) return false;
+        if (depths[tb] < 0) { depths[tb] = hd; pending[tb] = 1; }
+        if ((size_t)hd > peak) peak = (size_t)hd;
+    }
+    for (size_t j = 0; j < g->exception_count; j++)
+    {
+        const py_exception *x = g->exceptions + j;
+        if (!x->lasti || x->first >= n->count || n->ops[x->first].id != OP(PUSH_EXC_INFO)) continue;
+        size_t tb = g->block_at[x->first];
+        if (tb >= blocks || g->blocks[tb].first != x->first) continue;
+        int32_t hd = (int32_t)x->depth;
+        if (hd < 0 || hd >= 4096) return false;
+        if (depths[tb] >= 0 && depths[tb] != hd) return false;
+        if (depths[tb] < 0) { depths[tb] = hd; pending[tb] = 1; }
+        if ((size_t)hd > peak) peak = (size_t)hd;
+    }
+    uint64_t work = 0;
+    bool progress = true;
+    while (progress)
+    {
+        progress = false;
+        for (size_t b = 0; b < blocks; b++) if (pending[b])
+        {
+            pending[b] = 0; progress = true;
+            int32_t depth = depths[b];
+            const py_block *blk = g->blocks + b;
+            bool fall = true;
+            for (uint32_t i = blk->first; i < blk->end; i++)
+            {
+                if (++work > UINT64_C(8388608)) return false;
+                const py_op *p = n->ops + i;
+                xxbyte_python_stack_info e, t;
+                if (xxbyte_python_stack_effect(v->mode, &p->raw, 0, &e) != XXBYTE_STATUS_OK) return false;
+                int64_t pre = depth;
+                int64_t next = pre + e.net;
+                if (pre < 0 || next < 0 || next >= 4096) return false;
+                if ((size_t)next > peak) peak = (size_t)next;
+                if (p->flags & PY_JUMP)
+                {
+                    if (xxbyte_python_stack_effect(v->mode, &p->raw, 1, &t) != XXBYTE_STATUS_OK) return false;
+                    int64_t td = pre + t.net;
+                    if (td < 0 || td >= 4096 || p->target >= n->count) return false;
+                    if ((size_t)td > peak) peak = (size_t)td;
+                    size_t tb = g->block_at[p->target];
+                    if (tb >= blocks) return false;
+                    if (depths[tb] >= 0 && depths[tb] != td) return false;
+                    if (depths[tb] < 0) { depths[tb] = (int32_t)td; pending[tb] = 1; }
+                    if (!(p->flags & PY_COND)) fall = false;
+                }
+                if (p->flags & PY_STOP) fall = false;
+                depth = (int32_t)next;
+                if (!fall) break;
+            }
+            if (fall && b + 1 < blocks)
+            {
+                if (depths[b + 1] >= 0 && depths[b + 1] != depth) return false;
+                if (depths[b + 1] < 0) { depths[b + 1] = depth; pending[b + 1] = 1; }
+            }
+        }
+    }
+    return peak == (size_t)v->metadata.stacksize;
+}
 bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cfg *g, xdc_arena *a, xxdecompiler_unit_code_result *r)
 {
     flow f = { 0 };
@@ -333,7 +423,8 @@ bool py_dataflow(const xxbyte_python_code_view *v, const py_norm *n, const py_cf
     memcpy(g->input_depths, f.depths, f.blocks * sizeof(*f.depths));
     if (g->exception_count && (n->generator || !(v->metadata.flags & (0x20u | 0x80u | 0x200u))) && maximum != (size_t)v->metadata.stacksize
         && !py_legacy_handler_stacksize(v, n, a) && !py_legacy_cleanup_stacksize(v, n, a)
-        && !py_legacy_literal_handler_stacksize(v, n, a))
+        && !py_legacy_literal_handler_stacksize(v, n, a)
+        && !py_exception_stacksize311(v, n, g, a))
     {
         py_reason(r, NULL, "exception stacksize retains unproven optimizer history");
         return false;

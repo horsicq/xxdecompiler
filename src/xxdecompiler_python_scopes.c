@@ -846,6 +846,31 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             if (py_k70_finally_first(o->c) && !suite(o, st->orelse, depth + 1)) return false;
             py_stmt *saved = o->pending_finally;
             o->pending_finally = st->orelse;
+            /* 3.11-3.13 defer a constant return value across the inlined
+             * finally copy: the finally suite allocates its constants before
+             * the return literal. Walk that trailing return after the suite. */
+            if ((st->flags & PY_DEFERRED_RETURN_CONST) && st->body && st->orelse)
+            {
+                py_stmt *last = st->body, *prior = NULL;
+                while (last->next)
+                {
+                    if (!o->s->work) return false;
+                    --o->s->work;
+                    prior = last;
+                    last = last->next;
+                }
+                if (last->kind == PS_RETURN && last->a && last->a->kind == PE_CONST)
+                {
+                    if (prior) { prior->next = NULL; bool ok = suite(o, st->body, depth + 1); prior->next = last; if (!ok) return false; }
+                    o->pending_finally = saved;
+                    if (!suite(o, st->orelse, depth + 1)) return false;
+                    o->pending_finally = st->orelse;
+                    if (!suite(o, last, depth + 1)) return false;
+                    o->pending_finally = saved;
+                    if (py_k78_cleanup_none(o->c) && !with_none(o)) return false;
+                    break;
+                }
+            }
             if (!suite(o, st->body, depth + 1)) return false;
             o->pending_finally = saved;
             if (py_k78_cleanup_none(o->c) && !with_none(o)) return false;
