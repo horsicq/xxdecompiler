@@ -28,10 +28,31 @@ bool py_protected_loop_for(py_source *s, const py_code *c, uint32_t header)
         if (!s->work) return false;
         --s->work;
         if (r->first <= header || r->first >= end) continue;
-        if (r->depth != 1 || r->protected_end > end || r->first >= r->protected_end
+        bool dead = false;
+        if (r->depth != 1 && r->depth > 1 && r->handlers)
+        {
+            dead = true;
+            for (size_t i = 0; i < c->exception_count; i++)
+            {
+                if (!s->work) return false;
+                --s->work;
+                if (c->exceptions[i].target == r->dispatch && !c->exceptions[i].lasti) { dead = false; break; }
+            }
+        }
+        if ((r->depth != 1 && !dead) || r->protected_end > end || r->first >= r->protected_end
             || r->dispatch >= c->norm.count || r->after > c->norm.count || r->dispatch < r->protected_end
-            || (r->dispatch == r->protected_end && !(ops[r->dispatch - 1].flags & PY_STOP))
+            || (r->dispatch == r->protected_end && !dead && !(ops[r->dispatch - 1].flags & PY_STOP))
             || (r->dispatch < end && r->after > end)) return false;
+        if (dead)
+        {
+            for (const exception_handler *h = r->handlers; h; h = h->following)
+            {
+                if (!s->work) return false;
+                --s->work;
+                if (h->tail < c->norm.count && back(ops + h->tail, header)) latch = true;
+            }
+            continue;
+        }
         for (const exception_handler *h = r->handlers; h; h = h->following)
         {
             if (!s->work) return false;

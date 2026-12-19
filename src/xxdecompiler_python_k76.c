@@ -155,7 +155,16 @@ static bool k76_suite(k76_order *o, const py_stmt *st, unsigned depth)
                         last = last->next;
                     }
                     const py_op *exit = o->c->norm.ops + raw->tail;
+                    bool loop_latch = false;
+                    if (o->c->block_count && o->c->block_at && o->c->loops && exit->target < o->c->norm.count
+                        && exit->target < raw->tail)
+                    {
+                        size_t hb = o->c->block_at[exit->target];
+                        loop_latch = o->c->loops[hb * o->c->block_count + hb]
+                            || o->c->norm.ops[exit->target].id == OP(FOR_ITER);
+                    }
                     if (exit->raw.id == OP(JUMP_BACKWARD) && (exit->flags & (PY_JUMP | PY_COND)) == PY_JUMP
+                        && !loop_latch
                         && (!last || (last->kind != PS_CONTINUE && last->kind != PS_BREAK && last->kind != PS_RETURN
                                 && last->kind != PS_RAISE && last->kind != PS_TRY
                                 && last->kind != PS_WITH && last->kind != PS_FINALLY && last->kind != PS_MATCH

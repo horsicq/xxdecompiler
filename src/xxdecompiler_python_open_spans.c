@@ -31,7 +31,7 @@ typedef struct span_code
     uint32_t *child;      /* 1 + code index created by a LOAD_CONST, or 0 */
     uint32_t *owners;     /* declined-probe restoration buffers */
     py_edge_annotation *edges;
-    uint8_t *layout, *claimed;
+    uint8_t *layout, *claimed, *skip;
     /* Code objects a probe may create, restored when it is declined. */
     py_code *saved_codes;
     xxdecompiler_unit_code_result *saved_results;
@@ -209,6 +209,7 @@ static span_code *prepare(py_source *s, const py_code *c, size_t index, bool *ok
     k->edges = (py_edge_annotation *)zeroed(s, n * sizeof(py_edge_annotation));
     k->layout = (uint8_t *)zeroed(s, n);
     k->claimed = (uint8_t *)zeroed(s, c->exception_count);
+    k->skip = (uint8_t *)zeroed(s, n);
     k->view = (py_code *)zeroed(s, sizeof(py_code));
     uint32_t *low = (uint32_t *)zeroed(s, n * sizeof(uint32_t));
     uint32_t *high = (uint32_t *)zeroed(s, n * sizeof(uint32_t));
@@ -218,7 +219,7 @@ static span_code *prepare(py_source *s, const py_code *c, size_t index, bool *ok
     uint32_t *queue = (uint32_t *)zeroed(s, n * sizeof(uint32_t));
     uint8_t *reach = (uint8_t *)zeroed(s, n);
     if (!k->open || !k->entered || !k->decision || !k->zone || !k->extent || !k->limit || !k->child || !k->owners || !k->edges
-        || !k->layout || !k->claimed || !k->view || !k->suite || !low || !high || !cover || !order || !nest || !queue || !reach)
+        || !k->layout || !k->claimed || !k->skip || !k->view || !k->suite || !low || !high || !cover || !order || !nest || !queue || !reach)
     {
         *ok = false;
         return NULL;
@@ -374,6 +375,7 @@ static bool save(py_source *s, const py_code *c, span_code *k, uint32_t pc, uint
     memcpy(k->edges, c->edges, n * sizeof(py_edge_annotation));
     memcpy(k->layout, c->layout_nops, n);
     memcpy(k->claimed, c->exception_claimed, c->exception_count);
+    if (c->exc_skip) memcpy(k->skip, c->exc_skip, n); else memset(k->skip, 0, n);
     for (uint32_t j = pc; j < hi; j++)
         if (k->child[j]) needed += subtree[k->child[j] - 1] - (k->child[j] - 1);
     k->saved_count = 0;
@@ -405,6 +407,7 @@ static void restore(py_source *s, py_code *c, const span_code *k, uint32_t pc, u
     memcpy(c->edges, k->edges, n * sizeof(py_edge_annotation));
     memcpy(c->layout_nops, k->layout, n);
     memcpy(c->exception_claimed, k->claimed, c->exception_count);
+    if (c->exc_skip) memcpy(c->exc_skip, k->skip, n);
     (void)pc;
     (void)hi;
     for (size_t j = 0; j < k->saved_count; j++)

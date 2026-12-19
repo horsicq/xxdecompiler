@@ -17,7 +17,6 @@
 #include "xxdecompiler_python_k86.h" /* K86 */
 #include "xxdecompiler_python_k92.h" /* K92 */
 #include <string.h>
-#include <stdio.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 
 static bool spend(py_source *s)
@@ -67,6 +66,12 @@ static bool copy(py_source *s, py_code *c, struct py_cleanup_region *r,
 static bool same(const py_op *a, const py_op *b)
 {
     return py_cleanup_effect_equal(a, b);
+}
+static bool continuation_same(const py_op *a, const py_op *b)
+{
+    if (same(a, b)) return true;
+    return a->id == b->id && a->flags == b->flags && a->arg == b->arg
+        && jump(a) && jump(b) && a->target == b->target;
 }
 bool py_cleanup_target(const py_code *c, uint32_t target)
 {
@@ -684,14 +689,16 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         /* A terminal continuation is present on normal and suppressed paths.
          * Keep its exact copy map rather than discarding an arbitrary suffix. */
         uint32_t a = final_cleanup_end, b = tail;
-        while (a < h && b < c->norm.count && same(ops + a, ops + b))
+        while (a < h && b < c->norm.count && continuation_same(ops + a, ops + b))
         {
             if (!spend(s)) return false;
-            bool stop = (ops[a].flags & PY_STOP) != 0;
+            bool stop = (ops[a].flags & PY_STOP) != 0
+                || (jump(ops + a) && (ops[a].target < enter || ops[a].target >= h));
             ++a; ++b;
             if (stop) break;
         }
-        if (a == final_cleanup_end || !(ops[a - 1].flags & PY_STOP)) return false;
+        if (a == final_cleanup_end || !((ops[a - 1].flags & PY_STOP)
+            || (jump(ops + a - 1) && (ops[a - 1].target < enter || ops[a - 1].target >= h)))) return false;
         bool shared = false;
         for (uint32_t origin = 0; origin < enter; origin++)
         {
@@ -894,7 +901,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
         if (body_first && ops[body_first - 1].id == OP(NOP)) --r->first;
         r->empty_finally = true;
         r->normal_tail = protected_last;
-        r->after = unwind + 3;
+        r->after = protected_last;
         if (protected_last < c->norm.count)
         {
             if (ops[protected_last].id == OP(RETURN_VALUE))
@@ -1051,7 +1058,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
             }
             ++candidate;
         }
-        else if (ops[candidate].id == OP(NOP)) ++candidate;
+        else if (ops[candidate].id == OP(NOP) && ops[clean].id != OP(NOP)) ++candidate;
         uint32_t tail;
         if (!py_cleanup_match_suite(s, c, clean, r->cleanup_end, candidate, dispatch, &tail))
         {
@@ -1165,7 +1172,8 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
     {
         const py_exception *e = c->exceptions + i;
         if (!legacy && e->target == unwind && e->depth == r->depth + 1 && e->lasti
-            && e->first >= dispatch && e->end <= terminal + 1) c->exception_claimed[i] = 1;
+            && e->first >= dispatch
+            && (e->end <= terminal + 1 || (e->first >= terminal && e->end <= unwind))) c->exception_claimed[i] = 1;
     }
     claim(c, dispatch, clean);
     for (uint32_t pc = clean; pc < stop; pc++) c->owners[pc] = PY_NO_INDEX;
@@ -1319,7 +1327,29 @@ static bool dead_finally_region(py_source *s, py_code *c, uint32_t dispatch)
         if (body_end > dispatch || ops[body_first].id != OP(NOP)) return false;
         normal_tail = body_end;
         if (normal_tail >= dispatch) return false;
-        if (jump(ops + normal_tail) && ops[normal_tail].target > dispatch && ops[normal_tail].target <= c->norm.count)
+        if (normal_tail + 1 < c->norm.count && ops[normal_tail + 1].id == OP(RETURN_VALUE)
+            && (ops[normal_tail].id == OP(LOAD_CONST) || ops[normal_tail].id == OP(LOAD_SMALL_INT))
+            && !none_at(s, c, normal_tail))
+        {
+            return_constant = true;
+            body_end = body_first;
+            after = normal_tail + 2;
+        }
+        else if (ops[normal_tail].raw.id == OP(RETURN_CONST) && normal_tail + 1 < c->norm.count
+            && ops[normal_tail].id == OP(LOAD_CONST) && ops[normal_tail + 1].id == OP(RETURN_VALUE))
+        {
+            xxbyte_python_object object;
+            xxbyte_python_object_desc d;
+            if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[normal_tail].arg, &object) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+            if (d.kind != XXBYTE_PYTHON_OBJECT_NONE)
+            {
+                return_constant = true;
+                body_end = body_first;
+            }
+            after = normal_tail + 2; /* consume the implicit return None after an empty finally */
+        }
+        else if (jump(ops + normal_tail) && ops[normal_tail].target > dispatch && ops[normal_tail].target <= c->norm.count)
             after = ops[normal_tail].target;
         else
             after = normal_tail;
@@ -1404,11 +1434,6 @@ bool py_cleanup_prepare(py_source *s, py_code *c)
         if (c->norm.ops[pc].id != OP(PUSH_EXC_INFO)) continue;
         if (dead_finally_region(s, c, pc)) continue;
     }
-    for (struct py_cleanup_region *rr = c->cleanups; rr; rr = rr->next)
-        fprintf(stderr, "CLN N=%u first=%u body=%u..%u disp=%u clean=%u..%u unwind=%u ntail=%u after=%u rc=%u empty=%u copies=%u\n",
-            c->norm.count, rr->first, rr->body_first, rr->body_end, rr->dispatch, rr->cleanup_first, rr->cleanup_end,
-            rr->unwind, rr->normal_tail, rr->after, rr->return_constant, rr->empty_finally,
-            rr->copies ? rr->copies->first * 1000u + rr->copies->end : 0u);
     return nesting(s, c) && prologues(s, c);
 }
 static void part(py_code *out, const py_code *in)
@@ -1474,6 +1499,13 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
     ++body.suspension_level;
     if (r->with) stack[0] = binding;
     uint32_t begin = r->body_first;
+    if (begin > r->first && c->norm.ops[r->first].id == OP(NOP))
+    {
+        bool region_try = false;
+        for (const py_try_region *tr = c->tries; tr; tr = tr->next)
+            if (tr->first == r->first) { region_try = true; break; }
+        if (region_try) begin = r->first;
+    }
     if (r->with && c->norm.ops[begin].id == OP(POP_TOP))
     {
         claim(c, begin, begin + 1);
@@ -1602,7 +1634,34 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
             if (!later) later = py_f1_later_body_line(s, c, begin, r->body_end, copy);
             /* K86: the compiler keeps no line-less POP_BLOCK; the structure tells a statement where lines cannot. */
             if (!later) later = py_k86_marker_pass(s, c, begin, r->body_end, body.last);
-            if (later < 0 || (later && !py_add_stmt(s, &body, PS_PASS, NULL, NULL))) goto refuse;
+            uint32_t exit_jump = PY_NO_INDEX;
+            if (later > 0 && loop && r->after < r->dispatch)
+                for (uint32_t pc = r->after; pc < r->dispatch; pc++)
+                {
+                    if (!spend(s)) goto refuse;
+                    const py_op *q = c->norm.ops + pc;
+                    if ((q->flags & (PY_JUMP | PY_COND)) != PY_JUMP || q->id != OP(JUMP_FORWARD)
+                        || q->target != loop->exit || pc <= r->after) continue;
+                    bool cleanup_only = true;
+                    for (uint32_t j = r->after; j < pc && cleanup_only; j++)
+                    {
+                        if (!spend(s)) goto refuse;
+                        cleanup_only = c->exc_skip[j] != 0;
+                    }
+                    if (cleanup_only) { exit_jump = pc; break; }
+                }
+            if (later < 0) goto refuse;
+            if (later)
+            {
+                if (exit_jump != PY_NO_INDEX)
+                {
+                    if (!py_add_stmt(s, &body, PS_BREAK, NULL, NULL)) goto refuse;
+                    c->exc_skip[exit_jump] = 1;
+                    c->owners[exit_jump] = body.last->identity;
+                    c->edges[exit_jump] = (py_edge_annotation){PY_EDGE_NONE, PY_NO_INDEX, PY_NO_INDEX};
+                }
+                else if (!py_add_stmt(s, &body, PS_PASS, NULL, NULL)) goto refuse;
+            }
         }
     }
     /* F1: the same marker inside the protected range is not compiler output
@@ -1696,6 +1755,22 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
     if (!py_table_region_cleanup(s, c, st, r, body.first)) goto refuse;
     if (!r->with)
     {
+        /* A nested protected suite in the normal copy of this finally is
+         * emitted a second time in the exceptional copy, which supplies the
+         * source AST. Its normal-path handler and unwind are duplicate
+         * compiler machinery of the same statement. */
+        for (const py_try_region *tr = c->tries; tr; tr = tr->next)
+            if (tr->dispatch >= r->body_end && tr->dispatch < r->dispatch && tr->after <= r->dispatch
+                && tr->first >= r->body_end && tr->first < r->normal_tail)
+                for (uint32_t pc = tr->dispatch; pc < tr->after; pc++)
+                {
+                    if (!spend(s)) goto refuse;
+                    c->exc_skip[pc] = 1;
+                    c->owners[pc] = st->identity;
+                }
+    }
+    if (!r->with)
+    {
         py_code cleanup;
         part(&cleanup, c);
         cleanup.expression_base = c->expression_base + 1;
@@ -1720,7 +1795,7 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
         st->orelse = cleanup.first;
         if (body.first && body.first == body.last && body.first->kind == PS_TRY && !body.first->finalbody
             && cleanup.first /* K87: an empty final suite (finally: pass) keeps its own try statement */
-            && (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || (body.first->flags & 1)))
+            && (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || (body.first->flags & 0x11)))
         {
             st->kind = PS_TRY;
             st->flags = body.first->flags & 2u;
@@ -1730,12 +1805,18 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
             st->finalbody = cleanup.first;
         }
         py_k87_keep_owners(s, c, r->cleanup_first, r->cleanup_end); /* K87 */
-        claim(c, r->cleanup_first, r->cleanup_end);
+        for (uint32_t pc = r->cleanup_first; pc < r->cleanup_end; pc++) c->exc_skip[pc] = 1;
         for (cleanup_copy *m = r->copies; m; m = m->next)
-            for (uint32_t pc = m->first; pc < m->end; pc++) c->owners[pc] = st->identity;
+            for (uint32_t pc = m->first; pc < m->end; pc++)
+                if (m->pending == EXIT_EXCEPTION)
+                {
+                    if (!c->owners[pc] || c->owners[pc] == PY_NO_INDEX) c->owners[pc] = st->identity;
+                }
+                else c->owners[pc] = st->identity;
     }
     st->flags |= r->with ? (r->asynchronous ? 1u : 0u)
-        : (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && r->first == r->body_first ? 1u : 0u);
+        : (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && r->first == r->body_first
+            && c->norm.ops[r->first].id != OP(NOP) ? 1u : 0u);
     if (!r->with && r->return_constant) st->flags |= PY_DEFERRED_RETURN_CONST;
     if (!py_cleanup_group_header(s, c, r, st)) goto refuse;
     if (c->last) c->last->next = st;
@@ -1759,6 +1840,12 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
         c->owners[r->body_end] = st->identity;
     if (r->empty_finally && r->normal_tail < c->norm.count && c->norm.ops[r->normal_tail].id == OP(NOP))
         c->owners[r->normal_tail] = st->identity;
+    if (r->empty_finally && r->after == r->normal_tail + 2 && r->normal_tail + 1 < c->norm.count
+        && c->norm.ops[r->normal_tail].raw.id == OP(RETURN_CONST))
+    {
+        c->owners[r->normal_tail] = st->identity;
+        c->owners[r->normal_tail + 1] = st->identity;
+    }
     if (r->asynchronous) claim(c, first + 1, r->body_first);
     /* In 3.9 the normal manager exit and suppression can both be the
      * enclosing for-loop latch. The suppression edge is implicit too: an
@@ -1773,6 +1860,19 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
         ++r->after;
     }
     if (!py314_with_loop_finish(s, c, r, st, loop, end)) goto refuse;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 11) && !r->with && r->empty_finally
+        && r->normal_tail < c->norm.count && r->after + 1 < c->norm.count
+        && c->norm.ops[r->normal_tail].id == OP(JUMP_FORWARD)
+        && c->norm.ops[r->normal_tail].target == r->after && none_at(s, c, r->after)
+        && c->norm.ops[r->after + 1].id == OP(RETURN_VALUE))
+    {
+        /* A trailing `pass` after an empty finally keeps the compiler's jump
+         * over the dead handler; without it the return is emitted directly. */
+        if (!py_add_stmt(s, c, PS_PASS, NULL, NULL)) goto refuse;
+        c->last->flags |= 4u;
+        c->owners[r->normal_tail] = c->last->identity;
+        c->edges[r->normal_tail] = (py_edge_annotation){PY_EDGE_NONE, PY_NO_INDEX, PY_NO_INDEX};
+    }
     *outer_top = 0;
     *after = r->after;
     r->recovered = true;

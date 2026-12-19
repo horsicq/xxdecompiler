@@ -962,6 +962,62 @@ static bool natural_member(const py_code *c, uint32_t header, uint32_t pc)
  * natural-loop membership because the normal CFG omits the exception edge.
  * Require the protected SETUP_FINALLY immediately after the target store and
  * an unconditional handler back edge to the FOR_ITER header. */
+
+/* 3.11-3.13: a for loop whose body is only a terminal try/except (all paths
+ * return or raise) has no back edge to the FOR_ITER header. The handler may
+ * be an out-of-line island before or after the loop exit. */
+static bool exception_terminal_for(py_source *s, const py_code *c, uint32_t header)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
+        || !c->tries || header >= c->norm.count || ops[header].id != OP(FOR_ITER)
+        || (ops[header].flags & PY_ASYNC_FOR)) return false;
+    uint32_t end = ops[header].target;
+    if (end <= header + 1 || end > c->norm.count) return false;
+    bool found = false;
+    for (const py_try_region *r = c->tries; r; r = r->next)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (r->first <= header || r->first >= end) continue;
+        if (r->dispatch >= r->after || r->after > c->norm.count) return false;
+        found = true;
+    }
+    if (!found) return false;
+    uint8_t *good = (uint8_t *)xdc_arena_alloc(&s->arena, end - header);
+    if (!good) return false;
+    memset(good, 0, end - header);
+    for (uint32_t pc = end; pc-- > header + 1;)
+    {
+        if (!s->work) return false;
+        --s->work;
+        bool island = false;
+        for (const py_try_region *r = c->tries; r; r = r->next)
+        {
+            if (!s->work) return false;
+            --s->work;
+            if (r->first > header && r->first < end && pc >= r->dispatch && pc < r->after)
+                island = true;
+        }
+        if (island) { good[pc - header] = 1; continue; }
+        const py_op *p = ops + pc;
+        bool exit = p->id == OP(RETURN_VALUE) || p->id == OP(RETURN_CONST) || p->id == OP(RAISE_VARARGS);
+        if (p->id == OP(FOR_ITER) || p->id == OP(YIELD_VALUE) || (p->flags & (PY_SETUP | PY_COND | PY_JUMP))) return false;
+        if (!exit) exit = pc + 1 < end && good[pc + 1 - header];
+        good[pc - header] = (uint8_t)exit;
+    }
+    return good[1] != 0;
+}
+
+static bool exception_region_island(const py_code *c, uint32_t header, uint32_t pc)
+{
+    const py_op *ops = c->norm.ops;
+    if (header >= c->norm.count || ops[header].id != OP(FOR_ITER)) return false;
+    uint32_t end = ops[header].target;
+    for (const py_try_region *r = c->tries; r; r = r->next)
+        if (r->first > header && r->first < end && pc >= r->dispatch && pc < r->after) return true;
+    return false;
+}
 static bool handler_for_header(const py_code *c, uint32_t pc, uint32_t normal)
 {
     if (!c || c->view.mode != XXBYTE_PYTHON_MODE(3, 10) || pc + 2 >= normal || normal > c->norm.count
@@ -1171,6 +1227,79 @@ static int loop_test_literal(py_source *s, py_code *c, size_t index, uint32_t pc
     }
     *out = a;
     return 1;
+}
+static bool handler_tail_continue(py_source *s, const py_code *c, const py_loop *loop, uint32_t pc)
+{
+    if (!loop || loop->form != 1 || loop->header >= c->norm.count || pc >= c->norm.count
+        || (c->norm.ops[pc].flags & (PY_JUMP | PY_COND)) != PY_JUMP
+        || c->norm.ops[pc].target != loop->header) return false;
+    for (const py_try_region *r = c->tries; r; r = r->next)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (r->first <= loop->header || r->first >= loop->normal_exit) continue;
+        uint32_t pe = r->protected_end;
+        uint32_t jump_at = PY_NO_INDEX;
+        if (pe < c->norm.count && (c->norm.ops[pe].flags & (PY_JUMP | PY_COND)) == PY_JUMP)
+            jump_at = pe;
+        else if (pe > r->first && pe <= c->norm.count
+            && (c->norm.ops[pe - 1].flags & (PY_JUMP | PY_COND)) == PY_JUMP)
+            jump_at = pe - 1;
+        if (jump_at != PY_NO_INDEX)
+        {
+            const py_op *normal = c->norm.ops + jump_at;
+            /* The try must leave the loop directly (latch or break). A jump to
+             * a continuation inside the loop body keeps an explicit `continue`. */
+            if (normal->target != loop->header && normal->target < loop->normal_exit
+                && normal->target != loop->exit && normal->target >= r->first) continue;
+        }
+        else
+        {
+            /* A suite ending in a return or raise has no loop fallthrough. */
+            bool stop = pe > r->first && pe <= c->norm.count && (c->norm.ops[pe - 1].flags & PY_STOP);
+            if (!stop && pe < c->norm.count) stop = (c->norm.ops[pe].flags & PY_STOP) != 0;
+            if (!stop) continue;
+        }
+        for (const exception_handler *h = r->handlers; h; h = h->following)
+        {
+            if (!s->work) return false;
+            --s->work;
+            if (h->tail != pc) continue;
+            bool covered = true;
+            for (uint32_t j = pc + 1; j < h->end && covered; j++)
+            {
+                if (!s->work) return false;
+                --s->work;
+                covered = c->exc_skip && c->exc_skip[j];
+            }
+            if (!covered) continue;
+            /* The compiler attributes an implicit handler latch to the last
+             * statement line of the handler (or to no line for cleanup
+             * epilogues). A distinct line on the shared POP_EXCEPT/jump is an
+             * explicit source `continue` that must stay in the output. */
+            int tail_line = py_f1_same_line(s, c, pc, pc);
+            if (tail_line < 0) return false;
+            if (tail_line)
+            {
+                uint32_t stop = h->pop != PY_NO_INDEX && h->pop != PY_NO_INDEX - 1 && h->pop < pc ? h->pop : pc;
+                uint32_t last_line = PY_NO_INDEX;
+                for (uint32_t j = stop; j-- > h->first;)
+                {
+                    int has_line = py_f1_same_line(s, c, j, j);
+                    if (has_line < 0) return false;
+                    if (has_line) { last_line = j; break; }
+                }
+                if (last_line != PY_NO_INDEX)
+                {
+                    int same = py_f1_same_line(s, c, pc, last_line);
+                    if (same < 0) return false;
+                    if (!same) continue;
+                }
+            }
+            return true;
+        }
+    }
+    return false;
 }
 static bool handler_continue(py_source *s, const py_code *c, const py_loop *loop, uint32_t pc)
 {
@@ -2134,6 +2263,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             c->owners[pc] = PY_NO_INDEX;
             continue;
         }
+        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && c->exc_skip && c->exc_skip[pc]) continue;
         if (c->release314 && c->release314->module_annotations)
         {
             uint32_t next_pc = (uint32_t)pc;
@@ -2509,6 +2639,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !py_k77_for(s, c, (uint32_t)pc) && !py_k87_for_latch(s, c, (uint32_t)pc) /* K77, K87 */
                     && !py_k96_for_terminal(s, c, (uint32_t)pc)
                     && !handler_for_header(c, (uint32_t)pc, p->target)
+                    && !exception_terminal_for(s, c, (uint32_t)pc)
                     && !py_shape_async_for_terminal(c, (uint32_t)pc))) /* K96 */
                 goto control;
             uint32_t normal = p->target, after = normal;
@@ -2539,7 +2670,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 if (!dominated(c, (uint32_t)pc, i) && !c->owners[i] && !(c->norm.ops[i].flags & PY_GEN_SKIP)
                     && !py_protected_loop_island(s, c, (uint32_t)pc, i)
                     && !py_k77_for_member(s, c, (uint32_t)pc, i) /* K77 */
-                    && !py_k81_handler_exit(s, c, (uint32_t)pc, i)) /* K81 */
+                    && !py_k81_handler_exit(s, c, (uint32_t)pc, i) /* K81 */
+                    && !exception_region_island(c, (uint32_t)pc, i))
                     goto control;
                 if (unconditional(c->norm.ops + i) && c->norm.ops[i].target > normal)
                 {
@@ -2598,6 +2730,11 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 }
                 if (target_nop) c->last->flags |= 2;
             }
+            if (child.clone_first != PY_NO_INDEX && !otherwise.seen_return)
+            {
+                pc = suite_end - 1;
+                break;
+            }
             if (child.clone_first != PY_NO_INDEX)
             {
                 py_code exit_code;
@@ -2624,16 +2761,18 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         case OP(JUMP_ABSOLUTE):
             if (!loop || top)
                 goto control;
+            bool handler_tail = handler_tail_continue(s, c, loop, (uint32_t)pc);
             if ((p->target == loop->header || (loop->form == 3 && pc == loop->latch))
                 && (natural_member(c, p->target, (uint32_t)pc) || loop->form == 2 || handler_continue(s, c, loop, (uint32_t)pc)
                     || (loop->form == 3 && (uint32_t)pc == loop->latch && handler_loop_header(c, loop->header, c->norm.count))
                     || py_protected_loop_handler(s, c, loop, (uint32_t)pc)
+                    || handler_tail
                     || py_k96_handler_continue(s, c, loop, (uint32_t)pc) /* K96 */
                     || (loop->form == 1 && pc == loop->latch && py_k75_for_latch(s, c, loop->header))
                     || (loop->form == 1 && py_k77_for_member(s, c, loop->header, (uint32_t)pc) && py_k77_for(s, c, loop->header)))) /* K77 */
             {
-                bool implicit = pc == loop->latch
-                    && (loop->form == 3 ? p->target != loop->header : depth == loop->body_depth);
+                bool implicit = handler_tail || (pc == loop->latch
+                    && (loop->form == 3 ? p->target != loop->header : depth == loop->body_depth));
                 if (implicit && loop->form == 1 && !c->genexpr && !(c->last && c->last->kind == PS_IF && (c->last->flags & 1u)))
                 {
                     /* F1: a for latch that another jump enters is an explicit continue. */

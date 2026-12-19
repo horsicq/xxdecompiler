@@ -878,6 +878,11 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             break;
         }
         case PS_TRY:
+        {
+            py_stmt *deferred_try_return[64], *deferred_try_prior[64];
+            size_t deferred_try_count = 0;
+            bool defer_try_finally = st->finalbody && o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 11)
+                && o->c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && !(st->flags & 2);
             if (py_k70_finally_first(o->c) && !suite(o, st->finalbody, depth + 1)) return false;
             if (!suite(o, st->body, depth + 1)) return false;
             if (!(st->flags & 2) && o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && !suite(o, st->orelse, depth + 1)) return false;
@@ -888,7 +893,31 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
                  * after the body, or where a return/break/continue unwinds it. */
                 bool named = h->name && !(st->flags & 2) && o->k53_handlers;
                 if (named) ++o->handler_depth, ++o->handler_loop;
-                bool handled = suite(o, h->body, depth + 1);
+                bool detached = false;
+                py_stmt *last_stmt = NULL, *prior_stmt = NULL;
+                if (defer_try_finally && h->body && deferred_try_count < 64)
+                {
+                    last_stmt = h->body;
+                    while (last_stmt->next)
+                    {
+                        if (!o->s->work) return false;
+                        --o->s->work;
+                        prior_stmt = last_stmt;
+                        last_stmt = last_stmt->next;
+                    }
+                    if (last_stmt->kind == PS_RETURN && last_stmt->a && last_stmt->a->kind == PE_CONST)
+                    {
+                        detached = true;
+                        deferred_try_return[deferred_try_count] = last_stmt;
+                        deferred_try_prior[deferred_try_count] = prior_stmt;
+                        ++deferred_try_count;
+                        if (prior_stmt) prior_stmt->next = NULL;
+                    }
+                }
+                bool handled;
+                if (detached && !prior_stmt) handled = true;
+                else handled = suite(o, detached ? h->body : h->body, depth + 1);
+                if (detached && prior_stmt) prior_stmt->next = last_stmt;
                 if (named) --o->handler_depth, --o->handler_loop;
                 if (!handled || ((named || (h->name && py_k78_handler_none(o->c))) && !with_none(o))) return false;
                 if ((st->flags & 2) && h->name)
@@ -906,7 +935,10 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             if (((st->flags & 2) || o->c->view.mode < XXBYTE_PYTHON_MODE(3, 11)) && !suite(o, st->orelse, depth + 1)) return false;
             if (st->finalbody && py_k78_cleanup_none(o->c) && !with_none(o)) return false;
             if (!py_k70_finally_first(o->c) && !suite(o, st->finalbody, depth + 1)) return false;
+            for (size_t di = 0; di < deferred_try_count; di++)
+                if (!suite(o, deferred_try_return[di], depth + 1)) return false;
             break;
+        }
         case PS_DEF:
             for (size_t i = st->b->count; i > 0; i--) if (!expr(o, st->b->items[i - 1], depth + 1)) return false;
             if (!expr(o, st->b, depth + 1) || !expr(o, st->a, depth + 1)) return false;

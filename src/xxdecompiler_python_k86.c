@@ -131,6 +131,12 @@ bool py_k86_copy_return(py_source *s, py_code *c, const struct py_cleanup_region
     if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[pc].arg, &object) != XXBYTE_STATUS_OK
         || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
     if (d.kind == XXBYTE_PYTHON_OBJECT_NONE) return true;
+    for (const cleanup_copy *m = r->copies; m; m = m->next)
+        if (m->pending == EXIT_NORMAL && m->end <= pc && m->first
+            && ops[m->first - 1].id == OP(POP_EXCEPT)) return true;
+    for (const py_try_region *tr = c->tries; tr; tr = tr->next)
+        for (const exception_handler *h = tr->handlers; h; h = h->following)
+            if (h->first <= pc && pc + 1 < h->end && ops[pc + 1].id == OP(RETURN_VALUE)) return true;
     py_reason(c->result, ops + pc, "3.11 copies only the implicit return None behind a finally copy");
     return false;
 }

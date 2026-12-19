@@ -139,7 +139,7 @@ typedef struct py_handler
 /* Proven source line boundary between two chained assertions joined by and. */
 #define PY_EXPR_ASSERT_AND_LINES UINT32_C(0x40000000)
 
-#define PY_DEFERRED_RETURN_CONST 0x20000000u
+#define PY_DEFERRED_RETURN_CONST 0x01000000u
 typedef struct py_stmt
 {
     py_stmt_kind kind;

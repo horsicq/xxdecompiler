@@ -187,11 +187,13 @@ static uint32_t protected_bound(py_source *s, const py_code *c, const py_try_reg
 {
     if (depth > 64) return PY_NO_INDEX;
     uint32_t bound = r->first;
+    bool targeted = false;
     for (size_t i = 0; i < c->exception_count; i++)
     {
         const py_exception *e = c->exceptions + i;
         if (e->target != r->dispatch || e->lasti) continue;
         if (py_k97_stub_entry(c, e)) continue; /* K97: await-throw stub coverage */
+        targeted = true;
         bool island = false;
         for (const py_try_region *inner = c->tries; inner; inner = inner->next)
         {
@@ -203,6 +205,7 @@ static uint32_t protected_bound(py_source *s, const py_code *c, const py_try_reg
         }
         if (!island && e->end > bound) bound = e->end;
     }
+    if (!targeted && r->protected_end > bound && r->protected_end <= c->norm.count) bound = r->protected_end;
     for (const py_try_region *inner = c->tries; inner; inner = inner->next)
     {
         if (!s->work) return PY_NO_INDEX;
@@ -232,6 +235,23 @@ int py_compose_try_bounds(py_source *s, py_code *c, const py_try_region *r, uint
     const py_op *ops = c->norm.ops;
     uint32_t bound = protected_bound(s, c, r, 0);
     if (bound == PY_NO_INDEX) goto limit;
+    bool loop_tail_joined = false;
+    if (loop && bound < r->dispatch && bound && bound < c->norm.count
+        && ops[bound].id == OP(JUMP_BACKWARD) && (ops[bound].flags & (PY_JUMP | PY_COND)) == PY_JUMP
+        && ops[bound].target == loop->header && bound + 1 < r->dispatch
+        && (ops[bound - 1].id == OP(END_FOR)
+            || (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && ops[bound - 1].id == OP(POP_TOP)
+                && bound >= 2 && ops[bound - 2].id == OP(END_FOR))))
+    {
+        bool joined = false;
+        for (uint32_t pc = r->first; pc < bound; pc++)
+        {
+            if (!s->work) goto limit;
+            --s->work;
+            if ((ops[pc].flags & PY_JUMP) && ops[pc].target == bound + 1) joined = true;
+        }
+        if (joined) { ++bound; loop_tail_joined = true; }
+    }
     uint32_t continuation = PY_NO_INDEX;
     for (const exception_handler *h = r->handlers; h; h = h->following)
         for (uint32_t pc = h->first; pc < h->end; pc++)
@@ -279,7 +299,7 @@ int py_compose_try_bounds(py_source *s, py_code *c, const py_try_region *r, uint
             *protected_end = *normal_end = *join = bound;
             return 1;
         }
-        if ((loop && r->dispatch > end && bound <= end)
+        if ((loop && r->dispatch > end && (bound == end || !loop_tail_joined))
             || py_protected_loop_continuation(s, c, r, loop, bound, end)
             || py_k79_forever_try(s, c, r, loop, bound, end)) /* K79: handlers directly behind `while True:` */
         {

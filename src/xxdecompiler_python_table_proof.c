@@ -517,6 +517,7 @@ typedef struct py_table_region
     const py_expr *comprehension;
     const py_op *ops;
     const py_try_region *try_region;
+    const py_try_region *try_copy;
     const struct py_cleanup_region *cleanup_region;
     py_table_star_layout star;
     table_star_handler *star_handlers;
@@ -525,7 +526,7 @@ typedef struct py_table_region
     uint32_t exit_label;
     bool exit_set;
     uint32_t comp_acquire, comp_first, comp_end, comp_restore, comp_restore_end, comp_handler, comp_handler_end, comp_depth;
-    uint8_t *try_members, *cleanup_members;
+    uint8_t *try_members, *try_copy_members, *cleanup_members;
     unsigned source_depth;
     size_t proof_serial;
     struct py_table_region *next;
@@ -586,7 +587,7 @@ bool py_table_region_cleanup(py_source *s, const py_code *c, const py_stmt *st,
     py_table_region *inner = region_find(s, c, body), *r = region_new(s, c, st);
     if (!r) return false;
     r->cleanup_region = region;
-    if (inner && body && body->kind == PS_TRY && !body->finalbody && (body->flags & 1))
+    if (inner && body && body->kind == PS_TRY && !body->finalbody && (body->flags & 0x11))
     {
         r->try_region = inner->try_region;
         r->star = inner->star;
@@ -765,6 +766,59 @@ static bool manager_continue_edges(tree_proof *t, const py_stmt *st, const struc
     }
     return true;
 }
+static bool same_try_copy_body(const py_code *c, const py_try_region *a, const py_try_region *b)
+{
+    size_t ac = a->handlers ? 1 : 0, bc = b->handlers ? 1 : 0;
+    for (const exception_handler *h = a->handlers; h && h->following; h = h->following) ++ac;
+    for (const exception_handler *h = b->handlers; h && h->following; h = h->following) ++bc;
+    if (ac != bc || (a->handlers && a->handlers->bare) != (b->handlers && b->handlers->bare)) return false;
+    for (const exception_handler *ha = a->handlers, *hb = b->handlers; ha && hb; ha = ha->following, hb = hb->following)
+        if ((ha->name != NULL) != (hb->name != NULL) || (ha->name && ha->name->kind != hb->name->kind)) return false;
+    uint32_t pa = a->first, pb = b->first, n = 0;
+    while (pa < a->protected_end || pb < b->protected_end)
+    {
+        while (pa < a->protected_end && c->norm.ops[pa].id == XXBYTE_PYTHON_ID_NOP) ++pa;
+        while (pb < b->protected_end && c->norm.ops[pb].id == XXBYTE_PYTHON_ID_NOP) ++pb;
+        if (pa >= a->protected_end || pb >= b->protected_end) return pa >= a->protected_end && pb >= b->protected_end;
+        const py_op *x = c->norm.ops + pa, *y = c->norm.ops + pb;
+        bool xf = x->id == XXBYTE_PYTHON_ID_LOAD_FAST || x->id == XXBYTE_PYTHON_ID_LOAD_FAST_CHECK;
+        bool yf = y->id == XXBYTE_PYTHON_ID_LOAD_FAST || y->id == XXBYTE_PYTHON_ID_LOAD_FAST_CHECK;
+        if (xf && yf) { if (x->arg != y->arg) return false; }
+        else if (x->id != y->id) return false;
+        else if (!(x->flags & (PY_JUMP | PY_COND)) && x->arg != y->arg) return false;
+        if (++n > 4096) return false;
+        ++pa; ++pb;
+    }
+    return true;
+}
+static const py_try_region *copy_try_for(tree_proof *t, const py_table_region *record)
+{
+    const py_code *c = t->table.c;
+    const py_try_region *r = record->try_region;
+    if (!r) return NULL;
+    for (const struct py_cleanup_region *cr = c->cleanups; cr; cr = cr->next)
+    {
+        if (!spend(&t->table)) return NULL;
+        if (cr->with || !(cr->dispatch <= r->dispatch && r->dispatch < cr->handler_end)) continue;
+        for (const cleanup_copy *m = cr->copies; m; m = m->next)
+        {
+            if (!spend(&t->table)) return NULL;
+            if (m->pending != EXIT_NORMAL) continue;
+            for (const py_try_region *tr = c->tries; tr; tr = tr->next)
+            {
+                if (!spend(&t->table)) return NULL;
+                if (tr == r || tr->first < m->first || tr->first >= m->end
+                    || tr->dispatch < m->end || tr->dispatch >= cr->dispatch
+                    || tr->after > cr->dispatch || !same_try_copy_body(c, r, tr)) continue;
+                bool used = false;
+                for (py_table_region *other = t->table.s->table_regions; other; other = other->next)
+                    if (other != record && other->ops == c->norm.ops && other->try_copy == tr) { used = true; break; }
+                if (!used) return tr;
+            }
+        }
+    }
+    return NULL;
+}
 static bool tree_suite(tree_proof *t, const py_stmt *st, uint32_t ctx, uint32_t loop, unsigned depth)
 {
     if (depth > 64) return false;
@@ -785,6 +839,7 @@ static bool tree_suite(tree_proof *t, const py_stmt *st, uint32_t ctx, uint32_t 
             record->exit_set = false;
             record->proof_serial = t->serial;
             record->source_depth = depth;
+            if (!record->try_copy) record->try_copy = copy_try_for(t, record);
             const py_try_region *r = record->try_region;
             const struct py_cleanup_region *cleanup = record->cleanup_region;
             if (r && st->orelse && t->table.c->view.mode >= XXBYTE_PYTHON_MODE(3, 11))
@@ -1054,6 +1109,36 @@ static bool region_owner(tree_proof *t, const py_table_region *record, uint32_t 
         }
         if (in_span(pc, r->cleanup, r->cleanup + 3)) value = record->try_parent_label, found = true, *role = 3;
     }
+    const py_try_region *rc = record->try_copy;
+    if (rc && t->table.owner[pc] != PY_NO_INDEX)
+    {
+        if (in_span(pc, rc->first, rc->protected_end) && record->try_copy_members && record->try_copy_members[pc])
+            value = label(t, rc->dispatch, rc->depth, 0), found = true, *role = 5;
+        if (in_span(pc, rc->dispatch, rc->cleanup))
+        {
+            value = label(t, rc->cleanup, rc->depth + 1, 1); found = true; *role = 5;
+            for (const exception_handler *h = rc->handlers; h; h = h->following)
+            {
+                if (!spend(&t->table)) return false;
+                if (h->name && in_span(pc, h->first, h->end)) value = label(t, h->end, rc->depth + 1, 1);
+                if (h->name && n->ops[pc].id == OP(SWAP) && pc + 1 < n->count
+                    && n->ops[pc + 1].id == OP(POP_EXCEPT)) value = label(t, rc->cleanup, rc->depth + 1, 1);
+                if (!in_span(pc, h->first, h->next)) continue;
+                unsigned pops = 0;
+                for (uint32_t j = pc + 1; j-- > h->first;)
+                {
+                    if (!spend(&t->table)) return false;
+                    if (j != pc && (n->ops[j].flags & (PY_JUMP | PY_STOP))) break;
+                    if (n->ops[j].id == OP(POP_EXCEPT)) ++pops;
+                }
+                if (pops)
+                {
+                    value = record->try_parent_label;
+                    while (--pops) value = restore_label(t, value);
+                }
+            }
+        }
+    }
     if (found) *owner = value;
     return found;
 }
@@ -1077,8 +1162,9 @@ static bool members(tree_proof *t, uint32_t first, uint32_t end, uint8_t **out)
 {
     const py_norm *n = &t->table.c->norm;
     uint8_t *map = xdc_arena_alloc(t->table.temporary, n->count);
-    if (!map || first >= end || end > n->count) return false;
+    if (!map || first > end || end > n->count) return false;
     memset(map, 0, n->count);
+    if (first == end) { *out = map; return true; }
     size_t head = 0, tail = 0;
     t->table.queue[tail++] = first; map[first] = 1;
     while (head < tail)
@@ -1139,6 +1225,7 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
         if (r->ops != c->norm.ops || r->proof_serial != t.serial) continue;
         if (t.region_count >= c->norm.count) goto limit;
         if (r->try_region && !members(&t, r->try_region->first, r->try_region->protected_end, &r->try_members)) goto limit;
+        if (r->try_copy && !members(&t, r->try_copy->first, r->try_copy->protected_end, &r->try_copy_members)) goto limit;
         if (r->cleanup_region && !members(&t, r->cleanup_region->body_first, r->cleanup_region->body_end, &r->cleanup_members)) goto limit;
         t.regions[t.region_count++] = r;
     }
@@ -1309,6 +1396,20 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
                 }
             }
         }
+        /* 3.11-3.13 omit a body entry for a non-raising NOP-only suite; the
+         * dead handler copy still protects its own unwind island. */
+        if (actual == PY_NO_INDEX && c->norm.ops[pc].id == OP(NOP)
+            && c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
+            for (size_t j = 0; j < t.region_count; j++)
+            {
+                if (!spend(&t.table)) goto limit;
+                const py_table_region *record = t.regions[j];
+                const struct py_cleanup_region *r = record->cleanup_region;
+                if (!r || r->with || r->dispatch >= c->norm.count
+                    || c->norm.ops[r->dispatch].id != OP(PUSH_EXC_INFO)
+                    || pc < r->body_first || pc >= r->body_end) continue;
+                expected = PY_NO_INDEX;
+            }
         if (c->norm.ops[pc].id == OP(POP_TOP) && pc && (c->norm.ops[pc - 1].id == OP(POP_EXCEPT)
             || (pc >= 4 && clear_name(&c->norm, pc - 4))))
         {
@@ -1427,6 +1528,8 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
                 if (r && r->with && in_span(pc, r->dispatch, r->handler_end))
                     expected = record->exit_set ? record->exit_label : record->parent_label;
             }
+        if (actual == PY_NO_INDEX && c->edges && c->edges[pc].kind == PY_EDGE_CLONED_EXIT)
+            expected = PY_NO_INDEX;
         if (op->comp_filter_jump && actual == PY_NO_INDEX) expected = PY_NO_INDEX;
         if (equal_owner(&t.table, actual, expected)) continue;
         if ((c->norm.ops[pc].id == OP(SWAP) || (c->norm.ops[pc].id == OP(POP_TOP)

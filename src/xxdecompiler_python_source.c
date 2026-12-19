@@ -207,6 +207,40 @@ static bool py_prepared_region_block(const py_code *c, uint32_t first)
         if (first >= r->dispatch && first < r->after) return true;
     return false;
 }
+/* Modern compilers still emit an out-of-line handler when a try suite cannot
+ * raise (a return/break body, or a dead finally protection). The handler is
+ * recovered only after the flow proof, so admit its unreachable range here;
+ * exception preparation and cleanup recovery still prove its exact shape. */
+static bool py_modern_dead_handler_block(const py_code *c, const py_cfg *g, uint32_t first)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)) return false;
+    for (uint32_t pc = 2; pc + 1 < c->norm.count; pc++)
+    {
+        if (ops[pc].id != XXBYTE_PYTHON_ID_PUSH_EXC_INFO || first < pc) continue;
+        if (g->flow_reachable[g->block_at[pc]]) continue;
+        bool live = false;
+        for (size_t i = 0; i < g->exception_count; i++)
+        {
+            const py_exception *e = g->exceptions + i;
+            if (e->target != pc || e->lasti || e->first >= c->norm.count) continue;
+            size_t block = g->block_at[e->first];
+            if (block < g->normal.count && g->flow_reachable[block]) { live = true; break; }
+        }
+        if (live) continue;
+        for (size_t i = 0; i < g->exception_count; i++)
+        {
+            const py_exception *e = g->exceptions + i;
+            if (!e->lasti || !e->depth || !(e->first <= pc && pc < e->end)) continue;
+            uint32_t t = e->target;
+            if (t + 3 > c->norm.count || ops[t].id != XXBYTE_PYTHON_ID_COPY || ops[t].arg != 3
+                || ops[t + 1].id != XXBYTE_PYTHON_ID_POP_EXCEPT || ops[t + 2].id != XXBYTE_PYTHON_ID_RERAISE
+                || ops[t + 2].arg != 1) continue;
+            if (first <= t) return true;
+        }
+    }
+    return false;
+}
 static bool py_analyze_codes(py_source *s)
 {
     for (size_t i = 0; i < s->count; i++)
@@ -271,7 +305,7 @@ static bool py_analyze_codes(py_source *s)
                     && !py_gen_unreachable(&c->norm, graph.blocks[j].first, graph.blocks[j].end)
                     && !py_star_orphan(c, graph.blocks[j].first, graph.blocks[j].end)
                     && !py_prepared_region_block(c, graph.blocks[j].first)
-                    && !(c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
+                    && !py_modern_dead_handler_block(c, &graph, graph.blocks[j].first)
                     && !(graph.blocks[j].first == 2 && graph.blocks[j].end == 4 && py_legacy_folded_true_return(s, c, 1))
                     && !(graph.blocks[j].end == graph.blocks[j].first + 1 && graph.blocks[j].first >= 2
                         && py_legacy_folded_true_stmt(s, c, graph.blocks[j].first - 2, NULL))

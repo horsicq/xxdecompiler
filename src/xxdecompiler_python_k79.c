@@ -253,7 +253,7 @@ bool py_k79_for_break(py_source *s, const py_code *c, uint32_t header, uint32_t 
         const py_exception *e = c->exceptions + i;
         if (!s->work) return false;
         --s->work;
-        if (e->first > header && e->first < pc + 1 && e->end > pc - 1) return false;
+        if (e->first > header && e->first < pc + 1 && e->end > pc - 1 && e->target <= end) return false;
     }
     return true; /* The caller marks the code object when its proof succeeds (py_k79_admit). */
 }
@@ -798,14 +798,26 @@ bool py_k79_final(py_source *s, py_code *c)
             return false;
         }
         bool ordinary = k79_release(c, 12, 13) && !c->norm.generator && !(ops[pc].flags & PY_SETUP)
-            && ops[pc].target > pc && !k79_handler_exit(c, pc);
-        for (const py_try_region *r = c->tries; r && ordinary; r = r->next)
+            && ops[pc].target > pc && !k79_handler_exit(c, pc), dead_protected = false;
+        for (const py_try_region *r = c->tries; r && (ordinary || !dead_protected); r = r->next)
         {
             if (!s->work) break;
             --s->work;
             if (pc >= r->dispatch && pc < r->after) ordinary = false;
+            else if (pc >= r->first && pc < r->protected_end)
+            {
+                bool dead = true;
+                for (size_t i = 0; i < c->exception_count; i++)
+                {
+                    if (!s->work) { dead = false; break; }
+                    --s->work;
+                    if (c->exceptions[i].target == r->dispatch && !c->exceptions[i].lasti)
+                    { dead = false; break; }
+                }
+                if (dead) { ordinary = false; dead_protected = true; }
+            }
         }
-        if ((c->edges[pc].kind == PY_EDGE_BREAK || ordinary) && k79_copied_exit(s, c, ops[pc].target))
+        if (!dead_protected && (c->edges[pc].kind == PY_EDGE_BREAK || ordinary) && k79_copied_exit(s, c, ops[pc].target))
         {
             py_reason(c->result, s->work ? ops + pc : NULL, s->work
                 ? "loop exit jump targets a short frame exit the compiler copies in place" : "source node/allocation/work limit");
