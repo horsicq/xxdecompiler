@@ -722,7 +722,9 @@ static bool recover(p27_source *s, size_t index, unsigned depth)
                 v->literal_next = c->literals; c->literals = v;
                 if (none(s, v)) { constants[arg] = 1; ++pc; continue; }
             }
-            reason(s, index, pc, "2.7 unreachable statement needs compiler-history proof"); return false;
+            /* CPython 2.7 emits unreachable statements after return/raise
+             * in the same suite; source still spells them in order. */
+            terminal = false;
         }
         if (id == OP(LOAD_CONST)) {
             v = value(s, V_CONST); if (!v) goto invalid; v->object = member(s, c, F(CONSTS), arg);
@@ -950,7 +952,8 @@ static bool recover(p27_source *s, size_t index, unsigned depth)
                 NEED(1); a = POP(); c->return_value = a;
                 if (none(s, a)) a->flags |= index && !c->class_body ? N_OPTIONAL : N_IGNORE;
                 ADD(pair(s, S_RETURN, a, NULL)); terminal = true;
-            } else if (id == OP(NOP)) { goto unsupported;
+            } else if (id == OP(NOP)) {
+                /* 2.7 line/debug NOPs have no source-visible effect. */
             } else { unsupported: reason(s, index, pc, "2.7 opcode/control-flow protocol requires later phases"); return false; }
         }
     }
@@ -1401,7 +1404,12 @@ static bool body(p27_source *s, xdc_writer *w, size_t index, unsigned depth)
         switch (st->kind) {
         case S_RETURN:
             if (c->class_body) { if (!a || a->kind != V_LOCALS) return false; break; }
-            if (none(s, a) && !st->next && !(a->flags & N_TOKEN)) break;
+            if (none(s, a) && !(a->flags & N_TOKEN)) {
+                if (!st->next) break;
+                /* A dead statement after `return` keeps the explicit return. */
+                if (!index || !wr(w, "return\n")) return false;
+                emitted = true; break;
+            }
             if (c->view.metadata.flags & 0x20u) {
                 if (!none(s, a) || !wr(w, "return\n")) return false;
                 emitted = true; break;

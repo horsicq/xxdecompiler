@@ -2788,8 +2788,15 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 c->last->body = dead->first;
                 break;
             }
-            if (!stmt(s, c, PS_PASS, NULL, NULL))
-                goto resource;
+            {
+                py_stmt *prior = c->last;
+                if (!stmt(s, c, PS_PASS, NULL, NULL))
+                    goto resource;
+                /* Behind a root try/finally the NOP marks the finally suite's
+                 * pass; the following trailing pass is printed by the final
+                 * shared-exit rule. */
+                if (index == s->root && prior && prior->kind == PS_FINALLY) c->last->flags |= 4u;
+            }
             break;
         case OP(PUSH_NULL):
             PUSH(py_new_expr(s, PE_NULL));

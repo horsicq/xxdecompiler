@@ -1019,7 +1019,7 @@ bool py_exception_prepare(py_source *s, py_code *c)
             r->protected_end = normal_end;
             if (normal_end < r->dispatch && c->norm.ops[normal_end].id == OP(NOP) && r->handlers->bare && !r->handlers->following
                 && !py_k80_next_try(s, c, r, normal_end) && !py_k80_nop_try_marker(s, c, r, normal_end)
-                && !py_k80_nested_try_marker(s, c, r, normal_end))
+                && !py_k80_nested_try_marker(s, c, r, normal_end) && !py_k80_return_tail_marker(s, c, r, normal_end))
             {
                 py_reason(c->result, c->norm.ops + normal_end, "finally exit marker requires P8 pending-exit recovery");
                 return false;
@@ -1797,7 +1797,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         if (marker) { otherwise.first = otherwise.first->next; if (!otherwise.first) otherwise.last = NULL; }
     }
     if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && otherwise.first && otherwise.first == otherwise.last
-        && otherwise.first->kind == PS_PASS)
+        && otherwise.first->kind == PS_PASS && !py_k80_return_tail_marker(s, c, region, protected_end))
     {
         py_reason(c->result, ops + protected_end, "protected exit retains an ambiguous empty else block");
         goto refuse;

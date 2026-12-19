@@ -408,7 +408,11 @@ static bool cloned_none(py_source *s, const py_stmt *st, unsigned depth)
 
 bool py_k53_handler_model(py_source *s, const py_code *c)
 {
-    return py_k53_handler_none_mode(c) && !cloned_none(s, c->first, 0);
+    bool scope = py_k53_handler_none_mode(c);
+    if (!scope && s && s->root < s->count && c == s->codes + s->root && !c->class_body
+        && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
+        scope = true;
+    return scope && !cloned_none(s, c->first, 0);
 }
 
 bool py_k53_tail_op(py_source *s, const py_code *c, const py_op *p, uint32_t length)

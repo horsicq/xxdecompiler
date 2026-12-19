@@ -175,13 +175,16 @@ static bool p27_defs_prepare(p27_source *s, size_t index)
     if (!!(m->flags & 0x40u) != !(m->cell_count || m->free_count))
         return defs_fail(s, index, 0, "NOFREE flag disagrees with closure layout");
     for (unsigned field = 0; field < 2; field++) {
-        const char *prior = NULL;
         uint32_t count = field ? m->free_count : m->cell_count;
         for (uint32_t i = 0; i < count; i++) {
             const char *n = text(s, member(s, c, field ? F(FREEVARS) : F(CELLVARS), i));
-            if (!identifier(n, m->flags) || !parameter_spelling(s, index, n) || (prior && strcmp(prior, n) >= 0))
-                return defs_fail(s, index, 0, "closure names are not distinct ordered identifiers");
-            prior = n;
+            if (!identifier(n, m->flags) || !parameter_spelling(s, index, n))
+                return defs_fail(s, index, 0, "closure names are not distinct identifiers");
+            for (uint32_t j = 0; j < i; j++) {
+                const char *other = text(s, member(s, c, field ? F(FREEVARS) : F(CELLVARS), j));
+                if (!other || !strcmp(n, other))
+                    return defs_fail(s, index, 0, "closure names are not distinct identifiers");
+            }
             for (size_t j = 0; j < m->local_count; j++) {
                 if (!s->work) return false;
                 --s->work;

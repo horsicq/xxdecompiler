@@ -22,7 +22,7 @@ enum { PH_THEN, PH_ELSE, PH_EXPR_ELSE, PH_HEAD, PH_BODY, PH_LOOPELSE };
 typedef struct p27_frame {
     unsigned kind, phase;
     bool sense, ifexp, real_exit, has_test, is_for, w1_ok;
-    size_t jpc, target, label, exit, end, limit, outer, depth, start, top_pc, gens;
+    size_t jpc, target, label, exit, end, limit, outer, depth, start, top_pc, gens, return_target;
     p27_value *cond, *then_value, *body, *iter, *item, *node, *saved_first, *saved_last;
 } p27_frame;
 struct p27_flow {
@@ -199,10 +199,16 @@ static int flow_loop_tail(p27_source *s, p27_code *c, struct p27_flow *f, p27_fl
         --*io.top;
     } else if (*io.top != fr->depth) return -1;
     fr->body = body;
-    if (!fr->w1_ok || p != fr->label || p >= c->count || c->ops[p].id != OP(POP_BLOCK)) return -1;
+    int anchor = 0;
+    if (fr->w1_ok && p == fr->label && p < c->count) {
+        if (c->ops[p].id == OP(POP_BLOCK)) anchor = 1;
+        else if (c->view.mode == XXBYTE_PYTHON_MODE(2, 7) && p == fr->end && p + 1 < c->count
+            && flow_uncond(c->ops[p].id) && flow_target(c, p) == flow_target(c, fr->start)) anchor = 2;
+    }
+    if (!anchor) return -1;
     fr->phase = PH_LOOPELSE; fr->limit = fr->end; *io.terminal = false; *io.printing = NULL;
     (void)f;
-    return 1;
+    return anchor;
 }
 /* The body ends at the back jump in front of the anchor; a back jump that
  * followed a return was removed by the peephole pass. */
@@ -509,6 +515,14 @@ static int flow_conditional(p27_source *s, size_t index, p27_flow_io io)
     fr->start = start; fr->outer = limit; fr->ifexp = !level;
     if (flow_uncond(c->ops[label - 1].id)) { fr->real_exit = true; fr->exit = label - 1; }
     else if (c->ops[label - 1].id == OP(RETURN_VALUE) && level) fr->exit = label;
+    else if (c->ops[label - 1].id == OP(RETURN_VALUE) && !level && limit > label
+        && limit < c->count && c->ops[limit].id == OP(RETURN_VALUE)
+        && f->depth >= 2 && f->frames[f->depth - 2].kind == FK_BOOL) {
+        /* Tail return inside a boolean short-circuit: the true arm ends in
+         * RETURN_VALUE after the peephole transformed a jump to the shared
+         * return into its own return. */
+        fr->real_exit = true; fr->exit = label - 1; fr->return_target = limit;
+    }
     else { --f->depth; FLOW_FAIL("branch body has no exit jump"); }
     fr->limit = fr->exit;
     flow_swap(c, fr); *io.printing = NULL;
@@ -546,7 +560,40 @@ static int flow_jump(p27_source *s, size_t index, p27_flow_io io)
     p27_code *c = s->codes + index; struct p27_flow *f = c->flow; size_t pc = *io.pc;
     uint32_t id = c->ops[pc].id; size_t target = flow_target(c, pc), top = *io.top, base = flow_base(f);
     p27_frame *fr = flow_top(f);
+    if (fr && fr->kind == FK_IF && fr->phase == PH_THEN && fr->real_exit && fr->exit == pc
+        && id == OP(RETURN_VALUE) && fr->return_target) target = fr->return_target;
     if (target == SIZE_MAX || target >= c->count) FLOW_FAIL("jump operand");
+    /* CPython 2.7 removes a true constant test before a conditional expression
+     * (`value if 1 else other`): the surviving unconditional forward jump
+     * into POP_TOP has one dead-arm instruction to evaluate for its spelling. */
+    if (!fr && id == OP(JUMP_FORWARD) && target == pc + 2 && target < c->count
+        && c->ops[target].id == OP(POP_TOP) && top == base + 1 && !*io.chained) {
+        uint32_t slot = UINT32_MAX;
+        for (uint32_t i = 0; i < c->view.metadata.const_count; i++) {
+            xxbyte_python_object object; xxbyte_python_object_desc d;
+            if (xxbyte_python_object_child(s->file, c->view.members[F(CONSTS)], i, &object) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) FLOW_FAIL("constant pool operand");
+            if ((d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG)
+                && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && d.int64_value == 1) { slot = i; break; }
+        }
+        if (slot != UINT32_MAX) {
+            p27_value *cond = value(s, V_CONST);
+            p27_frame *nf = flow_push(f, FK_IF);
+            if (!cond || !nf) FLOW_FAIL("resource limit");
+            cond->object = member(s, c, F(CONSTS), slot);
+            cond->code = slot; cond->extra = pc >= 2 ? pc - 2 : 0; cond->depth = base;
+            cond->literal_next = c->literals; c->literals = cond;
+            io.constants[slot] = 1;
+            nf->phase = PH_EXPR_ELSE; nf->ifexp = true; nf->sense = false;
+            nf->cond = cond; nf->then_value = io.stack[--*io.top]; nf->depth = *io.top;
+            nf->start = *io.begin; nf->end = nf->limit = (uint32_t)target; nf->outer = flow_limit(f, c, f->depth - 1);
+            nf->jpc = pc; nf->saved_first = c->first; nf->saved_last = c->last;
+            c->last = nf->saved_last;
+            f->lop[pc] = OP(JUMP_FORWARD); f->ltgt[pc] = (uint32_t)target;
+            *io.begin = nf->start;
+            return 1;
+        }
+    }
     if (fr && fr->kind == FK_CHAIN) return flow_chain_close(s, index, io, pc + 3);
     if (fr && fr->kind == FK_IF && fr->phase == PH_THEN && fr->real_exit && fr->exit == pc) {
         f->lop[pc] = OP(JUMP_FORWARD);
@@ -571,7 +618,7 @@ static int flow_jump(p27_source *s, size_t index, p27_flow_io io)
         f->lop[pc] = id; f->ltgt[pc] = (uint32_t)target;
         int tail = flow_loop_tail(s, c, f, io, pc + 1);
         if (tail < 0) FLOW_FAIL("loop exit is not the compiler's");
-        if (tail) *io.pc = pc + 1;
+        if (tail == 1) *io.pc = pc + 1;
         return 1;
     }
     p27_frame *loop = flow_loop(f, base, top);
@@ -694,6 +741,9 @@ static int p27_flow_step(p27_source *s, size_t index, p27_flow_io io)
         return flow_chain_close(s, index, io, pc + 3);
     int protected_step = p27_exc_step(s, index, io);
     if (protected_step) return protected_step;
+    if (id == OP(RETURN_VALUE) && fr && fr->kind == FK_IF && fr->phase == PH_THEN
+        && fr->real_exit && fr->exit == pc && fr->return_target)
+        return flow_jump(s, index, io);
     if (!flow_control(id)) return 0;
     if (*io.chained) FLOW_FAIL("control flow inside a chained assignment");
     if (fr && fr->kind == FK_COMP && fr->item) FLOW_FAIL("comprehension target is not a plain store");
@@ -710,7 +760,7 @@ static int p27_flow_step(p27_source *s, size_t index, p27_flow_io io)
         if (!fr) FLOW_FAIL("nesting limit");
         fr->phase = PH_HEAD; fr->start = pc; fr->top_pc = pc + 1; fr->end = end; fr->outer = limit; fr->depth = base; fr->limit = end;
         /* The anchor is the loop's own POP_BLOCK, also for `while 1`. */
-        size_t nested = 0, anchor = pc + 1;
+        size_t nested = 0, anchor = pc + 1; bool shared_exit = false;
         if (end - pc > s->work) { --f->depth; FLOW_FAIL("work limit"); }
         s->work -= end - pc;
         for (; anchor < end; anchor++) {
@@ -718,7 +768,13 @@ static int p27_flow_step(p27_source *s, size_t index, p27_flow_io io)
             if (block == OP(SETUP_LOOP) || block == OP(SETUP_EXCEPT) || block == OP(SETUP_FINALLY) || block == OP(SETUP_WITH)) ++nested;
             else if (c->ops[anchor].id == OP(POP_BLOCK) && !nested--) break;
         }
-        if (anchor >= end || anchor < pc + 2) { --f->depth; FLOW_FAIL("loop has no anchor"); }
+        /* 2.7.5 omitted POP_BLOCK in an empty `while 1` body: the back jump
+         * reaches the enclosing branch's exit jump, shared with loop end. */
+        if (anchor >= end && !nested && c->view.mode == XXBYTE_PYTHON_MODE(2, 7)
+            && end == pc + 2 && c->ops[pc + 1].id == OP(JUMP_ABSOLUTE)
+            && flow_target(c, pc + 1) == pc + 1 && flow_uncond(c->ops[end].id)
+            && flow_target(c, end) == flow_target(c, pc)) { anchor = end; shared_exit = true; }
+        if ((!shared_exit && anchor >= end) || anchor < pc + 2) { --f->depth; FLOW_FAIL("loop has no anchor"); }
         fr->label = anchor;
         if (!flow_loop_limit(c, fr)) fr->limit = anchor;
         flow_swap(c, fr); *io.printing = NULL;
@@ -753,7 +809,18 @@ static bool flow_flatten(p27_source *s, p27_value *st, p27_value ***tail, unsign
 }
 /* CPython 2.7.18 PyCode_Optimize, jump rules only, over the logical stream.
  * Blocks come from the logical targets, as markblocks() sees them. */
-static bool flow_peephole(p27_item *it, size_t n, uint32_t codelen)
+static int p27_constant_truth(p27_source *s, const p27_code *c, uint32_t slot)
+{
+    xxbyte_python_object object; xxbyte_python_object_desc d;
+    if (xxbyte_python_object_child(s->file, c->view.members[F(CONSTS)], slot, &object) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return -1;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_NONE || d.kind == XXBYTE_PYTHON_OBJECT_FALSE) return 0;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_TRUE) return 1;
+    if ((d.kind == XXBYTE_PYTHON_OBJECT_INT || d.kind == XXBYTE_PYTHON_OBJECT_LONG) && (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64))
+        return d.int64_value != 0;
+    return -1;
+}
+static bool flow_peephole(p27_item *it, size_t n, uint32_t codelen, p27_source *s, const p27_code *c)
 {
     for (size_t i = 0; i < n; i++) if (it[i].tgt != FLOW_NONE) { if (it[i].tgt >= n) return false; it[it[i].tgt].target = 1; }
     for (size_t i = 0; i < n; i++) {
@@ -775,8 +842,10 @@ static bool flow_peephole(p27_item *it, size_t n, uint32_t codelen)
             goto again;
         }
         if (op == OP(LOAD_CONST)) {
-            /* LOAD_CONST true; POP_JUMP_IF_FALSE is removed: not modelled. */
-            if (i + 1 < n && it[i + 1].op == OP(POP_JUMP_IF_FALSE) && !it[i + 1].target) return false;
+            /* LOAD_CONST true; POP_JUMP_IF_FALSE is removed: not modelled.
+             * A false constant is retained by CPython's peephole pass. */
+            if (i + 1 < n && it[i + 1].op == OP(POP_JUMP_IF_FALSE) && !it[i + 1].target
+                && p27_constant_truth(s, c, it[i].arg) != 0) return false;
             continue;
         }
         if (op == OP(RETURN_VALUE)) {
@@ -864,7 +933,7 @@ static bool p27_flow_finish(p27_source *s, size_t index)
     }
     if (c->unoptimized) {
         for (size_t i = 0; i < n; i++) if (it[i].orig == FLOW_NONE) { reason(s, index, 0, "2.7 control flow: unoptimized code cannot lack jumps"); return false; }
-    } else if (!flow_peephole(it, n, address)) { reason(s, index, 0, "2.7 control flow: peephole history is not modelled"); return false; }
+    } else if (!flow_peephole(it, n, address, s, c)) { reason(s, index, 0, "2.7 control flow: peephole history is not modelled"); return false; }
     pc = 0;
     for (size_t i = 0; i < n; i++) {
         if (it[i].nop) continue;

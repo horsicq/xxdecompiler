@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_k76.h"
 #include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_table_proof.h"
+#include "xxdecompiler_python_k80.h"
 
 #define K76_MAX_POSITIONS (1024u * 1024u)
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -273,6 +274,7 @@ static bool k76_pass(k76_marks *m, const struct py_try_region *r, const py_stmt 
          * pass there would be a second NOP. */
         bool loop_end = c->view.mode == XXBYTE_PYTHON_MODE(3, 12) && pc == r->protected_end && pc
             && c->norm.ops[pc - 1].id == OP(END_FOR);
+        if (pc == r->protected_end && py_k80_return_tail_marker(m->s, c, r, pc)) continue;
         if (m->lines[pc] < 0 || limit < 0 || m->lines[pc] <= limit || loop_end)
         {
             py_reason(c->result, c->norm.ops + pc, "try-end line marker would be respelled as a source pass");

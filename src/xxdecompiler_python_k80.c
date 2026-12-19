@@ -168,6 +168,53 @@ bool py_k80_nested_try_marker(py_source *s, py_code *c, const py_try_region *r, 
      * statement's line and the first statement of that try's suite. */
     return acyclic(s, c) && marker_line(s, c, at, true) && py_input_proof(s, c);
 }
+static bool k80_return_value(const py_op *ops, uint32_t first, uint32_t end, uint32_t count,
+    bool *constant, uint32_t *slot)
+{
+    if (first >= end || end > count) return false;
+    if (end - first == 1 && ops[first].raw.id == OP(RETURN_CONST))
+    {
+        *constant = true;
+        *slot = ops[first].raw_arg;
+        return true;
+    }
+    if (end - first == 2 && ops[first + 1].id == OP(RETURN_VALUE))
+    {
+        if (ops[first].id == OP(LOAD_CONST))
+        {
+            *constant = true;
+            *slot = ops[first].arg;
+            return true;
+        }
+        if (ops[first].id == OP(LOAD_FAST) || ops[first].id == OP(LOAD_FAST_CHECK))
+        {
+            *constant = false;
+            *slot = ops[first].arg;
+            return true;
+        }
+    }
+    return false;
+}
+bool py_k80_return_tail_marker(py_source *s, py_code *c, const py_try_region *r, uint32_t at)
+{
+    const py_op *ops = c->norm.ops;
+    if (!s || !c || !r || !c->exception_count || c->exception_count > 1024 || c->norm.count > K80_MAX_OPS
+        || c->norm.generator || c->class_body || c->type_scope || c->type_class || c->cleanups
+        || c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
+        || at != r->protected_end || at >= r->dispatch || at + 1 >= c->norm.count
+        || ops[at].raw.id != OP(NOP) || ops[at].id != OP(NOP) || ops[at].flags || ops[at].raw_arg
+        || !r->handlers || !r->handlers->bare || r->handlers->following) return false;
+    bool normal_constant = false, handler_constant = false;
+    uint32_t normal_slot = 0, handler_slot = 0;
+    if (!k80_return_value(ops, at + 1, r->dispatch, c->norm.count, &normal_constant, &normal_slot)) return false;
+    const exception_handler *h = r->handlers;
+    if (h->pop == PY_NO_INDEX || h->pop >= h->end || h->end > c->norm.count) return false;
+    uint32_t first = h->pop + 1;
+    if (first < h->end && ops[first].id == OP(NOP)) ++first;
+    if (!k80_return_value(ops, first, h->end, c->norm.count, &handler_constant, &handler_slot)
+        || normal_constant != handler_constant || normal_slot != handler_slot) return false;
+    return acyclic(s, c) && marker_line(s, c, at, true) && py_input_proof(s, c);
+}
 bool py_k80_return_end(py_source *s, py_code *c, uint32_t at, uint32_t end)
 {
     const py_op *ops = c->norm.ops;

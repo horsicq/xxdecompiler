@@ -16,6 +16,12 @@ static size_t p27_else_continue_label(p27_source *s, p27_code *c, size_t pc,
     }
     if (!loop || target != loop->top_pc || p27_exc_pending(f, loop)
         || limit > c->count || limit <= pc + 3) return SIZE_MAX;
+    /* Empty then suite and `else: continue`: the loop back jump is shared by
+     * the branch exit and its dead else continue after peephole threading. */
+    if (c->ops[pc].id == OP(POP_JUMP_IF_FALSE) && pc + 2 < limit
+        && c->ops[pc + 1].id == OP(JUMP_ABSOLUTE) && flow_target(c, pc + 1) == target
+        && c->ops[pc + 2].id == OP(JUMP_ABSOLUTE) && flow_target(c, pc + 2) == target)
+        return pc + 2;
     size_t exit = SIZE_MAX;
     for (size_t q = pc + 1; q + 2 < limit; q++) {
         if (!s->work) return SIZE_MAX;

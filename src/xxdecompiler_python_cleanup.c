@@ -769,6 +769,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
     const py_op *ops = c->norm.ops;
     bool legacy = c->view.mode < XXBYTE_PYTHON_MODE(3, 11);
     uint32_t clean = dispatch + (legacy ? 0u : 1u), stop = clean, unwind = 0;
+    bool terminal_raise = false;
     if (clean >= c->norm.count || ops[clean].id == OP(POP_TOP) || ops[clean].id == OP(COPY)) return true;
     if (legacy && ops[clean].id == OP(RERAISE) && !ops[clean].arg)
     {
@@ -791,7 +792,15 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
             else if (ops[block_end].id == OP(POP_BLOCK) && !--nesting) break;
         }
         if (depth == PY_NO_INDEX || block_end >= dispatch || ops[block_end].id != OP(POP_BLOCK)
-            || block_end <= body_first) return false;
+            || block_end < body_first) return false;
+        bool body_return = false, empty_pass = false;
+        if (block_end == body_first)
+        {
+            uint32_t at = block_end + 1;
+            body_return = at + 2 == dispatch && ops[at].id == OP(LOAD_CONST) && ops[at + 1].id == OP(RETURN_VALUE);
+            empty_pass = !body_return && at < dispatch && ops[at].id == OP(NOP);
+            if (!body_return && !empty_pass) return false;
+        }
         struct py_cleanup_region *r = region(s, c);
         if (!r) return false;
         r->dispatch = dispatch;
@@ -799,7 +808,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
         r->handler_end = dispatch + 1;
         r->cleanup_first = r->cleanup_end = clean;
         r->body_first = body_first;
-        r->body_end = block_end;
+        r->body_end = body_return ? dispatch : block_end;
         r->depth = depth;
         r->first = setup;
         r->empty_finally = true;
@@ -811,7 +820,17 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
             claim(c, at, at + 1);
             ++at;
         }
-        if (at < c->norm.count && ops[at].id == OP(RETURN_VALUE))
+        if (body_return)
+        {
+            r->normal_tail = dispatch;
+            r->after = dispatch;
+        }
+        else if (empty_pass)
+        {
+            r->normal_tail = dispatch;
+            r->after = at;
+        }
+        else if (at < c->norm.count && ops[at].id == OP(RETURN_VALUE))
         {
             r->normal_tail = at;
             r->after = at + 1;
@@ -922,7 +941,8 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
         && ops[stop - 6].id == OP(ROT_FOUR) && ops[stop - 5].id == OP(POP_TOP) && ops[stop - 4].id == OP(POP_TOP)
         && ops[stop - 3].id == OP(POP_TOP) && ops[stop - 2].id == OP(ROT_FOUR) && ops[stop - 1].id == OP(POP_EXCEPT))
         stop -= 6, override = true;
-    if (!override && (stop >= c->norm.count || ops[stop].id != OP(RERAISE) || ops[stop].arg || stop == clean)) return true;
+    terminal_raise = !override && stop < c->norm.count && ops[stop].id == OP(RAISE_VARARGS);
+    if (!override && (stop >= c->norm.count || ((ops[stop].id != OP(RERAISE) || ops[stop].arg) && !terminal_raise) || stop == clean)) return true;
     if (!legacy)
     {
         for (size_t i = 0; i < c->exception_count; i++)
@@ -939,7 +959,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
     r->unwind = unwind;
     r->handler_end = legacy ? terminal + 1 : unwind + 3;
     r->cleanup_first = clean;
-    r->cleanup_end = stop;
+    r->cleanup_end = terminal_raise ? stop + 1 : stop;
     if (override) r->cleanup_return = terminal;
     r->body_first = PY_NO_INDEX;
     uint32_t protected_last = 0;
@@ -1004,7 +1024,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
             if (legacy && probe < dispatch && ops[probe].id == OP(POP_BLOCK)) ++probe;
             /* A loop latch also ends a protected interval. Redirect only
              * when its destination is itself a proven cleanup copy. */
-            if (py_cleanup_match_suite(s, c, clean, stop, probe, dispatch, &ignored))
+            if (py_cleanup_match_suite(s, c, clean, r->cleanup_end, probe, dispatch, &ignored))
                 begin = candidate = target;
         }
         if (legacy)
@@ -1032,7 +1052,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
         }
         else if (ops[candidate].id == OP(NOP)) ++candidate;
         uint32_t tail;
-        if (!py_cleanup_match_suite(s, c, clean, stop, candidate, dispatch, &tail))
+        if (!py_cleanup_match_suite(s, c, clean, r->cleanup_end, candidate, dispatch, &tail))
         {
             /* K52: no copy follows where a nested try keeps the suite protected. */
             if (py_k52_finally_resume(s, c, r, e->end)) continue;
@@ -1059,7 +1079,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
         if (e->target == dispatch || !py_cleanup_nested_protection(s, c, r, e)) continue;
         uint32_t candidate = e->end, tail;
         if (candidate < dispatch && ops[candidate].id == OP(NOP)) ++candidate;
-        if (!py_cleanup_match_suite(s, c, clean, stop, candidate, dispatch, &tail) || tail >= dispatch
+        if (!py_cleanup_match_suite(s, c, clean, r->cleanup_end, candidate, dispatch, &tail) || tail >= dispatch
             || ops[tail].id == OP(RETURN_VALUE) || jump(ops + tail)) continue;
         if (!copy(s, c, r, e->end, tail, clean, EXIT_NORMAL)) return false;
         r->body_end = e->end, r->normal_tail = tail;
@@ -1089,7 +1109,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
             if (covered) continue;
             if (ops[candidate].id == OP(NOP)) ++candidate;
             uint32_t tail;
-            if (override || !py_cleanup_match_suite(s, c, clean, stop, candidate, dispatch, &tail)) return false;
+            if (override || !py_cleanup_match_suite(s, c, clean, r->cleanup_end, candidate, dispatch, &tail)) return false;
             if (!copy(s, c, r, begin, tail, clean, EXIT_NORMAL)) return false;
             if (begin > r->body_end) r->body_end = begin, r->normal_tail = tail;
         }
@@ -1103,7 +1123,7 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
         if (e->target == dispatch || !py_cleanup_nested_protection(s, c, r, e)) continue;
         uint32_t begin = e->end, candidate = begin, tail;
         if (candidate < dispatch && ops[candidate].id == OP(NOP)) ++candidate;
-        if (!py_cleanup_match_suite(s, c, clean, stop, candidate, dispatch, &tail)
+        if (!py_cleanup_match_suite(s, c, clean, r->cleanup_end, candidate, dispatch, &tail)
             || tail >= dispatch || ops[tail].id != OP(RETURN_VALUE)) continue;
         if (!copy(s, c, r, begin, tail, clean, EXIT_RETURN)) return false;
         if (begin > r->body_end) r->body_end = begin, r->normal_tail = tail;
@@ -1148,10 +1168,11 @@ static bool finally_region(py_source *s, py_code *c, uint32_t dispatch, uint32_t
     }
     claim(c, dispatch, clean);
     for (uint32_t pc = clean; pc < stop; pc++) c->owners[pc] = PY_NO_INDEX;
-    claim(c, stop, terminal + 1);
+    if (terminal_raise) c->owners[stop] = PY_NO_INDEX;
+    else claim(c, stop, terminal + 1);
     if (!legacy) claim(c, unwind, unwind + 3);
     if (legacy) claim(c, setup, setup + 1);
-    return record(s, c, r, clean, stop, clean, EXIT_EXCEPTION);
+    return record(s, c, r, clean, terminal_raise ? stop + 1 : stop, clean, EXIT_EXCEPTION);
 }
 bool py_cleanup_graph_register(py_source *s, py_code *c, uint32_t body_first, uint32_t normal,
     uint32_t normal_end, uint32_t dispatch, uint32_t unwind)
