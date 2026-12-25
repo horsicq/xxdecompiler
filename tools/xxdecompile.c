@@ -96,7 +96,7 @@ int main(int argc,char **argv) {
         if(!strcmp(arg,"--help")||!strcmp(arg,"-h")){usage();exit_code=0;goto done;}
         if(!strcmp(arg,"--version")){puts(xxdecompiler_version());exit_code=0;goto done;}
         if(!strcmp(arg,"--families")) {
-            for(index=1;index<=XXDECOMPILER_FAMILY_ARM;++index)printf("%s -> %s%s\n",xxdecompiler_family_name((xxdecompiler_family)index),
+            for(index=1;index<=XXDECOMPILER_FAMILY_Z80;++index)printf("%s -> %s%s\n",xxdecompiler_family_name((xxdecompiler_family)index),
                 language_name(xxdecompiler_family_language((xxdecompiler_family)index)),xxdecompiler_family_enabled((xxdecompiler_family)index)?"":" (disabled)");
             exit_code=0;goto done;
         }

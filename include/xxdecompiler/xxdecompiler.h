@@ -52,12 +52,15 @@ typedef enum xxdecompiler_family {
     XXDECOMPILER_FAMILY_AVM2 = 15,
     XXDECOMPILER_FAMILY_X86 = 16,
     XXDECOMPILER_FAMILY_ARM = 17,
+    XXDECOMPILER_FAMILY_RISCV = 18, /* C modes only. */
+    XXDECOMPILER_FAMILY_MIPS = 19,  /* C modes only. */
     /* Machine code of processors with big-endian or 16-bit memory, through
      * the source API only (xxdecompiler_decompile_source_function). */
     XXDECOMPILER_FAMILY_M68K = 20, /* Motorola 68000 */
     XXDECOMPILER_FAMILY_Z80 = 21   /* Zilog Z80 and its Intel 8080 subset */
 } xxdecompiler_family;
-/* Native modes describe instruction sets, all with little-endian encoding.
+/* Native modes describe instruction sets, all with little-endian encoding
+ * except the _BIG ones.
  * Zero selects X86_64 for X86 or ARM_32 for ARM. */
 enum {
     XXDECOMPILER_X86_16 = 16,
@@ -70,7 +73,13 @@ enum {
     XXDECOMPILER_M68K_68000 = 68000,
     XXDECOMPILER_M68K_68020 = 68020,
     XXDECOMPILER_Z80_Z80 = 80,
-    XXDECOMPILER_Z80_I8080 = 8080
+    XXDECOMPILER_Z80_I8080 = 8080,
+    XXDECOMPILER_RISCV_32 = 32,
+    XXDECOMPILER_RISCV_64 = 64,
+    XXDECOMPILER_MIPS_32 = 32,
+    XXDECOMPILER_MIPS_32_BIG = 33,
+    XXDECOMPILER_MIPS_64 = 64,
+    XXDECOMPILER_MIPS_64_BIG = 65
 };
 typedef enum xxdecompiler_type_kind {
     XXDECOMPILER_TYPE_VOID,

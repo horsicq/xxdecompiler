@@ -65,7 +65,7 @@ bool xdc_readonly_apply(xdc_ir_graph *g, const xxdecompiler_pseudoc_readonly *re
                 bool found = byte_region(regions, count, (at + b) & mask, &byte);
                 if (n->op == XDC_IR_STORE && found) return ro_error(error, "write overlaps immutable region");
                 complete &= found;
-                value |= (uint64_t)byte << (b * 8);
+                value |= (uint64_t)byte << ((g->big_endian ? bytes - 1 - b : b) * 8);
             }
             if (n->op != XDC_IR_LOAD || !complete || bytes - 1 > mask - at || (n->effects & XDC_IR_EFFECT_VOLATILE)) continue;
             free(n->inputs);

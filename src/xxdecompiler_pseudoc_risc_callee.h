@@ -48,10 +48,20 @@ typedef struct xdc_risc_effect {
     bool conditional; /* May also do nothing and go on. */
     /* 32-bit ARM: registers a PUSH saves (they are not in `read`: a pushed
      * argument register may be mere room), or a POP takes back. */
-    uint8_t rest; /* A register, plus one, written with `bits` 0 that has a second result: no leftover. */
+    uint16_t rest; /* Registers written with `bits` 0 that have a second result: no leftovers. */
+    bool carries;  /* 32-bit ARM: adds or subtracts with the carry. */
     uint16_t homes;
     bool restores;
+    bool adds;  /* The register written is the sum of the two read. */
+    bool below; /* Asks whether the first register read is below the second: a carry, after a sum. */
 } xdc_risc_effect;
+/* Finding a result and its width takes other evidence on each: these say which
+ * of the walk's rules hold. */
+typedef enum xdc_risc_rules {
+    XDC_RISC_RULES_ARM64,
+    XDC_RISC_RULES_ARM32,
+    XDC_RISC_RULES_SLOTS /* RISC-V and MIPS (xxdecompiler_pseudoc_risc.c). */
+} xdc_risc_rules;
 typedef struct xdc_risc_machine {
     /* False when the bytes at `address` are not there. */
     bool (*effect)(const void *context, uint64_t address, xdc_risc_effect *);
@@ -64,7 +74,12 @@ typedef struct xdc_risc_machine {
     unsigned float_first, float_count, float_result; /* 32 and up. */
     uint64_t volatile_registers;     /* What a call may change. */
     unsigned slot;                   /* Bytes of one stack argument. */
-    unsigned pair;                   /* The register of a result's high half; 0 for none. */
+    xdc_risc_rules rules;
+    unsigned pair;                   /* The register of a result's other half; 0 for none. */
+    /* XDC_RISC_RULES_SLOTS only. */
+    bool argument_result; /* The first argument arrives where the result goes, and a path may hand it back. */
+    unsigned home;        /* Bytes of the argument area that belong to the argument registers. */
+    bool second_low;      /* `pair` holds the low half: big endian. */
 } xdc_risc_machine;
 /* False only on allocation failure. */
 /* What the argument registers hold at a call instruction. */
@@ -72,6 +87,8 @@ typedef struct xdc_risc_site {
     bool reached;
     uint32_t lost;       /* Of these, those some path finds destroyed by a call: no argument. */
     uint32_t left;       /* General registers holding only an earlier call's leftovers. */
+    uint32_t spoiled;    /* The same on some path only. */
+    uint32_t frame;      /* General registers holding an address in the body's frame. */
     uint32_t floats;     /* Floating argument registers holding an unused computed value. */
     uint8_t bits[16];    /* Width of what the body put there; 0 for the caller's own value. */
 } xdc_risc_site;

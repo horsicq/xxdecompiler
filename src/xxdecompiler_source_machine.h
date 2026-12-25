@@ -21,6 +21,7 @@ typedef struct xdc_source_machine {
     bool a5_known;
     uint32_t a5;
     xdc_i80_image program; /* I8080: the whole program. */
+    xdc_m68k_image image;  /* M68K: the image, when there is one. */
 } xdc_source_machine;
 /* The entry: a function of family M68K or Z80. */
 xxdecompiler_status xdc_source_machine_decompile(const xxdecompiler_source_function *, const xxdecompiler_options *, xxdecompiler_result *);

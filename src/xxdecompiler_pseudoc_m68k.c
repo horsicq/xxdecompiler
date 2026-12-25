@@ -389,7 +389,40 @@ typedef struct m68k_frame {
     uint8_t state[7]; /* A0..A6. */
     int32_t at[7];    /* KNOWN: the register is the incoming A7 plus this. */
     bool d0;          /* Every path here has written D0. */
+    uint8_t via0;     /* Bit r: the address A_r holds was made from the incoming A0. */
+    /* What the registers hold of the caller's (D0 = 0 .. A7 = 15). */
+    uint8_t own[16];  /* Low bytes the function has written. */
+    uint8_t flags;    /* 1: Z is the function's own; 2: the other flags are. */
+    uint16_t entry;   /* Bit r: the register holds what it held at the entry. */
+    uint16_t saved;   /* Bit r: the frame cell at saved_at[r] holds what r held at the entry. */
+    int32_t saved_at[16];
+    /* The cells [dead_low, dead_high) went to a callee as its arguments: they
+     * are its own to write, so what they hold is not what was put there. */
+    int32_t dead_low, dead_high;
 } m68k_frame;
+/* The functions being followed, each for the one above it. */
+typedef struct m68k_chain {
+    struct m68k_chain *up;
+    uint32_t target;
+    unsigned room; /* The fewest cells a call of it from below has pushed. */
+    unsigned depth;
+    unsigned *budget;
+} m68k_chain;
+/* A function another calls. Registers are bits D0 = 0 .. A7 = 15, the flags 16. */
+typedef struct m68k_summary {
+    bool complete, returns, result, a0, frame_address;
+    unsigned slots;
+    uint32_t changed; /* Registers a return leaves with another value. */
+    uint32_t live_in; /* Registers read before the function writes them. */
+    uint32_t written;
+    const char *problem;
+} m68k_summary;
+typedef struct m68k_nested {
+    uint8_t state; /* 0 not looked at, 1 nothing known, 2 known. */
+    bool result, a0;
+    uint8_t slots;
+    uint32_t changed, live_in;
+} m68k_nested;
 typedef struct m68k_code {
     const uint8_t *code, *valid;
     size_t size;
@@ -405,8 +438,22 @@ typedef struct m68k_code {
     uint32_t problem_at;
     /* The cells [be_low, be_top) are an object other code may read. */
     int32_t be_low, be_top;
+    int32_t be_high; /* The highest address taken. */
     bool escaped, frame_address, returns, result;
     unsigned slots, written;
+    /* The image, for what the function's calls take and leave; without it
+     * nothing is asked of them. callee: the function is followed for another
+     * that calls it, and what it calls must be followed too. */
+    const xdc_m68k_image *image;
+    bool callee, args_a0, args_a7;
+    m68k_chain *chain;
+    m68k_nested *calls; /* By instruction. */
+    uint32_t live_in, changed;
+    /* The lifter's callees, for the cells each takes, when there is no image. */
+    const xdc_x64_callee *callees;
+    size_t callee_count;
+    bool stale; /* A cell that went to a callee is read after the call. */
+    uint32_t stale_at;
 } m68k_code;
 static void m68k_code_free(m68k_code *c)
 {
@@ -414,6 +461,8 @@ static void m68k_code_free(m68k_code *c)
     free(c->where);
     free(c->frames);
     free(c->map);
+    free(c->calls);
+    c->calls = NULL;
     c->insns = NULL;
     c->where = NULL;
     c->frames = NULL;
@@ -455,7 +504,8 @@ static bool m68k_walk(m68k_code *c, size_t limit)
     c->where = calloc(c->capacity, sizeof(*c->where));
     c->frames = calloc(c->capacity, sizeof(*c->frames));
     c->map = malloc((halves + 1) * sizeof(*c->map));
-    if (!c->insns || !c->where || !c->frames || !c->map) return false;
+    c->calls = calloc(c->capacity, sizeof(*c->calls));
+    if (!c->insns || !c->where || !c->frames || !c->map || !c->calls) return false;
     for (size_t i = 0; i <= halves; i++) c->map[i] = XDC_IR_NONE;
     if (!m68k_enqueue(c, c->address, c->address)) return false;
     for (size_t i = 0; i < c->count; i++) {
@@ -497,6 +547,7 @@ static bool m68k_walk(m68k_code *c, size_t limit)
 static void m68k_escape(m68k_code *c, int32_t at)
 {
     if (!c->escaped || at < c->be_low) c->be_low = at;
+    if (!c->escaped || at > c->be_high) c->be_high = at;
     c->escaped = true;
 }
 static uint8_t frame_state(const m68k_frame *s, unsigned areg, int32_t *at)
@@ -507,6 +558,12 @@ static uint8_t frame_state(const m68k_frame *s, unsigned areg, int32_t *at)
     }
     *at = s->at[areg];
     return s->state[areg];
+}
+/* An argument cell is read through this register. */
+static void arg_access(m68k_code *c, const m68k_frame *s, unsigned areg)
+{
+    if (areg < 7 && (s->via0 >> areg & 1)) c->args_a0 = true;
+    else c->args_a7 = true;
 }
 static bool frame_use(m68k_code *c, const m68k_frame *s, unsigned areg, uint32_t where)
 {
@@ -545,6 +602,7 @@ static bool frame_operand(m68k_code *c, m68k_frame *s, const m68k_ea *e, unsigne
         if (at >= 4) {
             unsigned slots = (unsigned)((at - 4 + (int32_t)bytes + 3) / 4);
             if (slots > c->slots) c->slots = slots;
+            arg_access(c, s, e->reg);
         } else if (at + (int32_t)bytes > 0) c->frame_address = true; /* The return address. */
     }
     if (e->mode == EA_PREDEC || e->mode == EA_POSTINC) {
@@ -553,8 +611,393 @@ static bool frame_operand(m68k_code *c, m68k_frame *s, const m68k_ea *e, unsigne
     }
     return true;
 }
+#define NO_CELL INT32_MIN
+static bool m68k_summarize(const xdc_m68k_image *image, const uint8_t *code, const uint8_t *valid, size_t size, uint64_t address, unsigned abi, bool cpu020, bool callee,
+                           m68k_chain *up, unsigned *budget, m68k_summary *out);
+/* What the call at instruction i takes and leaves. */
+static bool nested_call(m68k_code *c, size_t i, const m68k_frame *s)
+{
+    m68k_nested *n = c->calls + i;
+    const uint32_t target = c->insns[i].target, where = c->where[i];
+    if (n->state) return true;
+    n->state = 1;
+    n->result = true;
+    for (size_t k = 0; !c->image && k < c->callee_count; k++)
+        if (c->callees[k].address == target) {
+            const xdc_x64_callee *callee = c->callees + k;
+            unsigned slots = 0;
+            for (size_t j = 0; j < callee->parameter_count; j++)
+                if (callee->parameters[j].reg >= 64 && callee->parameters[j].reg < 80 && callee->parameters[j].reg - 63u > slots) slots = callee->parameters[j].reg - 63u;
+            n->state = 2;
+            n->result = callee->return_type.bits != 0;
+            n->a0 = callee->runtime_helper == XDC_M68K_CALLEE_A0;
+            n->slots = (uint8_t)slots;
+            return true;
+        }
+    if (!c->image || !c->chain) return true;
+    for (m68k_chain *k = c->chain; k; k = k->up)
+        if (k->target == target) {
+            /* It is being followed: what it takes is known when that ends. */
+            unsigned room = UINT32_MAX;
+            if (s->sp < 0) room = (unsigned)(-s->sp) / 4;
+            else room = 0;
+            if (c->abi == XDC_M68K_ABI_CC68K && s->state[0] == FRAME_KNOWN) {
+                const unsigned through = s->at[0] < 0 ? (unsigned)(-s->at[0]) / 4 : 0;
+                if (through < room) room = through;
+            }
+            if (room < k->room) k->room = room;
+            n->state = 2;
+            return true;
+        }
+    const xdc_m68k_image *p = c->image;
+    m68k_summary sum;
+    if (target < p->address || target - p->address >= p->size) return !c->callee || m68k_problem(c, "a call that leaves the image", where);
+    const size_t offset = (size_t)(target - p->address);
+    if (!m68k_summarize(p, p->code + offset, p->valid ? p->valid + offset : NULL, p->size - offset, target, p->abi, p->cpu020, true, c->chain, c->chain->budget, &sum)) return false;
+    if (!sum.complete || sum.frame_address || sum.slots > 16) return !c->callee || m68k_problem(c, "a function it calls cannot be followed", where);
+    n->state = 2;
+    n->result = sum.returns && sum.result;
+    n->a0 = sum.a0;
+    n->slots = (uint8_t)sum.slots;
+    n->changed = sum.changed;
+    n->live_in = sum.live_in;
+    return true;
+}
+static void reg_taken(m68k_code *c, const m68k_frame *s, unsigned r, unsigned bytes, bool record)
+{
+    if (r < 15 && s->own[r] < bytes && record) c->live_in |= 1u << r;
+}
+static void reg_given(m68k_frame *s, unsigned r, unsigned bytes)
+{
+    if (r >= 15) return;
+    if (r >= 8) bytes = 4;
+    if (s->own[r] < bytes) s->own[r] = (uint8_t)bytes;
+    s->entry &= (uint16_t)~(1u << r);
+}
+static void reg_restored(m68k_frame *s, unsigned r)
+{
+    s->own[r] = 0;
+    s->entry |= (uint16_t)(1u << r);
+}
+static unsigned ea_reg(const m68k_ea *e)
+{
+    return e->mode == EA_DREG ? e->reg : e->mode == EA_AREG ? 8u + e->reg : 16;
+}
+/* The registers a memory operand's address is made of. */
+static void ea_taken(m68k_code *c, m68k_frame *s, const m68k_ea *e, bool record)
+{
+    if (e->mode < EA_IND || e->mode > EA_INDEX) {
+        if (e->mode == EA_PCINDEX) reg_taken(c, s, e->index, e->index_long ? 4 : 2, record);
+        return;
+    }
+    reg_taken(c, s, 8u + e->reg, 4, record);
+    if (e->mode == EA_INDEX) reg_taken(c, s, e->index, e->index_long ? 4 : 2, record);
+    if ((e->mode == EA_POSTINC || e->mode == EA_PREDEC) && e->reg != 7) s->entry &= (uint16_t)~(1u << (8 + e->reg));
+}
+/* The frame cell a memory operand names, or NO_CELL; *sp follows A7. */
+static int32_t ea_cell(const m68k_frame *s, const m68k_ea *e, unsigned bytes, int32_t *sp)
+{
+    if (e->mode < EA_IND || e->mode > EA_DISP) return NO_CELL;
+    const int32_t step = e->reg == 7 && bytes == 1 ? 2 : (int32_t)bytes;
+    int32_t at = e->reg == 7 ? *sp : s->at[e->reg];
+    const bool known = e->reg == 7 || s->state[e->reg] == FRAME_KNOWN;
+    if (e->mode == EA_PREDEC) at -= step;
+    if (e->mode == EA_DISP) at += e->disp;
+    if (e->reg == 7 && e->mode == EA_PREDEC) *sp -= step;
+    if (e->reg == 7 && e->mode == EA_POSTINC) *sp += step;
+    return known ? at : NO_CELL;
+}
+static void cell_given(m68k_frame *s, int32_t at, unsigned bytes)
+{
+    if (at == NO_CELL) return;
+    for (unsigned r = 0; r < 16; r++)
+        if ((s->saved >> r & 1) && s->saved_at[r] < at + (int32_t)bytes && at < s->saved_at[r] + 4) s->saved &= (uint16_t)~(1u << r);
+    /* Written again from its lowest cell up, it is the function's once more. */
+    if (at <= s->dead_low && at + (int32_t)bytes > s->dead_low) s->dead_low = at + (int32_t)bytes;
+}
+static void cell_taken(m68k_code *c, const m68k_frame *s, int32_t at, unsigned bytes, bool record, uint32_t where)
+{
+    if (at == NO_CELL || !record) return;
+    for (unsigned r = 0; r < 16; r++)
+        if ((s->saved >> r & 1) && s->saved_at[r] < at + (int32_t)bytes && at < s->saved_at[r] + 4) c->live_in |= 1u << r;
+    if (s->dead_low < s->dead_high && at < s->dead_high && at + (int32_t)bytes > s->dead_low && !c->stale) {
+        c->stale = true;
+        c->stale_at = where;
+    }
+}
+/* A source operand is read. */
+static void operand_taken(m68k_code *c, m68k_frame *s, const m68k_ea *e, unsigned bytes, int32_t *sp, bool record, uint32_t where)
+{
+    const unsigned r = ea_reg(e);
+    if (r < 16) reg_taken(c, s, r, bytes, record);
+    else {
+        ea_taken(c, s, e, record);
+        cell_taken(c, s, ea_cell(s, e, bytes, sp), bytes, record, where);
+    }
+}
+/* A destination is written (and read first, when the instruction changes it). */
+static void operand_given(m68k_code *c, m68k_frame *s, const m68k_ea *e, unsigned bytes, bool read, int32_t *sp, bool record, uint32_t where)
+{
+    const unsigned r = ea_reg(e);
+    if (r < 16) {
+        if (read) reg_taken(c, s, r, bytes, record);
+        reg_given(s, r, bytes);
+    } else if (ea_memory(e)) {
+        ea_taken(c, s, e, record);
+        const int32_t cell = ea_cell(s, e, bytes, sp);
+        if (read) cell_taken(c, s, cell, bytes, record, where);
+        cell_given(s, cell, bytes);
+    }
+}
+/* What instruction i reads of what the caller left in the registers and
+ * flags, and what it leaves of them: own, entry, saved and flags of the
+ * state, which is otherwise that before the instruction. */
+static bool uses_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
+{
+    const m68k_insn *x = c->insns + i;
+    const unsigned n = x->size;
+    const uint32_t where = c->where[i];
+    int32_t sp = s->sp;
+    uint8_t flags = 3; /* What the instruction leaves of the flags as its own. */
+    switch (x->op) {
+        case OP_MOVE:
+        case OP_MOVEA: {
+            const unsigned from = ea_reg(&x->src), to = ea_reg(&x->dst);
+            bool save = false, restore = false;
+            if (from < 16) {
+                /* A register as it came in, put away: not a use of it. */
+                if (n == 4 && (s->entry >> from & 1) && to == 16) save = true;
+                else reg_taken(c, s, from, n, record);
+            } else {
+                ea_taken(c, s, &x->src, record);
+                const int32_t cell = ea_cell(s, &x->src, n, &sp);
+                if (n == 4 && to < 15 && cell != NO_CELL && (s->saved >> to & 1) && s->saved_at[to] == cell) restore = true;
+                else cell_taken(c, s, cell, n, record, where);
+            }
+            if (to < 16) {
+                if (restore) reg_restored(s, to);
+                else reg_given(s, to, x->op == OP_MOVEA ? 4 : n);
+            } else {
+                ea_taken(c, s, &x->dst, record);
+                const int32_t cell = ea_cell(s, &x->dst, n, &sp);
+                cell_given(s, cell, n);
+                if (save && cell != NO_CELL && from < 15) {
+                    s->saved |= (uint16_t)(1u << from);
+                    s->saved_at[from] = cell;
+                } else if (save) reg_taken(c, s, from, 4, record);
+            }
+            if (x->op == OP_MOVEA) flags = 0;
+            break;
+        }
+        case OP_MOVEQ: reg_given(s, x->dst.reg, 4); break;
+        case OP_LEA:
+            ea_taken(c, s, &x->src, record);
+            reg_given(s, 8u + x->dst.reg, 4);
+            flags = 0;
+            break;
+        case OP_PEA:
+            ea_taken(c, s, &x->src, record);
+            cell_given(s, sp - 4, 4);
+            flags = 0;
+            break;
+        case OP_CLR: operand_given(c, s, &x->dst, n, false, &sp, record, where); break;
+        case OP_NEG:
+        case OP_NOT: operand_given(c, s, &x->dst, n, true, &sp, record, where); break;
+        case OP_TST: operand_taken(c, s, &x->dst, n, &sp, record, where); break;
+        case OP_EXT:
+            reg_taken(c, s, x->dst.reg, x->kind, record);
+            reg_given(s, x->dst.reg, n);
+            break;
+        case OP_SWAP:
+            reg_taken(c, s, x->dst.reg, 4, record);
+            reg_given(s, x->dst.reg, 4);
+            break;
+        case OP_ADD:
+        case OP_SUB:
+        case OP_AND:
+        case OP_OR:
+        case OP_EOR:
+        case OP_CMP:
+            /* A register less itself, or exclusive-or itself, reads nothing. */
+            if ((x->op == OP_SUB || x->op == OP_EOR) && x->src.mode == EA_DREG && x->dst.mode == EA_DREG && x->src.reg == x->dst.reg) {
+                reg_given(s, x->dst.reg, n);
+                break;
+            }
+            operand_taken(c, s, &x->src, n, &sp, record, where);
+            if (x->op == OP_CMP) operand_taken(c, s, &x->dst, n, &sp, record, where);
+            else if (x->op == OP_AND && x->src.mode == EA_IMM && x->dst.mode == EA_DREG && x->src.value <= 0xffff) {
+                /* The lifter reads as much as the constant keeps. */
+                reg_taken(c, s, x->dst.reg, x->src.value <= 0xff ? 1 : 2, record);
+                reg_given(s, x->dst.reg, n);
+            } else operand_given(c, s, &x->dst, n, true, &sp, record, where);
+            break;
+        case OP_ADDA:
+        case OP_SUBA:
+        case OP_CMPA:
+            operand_taken(c, s, &x->src, n, &sp, record, where);
+            reg_taken(c, s, 8u + x->dst.reg, 4, record);
+            if (x->op != OP_CMPA) reg_given(s, 8u + x->dst.reg, 4);
+            if (x->op != OP_CMPA) flags = 0;
+            break;
+        case OP_MULU:
+        case OP_MULS:
+        case OP_MULL:
+            operand_taken(c, s, &x->src, x->op == OP_MULL ? 4 : 2, &sp, record, where);
+            reg_taken(c, s, x->dst.reg, x->op == OP_MULL ? 4 : 2, record);
+            reg_given(s, x->dst.reg, 4);
+            break;
+        case OP_SHIFT:
+            if (x->src.mode == EA_DREG) reg_taken(c, s, x->src.reg, 1, record);
+            reg_taken(c, s, x->dst.reg, n, record);
+            reg_given(s, x->dst.reg, n);
+            break;
+        case OP_BIT:
+            if (x->src.mode == EA_DREG) reg_taken(c, s, x->src.reg, 1, record);
+            if (x->kind) operand_given(c, s, &x->dst, n, true, &sp, record, where);
+            else operand_taken(c, s, &x->dst, n, &sp, record, where);
+            flags = 1;
+            break;
+        case OP_SCC:
+            if (x->cc >= 2 && (s->flags & 3) != 3 && record) c->live_in |= 1u << 16;
+            operand_given(c, s, &x->dst, 1, false, &sp, record, where);
+            flags = 0;
+            break;
+        case OP_BCC:
+            if (x->cc >= 2 && (s->flags & (x->cc == 6 || x->cc == 7 ? 1 : 3)) != (x->cc == 6 || x->cc == 7 ? 1 : 3) && record) c->live_in |= 1u << 16;
+            flags = 0;
+            break;
+        case OP_EXG: {
+            const unsigned a = ea_reg(&x->src), b = ea_reg(&x->dst);
+            const uint8_t held = s->own[a];
+            if (a >= 15 || b >= 15) break;
+            s->own[a] = s->own[b];
+            s->own[b] = held;
+            /* Neither holds its own incoming value now; one that came in is the other's. */
+            if ((s->entry >> a & 1) && record) c->live_in |= 1u << a;
+            if ((s->entry >> b & 1) && record) c->live_in |= 1u << b;
+            s->entry &= (uint16_t)~(1u << a | 1u << b);
+            flags = 0;
+            break;
+        }
+        case OP_DBF:
+            reg_taken(c, s, x->dst.reg, 2, record);
+            reg_given(s, x->dst.reg, 2);
+            flags = 0;
+            break;
+        case OP_LINK: {
+            const unsigned r = 8u + x->dst.reg;
+            cell_given(s, sp - 4, 4);
+            if (s->entry >> r & 1) {
+                s->saved |= (uint16_t)(1u << r);
+                s->saved_at[r] = sp - 4;
+            } else reg_taken(c, s, r, 4, record);
+            reg_given(s, r, 4);
+            flags = 0;
+            break;
+        }
+        case OP_UNLK: {
+            const unsigned r = 8u + x->dst.reg;
+            const int32_t cell = s->state[x->dst.reg] == FRAME_KNOWN ? s->at[x->dst.reg] : NO_CELL;
+            reg_taken(c, s, r, 4, record);
+            if (cell != NO_CELL && (s->saved >> r & 1) && s->saved_at[r] == cell) reg_restored(s, r);
+            else {
+                cell_taken(c, s, cell, 4, record, where);
+                reg_given(s, r, 4);
+            }
+            flags = 0;
+            break;
+        }
+        case OP_MOVEM: {
+            unsigned count = 0, k = 0;
+            for (unsigned r = 0; r < 16; r++) count += x->mask >> r & 1;
+            ea_taken(c, s, &x->dst, record);
+            int32_t at = x->dst.reg == 7 ? sp : s->at[x->dst.reg];
+            const bool known = x->dst.reg == 7 || s->state[x->dst.reg] == FRAME_KNOWN;
+            if (x->dst.mode == EA_PREDEC) at -= 4 * (int32_t)count;
+            if (x->dst.mode == EA_DISP) at += x->dst.disp;
+            /* The lowest register is at the lowest address either way. */
+            if (!x->kind && known) cell_given(s, at, 4 * count);
+            for (unsigned r = 0; r < 15; r++) {
+                if (!(x->mask >> r & 1)) continue;
+                const int32_t cell = known ? at + 4 * (int32_t)k : NO_CELL;
+                k++;
+                if (!x->kind) {
+                    if (cell != NO_CELL && (s->entry >> r & 1)) {
+                        s->saved |= (uint16_t)(1u << r);
+                        s->saved_at[r] = cell;
+                    } else reg_taken(c, s, r, 4, record);
+                } else if (cell != NO_CELL && (s->saved >> r & 1) && s->saved_at[r] == cell) reg_restored(s, r);
+                else {
+                    cell_taken(c, s, cell, 4, record, where);
+                    reg_given(s, r, 4);
+                }
+            }
+            flags = 0;
+            break;
+        }
+        case OP_BSR:
+        case OP_JSR: {
+            if (!nested_call(c, i, s)) return false;
+            const m68k_nested *call = c->calls + i;
+            const unsigned loose = c->abi == XDC_M68K_ABI_CC68K ? 0x0307u : 0x0303u; /* D0-D1(-D2), A0-A1. */
+            if (call->state == 2) {
+                for (unsigned r = 0; r < 15; r++)
+                    if (call->live_in >> r & 1) reg_taken(c, s, r, 4, record);
+                if ((call->live_in >> 16 & 1) && s->flags != 3 && record) c->live_in |= 1u << 16;
+                /* The cells it takes: this function's own arguments passed
+                 * on, or cells this function filled. */
+                int32_t base = NO_CELL;
+                if (!call->a0) base = s->sp;
+                else if (s->state[0] == FRAME_KNOWN) base = s->at[0];
+                else if (s->state[0] == FRAME_MIXED && call->slots) return m68k_problem(c, "a register holds a frame address on one path only", where);
+                for (unsigned j = 0; base != NO_CELL && j < call->slots; j++) {
+                    const int32_t at = base + 4 * (int32_t)j;
+                    if (at >= 4) {
+                        if (record && (unsigned)(at - 4) / 4 + 1 > c->slots) c->slots = (unsigned)(at - 4) / 4 + 1;
+                        if (record && call->a0 && (s->via0 & 1)) c->args_a0 = true;
+                        else if (record) c->args_a7 = true;
+                    } else if (at > -4 && record) c->frame_address = true;
+                    cell_taken(c, s, at, 4, record, where);
+                }
+                /* What it took is its own from here on. */
+                if (base != NO_CELL && call->slots) {
+                    const int32_t end = base + 4 * (int32_t)call->slots;
+                    for (unsigned j = 0; j < call->slots; j++) cell_given(s, base + 4 * (int32_t)j, 4);
+                    if (s->dead_low >= s->dead_high) s->dead_low = base, s->dead_high = end;
+                    else {
+                        if (base < s->dead_low) s->dead_low = base;
+                        if (end > s->dead_high) s->dead_high = end;
+                    }
+                }
+            }
+            for (unsigned r = 0; r < 15; r++)
+                if ((loose >> r & 1) || (call->state == 2 && (call->changed >> r & 1))) reg_given(s, r, 4), s->own[r] = 4;
+            break;
+        }
+        case OP_RTS:
+            if (record) c->changed |= ~(uint32_t)s->entry & 0x7fffu;
+            flags = 0;
+            break;
+        default: flags = 0; break;
+    }
+    s->flags |= flags;
+    /* A5 is the base of CC68K's data in every function. */
+    if (c->abi == XDC_M68K_ABI_CC68K && !(s->entry >> 13 & 1)) return m68k_problem(c, "A5, the base of the data, is changed", where);
+    return true;
+}
+static bool frame_move(m68k_code *c, size_t i, m68k_frame *s, bool record);
 /* The state after instruction i, from the state before it. */
 static bool frame_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
+{
+    if (!uses_step(c, i, s, record) || !frame_move(c, i, s, record)) return false;
+    /* What the stack pointer has left behind holds nothing. */
+    for (unsigned r = 0; r < 16; r++)
+        if ((s->saved >> r & 1) && s->saved_at[r] < s->sp) s->saved &= (uint16_t)~(1u << r);
+    if (s->dead_low < s->sp) s->dead_low = s->sp;
+    if (s->dead_low >= s->dead_high) s->dead_low = s->dead_high = 0;
+    return true;
+}
+static bool frame_move(m68k_code *c, size_t i, m68k_frame *s, bool record)
 {
     const m68k_insn *x = c->insns + i;
     const uint32_t where = c->where[i];
@@ -566,6 +1009,7 @@ static bool frame_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
         for (unsigned r = 0; r < 16; r++) count += x->mask >> r & 1;
         if (x->size != 4) return m68k_problem(c, "MOVEM of words", where);
         if ((x->mask >> (8 + x->dst.reg) & 1) && x->dst.mode != EA_IND && x->dst.mode != EA_DISP) return m68k_problem(c, "MOVEM steps a register it moves", where);
+        if (x->kind && (x->mask >> (8 + x->dst.reg) & 1)) return m68k_problem(c, "MOVEM loads the register it reads through", where);
         if (x->kind && (x->mask >> 15 & 1)) return m68k_problem(c, "the stack pointer is loaded from memory", where);
         if (!frame_use(c, s, x->dst.reg, where)) return false;
         for (unsigned r = 8; r < 15; r++) {
@@ -577,6 +1021,7 @@ static bool frame_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
         if (x->dst.mode == EA_PREDEC) at -= 4 * (int32_t)count;
         if (x->dst.mode == EA_DISP) at += x->dst.disp;
         if (state == FRAME_KNOWN && record) {
+            if (at >= 4) arg_access(c, s, x->dst.reg);
             if (at >= 4 && (unsigned)(at - 4) / 4 + count > c->slots) c->slots = (unsigned)(at - 4) / 4 + count;
             else if (at < 4 && at + 4 * (int32_t)count > 0) c->frame_address = true;
         }
@@ -627,6 +1072,7 @@ static bool frame_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
             }
             s->state[x->dst.reg] = state == FRAME_KNOWN ? FRAME_KNOWN : FRAME_UNKNOWN;
             s->at[x->dst.reg] = at;
+            s->via0 = (uint8_t)((s->via0 & ~(1u << x->dst.reg)) | (state == FRAME_KNOWN && x->src.reg != 7 && (s->via0 >> x->src.reg & 1) ? 1u << x->dst.reg : 0));
             return true;
         }
         case OP_ADDA:
@@ -642,6 +1088,7 @@ static bool frame_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
             s->sp -= 4;
             s->state[x->dst.reg] = FRAME_KNOWN;
             s->at[x->dst.reg] = s->sp;
+            s->via0 &= (uint8_t)~(1u << x->dst.reg);
             s->sp += (int32_t)x->src.value;
             return true;
         case OP_UNLK:
@@ -659,7 +1106,8 @@ static bool frame_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
         case OP_JSR:
             if (s->sp & 3) return m68k_problem(c, "a call with the stack pointer inside a cell", where);
             s->state[0] = s->state[1] = FRAME_UNKNOWN;
-            s->d0 = true;
+            /* D0 is the function's result after a call that leaves one. */
+            s->d0 = c->calls[i].state != 2 || c->calls[i].result;
             return true;
         case OP_RTS:
             if (s->sp) return m68k_problem(c, "a return with the stack pointer moved", where);
@@ -689,10 +1137,23 @@ static bool frame_merge(m68k_code *c, size_t to, const m68k_frame *s, bool *chan
     }
     if (t->sp != s->sp) return m68k_problem(c, "the stack depth differs between two paths", c->where[to]);
     for (unsigned r = 0; r < 7; r++)
-        if (t->state[r] != FRAME_MIXED && (s->state[r] != t->state[r] || (t->state[r] == FRAME_KNOWN && s->at[r] != t->at[r]))) {
+        if (t->state[r] != FRAME_MIXED &&
+            (s->state[r] != t->state[r] || (t->state[r] == FRAME_KNOWN && (s->at[r] != t->at[r] || ((s->via0 ^ t->via0) >> r & 1))))) {
             t->state[r] = FRAME_MIXED;
             *changed = true;
         }
+    for (unsigned r = 0; r < 16; r++) {
+        if (s->own[r] < t->own[r]) t->own[r] = s->own[r], *changed = true;
+        if ((t->saved >> r & 1) && (!(s->saved >> r & 1) || s->saved_at[r] != t->saved_at[r])) t->saved &= (uint16_t)~(1u << r), *changed = true;
+    }
+    if (t->entry & ~s->entry) t->entry &= s->entry, *changed = true;
+    if (s->dead_low < s->dead_high && (t->dead_low >= t->dead_high || s->dead_low < t->dead_low || s->dead_high > t->dead_high)) {
+        if (t->dead_low >= t->dead_high) t->dead_low = s->dead_low, t->dead_high = s->dead_high;
+        if (s->dead_low < t->dead_low) t->dead_low = s->dead_low;
+        if (s->dead_high > t->dead_high) t->dead_high = s->dead_high;
+        *changed = true;
+    }
+    if (t->flags & ~s->flags) t->flags &= s->flags, *changed = true;
     if (t->d0 && !s->d0) {
         t->d0 = false;
         *changed = true;
@@ -706,9 +1167,11 @@ static bool m68k_frames(m68k_code *c)
     bool changed = true;
     entry.reached = true;
     for (unsigned r = 0; r < 7; r++) entry.state[r] = FRAME_UNKNOWN;
+    entry.entry = 0xffff;
     if (c->abi == XDC_M68K_ABI_CC68K) {
         entry.state[0] = FRAME_KNOWN;
         entry.at[0] = 4;
+        entry.via0 = 1;
     }
     c->frames[0] = entry;
     for (unsigned round = 0; changed; round++) {
@@ -735,7 +1198,7 @@ static bool m68k_frames(m68k_code *c)
     }
     /* The registers the entry saves end the locals: MOVEM or MOVE to -(A7),
      * LINK's own push, and CC68K's copy of the argument pointer between them. */
-    int32_t top = 0;
+    int32_t top = 0, room = 0;
     for (size_t i = m68k_index(c, c->address); i != SIZE_MAX; i = m68k_index(c, c->where[i] + c->insns[i].length)) {
         const m68k_insn *x = c->insns + i;
         if (x->op == OP_MOVEM && !x->kind && x->dst.mode == EA_PREDEC && x->dst.reg == 7) {
@@ -743,13 +1206,32 @@ static bool m68k_frames(m68k_code *c)
         } else if (x->op == OP_MOVE && x->size == 4 && x->dst.mode == EA_PREDEC && x->dst.reg == 7 && (x->src.mode == EA_DREG || x->src.mode == EA_AREG)) top -= 4;
         else if (x->op == OP_LINK) {
             top -= 4;
+            if ((int32_t)x->src.value < 0) room = -(int32_t)x->src.value;
             break;
-        } else if (!(x->op == OP_MOVEA && x->src.mode == EA_AREG && x->src.reg == 0 && x->dst.reg == 6)) break;
+        } else if (!(x->op == OP_MOVEA && x->src.mode == EA_AREG && x->src.reg == 0 && x->dst.reg == 6)) {
+            /* The room for the locals, made next. */
+            if ((x->op == OP_SUBA || x->op == OP_ADDA) && x->dst.reg == 7 && x->src.mode == EA_IMM) {
+                const int32_t by = x->size == 2 ? (int32_t)(int16_t)x->src.value : (int32_t)x->src.value;
+                if (x->op == OP_SUBA ? by > 0 : by < 0) room = by < 0 ? -by : by;
+            }
+            break;
+        }
     }
+    if (c->stale) return m68k_problem(c, "a cell that went to a callee as its argument is read after the call", c->stale_at);
     c->be_top = top;
     if (!c->escaped) c->be_low = top;
-    else if (c->be_low >= 0) c->frame_address = true;
-    else if (c->be_low >= top) return m68k_problem(c, "the address of the saved registers is taken", c->address);
+    else if (c->be_high >= 0) return m68k_problem(c, "the address of an argument is taken", c->address);
+    else if (c->be_high >= top) return m68k_problem(c, "the address of the saved registers is taken", c->address);
+    /* A pointer to a local may be moved down as well as up, to the start of
+     * its object: once one is taken, all the room the entry made for locals
+     * is the program's memory. What the function pushes under that is no
+     * object. An address taken under it says the room is not as read here,
+     * and then every cell under the saved registers is. */
+    else c->be_low = room && c->be_low >= top - room ? top - room : INT32_MIN;
+    /* CC68K's callee reads its arguments where A0 points; a routine that
+     * reads them over its own A7 is called with them there. One that does
+     * both has no caller that is known to agree. */
+    if (c->abi == XDC_M68K_ABI_CC68K && c->args_a0 && c->args_a7) return m68k_problem(c, "arguments read through both A0 and A7", c->address);
     return true;
 }
 /* The cell an access of `bytes` at disp(areg) names, before the instruction's
@@ -768,15 +1250,21 @@ static int m68k_cell(const m68k_code *c, const m68k_frame *s, unsigned areg, int
     *mirror = 4 - 2 * (int32_t)inside - (int32_t)bytes;
     return 1;
 }
-static bool m68k_code_open(m68k_code *c, const uint8_t *code, const uint8_t *valid, size_t size, uint64_t address, unsigned abi, bool cpu020, size_t limit)
+static bool m68k_code_open(m68k_code *c, const uint8_t *code, const uint8_t *valid, size_t size, uint64_t address, unsigned abi, bool cpu020, size_t limit,
+                           const xdc_m68k_image *image, bool callee, m68k_chain *chain, const xdc_x64_callee *callees, size_t callee_count)
 {
     memset(c, 0, sizeof(*c));
+    c->callees = callees;
+    c->callee_count = callee_count;
     c->code = code;
     c->valid = valid;
     c->size = size & ~(size_t)1;
     c->address = (uint32_t)address;
     c->abi = abi;
     c->cpu020 = cpu020;
+    c->image = image;
+    c->callee = callee;
+    c->chain = chain;
     if (address > UINT32_MAX || size > UINT32_MAX - address) return m68k_problem(c, "address outside the 68000's", (uint32_t)address);
     return m68k_walk(c, limit) && m68k_frames(c);
 }
@@ -790,40 +1278,93 @@ uint32_t xdc_m68k_preserved(unsigned abi)
 {
     return UINT32_C(0xffef) & ~xdc_m68k_volatile(abi);
 }
-bool xdc_m68k_callee_scan(const xdc_m68k_image *image, uint64_t target, xdc_x86_callee_contract *contract, bool *a0)
+/* False only when memory ran out. */
+static bool m68k_summarize(const xdc_m68k_image *image, const uint8_t *code, const uint8_t *valid, size_t size, uint64_t address, unsigned abi, bool cpu020, bool callee,
+                           m68k_chain *up, unsigned *budget, m68k_summary *out)
 {
     m68k_code c;
-    memset(contract, 0, sizeof(*contract));
-    *a0 = false;
-    if (target < image->address || target - image->address >= image->size) return true;
-    const size_t offset = (size_t)(target - image->address);
-    const bool ok = m68k_code_open(&c, image->code + offset, image->valid ? image->valid + offset : NULL, image->size - offset, target, image->abi, image->cpu020, 100000);
+    m68k_chain link = {up, (uint32_t)address, UINT32_MAX, up ? up->depth + 1 : 0, budget};
+    memset(out, 0, sizeof(*out));
+    if (link.depth > 12 || !*budget) {
+        out->problem = "its calls go too deep to follow";
+        return true;
+    }
+    --*budget;
+    const bool ok = m68k_code_open(&c, code, valid, size, address, abi, cpu020, 100000, image, callee, &link, NULL, 0);
     if (!ok && !c.problem) {
         m68k_code_free(&c);
         return false;
     }
-    contract->complete = ok;
-    contract->path_lost = !ok;
+    out->complete = ok;
+    out->problem = c.problem;
     if (ok) {
-        contract->stack_slots = c.slots;
-        for (unsigned j = 0; j < c.slots && j < 16; j++) contract->stack_bits[j] = 32;
-        contract->integer_slots = c.slots >= 32 ? UINT32_MAX : (1u << c.slots) - 1;
-        contract->frame_address = c.frame_address;
-        contract->returns = c.returns;
-        contract->result_bits = c.returns && c.result ? 32 : 0;
-        contract->stack_pop_known = true;
+        const uint32_t given = abi == XDC_M68K_ABI_CC68K ? 1u << 8 | 1u << 13 | 1u << 15 : 1u << 15;
+        out->slots = c.slots;
+        out->frame_address = c.frame_address;
+        out->returns = c.returns;
+        out->result = c.result;
+        /* Its arguments are where A0 points unless it reads them over A7. */
+        out->a0 = abi == XDC_M68K_ABI_CC68K && !c.args_a7;
+        out->changed = c.changed;
+        out->live_in = c.live_in & ~given;
         for (size_t i = 0; i < c.count; i++) {
-            unsigned written = m68k_written(c.insns + i);
-            if (c.insns[i].op == OP_BSR || c.insns[i].op == OP_JSR) contract->gpr_written |= xdc_m68k_volatile(image->abi);
-            for (unsigned r = 0; r < 16; r++)
-                if (written >> r & 1) contract->gpr_written |= 1u << m68k_variable[r];
-            /* Its arguments are where A0 points: it reads them through A6, a copy. */
-            if (image->abi == XDC_M68K_ABI_CC68K && c.insns[i].op == OP_MOVEA && c.insns[i].src.mode == EA_AREG && c.insns[i].src.reg == 0 && c.insns[i].dst.reg == 6 &&
-                c.frames[i].state[0] == FRAME_KNOWN && c.frames[i].at[0] == 4)
-                *a0 = true;
+            out->written |= m68k_written(c.insns + i);
+            if (c.insns[i].op == OP_BSR || c.insns[i].op == OP_JSR) out->written |= 1u << 16;
+        }
+        /* A call of it from inside itself was taken to push what it takes. */
+        if (c.slots > link.room) {
+            out->complete = false;
+            out->problem = "it calls itself with fewer cells than it takes";
         }
     }
     m68k_code_free(&c);
+    return true;
+}
+static uint32_t m68k_variables(uint32_t registers)
+{
+    uint32_t mask = 0;
+    for (unsigned r = 0; r < 16; r++)
+        if (registers >> r & 1) mask |= 1u << m68k_variable[r];
+    return mask;
+}
+static void m68k_contract(const m68k_summary *n, unsigned abi, xdc_x86_callee_contract *contract)
+{
+    memset(contract, 0, sizeof(*contract));
+    contract->complete = n->complete;
+    contract->path_lost = !n->complete;
+    if (!n->complete) return;
+    contract->stack_slots = n->slots;
+    for (unsigned j = 0; j < n->slots && j < 16; j++) contract->stack_bits[j] = 32;
+    contract->integer_slots = n->slots >= 32 ? UINT32_MAX : (1u << n->slots) - 1;
+    contract->frame_address = n->frame_address;
+    contract->returns = n->returns;
+    contract->result_bits = n->returns && n->result ? 32 : 0;
+    contract->stack_pop_known = true;
+    contract->gpr_written = m68k_variables(n->written & 0xffff) | (n->written >> 16 & 1 ? xdc_m68k_volatile(abi) : 0);
+}
+bool xdc_m68k_callee_scan(const xdc_m68k_image *image, uint64_t target, xdc_x86_callee_contract *contract, xdc_m68k_callee *more)
+{
+    m68k_summary n;
+    unsigned budget = 4000;
+    memset(contract, 0, sizeof(*contract));
+    memset(more, 0, sizeof(*more));
+    if (target < image->address || target - image->address >= image->size) return true;
+    const size_t offset = (size_t)(target - image->address);
+    if (!m68k_summarize(image, image->code + offset, image->valid ? image->valid + offset : NULL, image->size - offset, target, image->abi, image->cpu020, true, NULL, &budget, &n))
+        return false;
+    m68k_contract(&n, image->abi, contract);
+    more->a0 = n.a0;
+    more->changed = m68k_variables(n.changed);
+    more->registers = n.live_in != 0;
+    more->problem = n.problem;
+    return true;
+}
+bool xdc_m68k_own_scan(const xdc_m68k_image *image, const xdc_m68k_image *body, xdc_x86_callee_contract *contract)
+{
+    m68k_summary n;
+    unsigned budget = 4000;
+    if (!m68k_summarize(image && image->code ? image : NULL, body->code, body->valid, body->size, body->address, body->abi, body->cpu020, false, NULL, &budget, &n)) return false;
+    m68k_contract(&n, body->abi, contract);
     return true;
 }
 bool xdc_m68k_direct_call_targets(const xdc_m68k_image *f, uint64_t *targets, size_t capacity, size_t *count, const char **problem)
@@ -1130,6 +1671,7 @@ static bool lift_call(m68k_lifter *l, uint32_t target)
             return m_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "a 68000 argument is a 4-byte cell of the stack", where);
         e.mode = EA_DISP;
         e.reg = callee->runtime_helper == XDC_M68K_CALLEE_A0 ? 0 : 7;
+        if (e.reg == 0 && l->now.state[0] == FRAME_MIXED) return m_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "a register holds a frame address on one path only", where);
         e.disp = 4 * (int32_t)(p->reg - 64);
         if (!place(l, &e, 4, &at)) return false;
         xdc_ir_id value = resize(l, place_read(l, &at, 4), 32, p->type.bits, false);
@@ -1375,7 +1917,7 @@ bool xdc_m68k_lift(const xdc_m68k_input *input, const xxdecompiler_options *opti
     l.current = SIZE_MAX;
     const size_t limit = options && options->max_instructions ? options->max_instructions : 100000, block_limit = options && options->max_blocks ? options->max_blocks : 4096;
     if (limit > 1000000 || block_limit > 65536) return m_error(&l, XXDECOMPILER_INVALID_ARGUMENT, "metadata", "invalid graph limits", (uint32_t)in->address);
-    if (!m68k_code_open(&l.c, in->code, in->code_valid, in->code_size, in->address, input->abi, input->cpu020, limit)) {
+    if (!m68k_code_open(&l.c, in->code, in->code_valid, in->code_size, in->address, input->abi, input->cpu020, limit, NULL, false, NULL, in->callees, in->callee_count)) {
         const bool decode = l.c.problem && (!strcmp(l.c.problem, "an instruction this decompiler does not describe") || !strcmp(l.c.problem, "indirect jump") ||
                                             !strcmp(l.c.problem, "indirect call"));
         m_error(&l, l.c.problem ? XXDECOMPILER_UNSUPPORTED : XXDECOMPILER_OUT_OF_MEMORY, !l.c.problem ? "resource-limit" : decode ? "unsupported-semantics" : "cfg-structuring",

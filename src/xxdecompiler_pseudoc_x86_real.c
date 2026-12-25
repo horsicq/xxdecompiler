@@ -65,9 +65,9 @@ static const real_helper real_helpers[] = {
     {tc1_ldiv, sizeof(tc1_ldiv), 0, XDC_X86_HELPER16_UREM | 0x0a00}, /* LUMOD@, f23dc335 */
     {tc1_ldiv, sizeof(tc1_ldiv), 8, XDC_X86_HELPER16_UDIV | 0x0a00}, /* LUDIV@, f23dc335 */
     {tc1_ldiv, sizeof(tc1_ldiv), 12, XDC_X86_HELPER16_SDIV | 0x0a00}, /* LDIV@, f23dc335 */
-    {tc1_llsh, sizeof(tc1_llsh), 0, XDC_X86_HELPER16_SHL | 0x0200}, /* LLSH@, cfa628fe */
-    {tc1_lrsh, sizeof(tc1_lrsh), 0, XDC_X86_HELPER16_ASHR | 0x0200}, /* LRSH@, f982e366 */
-    {tc1_lursh, sizeof(tc1_lursh), 0, XDC_X86_HELPER16_LSHR | 0x0200}, /* LURSH@, b67270f3 */
+    {tc1_llsh, sizeof(tc1_llsh), 0, XDC_X86_HELPER16_SHL | 0x0200 | XDC_X86_HELPER16_COUNT_CX}, /* LLSH@, cfa628fe */
+    {tc1_lrsh, sizeof(tc1_lrsh), 0, XDC_X86_HELPER16_ASHR | 0x0200 | XDC_X86_HELPER16_COUNT_CX}, /* LRSH@, f982e366 */
+    {tc1_lursh, sizeof(tc1_lursh), 0, XDC_X86_HELPER16_LSHR | 0x0200 | XDC_X86_HELPER16_COUNT_CX}, /* LURSH@, b67270f3 */
     {tcpp_lxlsh, sizeof(tcpp_lxlsh), 0, XDC_X86_HELPER16_SHL | 0x0a00}, /* N_LXLSH@, cfcbdea8 */
     {tcpp_lxlsh, sizeof(tcpp_lxlsh), 3, XDC_X86_HELPER16_SHL | 0x0a00}, /* F_LXLSH@, cfcbdea8 */
     {tcpp_lxrsh, sizeof(tcpp_lxrsh), 0, XDC_X86_HELPER16_ASHR | 0x0a00}, /* N_LXRSH@, bcf98aa9 */

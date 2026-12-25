@@ -47,10 +47,11 @@ typedef struct xdc_x86_callee_contract {
     bool x87_unknown;       /* The x87 stack effect is not that: a helper taking ST0, say. */
     bool far_return;        /* Real mode: the body returns with RETF, so its arguments start 4 bytes up. */
     bool far_mixed;         /* Real mode: some returns are far and some near. */
+    unsigned stack_written; /* Bit i: the body writes its incoming stack slot i (a parameter it changes in place). */
 } xdc_x86_callee_contract;
 
 typedef struct xdc_x86_image {
-    const uint8_t *code, *valid; /* valid: nonzero per readable byte, or NULL. */
+    const uint8_t *code, *valid; /* valid: nonzero per readable byte, or NULL. Real mode: 2 for a byte of a word the loader relocates. */
     size_t size;
     uint64_t address;
     unsigned mode; /* 64, 32, or 16 (real mode; see segment). */
@@ -90,7 +91,9 @@ enum {
     XDC_X86_HELPER16_UREM,
     XDC_X86_HELPER16_MUL_STACK,
     XDC_X86_HELPER16_SDIV_REG,
-    XDC_X86_HELPER16_UDIV_REG
+    XDC_X86_HELPER16_UDIV_REG,
+    /* A shift whose count is the whole of CX, not CL (Turbo C 1.0). */
+    XDC_X86_HELPER16_COUNT_CX = 0x10000
 };
 /* Real mode: the stack probe of Lattice C 2 at this address, decoded as its
  * CMP SP, [limit] with the length of the whole probe; 0 when there is none

@@ -39,7 +39,8 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
     if (!bound) return i8080_error(r, XXDECOMPILER_OUT_OF_MEMORY, "validation", "resource-limit", "callee allocation");
     uint64_t targets[64];
     size_t count = 0;
-    const char *problem = NULL;
+    const char *problem = NULL, *why = NULL;
+    char text[160];
     if (!xdc_i80_direct_call_targets(&machine.program, &body, targets, 64, &count, &problem)) {
         free(bound);
         return i8080_error(r, XXDECOMPILER_UNSUPPORTED, "calls", "missing-prototype", problem ? problem : "direct call target scan");
@@ -52,11 +53,14 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
             problem = "a call leaves the program";
             break;
         }
-        if (!xdc_i80_callee_scan(&machine.program, &machine.program, targets[t], &contract, &how)) {
+        if (!xdc_i80_callee_scan(&machine.program, &machine.program, targets[t], true, &contract, &how, &why)) {
             problem = "callee body scan allocation";
             break;
         }
-        if (!contract.complete) problem = "the callee's body cannot be followed for its arguments";
+        if (!contract.complete) {
+            snprintf(text, sizeof(text), "the callee's body cannot be followed for its arguments (%s)", why ? why : "unknown");
+            problem = text;
+        }
         else if (contract.stack_slots > 16) problem = "the callee takes more than sixteen argument cells";
         if (problem) break;
         snprintf(bound->names[t], sizeof(bound->names[t]), "func_0x%08" PRIx64, targets[t]);
@@ -72,7 +76,7 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
         c->does_not_return = !contract.returns;
         c->memory_effects = XXDECOMPILER_SOURCE_MEMORY_READ | XXDECOMPILER_SOURCE_MEMORY_WRITE | XXDECOMPILER_SOURCE_MEMORY_UNKNOWN;
         c->runtime_helper = how;
-        c->clobbered_registers = xdc_i80_volatile();
+        c->clobbered_registers = contract.gpr_written;
     }
     if (problem) {
         free(bound);

@@ -87,6 +87,7 @@ typedef struct xdc_arm32_code {
 
 /* False when the bytes are not there. An instruction not known is UNKNOWN. */
 bool xdc_a32_decode(const xdc_arm32_code *, uint32_t address, unsigned it, xdc_a32_op *);
+bool xdc_a32_changes(const xdc_arm32_code *, const xdc_a32_op *, unsigned reg);
 /* A constant of `bytes` bytes at an address nothing writes. */
 bool xdc_a32_constant(const xdc_arm32_code *, uint32_t address, unsigned bytes, uint64_t *value);
 /* The same, the bytes of the image itself included: a literal pool. */

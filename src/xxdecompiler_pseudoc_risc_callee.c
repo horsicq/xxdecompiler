@@ -21,11 +21,17 @@ typedef struct risc_state {
     uint64_t solid;      /* Nothing read the value on a path that computed it. */
     uint64_t stale;      /* Some path left what a call did. */
     uint64_t made;       /* Every path left what an instruction of the body computed, not a call. */
+    uint64_t carried;    /* Every path left what was computed with a carry. */
     uint8_t other;       /* A register, plus one, with an address in the caller's argument words, */
     int32_t other_at;    /* and which: `at` for it. */
     uint8_t within;      /* The same for an address in the frame itself. */
     int32_t within_at;
     uint8_t home[16];    /* 32 bits: which argument register, plus one, the word i + 1 below the entry's stack keeps. */
+    /* XDC_RISC_RULES_SLOTS: */
+    uint64_t spoiled;    /* Some path left what a call did not promise. */
+    uint64_t placed;     /* Some path wrote it last other than by stepping it. */
+    uint32_t frame;      /* Every path left an address in the frame. */
+    uint8_t sum[2];      /* What the second result register is the sum of, plus 1; 0 for unknown. */
 } risc_state;
 typedef struct risc_node {
     uint64_t address;
@@ -85,12 +91,17 @@ static bool risc_reach(risc_body *b, uint64_t address, const risc_state *state)
         merged.computed &= state->computed;
         merged.fresh |= state->fresh;
         merged.stale |= state->stale;
+        merged.carried &= state->carried;
         if (merged.other != state->other || merged.other_at != state->other_at) {
             if (!merged.other) merged.other = state->other;
             merged.other_at = RISC_UNKNOWN;
         }
         if (merged.within != state->within || merged.within_at != state->within_at) merged.within = 0, merged.within_at = 0;
         merged.idle &= state->idle;
+        merged.spoiled |= state->spoiled;
+        merged.frame &= state->frame;
+        merged.placed |= state->placed;
+        if (merged.sum[0] != state->sum[0] || merged.sum[1] != state->sum[1]) merged.sum[0] = merged.sum[1] = 0;
         for (unsigned i = 0; i < 2; i++)
             if (merged.at[i] != state->at[i]) merged.at[i] = RISC_UNKNOWN;
         for (unsigned i = 0; i < 16; i++)
@@ -103,6 +114,13 @@ static bool risc_reach(risc_body *b, uint64_t address, const risc_state *state)
         b->queue[(b->head + b->waiting++) % RISC_LIMIT] = (uint32_t)(n - b->nodes);
     }
     return true;
+}
+/* A call may have changed `reg`. */
+static void slots_spoiled(risc_state *state, unsigned reg)
+{
+    state->spoiled |= UINT64_C(1) << reg;
+    state->placed &= ~(UINT64_C(1) << reg);
+    if (reg < 32) state->frame &= ~(UINT32_C(1) << reg);
 }
 static void risc_read(const risc_scan *s, risc_state *state, xdc_x86_callee_contract *c, uint64_t *computed_with, unsigned reg, unsigned bits, bool stored)
 {
@@ -147,19 +165,25 @@ static void risc_call(risc_scan *s, risc_state *state, xdc_x86_callee_contract *
             state->chosen &= ~(UINT64_C(1) << i);
             state->maybe &= ~(UINT64_C(1) << i);
             state->stale |= UINT64_C(1) << i;
+            if (m->rules == XDC_RISC_RULES_SLOTS) slots_spoiled(state, i);
             risc_note(c, i);
         }
     const unsigned general = callee ? callee->result_bits : m->bits, floating = callee ? callee->float_bits : 0;
+    if (m->rules == XDC_RISC_RULES_SLOTS && m->pair && general == 64) {
+        const uint64_t bit = UINT64_C(1) << m->pair;
+        state->value[m->pair] = 32, state->computed |= bit, state->fresh |= bit, state->spoiled &= ~bit, state->placed |= bit;
+    }
     if (general) {
         const uint64_t bit = UINT64_C(1) << m->result;
         state->stale &= ~bit;
         state->value[m->result] = (uint8_t)general, state->computed |= bit, state->fresh |= bit, state->maybe |= bit, state->solid |= bit;
-        if (m->pair && general > m->bits) {
+        if (m->rules == XDC_RISC_RULES_ARM32 && m->pair && general > m->bits) {
             const uint64_t high = UINT64_C(1) << m->pair;
             state->stale &= ~high;
             state->value[m->result] = state->value[m->pair] = (uint8_t)m->bits;
             state->computed |= high, state->fresh |= high, state->idle |= high, state->maybe |= high, state->solid |= high;
         }
+        if (m->rules == XDC_RISC_RULES_SLOTS) state->spoiled &= ~bit, state->placed |= bit;
     }
     if (floating) {
         const uint64_t bit = UINT64_C(1) << m->float_result;
@@ -210,13 +234,85 @@ static bool risc_leftover(const risc_state *state, const xdc_risc_effect *e)
 {
     return e->moves && !e->by && e->write_count == 1 && e->to != e->from && (state->stale >> e->from & 1);
 }
+/* `reg` is written: what the second result register is the sum of now. */
+static void risc_sum(const xdc_risc_machine *m, risc_state *state, const xdc_risc_effect *e, unsigned reg)
+{
+    if (!m->second_low) return;
+    if (reg == m->pair) {
+        const bool sum = e->adds && e->read_count == 2;
+        state->sum[0] = sum && e->read[0].reg < 32 ? (uint8_t)(e->read[0].reg + 1) : 0;
+        state->sum[1] = sum && e->read[1].reg < 32 ? (uint8_t)(e->read[1].reg + 1) : 0;
+    }
+    if (state->sum[0] == reg + 1) state->sum[0] = 0;
+    if (state->sum[1] == reg + 1) state->sum[1] = 0;
+}
+/* The rules of XDC_RISC_RULES_SLOTS. `reg` is written. */
+static void slots_written(const xdc_risc_machine *m, risc_state *state, const xdc_risc_effect *e, unsigned reg)
+{
+    const uint64_t bit = UINT64_C(1) << reg;
+    risc_sum(m, state, e, reg);
+    state->spoiled &= ~bit;
+    if (reg < 32) {
+        const bool within = e->moves && e->to == reg && (e->from == m->stack || (e->from == m->frame && state->at[1] != RISC_UNKNOWN) || state->frame >> e->from & 1);
+        state->frame = within ? state->frame | UINT32_C(1) << reg : state->frame & ~(UINT32_C(1) << reg);
+    }
+    if (e->moves && e->to == reg && e->from == reg) state->placed &= ~bit;
+    else state->placed |= bit;
+}
+typedef struct slots_result {
+    uint64_t placed;
+    /* A path returns the first argument as it came; one a value of its own. */
+    bool kept, own;
+} slots_result;
+/* The registers this return may hand something back in. */
+static uint64_t slots_return(const xdc_risc_machine *m, const risc_state *state, slots_result *r)
+{
+    uint64_t have = state->computed;
+    if (m->argument_result && !state->written[m->result] && !(state->spoiled >> m->result & 1)) have |= UINT64_C(1) << m->result, r->kept = true;
+    const bool floats = m->argument_result && m->float_count && m->float_result == m->float_first;
+    if (floats && !state->written[m->float_result] && !(state->spoiled >> m->float_result & 1)) have |= UINT64_C(1) << m->float_result;
+    r->placed |= state->fresh & state->placed;
+    r->own = r->own || (state->fresh & state->placed) >> m->result & 1;
+    return have;
+}
+/* After the walk: true for a result of two registers. */
+static bool slots_finish(const xdc_risc_machine *m, const slots_result *r, uint64_t results, uint64_t *left, unsigned *general)
+{
+    const uint64_t result = UINT64_C(1) << m->result, high = m->pair ? UINT64_C(1) << m->pair : 0;
+    const bool wide = high && results & *left & r->placed & high;
+    if (r->kept) *general = m->bits;
+    if (wide && r->kept) *left |= result;
+    if (wide) *left |= results & result;                  /* Read again for the carry. */
+    if (r->kept && !r->own && !wide) *left &= ~result; /* An advanced pointer. */
+    return wide;
+}
+/* What the argument registers hold at the instruction asked about. */
+static void risc_site(const risc_scan *s, const risc_state *state)
+{
+    const xdc_risc_machine *m = s->m;
+    xdc_risc_site *f = s->found;
+    memset(f, 0, sizeof(*f));
+    f->reached = true;
+    f->frame = state->frame;
+    for (unsigned i = 0; i < 16; i++) {
+        const bool own = state->computed >> i & 1;
+        if (state->written[i] && !own) f->left |= UINT32_C(1) << i;
+        if (m->rules == XDC_RISC_RULES_ARM32 && state->stale >> i & 1) f->left |= UINT32_C(1) << i, f->lost |= UINT32_C(1) << i;
+        if (state->spoiled >> i & 1) f->spoiled |= UINT32_C(1) << i;
+        if (state->written[i]) f->bits[i] = own ? state->value[i] : 64;
+    }
+    for (unsigned i = 0; i < m->float_count; i++)
+        if (state->fresh >> (m->float_first + i) & 1) f->floats |= UINT32_C(1) << i;
+}
 static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_callee_contract *c)
 {
     const xdc_risc_machine *m = s->m;
     risc_body b = {0};
     risc_state start;
-    uint64_t computed_with = 0, results = UINT64_MAX, left = 0, halves = UINT64_MAX, maybe = UINT64_MAX, kept = UINT64_MAX, some = 0, incoming = 0, sure = UINT64_MAX;
+    uint64_t computed_with = 0, results = UINT64_MAX, left = 0, halves = UINT64_MAX, maybe = UINT64_MAX, kept = UINT64_MAX, some = 0, incoming = 0, sure = UINT64_MAX, unread = 0, every = UINT64_MAX, given = 0;
+    slots_result slots = {0};
     unsigned general = 0, floating = 0;
+    const bool arm32 = m->rules == XDC_RISC_RULES_ARM32, slots_rules = m->rules == XDC_RISC_RULES_SLOTS;
     bool branches = false;
     memset(c, 0, sizeof(*c));
     c->complete = true;
@@ -247,19 +343,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             if (!e.read_count) continue;
         }
         const uint64_t next = n->address + e.size;
-        if (s->found && !depth && n->address == s->site) {
-            xdc_risc_site *f = s->found;
-            memset(f, 0, sizeof(*f));
-            f->reached = true;
-            for (unsigned i = 0; i < 16; i++) {
-                const bool own = state.computed >> i & 1;
-                if (state.written[i] && !own) f->left |= UINT32_C(1) << i;
-                if (m->bits == 32 && state.stale >> i & 1) f->left |= UINT32_C(1) << i, f->lost |= UINT32_C(1) << i;
-                if (state.written[i]) f->bits[i] = own ? state.value[i] : 64;
-            }
-            for (unsigned i = 0; i < m->float_count; i++)
-                if (state.fresh >> (m->float_first + i) & 1) f->floats |= UINT32_C(1) << i;
-        }
+        if (!slots_rules && s->found && !depth && n->address == s->site) risc_site(s, &state);
         const bool other = state.other && e.memory && state.other == e.base + 1;
         if (state.other && !(e.moves && e.from == state.other - 1)) {
             /* The address may only serve to load the words. */
@@ -277,17 +361,22 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
                 }
             }
             /* One instruction may load several arguments. */
-            if (m->bits == 32 && e.load)
+            if (arm32 && e.load)
                 for (int64_t k = at < 0 ? (3 - at) / 4 * 4 : 4; k < e.bytes; k += 4)
                     if (at + k >= 0 && (at + k) / 4 < 16 && base != RISC_UNKNOWN) {
                         const unsigned slot = (unsigned)((at + k) / 4);
                         if (slot + 1 > c->stack_slots) c->stack_slots = slot + 1;
                         c->stack_bits[slot] = 32;
                     }
-            if (m->bits == 32 && at >= 0 && at / 4 < 16 && c->stack_bits[at / 4] > 32) c->stack_bits[at / 4] = 32;
+            if (arm32 && at >= 0 && at / 4 < 16 && c->stack_bits[at / 4] > 32) c->stack_bits[at / 4] = 32;
         }
-        if (m->bits == 32) risc_homes(s, &state, c, &computed_with, &e);
+        if (arm32) risc_homes(s, &state, c, &computed_with, &e);
+        /* The low half of a sum is compared for its carry, and is a result still. */
+        const bool carry = slots_rules && m->second_low && e.below && e.read_count == 2 && e.read[0].reg == m->pair && e.read[1].reg < 32 &&
+                           (state.sum[0] == e.read[1].reg + 1u || state.sum[1] == e.read[1].reg + 1u);
+        const uint64_t kept_fresh = carry ? state.fresh & UINT64_C(1) << m->pair : 0;
         for (unsigned i = 0; i < e.read_count; i++) risc_read(s, &state, c, &computed_with, e.read[i].reg, e.read[i].bits, e.read[i].stored);
+        state.fresh |= kept_fresh;
         if (e.kind == XDC_RISC_LOST) continue;
         if (e.conditional) {
             risc_state skipped = state;
@@ -298,17 +387,17 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         int32_t moved = RISC_UNKNOWN;
         bool taken = false;
         int32_t within = 0;
-        if (m->bits == 32 && e.moves && e.from == state.within - 1 && e.to == e.from && e.by > -4096 && e.by < 4096) within = state.within_at + (int32_t)e.by;
+        if (arm32 && e.moves && e.from == state.within - 1 && e.to == e.from && e.by > -4096 && e.by < 4096) within = state.within_at + (int32_t)e.by;
         if (e.moves && (e.from == m->stack || e.from == m->frame) && state.at[e.from == m->frame] != RISC_UNKNOWN) {
             const int64_t sum = state.at[e.from == m->frame] + e.by;
             if (sum > -0x7fffffff && sum < 0x7fffffff) moved = (int32_t)sum;
-            if (m->bits == 32 && !e.conditional && e.to != m->stack && e.to != m->frame && sum < 0 && sum > -0x100000) within = (int32_t)sum;
+            if (arm32 && !e.conditional && e.to != m->stack && e.to != m->frame && sum < 0 && sum > -0x100000) within = (int32_t)sum;
             /* The address of the caller's argument area. */
-            if (e.to != m->stack && e.to != m->frame && sum >= 0) {
-                if (m->bits == 32 && !state.other) taken = true;
+            if (e.to != m->stack && e.to != m->frame && sum >= (m->argument_result ? 1 : 0)) {
+                if (arm32 && !state.other) taken = true;
                 else c->frame_address = true;
             }
-            if (m->bits == 32 && e.to != m->stack && e.to != m->frame && sum < 0 && sum >= -64 && state.home[(-sum + 3) / 4 - 1]) {
+            if (arm32 && e.to != m->stack && e.to != m->frame && sum < 0 && sum >= -64 && state.home[(-sum + 3) / 4 - 1]) {
                 /* Of an argument register's word; with the last register just
                  * below the caller's words, this is how a list of variable
                  * arguments begins. */
@@ -317,7 +406,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             }
         }
         /* What a call left stays that in another register. */
-        if (m->bits == 32 && risc_leftover(&state, &e)) e.write[0].bits = 0;
+        if (arm32 && risc_leftover(&state, &e)) e.write[0].bits = 0;
         for (unsigned i = 0; i < e.write_count; i++) {
             const unsigned reg = e.write[i].reg;
             const uint64_t bit = UINT64_C(1) << reg;
@@ -325,7 +414,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             /* A narrow write clears the rest of the register. */
             state.written[reg] = 128;
             state.stale = e.write[i].bits ? state.stale & ~bit : state.stale | bit;
-            if (e.rest == reg + 1) state.stale &= ~bit;
+            if (reg < 16 && e.rest >> reg & 1) state.stale &= ~bit;
             if (state.within == reg + 1) state.within = 0, state.within_at = 0;
             if (state.other == reg + 1) state.other = 0, state.other_at = 0;
             state.value[reg] = e.write[i].bits;
@@ -335,12 +424,15 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             state.chosen &= ~bit;
             state.solid |= bit;
             state.made |= bit;
+            state.carried = e.carries ? state.carried | bit : state.carried & ~bit;
             state.maybe = e.write[i].bits ? state.maybe | bit : state.maybe & ~bit;
             if (!e.write[i].bits) state.computed &= ~bit, state.fresh &= ~bit, state.idle &= ~bit;
+            if (slots_rules) slots_written(m, &state, &e, reg);
             risc_note(c, reg);
         }
         if (within < 0) state.within = (uint8_t)(e.to + 1), state.within_at = within;
         if (taken) state.other = (uint8_t)(e.to + 1), state.other_at = moved;
+        if (slots_rules && s->found && !depth && n->address == s->site) risc_site(s, &state);
         if (e.kind == XDC_RISC_JUMP_REG) {
             uint64_t targets[XDC_ARM64_CASES];
             size_t count = 0;
@@ -372,16 +464,19 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         }
         if (e.kind == XDC_RISC_RETURN || e.kind == XDC_RISC_JUMP_REG) {
             c->returns = true;
-            if (m->bits == 32) {
+            if (arm32) {
                 results &= state.computed | state.chosen;
                 maybe &= state.maybe & state.solid;
                 kept &= state.maybe;
                 sure &= state.computed & state.idle & state.made;
+                unread |= state.fresh & state.idle;
+                every &= state.computed | state.chosen;
+                given |= state.computed & state.fresh & state.idle & state.carried;
                 for (unsigned i = 0; i < 64; i++) {
                     if (state.value[i]) some |= UINT64_C(1) << i;
                     if (!state.written[i]) incoming |= UINT64_C(1) << i;
                 }
-            } else results &= state.computed;
+            } else results &= slots_rules ? slots_return(m, &state, &slots) : state.computed;
             left |= state.fresh;
             halves &= state.computed & state.idle;
             if (state.value[m->result] > general) general = state.value[m->result];
@@ -389,16 +484,20 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             continue;
         }
         if (e.kind == XDC_RISC_STOP) continue;
-        branches = branches || e.kind == XDC_RISC_BRANCH;
+        branches = branches || (e.kind == XDC_RISC_BRANCH && e.target <= n->address);
         if ((e.kind == XDC_RISC_JUMP || e.kind == XDC_RISC_BRANCH) && !risc_reach(&b, e.target, &state)) c->complete = false;
         if (e.kind != XDC_RISC_JUMP && !risc_reach(&b, next, &state)) c->complete = false;
     }
     if (b.waiting) c->complete = false;
     free(b.nodes), free(b.slots), free(b.queue);
-    if (m->bits == 32) {
+    if (arm32) {
         /* A value left unread at one return is there for the caller: the
          * other returns hand back what the register holds. */
-        results = (results & left) | (maybe & some) | (kept & left);
+        const uint64_t all = results & left;
+        results = all | (maybe & some) | (kept & left);
+        /* A floating value made for every return, which one of them leaves
+         * unread, goes before an integer some return has as it came. */
+        if (m->float_count && !(all >> m->result & 1) && (all & unread) >> m->float_result & 1) results &= ~(UINT64_C(1) << m->result);
         /* The upper half of a pair whose lower one stays as it came; with
          * a loop it may be a counter. */
         if (m->pair && !branches && halves & left & kept & UINT64_C(1) << m->pair && kept >> m->result & 1) results |= UINT64_C(1) << m->result;
@@ -408,11 +507,16 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         if (m->float_count && sure >> m->float_result & 1 && results >> m->float_result & 1) results &= ~(UINT64_C(1) << m->result);
         left = UINT64_MAX;
         halves |= maybe & some;
+        /* Every return has an upper half, and one of them leaves unread what
+         * only a sum of two words computes. */
+        halves |= every & given;
     }
+    const bool wide = slots_rules && slots_finish(m, &slots, results, &left, &general);
     if (c->returns && (results & left) >> m->result & 1) c->result_bits = general <= 32 ? 32 : general > 64 ? 64 : general;
-    if (m->pair && c->result_bits && halves >> m->pair & 1) c->result_bits = m->bits * 2;
+    if (arm32 && m->pair && c->result_bits && halves >> m->pair & 1) c->result_bits = m->bits * 2;
+    if (wide && c->result_bits) c->result_bits = 64;
     if (c->returns && m->float_count && (results & left) >> m->float_result & 1) c->float_bits = floating == 32 ? 32 : 64;
-    if (m->bits == 32) {
+    if (arm32) {
         /* What a path hands back as it came is an argument. */
         if (c->result_bits && incoming >> m->result & 1) c->gpr_bits[m->result] = 32;
         if (c->result_bits > 32 && incoming >> m->pair & 1) c->gpr_bits[m->pair] = 32;
@@ -420,27 +524,17 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
     }
     /* Every argument register from some point on is only put on the stack:
      * the register save area of a function with a variable argument list. */
-    if (m->bits == 64 && m->argument_count >= 4 && m->argument_first + m->argument_count <= 16) {
+    if (!arm32 && !m->home && m->argument_count >= 4 && m->argument_first + m->argument_count <= 16) {
         const unsigned last = m->argument_first + m->argument_count - 1;
         if (c->gpr_bits[last] == m->bits && c->gpr_bits[last - 1] == m->bits && !(computed_with >> last & 1) && !(computed_with >> (last - 1) & 1)) c->frame_address = true;
     }
     return s->memory;
 }
-bool xdc_risc_site_scan(const xdc_risc_machine *m, const void *context, uint64_t entry, uint64_t site, xdc_risc_site *found)
-{
-    risc_scan s = {m, context, NULL, 0, true, site, found};
-    memset(found, 0, sizeof(*found));
-    s.memo = (risc_memo *)calloc(RISC_FUNCTIONS, sizeof(*s.memo));
-    if (!s.memo) return false;
-    (void)risc_function(&s, entry, 0);
-    free(s.memo);
-    return s.memory;
-}
 static const xdc_x86_callee_contract *risc_function(risc_scan *s, uint64_t entry, unsigned depth)
 {
     for (size_t i = 0; i < s->memo_count; i++)
         if (s->memo[i].entry == entry) {
-            if (s->memo[i].busy && s->m->bits == 32) {
+            if (s->memo[i].busy && s->m->rules == XDC_RISC_RULES_ARM32) {
                 s->memo[i].again = true;
                 return &s->memo[i].contract;
             }
@@ -451,7 +545,7 @@ static const xdc_x86_callee_contract *risc_function(risc_scan *s, uint64_t entry
     memo->entry = entry;
     memo->busy = true;
     memo->again = false;
-    if (s->m->bits == 32) {
+    if (s->m->rules == XDC_RISC_RULES_ARM32) {
         /* A recursive body is what its calls take it for: from calls that take
          * nothing and leave a result, until that holds. */
         const size_t inner = s->memo_count;
@@ -487,6 +581,17 @@ bool xdc_risc_callee_scan(const xdc_risc_machine *m, const void *context, uint64
     if (found) *contract = *found;
     free(s.memo);
     return s.memory && found;
+}
+
+bool xdc_risc_site_scan(const xdc_risc_machine *m, const void *context, uint64_t entry, uint64_t site, xdc_risc_site *found)
+{
+    risc_scan s = {m, context, NULL, 0, true, site, found};
+    memset(found, 0, sizeof(*found));
+    s.memo = (risc_memo *)calloc(RISC_FUNCTIONS, sizeof(*s.memo));
+    if (!s.memo) return false;
+    (void)risc_function(&s, entry, 0);
+    free(s.memo);
+    return s.memory;
 }
 
 /* ---- AArch64 ------------------------------------------------------------ */

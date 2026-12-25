@@ -21,6 +21,7 @@ typedef struct xdc_a64_call_prototype {
     unsigned return_bits;     /* 0 for no observed result. */
     bool caller_result;       /* The result is (only) handed back as the caller's own. */
     unsigned sites;
+    bool integer_pointer[8]; /* An address in the caller's frame. */
 } xdc_a64_call_prototype;
 
 /* Distinct targets of reachable direct BL instructions, and of direct B

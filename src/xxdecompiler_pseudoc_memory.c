@@ -502,7 +502,7 @@ static mem_state mem_store(mem_query *q, mem_state prior, const xdc_ir_node *n, 
     for (unsigned i = 0; i < bytes; i++) {
         uint64_t delta = (target.offset + i - dest.offset) & mask;
         if (delta < bits / 8) {
-            unsigned shift = (unsigned)delta * 8;
+            const unsigned place = q->owner->graph->big_endian ? bits / 8 - 1 - (unsigned)delta : (unsigned)delta, shift = place * 8;
             mem_byte *b = prior.bytes + i;
             /* Bits beyond the 64-bit fact domain (an x87 value) are defined
              * encodings without tracked scalar facts. */
@@ -512,7 +512,7 @@ static mem_state mem_store(mem_query *q, mem_state prior, const xdc_ir_node *n, 
             b->value = wide ? 0 : (unsigned char)(facts.value >> shift);
             b->written = 1;
             b->source = source;
-            b->source_byte = source_offset + (unsigned)delta;
+            b->source_byte = source_offset + place;
         }
     }
     return prior;
@@ -663,12 +663,14 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
     mem_state state = states[memory];
     bool wide_defined = false;
     if (state.reached) {
-        xdc_ir_id source = state.bytes[0].source;
-        unsigned offset = state.bytes[0].source_byte;
+        /* Bytes are kept in the order of memory and reported in that of the value. */
+        const unsigned turn = g->big_endian ? bytes - 1 : 0;
+        xdc_ir_id source = state.bytes[turn].source;
+        unsigned offset = state.bytes[turn].source_byte;
         bool contiguous = source != XDC_IR_NONE;
         bool every = true;
         for (unsigned i = 0; i < bytes; i++) {
-            mem_byte b = state.bytes[i];
+            mem_byte b = state.bytes[turn ? turn - i : i];
             unsigned shift = i * 8;
             if (b.defined != 255) every = false;
             if (shift < 64) {
@@ -676,7 +678,7 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
                 out->facts.known |= (uint64_t)b.known << shift;
                 out->facts.value |= (uint64_t)b.value << shift;
             }
-            if (b.written) out->written_bytes |= 1u << i;
+            if (state.bytes[i].written) out->written_bytes |= 1u << i;
             out->bytes[i] = (xdc_memory_byte_source){b.source, b.source_byte};
             if (b.source != source || b.source_byte != offset + i) contiguous = false;
         }

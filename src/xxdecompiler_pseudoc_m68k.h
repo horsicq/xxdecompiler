@@ -33,12 +33,33 @@
  * bytes at big-endian offset o of its cell is the access at little-endian
  * offset 4 - o - n. That holds for every cell whose address the function never
  * forms. Where it does form one (LEA of a local, a frame register copied or
- * indexed), the cells from that address up to the saved registers are an
- * object other code may read through a pointer, and are big-endian like all
- * other memory. Which cell an access names is known from the instructions
- * alone: A7 and each register copied from it are followed through every path.
- * A function for which that fails (a different depth on two paths, an access
- * across two cells) is refused. */
+ * indexed), a pointer may go down from it to the start of its object as well
+ * as up, so all the room the entry made for locals (SUBA from A7 or LINK,
+ * after the saved registers) is memory other code may read, big-endian like
+ * all other memory; what the function pushes under that room is no object.
+ * An address at or above the saved registers (the address of an argument
+ * included) is refused: those cells are kept little-endian. Which cell an
+ * access names is known from the instructions alone: A7 and each register
+ * copied from it are followed through every path. A function for which that
+ * fails (a different depth on two paths, an access across two cells) is
+ * refused.
+ *
+ * Calls. A callee without a prototype is followed through its instructions,
+ * and so is every function it calls (to a depth, else it is refused). From
+ * that come the cells it takes; whether it leaves a result (a call of a
+ * function that leaves none does not make one); every register a return
+ * leaves with another value than the entry's, which the caller then holds as
+ * destroyed whatever the convention promises; and the registers and flags it
+ * reads as its caller left them. A prototype of stack cells cannot state the
+ * last, so such a callee is refused. A register put away as it came in and
+ * taken back from the same cell is neither read nor changed.
+ *
+ * CC68K's callee has its arguments where A0 points, wherever that is; a
+ * routine that reads them over its own A7 (the arithmetic helpers) has them
+ * at the caller's A7. Which of the two a callee does is read from the
+ * register each access goes through; one that does both is refused. A5 is
+ * the base of the data in every function, and a function that changes it is
+ * refused. */
 enum {
     XDC_M68K_ABI_STACK = 0, /* Arguments at 4(A7); D0, D1, A0, A1 are free. */
     /* CC68K (LADsoft): the caller copies A7 to A0 before BSR and the callee
@@ -71,12 +92,22 @@ typedef struct xdc_m68k_image {
     unsigned abi;
     bool cpu020;
 } xdc_m68k_image;
-/* What the body at target takes and leaves, read from its own instructions:
- * stack_slots (the 4-byte argument cells it reads), frame_address (it forms
- * the address of one), returns, result_bits (32 when every return follows a
- * write of D0), gpr_written and complete. *a0 is set when the body takes its
- * arguments from A0. False only on allocation failure. */
-bool xdc_m68k_callee_scan(const xdc_m68k_image *, uint64_t target, xdc_x86_callee_contract *, bool *a0);
+/* What the body at target takes and leaves, read from its own instructions
+ * and those of the functions it calls: stack_slots (the 4-byte argument cells
+ * it reads), returns, result_bits (32 when every return follows a write of
+ * D0, a call that leaves none not being one), gpr_written and complete. What
+ * a prototype of stack cells cannot say leaves it incomplete, with the reason
+ * in problem. False only on allocation failure. */
+typedef struct xdc_m68k_callee {
+    bool a0;          /* CC68K: the arguments are where A0 points, not over A7. */
+    bool registers;   /* It reads a register, or the flags, as its caller left them. */
+    uint32_t changed; /* Variables a return leaves with another value than the entry's. */
+    const char *problem;
+} xdc_m68k_callee;
+bool xdc_m68k_callee_scan(const xdc_m68k_image *, uint64_t target, xdc_x86_callee_contract *, xdc_m68k_callee *more);
+/* The same of the function being decompiled, for its signature. image, which
+ * may be NULL, is where its callees are. */
+bool xdc_m68k_own_scan(const xdc_m68k_image *image, const xdc_m68k_image *body, xdc_x86_callee_contract *);
 /* Every direct BSR/JSR target of the function. False with *problem set when
  * the code cannot be followed. */
 bool xdc_m68k_direct_call_targets(const xdc_m68k_image *function, uint64_t *targets, size_t capacity, size_t *count, const char **problem);

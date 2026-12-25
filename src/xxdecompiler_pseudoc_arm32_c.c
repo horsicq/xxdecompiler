@@ -513,6 +513,23 @@ static xdc_ir_id c32_fp_two(c32 *l, xdc_ir_op op, unsigned bits, xdc_ir_id a, xd
     const xdc_ir_id in[] = {a, b};
     return c32_fp(l, op, c32_float(bits), in, 2, 0);
 }
+/* VCVT: what the integer has no room for gives its nearest value, and what is
+ * no number 0. C leaves both undefined, so the value is brought into range
+ * first, as a double, which holds every limit. */
+static xdc_ir_id c32_to_integer(c32 *l, xdc_ir_id value, bool sign, bool dbl)
+{
+    const uint64_t low = sign ? UINT64_C(0xc1e0000000000000) : 0, high = sign ? UINT64_C(0x41dfffffffc00000) : UINT64_C(0x41efffffffe00000);
+    if (!dbl) value = c32_fp(l, XDC_IR_FP_F_TO_F, c32_float(64), &value, 1, 0);
+    const xdc_ir_id under[] = {value, c32_cast(l, c32_const(l, 64, low), c32_float(64))}, over[] = {value, c32_cast(l, c32_const(l, 64, high), c32_float(64))};
+    const xdc_ir_id first = c32_fp(l, XDC_IR_FP_COMPARE, c32_type(8), under, 2, 1), second = c32_fp(l, XDC_IR_FP_COMPARE, c32_type(8), over, 2, 1);
+    /* The lowest bit of a comparison: less, or not comparable; the next: not comparable. */
+    const xdc_ir_id zero = c32_cast(l, c32_const(l, 64, 0), c32_float(64)), least[] = {c32_bit(l, first, 1), zero, under[1]};
+    const xdc_ir_id most[] = {c32_bit(l, second, 0), value, over[1]};
+    const xdc_ir_id in[] = {c32_bit(l, first, 0), low ? c32_make(l, XDC_IR_SELECT, c32_float(64), least, 3, 0) : zero, c32_make(l, XDC_IR_SELECT, c32_float(64), most, 3, 0)};
+    value = c32_make(l, XDC_IR_SELECT, c32_float(64), in, 3, 0);
+    value = c32_fp(l, XDC_IR_FP_F_TO_I, c32_signed(sign ? 32 : 64), &value, 1, 1);
+    return sign ? value : c32_one(l, XDC_IR_TRUNC, 32, value);
+}
 static xdc_ir_id c32_negated(c32 *l, xdc_ir_id value, unsigned bits)
 {
     return c32_cast(l, c32_by(l, XDC_IR_XOR, bits, c32_cast(l, value, c32_type(bits)), UINT64_C(1) << (bits - 1)), c32_float(bits));
@@ -704,10 +721,7 @@ static bool c32_vector(c32 *l)
             value = c32_from_integer(l, c32_raw(l, v.dbl ? v.d * 2u : v.d, false), v.sign, bits);
             a = c32_const(l, bits, v.dbl ? (uint64_t)(1023 - v.amount) << 52 : (uint64_t)(127 - v.amount) << 23);
             return !(v.dbl && v.d > 15) && c32_set_real(l, v.d, v.dbl, c32_fp_two(l, XDC_IR_FP_MUL, bits, value, c32_cast(l, a, c32_float(bits))));
-        case XDC_A32_V_TO_INTEGER: /* C's conversion, which leaves the rest undefined. */
-            a = c32_real(l, v.m, v.dbl);
-            value = c32_fp(l, XDC_IR_FP_F_TO_I, c32_signed(v.sign ? 32 : 64), &a, 1, 1);
-            return c32_set_real(l, v.d, false, v.sign ? value : c32_one(l, XDC_IR_TRUNC, 32, value));
+        case XDC_A32_V_TO_INTEGER: return c32_set_real(l, v.d, false, c32_to_integer(l, c32_real(l, v.m, v.dbl), v.sign, v.dbl));
         case XDC_A32_V_CORE: return v.load ? c32_set(l, v.rt, c32_raw(l, v.d, false)) : c32_set_real(l, v.d, false, c32_get(l, v.rt));
         case XDC_A32_V_CORE_PAIR:
             if (v.dbl) {
@@ -964,7 +978,7 @@ static bool c32_execute(c32 *l)
         }
         case XDC_A32_CALL_REGISTER:
         case XDC_A32_JUMP_REGISTER: return c32_call(l, c32_site(l, o->address), 0, c32_get(l, o->rm), o->kind == XDC_A32_JUMP_REGISTER);
-        case XDC_A32_TRAP: return xdc_ir_noreturn(l->g); /* The compiler's test for a zero divisor, undefined in C. */
+        case XDC_A32_TRAP: return xdc_ir_trap(l->g); /* The compiler's test for a zero divisor. */
         case XDC_A32_ONE:
             if (o->rd == 15) {
                 const xdc_ir_id link = c32_get(l, 14);
@@ -1175,7 +1189,7 @@ static void c32_plan(c32 *l)
                     op->zero_test = p->rd == o->rm && p->condition == 14;
                     break;
                 }
-                if (p->condition != 14 || c32_ends(l, p) || p->kind == XDC_A32_CALL || p->kind == XDC_A32_CALL_REGISTER || p->rd == o->rm || p->ra == o->rm || p->kind == XDC_A32_MANY || p->back) break;
+                if (p->condition != 14 || c32_ends(l, p) || xdc_a32_changes(l->input->code, p, o->rm)) break;
             }
         }
         if (op->role != C32_PLAIN || o->condition == 14) continue;

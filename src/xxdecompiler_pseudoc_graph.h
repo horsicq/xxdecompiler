@@ -137,6 +137,7 @@ typedef struct xdc_ir_block {
     xdc_ir_terminator terminator;
     xdc_ir_id condition, result; /* NONE for no condition / void return. */
     bool started, reachable;
+    bool trap; /* NORETURN by an instruction that stops the program. */
     uint32_t immediate_dominator;
     uint32_t synthetic_parent; /* NONE, or physical parent of a pure control block. */
     bool instruction_step;     /* A synthetic block that is part of a repeated instruction and may change storage. */
@@ -185,6 +186,7 @@ typedef struct xdc_ir_graph {
     /* Bit v: variable v holds a declared argument on entry. Storing one into
      * storage a callee can reach is the program's own store, not a save. */
     uint64_t argument_variables[2];
+    bool big_endian; /* The first byte in memory is a value's highest. */
     /* Nonzero: variable index + 1 of a stack pointer whose joins resolve to
      * proven displacements from its incoming value on every analysis. */
     unsigned fold_stack;
@@ -257,6 +259,7 @@ bool xdc_ir_jump(xdc_ir_graph *, uint32_t target);
 bool xdc_ir_branch(xdc_ir_graph *, xdc_ir_id condition, uint32_t yes, uint32_t no);
 bool xdc_ir_return(xdc_ir_graph *, xdc_ir_id value); /* NONE means void. */
 bool xdc_ir_noreturn(xdc_ir_graph *);
+bool xdc_ir_trap(xdc_ir_graph *);
 /* Wire phi operands, mark reachability, validate dominance and compute idoms. */
 bool xdc_ir_finalize(xdc_ir_graph *);
 /* Copies a contract into an unfinalized graph. Duplicate call contracts fail.

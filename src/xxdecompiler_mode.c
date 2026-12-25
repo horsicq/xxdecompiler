@@ -224,6 +224,13 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
     [XXDECOMPILER_MODE_##id] = {name, XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_16, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_dos16.def"
 #undef XDM_DOS16
+#define XDM_MSVC_FAMILY_RISCV32 XXDECOMPILER_FAMILY_RISCV, XXDECOMPILER_C, XXDECOMPILER_RISCV_32
+#define XDM_MSVC_FAMILY_RISCV64 XXDECOMPILER_FAMILY_RISCV, XXDECOMPILER_C, XXDECOMPILER_RISCV_64
+#define XDM_MSVC_FAMILY_MIPS32EL XXDECOMPILER_FAMILY_MIPS, XXDECOMPILER_C, XXDECOMPILER_MIPS_32
+#define XDM_MSVC_FAMILY_MIPS32 XXDECOMPILER_FAMILY_MIPS, XXDECOMPILER_C, XXDECOMPILER_MIPS_32_BIG
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_risc.def"
+#undef XDM_LINUX
 };
 
 #define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
@@ -231,6 +238,10 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_MSVC_ARM32 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_ARM_THUMB
 #define XDM_MSVC_A32 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_ARM_32
 #define XDM_MSVC_ARM64 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_ARM_64
+#define XDM_MSVC_RISCV32 XXDECOMPILER_FAMILY_RISCV, XXDECOMPILER_RISCV_32
+#define XDM_MSVC_RISCV64 XXDECOMPILER_FAMILY_RISCV, XXDECOMPILER_RISCV_64
+#define XDM_MSVC_MIPS32EL XXDECOMPILER_FAMILY_MIPS, XXDECOMPILER_MIPS_32
+#define XDM_MSVC_MIPS32 XXDECOMPILER_FAMILY_MIPS, XXDECOMPILER_MIPS_32_BIG
 
 static const xxdecompiler_msvc_profile xdm_msvc_profiles[] = {
 #define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
@@ -289,8 +300,14 @@ static const xxdecompiler_cc_profile xdm_cc_profiles[] = {
     {XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_16, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_SYSTEM_DOS, XXDECOMPILER_MODEL_##model},
 #include "xxdecompiler/xxdecompiler_mode_dos16.def"
 #undef XDM_DOS16
+}, xdm_risc_profiles[] = {
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) \
+    {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_LINUX},
+#include "xxdecompiler/xxdecompiler_mode_risc.def"
+#undef XDM_LINUX
 };
 enum { XDM_DOS16_COUNT = sizeof(xdm_dos16_profiles) / sizeof(xdm_dos16_profiles[0]), XDM_DOS16_FIRST = XXDECOMPILER_MODE_X86_16_TURBOC_C_OD_S_0200 };
+enum { XDM_RISC_COUNT = sizeof(xdm_risc_profiles) / sizeof(xdm_risc_profiles[0]), XDM_RISC_FIRST = XXDECOMPILER_MODE_RISCV64_GCC_C_O0_1520 };
 enum { XDM_CC_COUNT = sizeof(xdm_cc_profiles) / sizeof(xdm_cc_profiles[0]), XDM_CC_FIRST = XXDECOMPILER_MODE_X64_GCC_C_O0_1310 };
 enum { XDM_LINUX_COUNT = sizeof(xdm_linux_profiles) / sizeof(xdm_linux_profiles[0]), XDM_LINUX_FIRST = XXDECOMPILER_MODE_X64_LINUX_GCC_C_O0_1320 };
 
@@ -298,6 +315,10 @@ bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profil
 {
     if (profile && (unsigned)mode >= (unsigned)XDM_DOS16_FIRST && (unsigned)mode - (unsigned)XDM_DOS16_FIRST < (unsigned)XDM_DOS16_COUNT) {
         *profile = xdm_dos16_profiles[(unsigned)mode - (unsigned)XDM_DOS16_FIRST];
+        return true;
+    }
+    if (profile && (unsigned)mode >= (unsigned)XDM_RISC_FIRST && (unsigned)mode - (unsigned)XDM_RISC_FIRST < (unsigned)XDM_RISC_COUNT) {
+        *profile = xdm_risc_profiles[(unsigned)mode - (unsigned)XDM_RISC_FIRST];
         return true;
     }
     if (profile && (unsigned)mode >= (unsigned)XDM_LINUX_FIRST && (unsigned)mode - (unsigned)XDM_LINUX_FIRST < (unsigned)XDM_LINUX_COUNT) {
@@ -449,6 +470,7 @@ bool xxdecompiler_mode_enabled(xxdecompiler_mode mode)
         return false;
     if (entry->family == XXDECOMPILER_FAMILY_X86 || entry->family == XXDECOMPILER_FAMILY_ARM)
         return entry->decode_mode == 16u || entry->decode_mode == 32u || entry->decode_mode == 64u;
+    if (entry->family == XXDECOMPILER_FAMILY_RISCV || entry->family == XXDECOMPILER_FAMILY_MIPS) return true;
     if (entry->family == XXDECOMPILER_FAMILY_M68K) return entry->decode_mode == XXDECOMPILER_M68K_68000 || entry->decode_mode == XXDECOMPILER_M68K_68020;
     if (entry->family == XXDECOMPILER_FAMILY_Z80) return entry->decode_mode == XXDECOMPILER_Z80_Z80 || entry->decode_mode == XXDECOMPILER_Z80_I8080;
     return xxbyte_check_mode((xxbyte_family)entry->family, entry->decode_mode) == XXBYTE_STATUS_OK;

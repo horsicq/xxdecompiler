@@ -412,6 +412,9 @@ typedef struct xxdecompiler_source_function {
      * code segment the function runs in, so address - segment_base is its IP.
      * Data addresses are offsets in the data segment (near data): SS = DS. */
     uint64_t segment_base;
+    /* RISC-V and MIPS: the value gp holds throughout the program. */
+    bool has_global_pointer;
+    uint64_t global_pointer;
 } xxdecompiler_source_function;
 
 /* All inputs are borrowed for this call. Initialize result to zero and free it

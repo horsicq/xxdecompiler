@@ -347,6 +347,13 @@ bool xdc_ir_noreturn(xdc_ir_graph *g)
     b->terminator = XDC_IR_NORETURN;
     return true;
 }
+bool xdc_ir_trap(xdc_ir_graph *g)
+{
+    const uint32_t block = g->current_block;
+    if (!xdc_ir_noreturn(g)) return false;
+    g->blocks[block].trap = true;
+    return true;
+}
 bool xdc_ir_dominates(const xdc_ir_graph *g, uint32_t dominator, uint32_t block)
 {
     return g && g->dominators && dominator < g->block_count && block < g->block_count && g->blocks[block].reachable &&
@@ -468,24 +475,35 @@ bool xdc_ir_finalize(xdc_ir_graph *g)
             }
     } while (changed);
     free(work);
+    /* The strict dominators of a block form a chain, so the nearest one is
+     * the one with the most dominators of its own: the one every other
+     * dominator of the block dominates. (Testing each pair of dominators is
+     * cubic in the blocks of long straight-line code.) */
+    uint32_t *depth = malloc((g->block_count ? g->block_count : 1) * sizeof(*depth));
+    if (!depth) return ir_error(g, "cannot allocate SSA dominance");
+    for (size_t i = 0; i < g->block_count; i++) {
+        const uint64_t *dom = g->dominators + i * words;
+        depth[i] = 0;
+        for (size_t w = 0; w < words; w++)
+            for (uint64_t bits = dom[w]; bits; bits &= bits - 1) depth[i]++;
+    }
     for (size_t i = 0; i < g->block_count; i++) {
         xdc_ir_block *b = g->blocks + i;
         if (b->reachable && i) {
-            for (size_t candidate = 0; candidate < g->block_count; candidate++)
-                if (candidate != i && xdc_ir_dominates(g, (uint32_t)candidate, (uint32_t)i)) {
-                    bool nearest = true;
-                    for (size_t other = 0; other < g->block_count; other++)
-                        if (other != i && other != candidate && xdc_ir_dominates(g, (uint32_t)other, (uint32_t)i) &&
-                            !xdc_ir_dominates(g, (uint32_t)other, (uint32_t)candidate)) {
-                            nearest = false;
-                            break;
-                        }
-                    if (nearest) {
-                        b->immediate_dominator = (uint32_t)candidate;
-                        break;
-                    }
+            const uint64_t *dom = g->dominators + i * words;
+            size_t nearest = SIZE_MAX;
+            for (size_t w = 0; w < words; w++)
+                for (uint64_t bits = dom[w]; bits; bits &= bits - 1) {
+                    size_t candidate = w * 64;
+                    for (uint64_t low = bits & (~bits + 1); low > 1; low >>= 1) candidate++;
+                    if (candidate != i && candidate < g->block_count && (nearest == SIZE_MAX || depth[candidate] > depth[nearest])) nearest = candidate;
                 }
+            if (nearest != SIZE_MAX) b->immediate_dominator = (uint32_t)nearest;
         }
+    }
+    free(depth);
+    for (size_t i = 0; i < g->block_count; i++) {
+        xdc_ir_block *b = g->blocks + i;
         size_t count = b->predecessor_count + (i == 0);
         for (size_t v = 0; v < g->variable_count; v++) {
             xdc_ir_node *phi = g->nodes + b->entry[v];

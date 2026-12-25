@@ -14,6 +14,8 @@ const char *xxdecompiler_family_name(xxdecompiler_family family)
 {
     if (family == XXDECOMPILER_FAMILY_X86) return "x86";
     if (family == XXDECOMPILER_FAMILY_ARM) return "arm";
+    if (family == XXDECOMPILER_FAMILY_RISCV) return "riscv";
+    if (family == XXDECOMPILER_FAMILY_MIPS) return "mips";
     if (family == XXDECOMPILER_FAMILY_M68K) return "m68k";
     if (family == XXDECOMPILER_FAMILY_Z80) return "z80";
     return xxbyte_family_name((xxbyte_family)family);
@@ -22,6 +24,8 @@ xxdecompiler_family xxdecompiler_family_from_name(const char *name)
 {
     if (name && !strcmp(name, "x86")) return XXDECOMPILER_FAMILY_X86;
     if (name && !strcmp(name, "arm")) return XXDECOMPILER_FAMILY_ARM;
+    if (name && !strcmp(name, "riscv")) return XXDECOMPILER_FAMILY_RISCV;
+    if (name && !strcmp(name, "mips")) return XXDECOMPILER_FAMILY_MIPS;
     if (name && !strcmp(name, "m68k")) return XXDECOMPILER_FAMILY_M68K;
     if (name && !strcmp(name, "z80")) return XXDECOMPILER_FAMILY_Z80;
     return (xxdecompiler_family)xxbyte_family_from_name(name);
@@ -29,6 +33,7 @@ xxdecompiler_family xxdecompiler_family_from_name(const char *name)
 xxdecompiler_language xxdecompiler_family_language(xxdecompiler_family family)
 {
     if (family == XXDECOMPILER_FAMILY_X86 || family == XXDECOMPILER_FAMILY_ARM || family == XXDECOMPILER_FAMILY_M68K || family == XXDECOMPILER_FAMILY_Z80) return XXDECOMPILER_C;
+    if (family == XXDECOMPILER_FAMILY_RISCV || family == XXDECOMPILER_FAMILY_MIPS) return XXDECOMPILER_C;
     static const xxdecompiler_language languages[] = {XXDECOMPILER_LANGUAGE_DEFAULT,
                                                       XXDECOMPILER_CSHARP,
                                                       XXDECOMPILER_JAVA,
@@ -58,6 +63,8 @@ bool xxdecompiler_family_enabled(xxdecompiler_family family)
 #endif
 #if XXDECOMPILER_ENABLE_ARM
         case XXDECOMPILER_FAMILY_ARM: return true;
+        case XXDECOMPILER_FAMILY_RISCV:
+        case XXDECOMPILER_FAMILY_MIPS: return true;
 #endif
 #if XXDECOMPILER_ENABLE_DEX
         case XXDECOMPILER_FAMILY_DEX: return xxbyte_family_enabled((xxbyte_family)family) != 0;
@@ -205,6 +212,8 @@ xxdecompiler_status xxdecompiler_decompile_method(const xxdecompiler_method *met
         method->local_count > 65536 || method->code_size > UINT32_MAX)
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "invalid method view");
     normalized = *method;
+    if (normalized.family == XXDECOMPILER_FAMILY_RISCV || normalized.family == XXDECOMPILER_FAMILY_MIPS)
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "RISC-V and MIPS code is decompiled by the C modes");
     if (normalized.family == XXDECOMPILER_FAMILY_AUTO) {
         if (normalized.language == XXDECOMPILER_JAVA) normalized.family = XXDECOMPILER_FAMILY_DEX;
         else if (normalized.language == XXDECOMPILER_CSHARP) normalized.family = XXDECOMPILER_FAMILY_DOTNET;

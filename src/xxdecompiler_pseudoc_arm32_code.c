@@ -355,7 +355,7 @@ static void thumb_long(xdc_a32_op *o, uint32_t w)
         else if (!(w >> 6 & 63)) {
             o->rm = (uint8_t)rm;
             o->amount = w >> 4 & 3;
-        } else if (w >> 11 & 1 && (w >> 8 & 7) != 6) {
+        } else if (w >> 11 & 1 && (w >> 8 & 7) != 6 && w >> 8 & 5) { /* Without P and W it is no instruction. */
             code_constant(o, w & 255);
             if (!(w >> 9 & 1)) o->imm = -o->imm;
             o->before = w >> 10 & 1;
@@ -1071,7 +1071,7 @@ static bool a32_helper_effect(const xdc_arm32_code *c, uint32_t target, xdc_risc
         for (unsigned i = 0; i < (one ? 2u : shift ? 3u : 4u); i++) a32_reads(e, i, 32, false);
         a32_writes(e, 0, 32);
         a32_writes(e, 1, one ? 0 : 32);
-        if (one) e->rest = 2;
+        e->rest = one ? 2 : shift ? 0 : 12;
         a32_writes(e, 2, 0);
         a32_writes(e, 3, 0);
     }
@@ -1094,6 +1094,7 @@ static bool a32_effect(const xdc_arm32_code *c, const xdc_a32_op *o, xdc_risc_ef
                 return true;
             }
             a32_writes(e, o->rd, 32);
+            e->carries = o->op == XDC_A32_ADC || o->op == XDC_A32_SBC || o->op == XDC_A32_RSC;
             if (o->immediate ? o->op == XDC_A32_ADD || o->op == XDC_A32_SUB : o->op == XDC_A32_MOV && !o->by_register && !o->amount) {
                 e->moves = true, e->to = o->rd, e->from = o->op == XDC_A32_MOV ? o->rm : o->rn;
                 e->by = o->op == XDC_A32_MOV ? 0 : o->op == XDC_A32_ADD ? (int64_t)(uint32_t)o->imm : -(int64_t)(uint32_t)o->imm;
@@ -1310,6 +1311,16 @@ static line_value line_address(line_run *r, const xdc_a32_op *o, uint32_t pc, li
     const line_value base = o->rn == 15 ? line_known(pc & ~3u) : r->reg[o->rn];
     *moved = line_sum(r, base, line_operand(r, o, pc), o->minus && !o->immediate);
     return o->before ? *moved : base;
+}
+/* Whether a general register may hold another value after `o`. */
+bool xdc_a32_changes(const xdc_arm32_code *c, const xdc_a32_op *o, unsigned reg)
+{
+    xdc_risc_effect e;
+    memset(&e, 0, sizeof(e));
+    if (!a32_effect(c, o, &e) || (e.kind != XDC_RISC_PLAIN && e.kind != XDC_RISC_BRANCH)) return true;
+    for (unsigned i = 0; i < e.write_count; i++)
+        if (e.write[i].reg == reg) return true;
+    return false;
 }
 /* Whether running on after `o` is possible; its effect on what is known. */
 static bool line_step(const xdc_arm32_code *c, line_run *r, const xdc_a32_op *o)
@@ -1533,7 +1544,7 @@ static unsigned walk_frame(const xdc_arm32_code *c, uint32_t entry)
 }
 static xdc_risc_machine walk_machine(const xdc_arm32_code *c, uint32_t entry)
 {
-    const xdc_risc_machine m = {walk_effect, walk_targets, 32, 13, walk_frame(c, entry), 0, 4, 0, 32, 16, 32, UINT64_C(0x0000ffff0000500f), 4, 1};
+    const xdc_risc_machine m = {walk_effect, walk_targets, 32, 13, walk_frame(c, entry), 0, 4, 0, 32, 16, 32, UINT64_C(0x0000ffff0000500f), 4, XDC_RISC_RULES_ARM32, 1};
     return m;
 }
 static void walk_narrow(xdc_x86_callee_contract *contract)

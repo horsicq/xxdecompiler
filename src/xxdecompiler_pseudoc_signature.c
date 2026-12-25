@@ -292,7 +292,7 @@ static bool merge_return(signature_context *p, xdc_ir_id value, xdc_ir_type inco
      * behind. An untouched register is not even that — it is undefined, and
      * a function whose result is undefined on a path has none to recover. */
     if (!type->bits != !incoming.bits) {
-        if (p->untouched_result) return fail(p, value, "conflicting scalar return representations");
+        if (p->untouched_result && !p->contract->argument_result) return fail(p, value, "conflicting scalar return representations");
         *type = integer(0);
         return true;
     }
@@ -410,7 +410,7 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
         /* Borland, Watcom and regparm C pass the first argument where the result
          * goes: beside computed values it is a result (return a > b ? a : b). */
         bool argument = false;
-        for (size_t i = 0; p->contract->keep_result && depth && p->g->variable_bits[p->contract->return_register] == 32 && i < p->contract->argument_count; i++)
+        for (size_t i = 0; p->contract->keep_result && (p->contract->argument_result || (depth && p->g->variable_bits[p->contract->return_register] == 32)) && i < p->contract->argument_count; i++)
             if (p->contract->argument_registers[i] == p->contract->return_register) argument = true;
         if (value == p->g->initial[p->contract->return_register] && !argument) {
             *type = integer(0);
@@ -908,7 +908,12 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
             const xdc_ir_block *block = g->blocks + b;
             if (block->terminator == XDC_IR_BRANCH) ok = require_full(&p, block->condition, integer(0), 0);
             if (ok && block->terminator == XDC_IR_RETURN && result->return_type.bits)
-                ok = need(&p, block->output[c->return_register], xdc_pc_width_mask(result->return_type.bits), result->return_type, 0);
+                ok = need(&p, block->output[c->return_register], xdc_pc_width_mask(result->return_type.bits),
+                          /* A whole register is no evidence against a pointer. */
+                          (c->argument_result || c->neutral_result) && result->return_type.kind == XDC_IR_INTEGER && result->return_type.bits == g->variable_bits[c->return_register] ? integer(0)
+                                                                                                                                                               : result->return_type,
+                          0);
+            if (ok && block->terminator == XDC_IR_RETURN && result->return_type.bits && c->return_high) ok = require_full(&p, block->output[c->return_high], integer(0), 0);
             if (ok && block->terminator == XDC_IR_RETURN && c->settled && result->return_type.bits > g->variable_bits[c->return_register])
                 ok = need(&p, block->output[c->return_register + 1], UINT32_MAX, integer(0), 0);
         }

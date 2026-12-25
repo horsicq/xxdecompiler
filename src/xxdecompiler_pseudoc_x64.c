@@ -112,6 +112,7 @@ typedef struct x64_lifter {
      * 3 pushed CS). */
     bool es_data, code_read;
     unsigned char seg_last, seg_previous, seg_register, seg_previous_register;
+    uint32_t dirty_slots; /* Real mode: stack words at SP + 2i a callee may have written. */
     /* Real mode: the bytes last written to AL..BL and AH..BH on the straight
      * line that leads here, and the word each write left in the register. A
      * word built from two such bytes does not contain what it held before. */
@@ -483,7 +484,7 @@ static xdc_ir_id read_operand(x64_lifter *l, const cdisasm_opcode *p, unsigned b
         const size_t index = (size_t)(at - l->original->image_address);
         uint64_t value = 0;
         for (size_t i = 0; i < bytes; i++) {
-            if (l->original->image_valid && !l->original->image_valid[index + i]) return XDC_IR_NONE;
+            if (l->original->image_valid && l->original->image_valid[index + i] != 1) return XDC_IR_NONE;
             value |= (uint64_t)l->original->image_code[index + i] << (8 * i);
         }
         return make(l, XDC_IR_CONSTANT, bits, NULL, 0, value, 1);
@@ -1288,7 +1289,21 @@ static bool call(x64_lifter *l)
          * far call its callee returns from: the pushed word is the callee's
          * to remove, exactly as a far call's own. */
         l->es_data = false;
-        if (l->seg_previous == 3 && !xdc_x86_far(d) && !adjust_sp(l, 8)) return false;
+        if (l->seg_previous == 3 && !xdc_x86_far(d)) {
+            /* Only where the callee's own returns are far ones on every path
+             * found: before a callee that returns near, the pushed CS is a
+             * word the caller keeps. */
+            const xdc_x64_input *o = l->original;
+            xdc_x86_callee_contract far = {0};
+            bool proven = dispatcher && dispatcher->runtime_helper;
+            if (!proven && direct && o->image_code && target >= o->image_address && target - o->image_address < o->image_size) {
+                const xdc_x86_image image = {o->image_code, o->image_valid, o->image_size, o->image_address, 16, false, false, false, o->segment_base};
+                if (!xdc_x86_callee_scan(&image, target, &far)) return error_at(l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "callee body scan allocation", d->address);
+                proven = far.returns && far.far_return && !far.far_mixed;
+            }
+            if (!proven) return error_at(l, XXDECOMPILER_UNSUPPORTED, "unknown-callee", "PUSH CS before a near call whose callee is not proven to return far", d->address);
+            if (!adjust_sp(l, 8)) return false;
+        }
         if (dispatcher && dispatcher->runtime_helper) return real_helper(l, dispatcher->runtime_helper);
     }
     if (dispatcher && dispatcher->runtime_helper == 4) return true;
@@ -1425,6 +1440,30 @@ static bool call(x64_lifter *l)
         if (i - XDC_X64_XMM0 < volatile_xmm && !(preserved_xmm >> (i - XDC_X64_XMM0) & 1) && !xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 64, NULL, 0, 0, i))) return false;
     for (unsigned i = XDC_X64_XMM_HIGH0; !l->machine && i < XDC_X64_XMM_HIGH0 + 16; i++)
         if (i - XDC_X64_XMM_HIGH0 < volatile_xmm && !(preserved_xmm >> (i - XDC_X64_XMM_HIGH0) & 1) && !xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 64, NULL, 0, 0, i))) return false;
+    /* Real mode: the stack arguments belong to the callee, which may change a
+     * parameter in place; where it leaves them to the caller (cdecl) the
+     * slots it writes no longer hold what was pushed. A body the image does
+     * not hold, or one not read to its end, may write any of them. The slots
+     * are remembered (dirty_slots, bit i: the word at SP + 2i) along the
+     * straight line after the call: a POP of one gives an undefined value. */
+    if (l->gpr == 16 && callee && !callee->stack_pop) {
+        const xdc_x64_input *o = l->original;
+        unsigned written = ~0u;
+        if (direct && o->image_code && target >= o->image_address && target - o->image_address < o->image_size) {
+            const xdc_x86_image image = {o->image_code, o->image_valid, o->image_size, o->image_address, 16, false, false, false, o->segment_base};
+            xdc_x86_callee_contract body = {0};
+            if (!xdc_x86_callee_scan(&image, target, &body)) return error_at(l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "callee body scan allocation", d->address);
+            if (body.complete && !body.frame_address) written = body.stack_written;
+        }
+        uint32_t dirty = 0;
+        for (size_t i = 0; written && i < callee->parameter_count; i++) {
+            const xdc_x64_parameter *p = callee->parameters + i;
+            if (p->reg < 64 || p->reg >= 80) continue;
+            for (unsigned k = 0; k < (p->type.bits + 15) / 16; k++)
+                if (p->reg - 64 + k < 32 && (written >> (p->reg - 64 + k) & 1)) dirty |= UINT32_C(1) << (p->reg - 64 + k);
+        }
+        l->dirty_slots |= dirty;
+    } else if (l->gpr == 16 && callee && callee->stack_pop) l->dirty_slots = callee->stack_pop >= 64 ? 0 : l->dirty_slots >> (callee->stack_pop / 2);
     /* A callee that removes its own stack arguments leaves ESP above them. */
     if (callee && callee->stack_pop && l->gpr != 64 &&
         !xdc_ir_write(l->graph, XDC_X64_SP, binary(l, XDC_IR_ADD, l->gpr, xdc_ir_read(l->graph, XDC_X64_SP), xdc_ir_constant(l->graph, l->gpr, callee->stack_pop))))
@@ -1991,7 +2030,7 @@ static bool real_helper(x64_lifter *l, unsigned code)
         case XDC_X86_HELPER16_LSHR:
         case XDC_X86_HELPER16_ASHR:
             result = binary(l, kind == XDC_X86_HELPER16_SHL ? XDC_IR_SHL : kind == XDC_X86_HELPER16_LSHR ? XDC_IR_LSHR : XDC_IR_ASHR, 32, real_pair(l, 0, 2),
-                            resize(l, xdc_ir_read(g, 1), 16, 8, false));
+                            (code & XDC_X86_HELPER16_COUNT_CX) ? xdc_ir_read(g, 1) : resize(l, xdc_ir_read(g, 1), 16, 8, false));
             break;
         case XDC_X86_HELPER16_SDIV:
         case XDC_X86_HELPER16_UDIV:
@@ -2162,6 +2201,20 @@ static int real_mode_instruction(x64_lifter *l)
     }
     return 0;
 }
+/* Real mode: the instruction holds a word the loader relocates (the valid map
+ * says 2) elsewhere than in the segment of a direct far call, whose target is
+ * right for load segment 0. Such a word is the load segment plus a constant:
+ * no immediate, displacement or opcode of the program as it runs. */
+static bool real_relocated(const x64_lifter *l, uint64_t address, uint32_t length, const cdisasm_instruction *d)
+{
+    const xdc_x64_input *o = l->original;
+    if (l->gpr != 16 || !o->image_valid || address < o->image_address) return false;
+    const uint64_t first = address - o->image_address;
+    const bool far_call = d->name_id == CDISASM_X86_NAME_CALL && xdc_x86_far(d) && length >= 5;
+    for (uint32_t i = 0; i < length && first + i < o->image_size; i++)
+        if (o->image_valid[first + i] == 2 && !(far_call && i + 2 >= length)) return true;
+    return false;
+}
 static uint32_t lifter_decode(const x64_lifter *l, const uint8_t *code, size_t size, uint64_t address, const cdisasm_x86_decode_flags *flags, cdisasm_instruction *d)
 {
     if (l->gpr == 16 && l->original->image_code) {
@@ -2170,7 +2223,10 @@ static uint32_t lifter_decode(const x64_lifter *l, const uint8_t *code, size_t s
         const uint32_t probe = xdc_x86_real_probe(&image, address, d);
         if (probe && probe <= size) return probe;
     }
-    return l->gpr == 16 ? xdc_x86_decode_real(code, size, address, l->original->segment_base, flags, d) : xdc_x86_decode(l->gpr, code, size, address, flags, d);
+    if (l->gpr != 16) return xdc_x86_decode(l->gpr, code, size, address, flags, d);
+    const uint32_t length = xdc_x86_decode_real(code, size, address, l->original->segment_base, flags, d);
+    if (length && !d->last_error_id && real_relocated(l, address, length, d)) d->last_error_id = 1; /* Refused: see the caller. */
+    return length;
 }
 /* EZ clone: the straight-line body runs in the call's block, origins at the call. */
 static bool clone_inline(x64_lifter *l, const xdc_x64_callee *c)
@@ -3136,6 +3192,10 @@ static bool decode(x64_lifter *l, size_t limit)
         cdisasm_instruction *d = l->instructions + l->instruction_count;
         l->instruction = NULL;
         uint32_t length = available ? lifter_decode(l, l->input->code + off, available, l->input->address + off, &flags, d) : 0;
+        if (length && d->last_error_id && length == d->opcode_size && real_relocated(l, l->input->address + off, length, d)) {
+            ok = error_at(l, XXDECOMPILER_UNSUPPORTED, "decode", "instruction holds a word the loader relocates (a segment value)", l->input->address + off);
+            break;
+        }
         if (!length || d->last_error_id || length != d->opcode_size || length > available) {
             ok = error_at(l, XXDECOMPILER_INVALID_IMAGE, "decode", "invalid or unmapped instruction", l->input->address + off);
             break;
@@ -3270,10 +3330,56 @@ static bool decode(x64_lifter *l, size_t limit)
 /* A 128-bit VEX instruction runs as its SSE form after a register move; the
  * last source goes through a register neither names when the move would
  * overwrite it. BMI2 shifts take their count modulo the width and no flags. */
+/* Real mode: follow the stack words a callee may have written (dirty_slots)
+ * through the instruction. 1: it was a POP of such a word and is done (the
+ * register is undefined), 0: lift it as usual, -1: refused. */
+static int real_dirty(x64_lifter *l)
+{
+    const cdisasm_instruction *d = l->instruction;
+    const cdisasm_opcode *p = d->opcode;
+    unsigned bits = 0, shift = 0;
+    if (d->name_id == CDISASM_X86_NAME_CALL) return 0; /* call() adds its own. */
+    if (d->name_id == CDISASM_X86_NAME_PUSH || d->name_id == CDISASM_X86_NAME_PUSHF) {
+        l->dirty_slots <<= 1;
+        return 0;
+    }
+    if (d->name_id == CDISASM_X86_NAME_POP || d->name_id == CDISASM_X86_NAME_POPF) {
+        const bool dirty = l->dirty_slots & 1;
+        l->dirty_slots >>= 1;
+        if (!dirty) return 0;
+        if (d->name_id != CDISASM_X86_NAME_POP || d->operand_count != 1 || p->type != CDISASM_OPERAND_REGISTER || p->size != 2) return -1;
+        const int index = storage(l, p->reg, &bits, &shift);
+        if (index < 0 || bits != 16 || shift || index == XDC_X64_SP) return -1;
+        return xdc_ir_write(l->graph, (unsigned)index, make(l, XDC_IR_UNDEFINED, 16, NULL, 0, 0, (unsigned)index)) &&
+                       xdc_ir_write(l->graph, XDC_X64_SP, binary(l, XDC_IR_ADD, 16, xdc_ir_read(l->graph, XDC_X64_SP), xdc_ir_constant(l->graph, 16, 2)))
+                   ? 1
+                   : -1;
+    }
+    if ((d->name_id == CDISASM_X86_NAME_ADD || d->name_id == CDISASM_X86_NAME_SUB) && d->operand_count == 2 && p[0].type == CDISASM_OPERAND_REGISTER &&
+        storage(l, p[0].reg, &bits, &shift) == XDC_X64_SP && p[1].type == CDISASM_OPERAND_IMMEDIATE && !(p[1].imm & 1) && (p[1].imm & 0xffff) < 64) {
+        const unsigned words = (unsigned)(p[1].imm & 0xffff) / 2;
+        l->dirty_slots = d->name_id == CDISASM_X86_NAME_ADD ? l->dirty_slots >> words : l->dirty_slots << words;
+        return 0;
+    }
+    /* Anything else that moves SP ends the knowledge: MOV SP, BP and the
+     * like leave the words below it. */
+    for (unsigned i = 0; i < d->operand_count; i++)
+        if (p[i].type == CDISASM_OPERAND_REGISTER && (p[i].access & CDISASM_OPERAND_ACCESS_WRITE) && storage(l, p[i].reg, &bits, &shift) == XDC_X64_SP) l->dirty_slots = 0;
+    if (d->name_id == CDISASM_X86_NAME_RET || d->name_id == CDISASM_X86_NAME_LEAVE) l->dirty_slots = 0;
+    return 0;
+}
 static bool instruction(x64_lifter *l)
 {
     const cdisasm_instruction *d = l->instruction;
     const cdisasm_opcode *p = d->opcode;
+    if (l->gpr == 16 && l->dirty_slots) {
+        const int done = real_dirty(l);
+        if (done) return done > 0;
+    }
+    /* PUSH SP stores the new SP on an 8086 and the old one from the 80286 on:
+     * the program's meaning depends on the processor. */
+    if (l->gpr == 16 && d->name_id == CDISASM_X86_NAME_PUSH && d->operand_count == 1 && p->type == CDISASM_OPERAND_REGISTER && p->reg == CDISASM_X86_REG_SP)
+        return error_at(l, XXDECOMPILER_UNSUPPORTED, "unsupported-semantics", "PUSH SP differs between the 8086 and later processors", d->address);
     if ((d->name_id == CDISASM_X86_NAME_SHLX || d->name_id == CDISASM_X86_NAME_SHRX || d->name_id == CDISASM_X86_NAME_SARX) && d->operand_count == 3) {
         const unsigned bits = p[0].size * 8;
         xdc_ir_id value = read_operand(l, p + 1, bits), count = read_operand(l, p + 2, bits);
@@ -3427,7 +3533,7 @@ static bool build(x64_lifter *l, size_t limit, size_t block_limit)
                 }
             }
             if (l->gpr == 16) {
-                if (!l->x87_carry[off]) l->es_data = false, l->seg_last = 0;
+                if (!l->x87_carry[off]) l->es_data = false, l->seg_last = 0, l->dirty_slots = 0;
                 l->seg_previous = l->seg_last;
                 l->seg_previous_register = l->seg_register;
                 l->seg_last = 0;
@@ -3623,7 +3729,7 @@ static bool prove_tables(x64_lifter *l, bool require_same)
                                                                                                     region_count, 0, &proof);
         /* A table byte that the loader changes (a relocation) is not one. */
         for (uint64_t k = 0; proved && l->gpr == 16 && o->image_valid && k < (uint64_t)proof.entries * (proof.element_bits / 8); k++)
-            if (!o->image_valid[(size_t)(o->segment_base - o->image_address + proof.table_base + k)]) {
+            if (o->image_valid[(size_t)(o->segment_base - o->image_address + proof.table_base + k)] != 1) {
                 proved = false;
                 proof.error = "jump-table element is relocated";
             }

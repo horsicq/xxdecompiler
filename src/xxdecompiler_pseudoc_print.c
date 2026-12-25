@@ -75,6 +75,7 @@ typedef struct source_printer {
     xdc_ir_id *phi_rereads;          /* DISPLAY: a PHI of equal reads is one re-read at its join. */
     bool sign_parent;                /* The expression being printed is an operand of a sign-inheriting operation. */
     bool untyped_argument;           /* The expression being printed is a call argument of undefined type. */
+    unsigned under_cast;             /* The expression being printed stands right after a cast to this many bits. */
     unsigned char *signed_results;   /* DISPLAY: undefined call results inferred int (arithmetic uses). */
     bool array_leaf;                 /* Printing the base of an array-pointer term itself. */
     xdc_type_id pointer_literal;     /* DISPLAY: declared pointer type a constant operand takes, or NONE. */
@@ -3720,9 +3721,19 @@ static bool split_store(source_printer *p, const split_plan *plan, unsigned leve
     }
     return true;
 }
+/* Half of a 64-bit value, which is printed with its own type. */
+static bool printed_half(const source_printer *p, const xdc_ast_expression *e)
+{
+    return display(p) && p->options->exact_negation && e->op == XDC_IR_EXTRACT && e->type.bits == 32 && p->ast.expressions[e->inputs[0]].type.bits > 32;
+}
 static bool cast_expression(source_printer *p, xdc_ast_id id, xdc_ir_type t, unsigned depth)
 {
-    if (display(p)) return xdc_append(&p->text, "(") && type(p, t) && xdc_append(&p->text, ")") && expression(p, id, 12, t, depth + 1);
+    if (t.kind == XDC_IR_INTEGER && t.bits == 32 && !t.is_signed && printed_half(p, p->ast.expressions + id)) return expression(p, id, 12, t, depth + 1);
+    if (display(p)) {
+        if (!xdc_append(&p->text, "(") || !type(p, t) || !xdc_append(&p->text, ")")) return false;
+        p->under_cast = t.kind == XDC_IR_INTEGER ? t.bits : 0;
+        return expression(p, id, 12, t, depth + 1);
+    }
     return xdc_append(&p->text, "(") && type(p, t) && xdc_append(&p->text, ")(") && expression(p, id, 0, t, depth + 1) && xdc_append(&p->text, ")");
 }
 static size_t padded_formal_read(source_printer *p, xdc_ast_id load, unsigned bits);
@@ -3742,8 +3753,28 @@ static bool exact_cast(source_printer *p, xdc_ast_id id, xdc_ir_type t, unsigned
 /* Whether the text of this operand has the type declared_expression_type
  * tells: it names a variable or an object. C computes in int at least, and
  * the cast a narrowing is printed with is not known here. */
-static bool stated_type(const source_printer *p, xdc_ast_id id)
+/* A read that is printed as the value a folded store wrote has the type of that
+ * value, not of the slot: false when `id` is none, or a constant, which is
+ * spelled in the view asked for. */
+static bool forwarded_value(source_printer *p, xdc_ast_id id, xdc_ast_id *value)
 {
+    if (!p->options->exact_negation || !p->load_forward || id >= p->ast.count) return false;
+    const xdc_ast_expression *e = p->ast.expressions + id;
+    if ((e->op != XDC_IR_LOAD && e->op != XDC_AST_LEAF) || e->source >= p->graph->node_count || p->load_forward[e->source] == XDC_IR_NONE) return false;
+    const xdc_ir_node *folded = p->graph->nodes + p->load_forward[e->source];
+    const uint32_t block = p->block;
+    const bool on_edge = p->on_edge;
+    p->block = folded->block;
+    p->on_edge = false;
+    *value = value_ast(p, folded->inputs[2]);
+    p->block = block;
+    p->on_edge = on_edge;
+    return *value != XDC_IR_NONE && *value != id && p->ast.expressions[*value].op != XDC_IR_CONSTANT;
+}
+static bool stated_type(source_printer *p, xdc_ast_id id)
+{
+    xdc_ast_id value;
+    for (unsigned i = 0; i < 16 && forwarded_value(p, id, &value); i++) id = value;
     while (id < p->ast.count && p->ast.expressions[id].op == XDC_IR_COPY) id = p->ast.expressions[id].inputs[0];
     if (id >= p->ast.count) return false;
     const xdc_ast_expression *e = p->ast.expressions + id;
@@ -3824,6 +3855,8 @@ static bool declared_pointer_type(source_printer *p, xdc_ast_id id, xdc_type_id 
 static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_type *out, unsigned depth)
 {
     if (id >= p->ast.count || depth > 512) return false;
+    xdc_ast_id value;
+    if (forwarded_value(p, id, &value)) return declared_expression_type(p, value, out, depth + 1);
     const xdc_ast_expression *e = p->ast.expressions + id;
     *out = e->type;
     if (display(p)) {
@@ -3833,12 +3866,6 @@ static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_ty
             *out = path.scalar;
             return true;
         }
-    }
-    /* A read spelled as the value stored before it has that value's type. */
-    if (p->options->exact_negation && p->load_forward && (e->op == XDC_IR_LOAD || e->op == XDC_AST_LEAF) && e->source < p->graph->node_count &&
-        p->load_forward[e->source] != XDC_IR_NONE) {
-        const xdc_ast_id value = value_ast(p, p->graph->nodes[p->load_forward[e->source]].inputs[2]);
-        return value != XDC_IR_NONE && value != id && declared_expression_type(p, value, out, depth + 1);
     }
     if (e->op == XDC_AST_LEAF) {
         xdc_ir_id variable = held_variable(p, e->source);
@@ -4306,6 +4333,8 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
     p->sign_parent = false;
     bool untyped_context = p->untyped_argument;
     p->untyped_argument = false;
+    const unsigned cast_width = p->under_cast;
+    p->under_cast = 0;
     bool array_leaf = p->array_leaf;
     p->array_leaf = false;
     xdc_type_id pointer_literal = p->pointer_literal;
@@ -4582,6 +4611,14 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
         char input[64];
         if (e.op == XDC_AST_LEAF && register_input(p, e.source, input, sizeof(input))) return xdc_append(&p->text, input);
     }
+    if (display(p) && p->options->exact_negation && parent && cast_width != e.type.bits && e.op == XDC_AST_LEAF && e.type.kind == XDC_IR_INTEGER && e.type.bits > 1 && e.source < p->graph->node_count &&
+        p->names[e.source]) {
+        /* A 32-bit update kept in the 64-bit variable of its loop: C would
+         * otherwise compute with all 64 bits. */
+        const xdc_ir_id held = held_variable(p, e.source);
+        if (held != XDC_IR_NONE && held != e.source && p->locals[held].kind == XDC_IR_INTEGER && p->locals[held].bits > e.type.bits)
+            return xdc_append(&p->text, "(") && type(p, integer_type(e.type.bits, false)) && xdc_append(&p->text, ")") && expression(p, id, 0, e.type, depth + 1);
+    }
     if (e.op == XDC_AST_LEAF && e.source < p->graph->node_count && p->graph->nodes[e.source].op == XDC_IR_SEGMENT_BASE) {
         if (!display(p)) return fail(p, "thread segment base has no executable source form", e.source);
         return xdc_append(&p->text, p->graph->nodes[e.source].immediate ? "in_GS_OFFSET" : "in_FS_OFFSET");
@@ -4607,8 +4644,10 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
             /* Bit 0: lazily evaluated use; bit 1: phi copy on a CFG edge. */
             p->load_conditional[e.source] |= (p->lazy_expression ? 1 : 0) | (p->on_edge ? 2 : 0);
         }
-        if (display(p) && p->graph->nodes[e.source].op == XDC_IR_PHI && p->locals[e.source].kind == XDC_IR_FLOAT && e.type.kind != XDC_IR_FLOAT)
-            return xdc_printf(&p->text, "FLOAT%u_RAW_BITS(%s)", p->locals[e.source].bits / 8, p->names[e.source]);
+        /* A variable of a floating phi, or the update stored in it. */
+        const xdc_ir_id kept = display(p) ? held_variable(p, e.source) : XDC_IR_NONE;
+        if (kept != XDC_IR_NONE && p->locals[kept].kind == XDC_IR_FLOAT && e.type.kind != XDC_IR_FLOAT)
+            return xdc_printf(&p->text, "FLOAT%u_RAW_BITS(%s)", p->locals[kept].bits / 8, p->names[e.source]);
         return (!display(p) || !p->byte_addresses || e.type.kind != XDC_IR_POINTER || xdc_append(&p->text, "(uintptr_t)")) && xdc_append(&p->text, p->names[e.source]);
     }
     if (e.op == XDC_IR_LOAD) {
@@ -4743,6 +4782,10 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
             symbol = " + -";
     }
     unsigned prec = precedence(&e);
+    /* Half of a 64-bit value is given its own width: the shift alone has the
+     * wide type, and beside a signed value C would compute in that. */
+    const bool half = printed_half(p, &e);
+    if (half) prec = 12;
     bool parens = prec < parent;
     if (parens && !xdc_append(&p->text, "(")) return false;
     bool ok = true;
@@ -4870,7 +4913,15 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
             ok = xdc_printf(&p->text, "xdc_ashr_%u(", e.type.bits) && expression(p, e.inputs[0], 0, operand, depth + 1) && xdc_append(&p->text, ", ") &&
                  expression(p, e.inputs[1], 0, p->ast.expressions[e.inputs[1]].type, depth + 1) && xdc_append(&p->text, ")");
         } else if (ok) {
-            if (wrap) ok = xdc_append(&p->text, "(uint64_t)(") && expression(p, e.inputs[0], 0, operand, depth + 1) && xdc_append(&p->text, ")");
+            /* What a right shift brings in is told by the operand's own width
+             * and sign, not by the type its text happens to have. */
+            const bool right_shift = wrap && exact && (e.op == XDC_IR_LSHR || e.op == XDC_IR_ASHR) && operand.kind == XDC_IR_INTEGER &&
+                                     (operand.bits == 8 || operand.bits == 16 || operand.bits == 32 || operand.bits == 64) &&
+                                     (e.op == XDC_IR_ASHR ? operand.bits == 64 || !left_known || declared_left.kind != XDC_IR_INTEGER || declared_left.bits != operand.bits || !declared_left.is_signed
+                                                          : operand.bits < 64 && (!left_known || declared_left.kind != XDC_IR_INTEGER || declared_left.bits != operand.bits || declared_left.is_signed));
+            if (right_shift)
+                ok = xdc_append(&p->text, e.op == XDC_IR_ASHR ? "(int64_t)" : "(uint64_t)") && exact_cast(p, e.inputs[0], integer_type(operand.bits, e.op == XDC_IR_ASHR), depth + 1);
+            else if (wrap) ok = xdc_append(&p->text, "(uint64_t)(") && expression(p, e.inputs[0], 0, operand, depth + 1) && xdc_append(&p->text, ")");
             else if (display(p) && ((compare && !pointer_compare && e.op != XDC_IR_EQ && e.op != XDC_IR_NE && p->ast.expressions[e.inputs[0]].op != XDC_IR_CONSTANT &&
                                      (!left_known || declared_left.is_signed != operand.is_signed)) ||
                                     ((e.op == XDC_IR_ASHR || (signed_compare && !pointer_compare)) && unsigned_factor(p, e.inputs[0])) ||
@@ -5146,8 +5197,12 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
             case XDC_IR_EXTRACT: {
                 bool saved = p->bitvector_arithmetic;
                 p->bitvector_arithmetic = true;
-                ok = xdc_append(&p->text, "(") && expression(p, e.inputs[0], 9, p->ast.expressions[e.inputs[0]].type, depth + 1) &&
-                     xdc_printf(&p->text, " >> %" PRIu64 ") & ", e.immediate) && literal(p, xdc_pc_width_mask(e.type.bits), integer_type(e.type.bits, false));
+                if (half)
+                    ok = xdc_append(&p->text, "(uint32_t)(") && expression(p, e.inputs[0], 9, p->ast.expressions[e.inputs[0]].type, depth + 1) &&
+                         xdc_printf(&p->text, " >> %" PRIu64 ")", e.immediate);
+                else
+                    ok = xdc_append(&p->text, "(") && expression(p, e.inputs[0], 9, p->ast.expressions[e.inputs[0]].type, depth + 1) &&
+                         xdc_printf(&p->text, " >> %" PRIu64 ") & ", e.immediate) && literal(p, xdc_pc_width_mask(e.type.bits), integer_type(e.type.bits, false));
                 p->bitvector_arithmetic = saved;
                 break;
             }
@@ -5424,6 +5479,14 @@ static bool fold_else_if(source_printer *p, size_t else_start, unsigned level)
     if (!ok) fail(p, "else-if presentation allocation failed", XDC_IR_NONE);
     return ok;
 }
+/* Behind a printed operand: the suffix of a decimal float constant. */
+static bool float_suffix(source_printer *p, xdc_ast_id id)
+{
+    const xdc_ast_expression *e = p->ast.expressions + id;
+    if (e->op != XDC_IR_CONSTANT || e->type.kind != XDC_IR_FLOAT || e->type.bits != 32 || !p->text.size) return true;
+    const char last = p->text.data[p->text.size - 1];
+    return (last != '.' && (last < '0' || last > '9')) || xdc_append(&p->text, "f");
+}
 /* FP expressions are leaves in the scalar AST: only this explicit emission
  * site evaluates them. EXEC helpers exchange raw bits and share guest MXCSR. */
 static bool fp_expression(source_printer *p, xdc_ir_id id, unsigned parent, unsigned depth)
@@ -5501,12 +5564,15 @@ static bool fp_expression(source_printer *p, xdc_ir_id id, unsigned parent, unsi
                 *operands[side] = value_ast(p, conversion->inputs[1]);
                 break;
             }
-        ok = expression(p, left, prec, p->ast.expressions[left].type, depth + 1) &&
+        /* A constant without a suffix makes C compute in double; that shows
+         * unless the result is stored as a float at once. */
+        const bool single = display(p) && p->options->exact_negation && n->type.bits == 32 && p->inline_fp[id];
+        ok = expression(p, left, prec, p->ast.expressions[left].type, depth + 1) && (!single || float_suffix(p, left)) &&
              xdc_append(&p->text, n->op == XDC_IR_FP_MUL   ? " * "
                                   : n->op == XDC_IR_FP_ADD ? " + "
                                   : n->op == XDC_IR_FP_DIV ? " / "
                                                            : " - ") &&
-             expression(p, right, prec + 1, p->ast.expressions[right].type, depth + 1);
+             expression(p, right, prec + 1, p->ast.expressions[right].type, depth + 1) && (!single || float_suffix(p, right));
     }
     return ok && (!parens || xdc_append(&p->text, ")"));
 }
@@ -5888,6 +5954,13 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
             if (definition != XDC_IR_NONE && definition < p->ast.count && held.kind == XDC_IR_INTEGER && held.bits &&
                 held.bits < p->ast.expressions[definition].type.bits)
                 definition = xdc_ast_narrow(&p->ast, definition, held.bits);
+            /* A floating variable takes the value, not its bits. */
+            if (definition != XDC_IR_NONE && definition < p->ast.count && held.kind == XDC_IR_FLOAT && p->ast.expressions[definition].type.kind != XDC_IR_FLOAT) {
+                const xdc_ast_expression *d = p->ast.expressions + definition;
+                if (d->op == XDC_IR_BITCAST && p->ast.expressions[d->inputs[0]].type.kind == XDC_IR_FLOAT && p->ast.expressions[d->inputs[0]].type.bits == held.bits)
+                    definition = d->inputs[0];
+                else definition = d->type.bits == held.bits ? xdc_ast_reinterpret(&p->ast, definition, held) : XDC_IR_NONE;
+            }
             if (definition == XDC_IR_NONE) return fail(p, p->ast.error ? p->ast.error : "merged loop update has no source form", (xdc_ir_id)i);
             if (!indent(p, level) || !xdc_printf(&p->text, "%s = ", p->names[i]) || !expression(p, definition, 0, held, 0) || !xdc_append(&p->text, ";\n")) return false;
         } else if (n->op == XDC_IR_STORE && display(p) && !private_store(p, i) && (bitfield_handled = bitfield_store(p, (xdc_ir_id)i, level)) != 0) {
@@ -6244,7 +6317,7 @@ static bool body(source_printer *p)
                     if (!xdc_printf(&p->text, "    goto block_%u;\n", p->goto_target[cut])) return false;
                     break;
                 }
-                if (!xdc_append(&p->text, "    __builtin_unreachable();\n")) return false;
+                if (!xdc_append(&p->text, block->trap ? "    __builtin_trap();\n" : "    __builtin_unreachable();\n")) return false;
                 break;
             }
             default: return fail(p, "unterminated source block", XDC_IR_NONE);
@@ -8262,7 +8335,7 @@ static bool structured_at(source_printer *p, uint32_t block, uint32_t stop, unsi
     if (b->terminator == XDC_IR_RETURN) {
         return return_statement(p, b, level);
     }
-    if (b->terminator == XDC_IR_NORETURN) return indent(p, level) && xdc_append(&p->text, "__builtin_unreachable();\n");
+    if (b->terminator == XDC_IR_NORETURN) return indent(p, level) && xdc_append(&p->text, b->trap ? "__builtin_trap();\n" : "__builtin_unreachable();\n");
     if (b->terminator == XDC_IR_JUMP) {
         if (b->successors[0] != stop && !p->emitted[b->successors[0]]) {
             loop = xdc_loops_by_header(&p->loops, b->successors[0]);

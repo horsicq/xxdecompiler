@@ -128,6 +128,10 @@ typedef enum xxdecompiler_mode {
 #define XDM_DOS16(id, name, compiler, optimization, convention, model, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_dos16.def"
 #undef XDM_DOS16
+    /* C compiled for RISC-V and MIPS: XXDECOMPILER_MODE_RISCV64_GCC_C_O2_1520. */
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_risc.def"
+#undef XDM_LINUX
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 

@@ -48,6 +48,7 @@ xxdecompiler_status xdc_source_machine_decompile(const xxdecompiler_source_funct
     const bool imaged = f->image_code && f->image_size && f->image_address <= UINT32_MAX;
     const xdc_m68k_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, machine.abi, machine.cpu020};
     const xdc_m68k_image body = {f->code, f->code_valid, f->code_size, f->address, machine.abi, machine.cpu020};
+    if (imaged) machine.image = image;
     machine_callees *bound = calloc(1, sizeof(*bound));
     if (!bound) return machine_error(r, XXDECOMPILER_OUT_OF_MEMORY, "validation", "resource-limit", "callee allocation", 0, NULL);
     size_t count = f->callee_count;
@@ -61,6 +62,7 @@ xxdecompiler_status xdc_source_machine_decompile(const xxdecompiler_source_funct
     uint64_t targets[64];
     size_t target_count = 0;
     const char *problem = NULL;
+    char why[160];
     if (f->infer_unknown_callees && !xdc_m68k_direct_call_targets(&body, targets, 64, &target_count, &problem)) {
         free(bound);
         return machine_error(r, XXDECOMPILER_UNSUPPORTED, "calls", "missing-prototype", problem ? problem : "direct call target scan", 0, NULL);
@@ -75,16 +77,19 @@ xxdecompiler_status xdc_source_machine_decompile(const xxdecompiler_source_funct
         }
         xxdecompiler_source_callee *c = bound->callees + count;
         xdc_x86_callee_contract contract;
-        bool a0 = false;
+        xdc_m68k_callee more;
         if (!imaged || targets[t] < f->image_address || targets[t] - f->image_address >= f->image_size) {
             problem = "a call leaves the image: explicit callee prototype";
             break;
         }
-        if (!xdc_m68k_callee_scan(&image, targets[t], &contract, &a0)) {
+        if (!xdc_m68k_callee_scan(&image, targets[t], &contract, &more)) {
             problem = "callee body scan allocation";
             break;
         }
-        if (!contract.complete) problem = "the callee's body cannot be followed for its arguments";
+        if (!contract.complete) {
+            snprintf(why, sizeof(why), "the callee's body cannot be followed for its arguments (%s)", more.problem ? more.problem : "unknown");
+            problem = why;
+        } else if (more.registers) problem = "the callee takes an argument in a register";
         else if (contract.frame_address) problem = "the callee takes the address of its argument area (variadic)";
         else if (contract.stack_slots > 16) problem = "the callee takes more than sixteen argument cells";
         if (problem) break;
@@ -108,16 +113,19 @@ xxdecompiler_status xdc_source_machine_decompile(const xxdecompiler_source_funct
         xxdecompiler_source_callee *c = bound->callees + i;
         xdc_x86_callee_contract contract;
         bool a0 = machine.abi == XDC_M68K_ABI_CC68K;
+        uint32_t changed = 0;
         if (imaged && c->address >= f->image_address && c->address - f->image_address < f->image_size) {
-            bool taken = false;
-            if (!xdc_m68k_callee_scan(&image, c->address, &contract, &taken)) {
+            xdc_m68k_callee more;
+            if (!xdc_m68k_callee_scan(&image, c->address, &contract, &more)) {
                 problem = "callee body scan allocation";
                 break;
             }
-            if (contract.complete) a0 = taken;
+            if (contract.complete) a0 = more.a0, changed = more.changed;
         }
         c->runtime_helper = a0 ? XDC_M68K_CALLEE_A0 : 0;
         if (i >= f->callee_count || !c->clobbered_registers) c->clobbered_registers = xdc_m68k_volatile(machine.abi);
+        /* What its body leaves changed, whatever the convention promises. */
+        c->clobbered_registers |= changed & UINT32_C(0xffef);
         for (size_t j = 0; j < c->parameter_count; j++)
             if (!c->parameters || c->parameters[j].register_index < XXDECOMPILER_SOURCE_X64_STACK0 || c->parameters[j].register_index > XXDECOMPILER_SOURCE_X64_STACK15)
                 problem = "a 68000 callee parameter is a stack slot";
@@ -150,11 +158,11 @@ bool xdc_source_machine_own(const xxdecompiler_source_function *f, xdc_x86_calle
     if (m->kind == XDC_SOURCE_MACHINE_I8080) {
         const xdc_i80_image function = {f->code, f->code_valid, f->code_size, f->address, m->abi};
         unsigned how;
-        return xdc_i80_callee_scan(&m->program, &function, f->address, own, &how);
+        const char *why;
+        return xdc_i80_callee_scan(&m->program, &function, f->address, false, own, &how, &why);
     }
     const xdc_m68k_image body = {f->code, f->code_valid, f->code_size, f->address, m->abi, m->cpu020};
-    bool a0;
-    if (!xdc_m68k_callee_scan(&body, f->address, own, &a0)) return false;
+    if (!xdc_m68k_own_scan(&m->image, &body, own)) return false;
     /* What the walk could not follow, the lifter refuses with its reason. */
     return true;
 }

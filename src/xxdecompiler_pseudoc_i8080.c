@@ -92,8 +92,25 @@ typedef struct i80_frame {
     int32_t sp;
     i80_value hl, de;
     uint8_t held;      /* Pushed cells that hold a frame address. */
+    uint16_t defined;  /* Written since the entry: bit r for register R_r, then Z, CY and S. */
+    /* The cells [dead_low, dead_high) went to a callee as its arguments: they
+     * are its own to write, so what they hold is not what was pushed. */
+    int32_t dead_low, dead_high;
     int32_t cell[6], cell_at[6];
 } i80_frame;
+/* The functions being followed, each for the one above it. */
+typedef struct i80_chain {
+    struct i80_chain *up;
+    unsigned target; /* The program's address. */
+    unsigned room;   /* The fewest cells a call of it from below has pushed. */
+    unsigned depth;
+    unsigned *budget;
+} i80_chain;
+typedef struct i80_summary {
+    bool complete, returns, result, entered, bc_changed;
+    unsigned slots;
+    const char *problem;
+} i80_summary;
 typedef struct i80_code {
     const uint8_t *code, *valid;
     size_t size;
@@ -109,6 +126,14 @@ typedef struct i80_code {
     bool entered, returns, result;
     int32_t base; /* The stack pointer where the body's own pushes begin. */
     unsigned slots;
+    /* A callee, followed for what it takes and leaves: its own calls are
+     * followed too, and a register read before it is written is refused. */
+    bool callee, bc_written;
+    i80_chain *chain;
+    uint8_t *called; /* By instruction: the call was followed; the cells it takes, plus 1. */
+    /* The lifter's callees, for the cells each takes. */
+    const xdc_x64_callee *callees;
+    size_t callee_count;
 } i80_code;
 static void i80_free(i80_code *c)
 {
@@ -116,6 +141,8 @@ static void i80_free(i80_code *c)
     free(c->where);
     free(c->frames);
     free(c->map);
+    free(c->called);
+    c->called = NULL;
     c->insns = NULL;
     c->where = NULL;
     c->frames = NULL;
@@ -255,7 +282,8 @@ static bool i80_walk(i80_code *c, size_t limit)
     c->where = calloc(c->capacity, sizeof(*c->where));
     c->frames = calloc(c->capacity, sizeof(*c->frames));
     c->map = malloc((c->size + 1) * sizeof(*c->map));
-    if (!c->insns || !c->where || !c->frames || !c->map) return false;
+    c->called = calloc(c->capacity, 1);
+    if (!c->insns || !c->where || !c->frames || !c->map || !c->called) return false;
     for (size_t i = 0; i <= c->size; i++) c->map[i] = XDC_IR_NONE;
     if (!i80_enqueue(c, c->address - XDC_I80_MEMORY, c->address)) return false;
     for (size_t i = 0; i < c->count; i++) {
@@ -334,6 +362,12 @@ static bool through_hl(i80_code *c, const i80_frame *s, unsigned bytes, uint32_t
     if (s->hl.kind == V_MIXED || (s->hl.kind == V_FRAME && !whole(&s->hl))) return i80_problem(c, "an address that is the frame's on one path only", where);
     if (s->hl.kind != V_FRAME) return true;
     if (!frame_cell(s->hl.at, bytes, &x86, &slot)) return i80_problem(c, "a frame access lies across two cells", where);
+    /* csave's own cells: the saved BC under the return address, and below the
+     * locals the stack pointer to return to and the address of cret. */
+    if (c->entered && s->hl.at < 0 && s->hl.at + (int32_t)bytes > c->base && (s->hl.at < c->base + 4 || s->hl.at + (int32_t)bytes > -2))
+        return i80_problem(c, "an access of a cell csave made", where);
+    if (s->dead_low < s->dead_high && s->hl.at < s->dead_high && s->hl.at + (int32_t)bytes > s->dead_low)
+        return i80_problem(c, "a cell that went to a callee as its argument is used after the call", where);
     if (slot > c->slots) c->slots = slot;
     return true;
 }
@@ -375,11 +409,153 @@ static bool byte_write(i80_code *c, i80_frame *s, unsigned reg, uint32_t where)
     if (reg == R_H || reg == R_L) s->result = true;
     return true;
 }
+enum { D_BC = 0x03, D_DE = 0x0c, D_HL = 0x30, D_A = 0x80, D_Z = 0x100, D_CY = 0x200, D_S = 0x400, D_FLAGS = 0x700 };
+static const uint16_t defined_pair[4] = {D_BC, D_DE, D_HL, 0};
+static unsigned defined_byte(unsigned reg)
+{
+    return reg == R_M ? D_HL : reg == R_IMM ? 0 : 1u << reg;
+}
+/* A callee reads these: what it has not written came from its caller, and a
+ * prototype of stack cells cannot say so. */
+static bool taken(i80_code *c, const i80_frame *s, unsigned bits, uint32_t where)
+{
+    return !c->callee || (s->defined & bits) == bits || i80_problem(c, "the function takes an argument in a register", where);
+}
+static void given(i80_code *c, i80_frame *s, unsigned bits)
+{
+    s->defined |= (uint16_t)bits;
+    if (bits & D_BC) c->bc_written = true;
+}
+static bool i80_summarize(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, bool callee, i80_chain *up, unsigned *budget, i80_summary *out);
+/* A call in a callee: what it calls is followed as it is. */
+static bool nested_call(i80_code *c, size_t i, const i80_frame *s)
+{
+    const unsigned target = c->insns[i].imm;
+    const uint32_t where = c->where[i];
+    const unsigned pushed = s->sp < c->base ? (unsigned)(c->base - s->sp) / 2 : 0;
+    if (c->called[i]) return true;
+    for (i80_chain *k = c->chain; k; k = k->up)
+        if (k->target == target) {
+            /* It is being followed: what it takes is known when that ends. */
+            if (pushed < k->room) k->room = pushed;
+            c->called[i] = (uint8_t)(1 + (pushed < 16 ? pushed : 16)); /* All it can have taken. */
+            return true;
+        }
+    const xdc_i80_image *p = c->program;
+    const uint64_t address = (uint64_t)XDC_I80_MEMORY + target;
+    i80_summary n;
+    if (!p || !p->code || !c->chain || address < p->address || address - p->address >= p->size) return i80_problem(c, "a call that leaves the program", where);
+    if (!i80_summarize(p, p, address, true, c->chain, c->chain->budget, &n)) return false;
+    if (!n.complete) return i80_problem(c, "a function it calls cannot be followed", where);
+    if (n.slots > pushed) return i80_problem(c, "a call takes more arguments than the function pushed", where);
+    /* The cells it takes are its own to write. */
+    for (unsigned k = 0; k < s->held; k++)
+        if (s->cell[k] < s->sp + 2 * (int32_t)n.slots) return i80_problem(c, "the address of a local is passed to a function", where);
+    if (n.bc_changed) c->bc_written = true;
+    c->called[i] = (uint8_t)(1 + n.slots);
+    return true;
+}
+static bool frame_move(i80_code *c, size_t i, i80_frame *s);
 static bool frame_step(i80_code *c, size_t i, i80_frame *s)
+{
+    if (!frame_move(c, i, s)) return false;
+    /* What the stack pointer has passed is nobody's. */
+    if (s->dead_low < s->sp) s->dead_low = s->sp;
+    if (s->dead_low >= s->dead_high) s->dead_low = s->dead_high = 0;
+    return true;
+}
+static bool frame_move(i80_code *c, size_t i, i80_frame *s)
 {
     const i80_insn *x = c->insns + i;
     const uint32_t where = c->where[i];
     i80_value *v;
+    /* What the instruction reads of the registers and flags, and writes. */
+    switch (x->op) {
+        case I_ENTER: given(c, s, D_DE | D_HL | D_CY); break;
+        case I_MOV:
+            if (!taken(c, s, defined_byte(x->b) | (x->a == R_M ? D_HL : 0), where)) return false;
+            if (x->a != R_M) given(c, s, 1u << x->a);
+            break;
+        case I_MVI:
+            if (x->a == R_M && !taken(c, s, D_HL, where)) return false;
+            if (x->a != R_M) given(c, s, 1u << x->a);
+            break;
+        case I_LXI: given(c, s, defined_pair[x->a]); break;
+        case I_LDA: given(c, s, D_A); break;
+        case I_STA:
+            if (!taken(c, s, D_A, where)) return false;
+            break;
+        case I_LHLD: given(c, s, D_HL); break;
+        case I_SHLD:
+        case I_SPHL:
+            if (!taken(c, s, D_HL, where)) return false;
+            break;
+        case I_XCHG: s->defined = (uint16_t)((s->defined & ~(D_DE | D_HL)) | (s->defined & D_DE) << 2 | (s->defined & D_HL) >> 2); break;
+        case I_ALU:
+            /* A - A and A ^ A read nothing. */
+            if (!(x->b == R_A && (x->a == 2 || x->a == 5)) && !taken(c, s, D_A | defined_byte(x->b), where)) return false;
+            given(c, s, D_FLAGS | (x->a == 7 ? 0 : D_A));
+            break;
+        case I_INR:
+        case I_DCR:
+            if (!taken(c, s, defined_byte(x->a), where)) return false;
+            given(c, s, D_Z | D_S | (x->a == R_M ? 0 : 1u << x->a));
+            break;
+        case I_INX:
+        case I_DCX:
+            if (!taken(c, s, defined_pair[x->a], where)) return false;
+            given(c, s, defined_pair[x->a]);
+            break;
+        case I_DAD:
+            if (!taken(c, s, D_HL | defined_pair[x->a], where)) return false;
+            given(c, s, D_CY);
+            break;
+        case I_JCC:
+            if (!taken(c, s, x->a < 2 ? D_Z : x->a < 4 ? D_CY : D_S, where)) return false;
+            break;
+        case I_PUSH:
+            if (!taken(c, s, defined_pair[x->a], where)) return false;
+            break;
+        case I_POP: given(c, s, defined_pair[x->a]); break;
+        case I_LOAD16:
+            if (!taken(c, s, D_HL, where)) return false;
+            given(c, s, defined_pair[x->a] | (x->a == P_HL ? D_A : 0));
+            break;
+        case I_STORE16:
+            if (!taken(c, s, D_HL | defined_pair[x->a], where)) return false;
+            break;
+        case I_HELPER:
+            if (!taken(c, s, D_HL | (x->a < H_CM ? D_DE : 0), where)) return false;
+            given(c, s, D_DE | D_HL | D_A | D_FLAGS);
+            break;
+        case I_SWITCH:
+            if (!taken(c, s, D_HL, where)) return false;
+            given(c, s, D_DE | D_HL | D_A | D_FLAGS);
+            break;
+        case I_CALL: {
+            unsigned slots = 0;
+            if (c->callee && !nested_call(c, i, s)) return false;
+            if (c->callee) slots = c->called[i] - 1u;
+            for (size_t k = 0; !c->callee && k < c->callee_count; k++)
+                if (c->callees[k].address == (uint64_t)XDC_I80_MEMORY + x->imm)
+                    for (size_t j = 0; j < c->callees[k].parameter_count; j++)
+                        if (c->callees[k].parameters[j].reg >= 64 && c->callees[k].parameters[j].reg < 80 && c->callees[k].parameters[j].reg - 63u > slots)
+                            slots = c->callees[k].parameters[j].reg - 63u;
+            if (slots) {
+                const int32_t end = s->sp + 2 * (int32_t)slots;
+                if (s->dead_low < s->dead_high && s->sp < s->dead_high && end > s->dead_low)
+                    return i80_problem(c, "a cell that went to a callee as its argument is used after the call", where);
+                if (s->dead_low >= s->dead_high) s->dead_low = s->sp, s->dead_high = end;
+                else {
+                    if (s->sp < s->dead_low) s->dead_low = s->sp;
+                    if (end > s->dead_high) s->dead_high = end;
+                }
+            }
+            given(c, s, D_DE | D_HL | D_A | D_FLAGS);
+            break;
+        }
+        default: break;
+    }
     switch (x->op) {
         case I_NOP:
         case I_JMP:
@@ -521,6 +697,13 @@ static bool frame_merge(i80_code *c, size_t to, const i80_frame *s, bool *change
         if (t->cell[k] != s->cell[k] || t->cell_at[k] != s->cell_at[k]) return i80_problem(c, "the stack depth differs between two paths", c->where[to]);
     value_merge(&t->hl, &s->hl, changed);
     value_merge(&t->de, &s->de, changed);
+    if (t->defined & ~s->defined) t->defined &= s->defined, *changed = true;
+    if (s->dead_low < s->dead_high && (t->dead_low >= t->dead_high || s->dead_low < t->dead_low || s->dead_high > t->dead_high)) {
+        if (t->dead_low >= t->dead_high) t->dead_low = s->dead_low, t->dead_high = s->dead_high;
+        if (s->dead_low < t->dead_low) t->dead_low = s->dead_low;
+        if (s->dead_high > t->dead_high) t->dead_high = s->dead_high;
+        *changed = true;
+    }
     if (t->result && !s->result) t->result = false, *changed = true;
     return true;
 }
@@ -554,9 +737,14 @@ static bool i80_frames(i80_code *c)
     if (!c->returns) c->result = false;
     return true;
 }
-static bool i80_open(i80_code *c, const xdc_i80_image *program, const uint8_t *code, const uint8_t *valid, size_t size, uint64_t address, size_t limit)
+static bool i80_open(i80_code *c, const xdc_i80_image *program, const uint8_t *code, const uint8_t *valid, size_t size, uint64_t address, size_t limit, i80_chain *chain,
+                     const xdc_x64_callee *callees, size_t callee_count)
 {
     memset(c, 0, sizeof(*c));
+    c->callees = callees;
+    c->callee_count = callee_count;
+    c->callee = chain != NULL;
+    c->chain = chain;
     c->code = code;
     c->valid = valid;
     c->size = size;
@@ -577,9 +765,9 @@ uint32_t xdc_i80_preserved(void)
 {
     return UINT32_C(0xffef) & ~xdc_i80_volatile();
 }
-bool xdc_i80_callee_scan(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, xdc_x86_callee_contract *contract, unsigned *how)
+bool xdc_i80_callee_scan(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, bool callee, xdc_x86_callee_contract *contract, unsigned *how, const char **why)
 {
-    i80_code c;
+    *why = NULL;
     memset(contract, 0, sizeof(*contract));
     *how = 0;
     if (target < body->address || target - body->address >= body->size) return true;
@@ -596,24 +784,51 @@ bool xdc_i80_callee_scan(const xdc_i80_image *program, const xdc_i80_image *body
             return true;
         }
     }
+    unsigned budget = 4000;
+    i80_summary n;
+    if (!i80_summarize(program, body, target, callee, NULL, &budget, &n)) return false;
+    contract->complete = n.complete;
+    contract->path_lost = !n.complete;
+    *why = n.problem;
+    if (n.complete) {
+        contract->stack_slots = n.slots;
+        for (unsigned j = 0; j < n.slots && j < 16; j++) contract->stack_bits[j] = 16;
+        contract->integer_slots = n.slots >= 32 ? UINT32_MAX : (1u << n.slots) - 1;
+        contract->returns = n.returns;
+        contract->result_bits = n.returns && n.result ? 32 : 0;
+        contract->stack_pop_known = true;
+        /* BC is kept by a function that never writes it, or goes through
+         * csave and cret. */
+        contract->gpr_written = xdc_i80_volatile() | (callee && n.bc_changed ? 1u << VAR_BC : 0);
+        if (n.entered) *how = XDC_I80_CALLEE_CRET;
+    }
+    return true;
+}
+/* What the body at target takes and leaves. False only when memory ran out. */
+static bool i80_summarize(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, bool callee, i80_chain *up, unsigned *budget, i80_summary *out)
+{
+    i80_code c;
+    i80_chain link = {up, (unsigned)(target - XDC_I80_MEMORY) & 0xffff, UINT32_MAX, up ? up->depth + 1 : 0, budget};
+    memset(out, 0, sizeof(*out));
+    if (link.depth > 12 || !*budget) {
+        out->problem = "its calls go too deep to follow";
+        return true;
+    }
+    --*budget;
     const size_t offset = (size_t)(target - body->address);
-    const bool ok = i80_open(&c, program, body->code + offset, body->valid ? body->valid + offset : NULL, body->size - offset, target, 100000);
+    const bool ok = i80_open(&c, program, body->code + offset, body->valid ? body->valid + offset : NULL, body->size - offset, target, 100000, callee ? &link : NULL, NULL, 0);
     if (!ok && !c.problem) {
         i80_free(&c);
         return false;
     }
-    contract->complete = ok;
-    contract->path_lost = !ok;
-    if (ok) {
-        contract->stack_slots = c.slots;
-        for (unsigned j = 0; j < c.slots && j < 16; j++) contract->stack_bits[j] = 16;
-        contract->integer_slots = c.slots >= 32 ? UINT32_MAX : (1u << c.slots) - 1;
-        contract->returns = c.returns;
-        contract->result_bits = c.returns && c.result ? 32 : 0;
-        contract->stack_pop_known = true;
-        contract->gpr_written = xdc_i80_volatile();
-        if (c.entered) *how = XDC_I80_CALLEE_CRET;
-    }
+    /* A call of it from inside itself was taken to push what it takes. */
+    out->complete = ok && c.slots <= link.room;
+    out->problem = ok ? out->complete ? NULL : "it calls itself with fewer cells than it takes" : c.problem;
+    out->slots = c.slots;
+    out->returns = c.returns;
+    out->result = c.result;
+    out->entered = c.entered;
+    out->bc_changed = !c.entered && c.bc_written;
     i80_free(&c);
     return true;
 }
@@ -837,7 +1052,7 @@ static bool lift_call(i80_lifter *l, uint32_t target)
         if (registers) value = pair_read(l, p->reg == 64 ? P_DE : P_HL);
         else {
             const int32_t at = s->sp + 2 * (int32_t)(p->reg - 64);
-            if (at + 2 > 0) return i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "a call takes more arguments than the function pushed", where);
+            if (at + 2 > l->c.base) return i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "a call takes more arguments than the function pushed", where);
             for (unsigned k = 0; k < s->held; k++)
                 if (s->cell[k] == at) return i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "the address of a local is passed to a function", where);
             value = load(l, stack_address(l, at), 16);
@@ -859,6 +1074,8 @@ static bool lift_call(i80_lifter *l, uint32_t target)
         if (!xdc_ir_write(l->g, XDC_X64_MEMORY, xdc_ir_make(l->g, XDC_IR_MEMORY_CLOBBER, i_memory(), deps, 2, 0, i_origin(l, 0)))) return false;
     }
     if (!flags_unknown(l) || !xdc_ir_write(l->g, VAR_DE, undefined(l, 32, VAR_DE)) || !xdc_ir_write(l->g, VAR_A, undefined(l, 32, VAR_A))) return false;
+    /* A callee that writes BC and does not go through csave and cret. */
+    if ((callee->clobbered_registers >> VAR_BC & 1) && !xdc_ir_write(l->g, VAR_BC, undefined(l, 32, VAR_BC))) return false;
     if (type.kind == XDC_IR_MEMORY) {
         if (!xdc_ir_write(l->g, VAR_HL, undefined(l, 32, VAR_HL))) return false;
     } else {
@@ -987,12 +1204,16 @@ static bool lift(i80_lifter *l)
             return pair_write(l, x->a, bin(l, x->op == I_INX ? XDC_IR_ADD : XDC_IR_SUB, 16, pair_read(l, x->a), cst(l, 16, 1)));
         case I_DAD:
             /* A frame address is not held in the variable: it is known. */
-            if (x->a == P_SP) return pair_write(l, P_HL, cst(l, 16, 0));
+            /* The carry is that of the stack pointer's number, which nothing here states. */
+            if (x->a == P_SP) return pair_write(l, P_HL, cst(l, 16, 0)) && xdc_ir_write(l->g, XDC_X64_CF, undefined(l, 1, XDC_X64_CF));
             a = pair_read(l, P_HL);
             b = pair_read(l, x->a);
             return pair_write(l, P_HL, bin(l, XDC_IR_ADD, 16, a, b)) && xdc_ir_write(l->g, XDC_X64_CF, bin(l, XDC_IR_ADD_CARRY, 1, a, b));
         case I_PUSH: return store(l, stack_address(l, s->sp - 2), pair_read(l, x->a));
-        case I_POP: return pair_write(l, x->a, load(l, stack_address(l, s->sp), 16));
+        case I_POP:
+            /* A cell a callee took: what it holds is the callee's. */
+            if (s->dead_low < s->dead_high && s->sp < s->dead_high && s->sp + 2 > s->dead_low) return xdc_ir_write(l->g, pair_variable[x->a], undefined(l, 32, pair_variable[x->a]));
+            return pair_write(l, x->a, load(l, stack_address(l, s->sp), 16));
         case I_SPHL: return true;
         case I_LOAD16:
             r = load(l, hl_address(l, 2, 0), 16);
@@ -1042,7 +1263,7 @@ bool xdc_i80_lift(const xdc_i80_input *input, const xxdecompiler_options *option
     l.current = SIZE_MAX;
     const size_t limit = options && options->max_instructions ? options->max_instructions : 100000, block_limit = options && options->max_blocks ? options->max_blocks : 4096;
     if (limit > 1000000 || block_limit > 65536) return i_error(&l, XXDECOMPILER_INVALID_ARGUMENT, "metadata", "invalid graph limits", (uint32_t)in->address);
-    if (!i80_open(&l.c, &input->image, in->code, in->code_valid, in->code_size, in->address, limit)) {
+    if (!i80_open(&l.c, &input->image, in->code, in->code_valid, in->code_size, in->address, limit, NULL, in->callees, in->callee_count)) {
         const bool decode = l.c.problem && !strcmp(l.c.problem, "an instruction this decompiler does not describe");
         i_error(&l, l.c.problem ? XXDECOMPILER_UNSUPPORTED : XXDECOMPILER_OUT_OF_MEMORY, !l.c.problem ? "resource-limit" : decode ? "unsupported-semantics" : "stack-allocation",
                 l.c.problem ? l.c.problem : "instruction allocation", l.c.problem ? l.c.problem_at : (uint32_t)in->address);

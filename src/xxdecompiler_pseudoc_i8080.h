@@ -29,12 +29,25 @@
  * argument, a 16-bit cell at 2 + 2k, is the x86 argument cell at 4 + 4k. A
  * frame address is never a number of the program in this model, so a
  * function that uses one as a value (stores it, passes it, indexes it with a
- * value that is not constant) is refused.
+ * value that is not constant) is refused. The carry DAD SP leaves is that of
+ * the stack pointer's number and is undefined here.
+ *
+ * Calls. A callee is followed through its instructions, and so is every
+ * function it calls (to a depth, else it is refused). It is refused when it
+ * reads a register or a flag before writing it (an argument in a register:
+ * the library's routines written in assembly), when a function it calls
+ * takes cells this one did not push (bdos, whose .asave reads its caller's
+ * arguments), or when it cannot be followed. BC comes back as it went in
+ * from a callee that never writes it or that goes through csave and cret;
+ * from any other the caller holds BC as destroyed.
  *
  * Aztec C (Manx, CP/M-80, 8080 code). A function begins LXI D,-locals;
  * CALL csave, which saves BC, makes room for the locals and pushes the address
  * of cret, where the function's RET goes: it restores the stack pointer and
- * BC, and sets Z from the result in HL. Arithmetic the 8080 has no
+ * BC, and sets Z from the result in HL. The cells csave fills (BC under the
+ * return address; under the locals the stack pointer to return to and the
+ * address of cret) are not the function's: one that reads or writes them is
+ * refused. Arithmetic the 8080 has no
  * instruction for is a call of a support routine with its operands in DE
  * (left) and HL (right) and its result in HL, Z set when that is 0. csave,
  * cret and the routines are recognised by their bytes as C.LIB 1.06D holds
@@ -66,7 +79,12 @@ extern const char *const xdc_i80_register_names[16];
 /* What the body at target takes and leaves. *how is XDC_I80_CALLEE_REGISTERS
  * for a division routine of the library, XDC_I80_CALLEE_CRET for a function
  * that returns through cret, or 0. False only on allocation failure. */
-bool xdc_i80_callee_scan(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, xdc_x86_callee_contract *, unsigned *how);
+/* callee: it is followed as a function another calls, its own calls with it;
+ * what a prototype of stack cells cannot state (an argument in a register, a
+ * cell of its caller's taken by what it calls) leaves the contract incomplete,
+ * and BC is in gpr_written when it does not come back as it went in. *why is
+ * what stopped an incomplete one, or NULL. */
+bool xdc_i80_callee_scan(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, bool callee, xdc_x86_callee_contract *, unsigned *how, const char **why);
 /* Every target of a CALL the function leaves as a call. */
 bool xdc_i80_direct_call_targets(const xdc_i80_image *program, const xdc_i80_image *function, uint64_t *targets, size_t capacity, size_t *count, const char **problem);
 #endif

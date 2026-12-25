@@ -24,6 +24,11 @@ typedef struct xdc_signature_contract {
      * its low bits, or nothing. Argument types then never conflict: a register
      * demanded as two kinds is a plain integer. NULL to infer it. */
     const xdc_ir_type *settled;
+    /* The first argument arrives where the result goes, on a 64-bit target
+     * whose narrow results all fill the register. */
+    bool argument_result;
+    bool neutral_result;      /* A whole register returned says nothing about a pointer passed in. */
+    unsigned return_high;     /* Holds the high half of a result of two registers, or 0. */
 } xdc_signature_contract;
 typedef struct xdc_signature_parameter {
     unsigned reg;

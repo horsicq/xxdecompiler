@@ -236,6 +236,18 @@ static unsigned scalar_format(const scan *s, const cdisasm_instruction *d, const
         default: return 64;
     }
 }
+static bool integer_vector(const cdisasm_instruction *d)
+{
+    switch (d->name_id) {
+        case CDISASM_X86_NAME_PUNPCKLDQ:
+        case CDISASM_X86_NAME_PINSRD:
+        case CDISASM_X86_NAME_PINSRQ:
+        case CDISASM_X86_NAME_PINSRW:
+        case CDISASM_X86_NAME_PUNPCKLBW:
+        case CDISASM_X86_NAME_PUNPCKLWD: return true;
+        default: return false;
+    }
+}
 /* The memory operand is one of the splatted masks that negate a scalar or
  * clear its sign. */
 static bool sign_mask(const scan *s, const cdisasm_instruction *d)
@@ -260,6 +272,28 @@ static bool scan_body(const xdc_x86_image *, uint64_t target, xdc_x86_callee_con
                       unsigned *budget);
 /* The inputs of a direct target that this path has not written are inputs
  * here as well. */
+/* Real mode: the code segment of a body that is entered by far calls, from
+ * the calls themselves (9A offset segment, the segment a relocated word where
+ * the image says which words are): the linear address the segment starts at.
+ * False when no call names the body or two name it through different
+ * segments. A body's near jumps and calls wrap in its own segment, which is
+ * not the one of the code that calls it. */
+static bool real_far_segment(const xdc_x86_image *image, uint64_t target, uint64_t *segment)
+{
+    bool found = false;
+    if (target < image->address) return false;
+    const uint64_t linear = target - image->address;
+    for (size_t i = 0; i + 5 <= image->size; i++) {
+        if (image->code[i] != 0x9a) continue;
+        if (image->valid && (image->valid[i] != 1 || image->valid[i + 1] != 1 || image->valid[i + 2] != 1 || image->valid[i + 3] != 2 || image->valid[i + 4] != 2)) continue;
+        const uint64_t offset = image->code[i + 1] | (uint64_t)image->code[i + 2] << 8, base = (image->code[i + 3] | (uint64_t)image->code[i + 4] << 8) * 16;
+        if (base + offset != linear) continue;
+        if (found && *segment != image->address + base) return false;
+        *segment = image->address + base;
+        found = true;
+    }
+    return found;
+}
 static bool nested(scan *s, scan_state *state, uint64_t target, bool tail, bool near_call)
 {
     const unsigned slot = s->image->mode / 8;
@@ -272,7 +306,7 @@ static bool nested(scan *s, scan_state *state, uint64_t target, bool tail, bool 
         const bool shift = kind == XDC_X86_HELPER16_SHL || kind == XDC_X86_HELPER16_LSHR || kind == XDC_X86_HELPER16_ASHR;
         if (!stack) {
             read_gpr(s, state, 0, 16, false), read_gpr(s, state, 2, 16, false);
-            read_gpr(s, state, 1, shift ? 8 : 16, false);
+            read_gpr(s, state, 1, shift && !(helper & XDC_X86_HELPER16_COUNT_CX) ? 8 : 16, false);
             if (!shift) read_gpr(s, state, 3, 16, false);
         }
         for (int r = 0; r < 8; r++)
@@ -285,7 +319,11 @@ static bool nested(scan *s, scan_state *state, uint64_t target, bool tail, bool 
     for (unsigned i = 0; i <= s->depth; i++) recursive |= s->active[i] == target;
     xdc_x86_callee_contract inner = {0};
     if (!recursive && s->depth + 1 < CALLEE_DEPTH_LIMIT) {
-        if (!scan_body(s->image, target, &inner, 0, NULL, s->active, s->depth + 1, s->budget)) return false;
+        xdc_x86_image body = *s->image;
+        bool known = true;
+        if (body.mode == 16 && !near_call && !tail && target >= body.address && target - body.address < body.size) known = real_far_segment(&body, target, &body.segment);
+        if (!known) inner.returns = true; /* Its segment is not known: nothing of it is. */
+        else if (!scan_body(&body, target, &inner, 0, NULL, s->active, s->depth + 1, s->budget)) return false;
     } else inner.returns = recursive; /* A recursive call's own inputs are found on the outer walk. */
     if (s->out) {
         for (int i = 0; i < 16; i++) {
@@ -398,6 +436,10 @@ static void incoming_slot(scan *s, const scan_state *state, const cdisasm_instru
     if ((at - first) / slot < 16) {
         unsigned index = (unsigned)((at - first) / slot), width = (unsigned)((at - first) % slot + size) * 8;
         if (size == 8 && slot == 4) s->out->wide_slots |= 1u << index;
+        if (o->access & CDISASM_OPERAND_ACCESS_WRITE) {
+            s->out->stack_written |= 1u << index;
+            if ((unsigned)((at - first) % slot) + size > (unsigned)slot && index + 1 < 16) s->out->stack_written |= 1u << (index + 1);
+        }
         if (o->access & CDISASM_OPERAND_ACCESS_READ) *(floating_access(d) ? &s->out->float_slots : &s->out->integer_slots) |= 1u << index;
         if (width > s->image->mode) width = s->image->mode;
         if (width > s->out->stack_bits[index]) s->out->stack_bits[index] = width;
@@ -995,6 +1037,23 @@ static bool step(scan *s, size_t at)
                                                ((d.name_id == CDISASM_X86_NAME_LODSB || d.name_id == CDISASM_X86_NAME_LODSW) &&
                                                 !(d.opcode_flags & (CDISASM_PREFIX_REP | CDISASM_PREFIX_REPNE))));
     if (s->out && undescribed(&d) && !real_described) s->out->complete = false;
+    /* A software interrupt runs a service the image does not hold. In real
+     * mode it may take and change any register (DOS and BIOS services do);
+     * elsewhere a system call returns in (R)AX and, by SYSCALL, loses RCX and
+     * R11. INT 29h (__fastfail) and INT3 never come back and are not this. */
+    if ((d.name_id == CDISASM_X86_NAME_INT && !(d.operand_count && d.opcode[0].imm == 0x29)) || d.name_id == CDISASM_X86_NAME_INTO || d.name_id == CDISASM_X86_NAME_SYSCALL ||
+        d.name_id == CDISASM_X86_NAME_SYSENTER) {
+        if (s->out) s->out->complete = false;
+        if (word == 16) {
+            for (int r = 0; r < 8; r++)
+                if (r != 4) read_gpr(s, &state, r, 16, false);
+            for (int r = 0; r < 8; r++)
+                if (r != 4) write_gpr(s, &state, r, 16);
+        } else {
+            write_gpr(s, &state, 0, word);
+            if (d.name_id == CDISASM_X86_NAME_SYSCALL) write_gpr(s, &state, 1, word), write_gpr(s, &state, 11, word);
+        }
+    }
     if (word == 16 && (d.name_id == CDISASM_X86_NAME_LODSB || d.name_id == CDISASM_X86_NAME_LODSW || d.name_id == CDISASM_X86_NAME_MOVSB || d.name_id == CDISASM_X86_NAME_MOVSW ||
                        d.name_id == CDISASM_X86_NAME_CMPSB || d.name_id == CDISASM_X86_NAME_CMPSW))
         read_gpr(s, &state, 6, 16, false);
@@ -1053,6 +1112,8 @@ static bool step(scan *s, size_t at)
             continue;
         }
         r = xmm_index(o->reg, &wide);
+        /* A conversion only keeps the upper lanes of its destination. */
+        if (r >= 0 && !i && (d.name_id == CDISASM_X86_NAME_CVTSI2SD || d.name_id == CDISASM_X86_NAME_CVTSI2SS || d.name_id == CDISASM_X86_NAME_CVTSS2SD || d.name_id == CDISASM_X86_NAME_CVTSD2SS)) continue;
         if (r >= 0) {
             /* A sign mask in memory states the scalar format it is applied to. */
             bool mask = (d.name_id == CDISASM_X86_NAME_XORPS || d.name_id == CDISASM_X86_NAME_ANDPS || d.name_id == CDISASM_X86_NAME_XORPD || d.name_id == CDISASM_X86_NAME_ANDPD) &&
@@ -1078,7 +1139,9 @@ static bool step(scan *s, size_t at)
             continue;
         }
         r = xmm_index(o->reg, &wide);
-        if (r == 0) leave(&state, 2, LEFT_VALUE, scalar_format(s, &d, &state));
+        /* Integers put together in a vector are on their way to memory: they
+         * do not outweigh a result in RAX, and are no floating one. */
+        if (r == 0) leave(&state, 2, integer_vector(&d) ? LEFT_USED : LEFT_VALUE, scalar_format(s, &d, &state));
         if (r >= 0) state.xmm[r] = 32, state.dead_xmm &= ~(UINT32_C(1) << r);
         if (r >= 0 && s->out) s->out->xmm_written |= UINT32_C(1) << r;
     }
@@ -1186,6 +1249,19 @@ static bool scan_body(const xdc_x86_image *image, uint64_t target, xdc_x86_calle
 bool xdc_x86_callee_scan(const xdc_x86_image *image, uint64_t target, xdc_x86_callee_contract *out)
 {
     unsigned budget = CALLEE_STEP_LIMIT;
+    /* Real mode: a far body runs in the segment its callers name, which is
+     * the image's only for the function being read itself (no far call names
+     * a function nothing calls). */
+    if (image->mode == 16 && target >= image->address && target - image->address < image->size && returns_far(image, target)) {
+        xdc_x86_image body = *image;
+        uint64_t segment = 0;
+        if (real_far_segment(image, target, &segment)) body.segment = segment;
+        else if (target < image->segment || target - image->segment >= 0x10000) {
+            if (out) *out = (xdc_x86_callee_contract){0};
+            return true;
+        }
+        return scan_body(&body, target, out, 0, NULL, NULL, 0, &budget);
+    }
     return scan_body(image, target, out, 0, NULL, NULL, 0, &budget);
 }
 bool xdc_x86_written_before(const xdc_x86_image *image, uint64_t entry, uint64_t callee, unsigned gpr_bits[16], unsigned xmm_bits[16])
