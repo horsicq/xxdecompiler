@@ -18,6 +18,7 @@ typedef struct scan_state {
     int32_t x87;
     unsigned char left[3];  /* RAX, RDX, XMM0: what a return here would leave. */
     unsigned char width[3]; /* Its bits / 4. */
+    unsigned char high;     /* AH..BH written since the entry. */
     uint32_t dead_gpr, dead_xmm; /* Left by a call on every path, not written since. */
     bool branched; /* Some path here has left the entry's straight line. */
     bool seen;
@@ -157,6 +158,7 @@ static void enqueue(scan *s, uint64_t address, const scan_state *from)
             if (from->gpr[i] < to->gpr[i]) to->gpr[i] = from->gpr[i], changed = true;
             if (from->xmm[i] < to->xmm[i]) to->xmm[i] = from->xmm[i], changed = true;
         }
+        if (to->high & ~from->high) to->high &= from->high, changed = true;
         if (to->dead_gpr & ~from->dead_gpr) to->dead_gpr &= from->dead_gpr, changed = true;
         if (to->dead_xmm & ~from->dead_xmm) to->dead_xmm &= from->dead_xmm, changed = true;
         if (from->branched && !to->branched) to->branched = changed = true;
@@ -648,6 +650,14 @@ static bool step(scan *s, size_t at)
         enqueue(s, next, &state);
         return true;
     }
+    if (d.name_id == CDISASM_X86_NAME_ENTER && d.operand_count == 2 && !(d.opcode[1].imm & 31)) {
+        if (state.depth != DEPTH_UNKNOWN) state.depth += (int32_t)slot;
+        write_gpr(s, &state, 5, word);
+        state.frame = state.depth;
+        if (state.depth != DEPTH_UNKNOWN) state.depth += (int32_t)(d.opcode[0].imm & 0xffff);
+        enqueue(s, next, &state);
+        return true;
+    }
     if (d.name_id == CDISASM_X86_NAME_LEAVE) {
         state.depth = state.frame == DEPTH_UNKNOWN ? DEPTH_UNKNOWN : state.frame - (int32_t)slot;
         write_gpr(s, &state, 5, word);
@@ -809,7 +819,7 @@ static bool step(scan *s, size_t at)
         if (o->type != CDISASM_OPERAND_REGISTER || !(o->access & CDISASM_OPERAND_ACCESS_READ)) continue;
         int r = gpr_index(o->reg, &bits);
         if (r >= 0) {
-            if (!save) read_gpr(s, &state, r, bits, home);
+            if (!save && !(high_byte(o->reg) && (state.high >> r & 1))) read_gpr(s, &state, r, bits, home);
             /* A stored value may also be the result; a stored part of one is
              * not, and neither is a high half moved elsewhere. */
             if (d.name_id != CDISASM_X86_NAME_MOV || (stores ? bits < 32 : r == 2)) used(&state, r);
@@ -831,11 +841,12 @@ static bool step(scan *s, size_t at)
             /* A high byte completes a written low byte and is no evidence of
              * one that is not. */
             if (high_byte(o->reg) && state.gpr[r] < 2) {
+                state.high |= (unsigned char)(1u << r);
                 if (s->out) s->out->gpr_written |= UINT32_C(1) << r;
                 state.dead_gpr &= ~(UINT32_C(1) << r);
                 continue;
             }
-            write_gpr(s, &state, r, bits);
+            write_gpr(s, &state, r, bits == 8 && r < 4 && (state.high >> r & 1) ? 16 : bits);
             if (r == 0 || r == 2) leave(&state, r ? 1u : 0u, LEFT_VALUE, bits == 64 ? 64 : 32);
             continue;
         }

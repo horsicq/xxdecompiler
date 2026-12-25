@@ -2614,6 +2614,12 @@ static bool lvalue(source_printer *p, xdc_ast_id address, xdc_ir_type t, unsigne
                 return xdc_append(&p->text, "(") && type(p, integer_type(t.bits, t.is_signed)) && xdc_append(&p->text, ")((") &&
                        type(p, integer_type((unsigned)(whole->size * 8), false)) && xdc_append(&p->text, ")") && source_identity(p, object->name) &&
                        xdc_printf(&p->text, " >> %" PRIu64 ")", delta * 8);
+            if (p->options->exact_negation) { /* C proper: the part of the object in memory. */
+                if (!xdc_append(&p->text, "*(") || !type(p, integer_type(t.bits, false))) return false;
+                if (!delta) return xdc_append(&p->text, " *)&") && source_identity(p, object->name);
+                return xdc_append(&p->text, " *)((") && type(p, integer_type(8, false)) && xdc_append(&p->text, " *)&") && source_identity(p, object->name) &&
+                       xdc_printf(&p->text, " + %" PRIu64 ")", delta);
+            }
             return source_identity(p, object->name) && xdc_printf(&p->text, "._%" PRIu64 "_%u_", delta, t.bits / 8);
         }
     }
@@ -3785,6 +3791,12 @@ static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_ty
     if (e->op == XDC_AST_LEAF) {
         xdc_ir_id variable = held_variable(p, e->source);
         if (variable != XDC_IR_NONE) *out = p->locals[variable];
+        /* A call's result kept in a variable has the type that was declared. */
+        else if (p->options->exact_negation && e->source < p->graph->node_count &&
+                 (p->graph->nodes[e->source].op == XDC_IR_CALL || (p->explicit_value && p->explicit_value[e->source]))) {
+            const xdc_ir_type declared = node_type(p, e->source);
+            if (declared.kind == XDC_IR_INTEGER && declared.bits == e->type.bits) *out = declared;
+        }
         pointer_variable(p, id, out);
         return true;
     }
@@ -6000,9 +6012,16 @@ static bool body(source_printer *p)
                     return false;
                 break;
             }
-            case XDC_IR_NORETURN:
+            case XDC_IR_NORETURN: {
+                /* A cut edge of an irreducible loop goes on at its target. */
+                size_t cut;
+                if (goto_stub(p, (uint32_t)b, &cut)) {
+                    if (!xdc_printf(&p->text, "    goto block_%u;\n", p->goto_target[cut])) return false;
+                    break;
+                }
                 if (!xdc_append(&p->text, "    __builtin_unreachable();\n")) return false;
                 break;
+            }
             default: return fail(p, "unterminated source block", XDC_IR_NONE);
         }
     }

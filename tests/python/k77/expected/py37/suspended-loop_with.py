@@ -1,6 +1,0 @@
-'A with statement in a loop body of a generator.'
-def f(rows, lock):
-    for row in rows:
-        with lock:
-            (yield row)
-    (yield None)

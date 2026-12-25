@@ -656,11 +656,7 @@ bool xdc_x86_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid
         }
         unsigned count = 0;
         while (count < 16 && ((slots >> count) & 1)) count++;
-        if (slots >> count) {
-            *error = "x86-32 call arguments are not contiguous stack slots";
-            ok = false;
-            break;
-        }
+        if (slots >> count) out->gap = true;
         if (count > out->integer_count) out->integer_count = count;
         use_state use = {0, false};
         memset(seen, 0, code_size);

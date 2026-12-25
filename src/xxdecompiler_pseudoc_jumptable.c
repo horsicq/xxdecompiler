@@ -138,6 +138,32 @@ static xdc_ast_id forwarded(table_query *q, xdc_ast_id id)
     }
     return id;
 }
+/* An earlier branch lets only selector >= 0 come to the block: beside it a
+ * signed upper bound is an unsigned one (LCC tests both ends in turn). */
+static bool not_negative(table_query *q, xdc_ast_id selector, uint32_t block)
+{
+    const xdc_ir_graph *g = q->g;
+    for (size_t b = 0; b < g->block_count; b++) {
+        if (!spend(q, 1)) return false;
+        const xdc_ir_block *guard = g->blocks + b;
+        if (b == block || !guard->reachable || guard->terminator != XDC_IR_BRANCH || guard->successor_count != 2 || guard->successors[0] == guard->successors[1] ||
+            !xdc_ir_dominates(g, (uint32_t)b, block))
+            continue;
+        for (unsigned arm = 0; arm < 2; arm++) {
+            const xdc_ast_id condition = xdc_ast_condition(&q->ast, guard->condition, arm != 0);
+            if (condition >= q->ast.count) return false;
+            const xdc_ast_expression e = q->ast.expressions[condition];
+            uint64_t low;
+            if ((e.op != XDC_IR_SLT && e.op != XDC_IR_SLE) || !constant(&q->ast, e.inputs[0], &low)) continue;
+            const uint64_t minus_one = xdc_pc_width_mask(q->ast.expressions[e.inputs[0]].type.bits);
+            if (!(low <= INT32_MAX || (e.op == XDC_IR_SLT && low == minus_one))) continue;
+            if (!same_value(q, e.inputs[1], selector, 0) && !same_value(q, forwarded(q, e.inputs[1]), forwarded(q, selector), 0)) continue;
+            if (edge_dominates(q, (uint32_t)b, guard->successors[arm], block)) return true;
+            if (q->error) return false;
+        }
+    }
+    return false;
+}
 static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uint32_t *guard, uint32_t *fallback)
 {
     const xdc_ir_graph *g = q->g;
@@ -152,8 +178,12 @@ static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uin
             if (condition >= q->ast.count) return false;
             const xdc_ast_expression e = q->ast.expressions[condition];
             uint64_t bound;
-            if ((e.op != XDC_IR_ULT && e.op != XDC_IR_ULE) || (!same_value(q, e.inputs[0], selector, 0) && !same_value(q, forwarded(q, e.inputs[0]), forwarded(q, selector), 0)) || !constant(&q->ast, e.inputs[1], &bound)) continue;
-            if (e.op == XDC_IR_ULE) {
+            bool from_zero = false;
+            if ((e.op == XDC_IR_SLT || e.op == XDC_IR_SLE) && constant(&q->ast, e.inputs[1], &bound) && bound <= XDC_JUMPTABLE_MAX_CASES)
+                from_zero = not_negative(q, selector, (uint32_t)b);
+            if (q->error) return false;
+            if ((e.op != XDC_IR_ULT && e.op != XDC_IR_ULE && !from_zero) || (!same_value(q, e.inputs[0], selector, 0) && !same_value(q, forwarded(q, e.inputs[0]), forwarded(q, selector), 0)) || !constant(&q->ast, e.inputs[1], &bound)) continue;
+            if (e.op == XDC_IR_ULE || e.op == XDC_IR_SLE) {
                 if (bound == UINT64_MAX) continue;
                 bound++;
             }

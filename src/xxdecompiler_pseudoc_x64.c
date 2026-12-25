@@ -320,10 +320,19 @@ static bool absolute_address32(const cdisasm_opcode *p)
 {
     return p->type == CDISASM_OPERAND_MEMORY && !p->base_reg && !p->index_reg && !p->segment_reg;
 }
-static bool address_size_supported(const cdisasm_instruction *d)
+/* ... and of 32-bit registers (Pelles C): their wrapped sum, zero-extended. */
+static bool register_address32(const x64_lifter *l, const cdisasm_opcode *p)
+{
+    unsigned bits, shift;
+    if (p->type != CDISASM_OPERAND_MEMORY || (!p->base_reg && !p->index_reg) || p->segment_reg || p->base_reg == CDISASM_X86_REG_RIP) return false;
+    if (p->base_reg && (storage(l, p->base_reg, &bits, &shift) < 0 || bits != 32 || shift || p->base_reg == CDISASM_X86_REG_ESP)) return false;
+    if (p->index_reg && (storage(l, p->index_reg, &bits, &shift) < 0 || bits != 32 || shift)) return false;
+    return !p->index_reg || p->scale == 1 || p->scale == 2 || p->scale == 4 || p->scale == 8;
+}
+static bool address_size_supported(const x64_lifter *l, const cdisasm_instruction *d)
 {
     for (unsigned k = 0; k < d->operand_count; k++)
-        if (d->opcode[k].type == CDISASM_OPERAND_MEMORY && !absolute_address32(d->opcode + k)) return false;
+        if (d->opcode[k].type == CDISASM_OPERAND_MEMORY && !absolute_address32(d->opcode + k) && !register_address32(l, d->opcode + k)) return false;
     return true;
 }
 static xdc_ir_id address(x64_lifter *l, const cdisasm_opcode *p)
@@ -352,6 +361,16 @@ static xdc_ir_id address(x64_lifter *l, const cdisasm_opcode *p)
     }
     if (p->type == CDISASM_OPERAND_MEMORY && (l->instruction->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE) && absolute_address32(p))
         return xdc_ir_constant(l->graph, 64, ((p->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS) ? p->address : p->imm) & UINT64_C(0xffffffff));
+    if ((l->instruction->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE) && register_address32(l, p)) {
+        xdc_ir_id value = xdc_ir_constant(l->graph, 32, p->imm & UINT32_MAX);
+        if (p->base_reg) value = binary(l, XDC_IR_ADD, 32, read_register(l, p->base_reg), value);
+        if (p->index_reg) {
+            xdc_ir_id index = read_register(l, p->index_reg);
+            if (p->scale != 1) index = binary(l, XDC_IR_MUL, 32, index, xdc_ir_constant(l->graph, 32, p->scale));
+            value = binary(l, XDC_IR_ADD, 32, value, index);
+        }
+        return resize(l, value, 32, 64, false);
+    }
     if (p->type != CDISASM_OPERAND_MEMORY || (l->instruction->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE)) return XDC_IR_NONE;
     if (p->segment_reg && p->segment_reg != CDISASM_X86_REG_FS && p->segment_reg != CDISASM_X86_REG_GS) return XDC_IR_NONE;
     if (p->segment_reg && p->base_reg == CDISASM_X86_REG_RIP) return XDC_IR_NONE;
@@ -1040,6 +1059,26 @@ static int condition_index(unsigned name)
         case CDISASM_X86_NAME_CMOVS: return 15;
         default: return -1;
     }
+}
+static const cdisasm_instruction *opposite_move(const x64_lifter *l, const cdisasm_instruction *d)
+{
+    static const signed char opposite[] = {3, 2, 1, 0, 9, 8, 7, 6, 5, 4, 13, 14, 15, 10, 11, 12};
+    const cdisasm_instruction *first = NULL;
+    for (size_t i = 0; i < l->instruction_count; i++) {
+        const cdisasm_instruction *other = l->instructions + i;
+        if (other->address + other->opcode_size == d->address) first = other;
+        if (!(other->opcode_groups & CDISASM_GROUP_JUMP)) continue;
+        /* Nothing may jump between the two. */
+        if (!other->operand_count || other->opcode[0].type == CDISASM_OPERAND_REGISTER || other->opcode[0].type == CDISASM_OPERAND_MEMORY) return NULL;
+        if (((other->opcode[0].flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS) ? other->opcode[0].address : other->opcode[0].imm) == d->address) return NULL;
+    }
+    if (!first || first->operand_count != 2 || (first->opcode_groups & CDISASM_GROUP_JUMP) || condition_index(first->name_id) < 0 ||
+        opposite[condition_index(first->name_id)] != condition_index(d->name_id) || first->opcode[0].reg != d->opcode[0].reg ||
+        first->opcode[1].type != CDISASM_OPERAND_REGISTER || d->opcode[1].type != CDISASM_OPERAND_REGISTER)
+        return NULL;
+    unsigned bits, shift;
+    const int target = storage(l, d->opcode[0].reg, &bits, &shift);
+    return target < 0 || storage(l, d->opcode[1].reg, &bits, &shift) == target || storage(l, first->opcode[1].reg, &bits, &shift) == target ? NULL : first;
 }
 static xdc_ir_id condition(x64_lifter *l, int index)
 {
@@ -2003,7 +2042,7 @@ static bool plain_instruction(x64_lifter *l)
     if (d->opcode_flags & (CDISASM_PREFIX_EFFECTIVE_LOCK | CDISASM_PREFIX_EFFECTIVE_REP | CDISASM_PREFIX_EFFECTIVE_REPNE | CDISASM_PREFIX_HLE_MASK |
                            CDISASM_PREFIX_APX_NDD | CDISASM_PREFIX_APX_NF | CDISASM_PREFIX_APX_ZU | CDISASM_X86_INSTRUCTION_FLAG_OPERANDS_OPAQUE))
         return false;
-    if ((d->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE) && !address_size_supported(d)) return false;
+    if ((d->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE) && !address_size_supported(l, d)) return false;
     if (d->name_id == CDISASM_X86_NAME_NOP) return true;
     /* Hints with no architectural effect: a prefetch moves no data and cannot
      * fault, and PAUSE only tells the processor this is a spin. Nothing of the
@@ -2177,6 +2216,10 @@ static bool plain_instruction(x64_lifter *l)
         /* CMOV reads its source even when the predicate is false. The normal
          * dword writer clears upper32 on both predicate outcomes. */
         xdc_ir_id value = read_operand(l, p + 1, bits), old = read_operand(l, p, bits);
+        /* CMOVcc and its opposite in a row, to one register: one of the two
+         * always happens, and what the register held before is not read. */
+        const cdisasm_instruction *first = opposite_move(l, d);
+        if (first) old = read_operand(l, first->opcode + 1, bits);
         xdc_ir_id args[] = {condition(l, condition_index(d->name_id)), value, old};
         /* Origin operand 2 marks a conditional move (DISPLAY: guarded assignment). */
         return write_operand(l, p, make(l, XDC_IR_SELECT, bits, args, 3, 0, 2));
@@ -2220,6 +2263,15 @@ static bool plain_instruction(x64_lifter *l)
         xdc_ir_id in[] = {xdc_ir_read(l->graph, XDC_X64_MEMORY), sp, value};
         return xdc_ir_write(l->graph, XDC_X64_SP, sp) &&
                xdc_ir_write(l->graph, XDC_X64_MEMORY, xdc_ir_make(l->graph, XDC_IR_STORE, memory_type(), in, 3, 0, origin(l, 0)));
+    }
+    if (d->name_id == CDISASM_X86_NAME_ENTER) { /* PUSH EBP; MOV EBP, ESP; SUB ESP, n */
+        const unsigned w = l->gpr;
+        if (w != 32 || d->operand_count != 2 || (d->opcode_flags & CDISASM_PREFIX_OPERAND_SIZE) || (p[1].imm & 31)) return false;
+        xdc_ir_id frame = binary(l, XDC_IR_SUB, w, xdc_ir_read(l->graph, XDC_X64_SP), xdc_ir_constant(l->graph, w, w / 8));
+        xdc_ir_id in[] = {xdc_ir_read(l->graph, XDC_X64_MEMORY), frame, xdc_ir_read(l->graph, XDC_X64_BP)};
+        return xdc_ir_write(l->graph, XDC_X64_MEMORY, xdc_ir_make(l->graph, XDC_IR_STORE, memory_type(), in, 3, 0, origin(l, 0))) &&
+               write_register(l, CDISASM_X86_REG_EBP, frame) &&
+               xdc_ir_write(l->graph, XDC_X64_SP, binary(l, XDC_IR_SUB, w, frame, xdc_ir_constant(l->graph, w, p->imm & 0xffff)));
     }
     if (d->name_id == CDISASM_X86_NAME_PUSHFQ || d->name_id == CDISASM_X86_NAME_POPFQ) {
         /* The flag word, over the five flags this library carries: CF at bit

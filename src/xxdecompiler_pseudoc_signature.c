@@ -330,8 +330,56 @@ static int value_signedness(const signature_context *p, xdc_ir_id value, unsigne
         default: return n->type.kind == XDC_IR_INTEGER && n->type.is_signed ? 1 : 0;
     }
 }
+/* Bits that depend on what the result register held at entry, which no
+ * argument put there: garbage a caller must not read. */
+static uint64_t entry_garbage(const signature_context *p, xdc_ir_id value, unsigned depth)
+{
+    value = xdc_ir_resolve(p->g, value);
+    if (value >= p->g->node_count) return UINT64_MAX;
+    const xdc_ir_node *n = p->g->nodes + value;
+    const uint64_t mask = xdc_pc_width_mask(n->type.bits);
+    if (value == p->g->initial[p->contract->return_register]) return mask;
+    if (depth > 24) return 0; /* The ordinary proof decides. */
+    const xdc_ir_id *a = n->inputs;
+    switch (n->op) {
+        case XDC_IR_COPY:
+        case XDC_IR_TRUNC:
+        case XDC_IR_ZEXT: return entry_garbage(p, a[0], depth + 1) & mask;
+        case XDC_IR_INSERT: {
+            const uint64_t inside = xdc_pc_width_mask(p->g->nodes[a[1]].type.bits) << n->immediate;
+            return ((entry_garbage(p, a[0], depth + 1) & ~inside) | (entry_garbage(p, a[1], depth + 1) << n->immediate)) & mask;
+        }
+        case XDC_IR_ADD:
+        case XDC_IR_SUB:
+        case XDC_IR_MUL: {
+            const uint64_t either = entry_garbage(p, a[0], depth + 1) | entry_garbage(p, a[1], depth + 1);
+            return either ? mask & ~((either & (0 - either)) - 1) : 0; /* A carry only goes up. */
+        }
+        case XDC_IR_AND:
+        case XDC_IR_OR:
+        case XDC_IR_XOR: return (entry_garbage(p, a[0], depth + 1) | entry_garbage(p, a[1], depth + 1)) & mask;
+        case XDC_IR_PHI:
+        case XDC_IR_SELECT: {
+            uint64_t bits = 0;
+            for (size_t i = n->op == XDC_IR_SELECT; i < n->input_count; i++)
+                if (xdc_ir_resolve(p->g, a[i]) != value) bits |= entry_garbage(p, a[i], depth + 1);
+            return bits & mask;
+        }
+        default: return 0;
+    }
+}
 static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type, unsigned depth)
 {
+    if (!depth && p->contract->keep_result && p->g->variable_bits[p->contract->return_register] <= 64) {
+        bool argument = false;
+        for (size_t i = 0; i < p->contract->argument_count; i++) argument = argument || p->contract->argument_registers[i] == p->contract->return_register;
+        const uint64_t garbage = argument ? 0 : entry_garbage(p, value, 0);
+        if (garbage && !(garbage & 0xff)) {
+            *type = integer(garbage & 0xff00 ? 8 : 16);
+            type->is_signed = value_signedness(p, value, 0) == 1;
+            return true;
+        }
+    }
     if (!step(p, value, depth)) return false;
     value = xdc_ir_resolve(p->g, value);
     if (value >= p->g->node_count) return fail(p, value, "invalid return storage");

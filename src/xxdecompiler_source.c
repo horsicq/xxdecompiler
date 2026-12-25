@@ -1284,7 +1284,12 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
     xdc_memory_free(&memory);
     if (!error && recovered_types)
         for (size_t i = 0; i < g->node_count; i++)
-            if (objects->retain_loads[i]) g->nodes[i].type = recovered_types[i];
+            if (objects->retain_loads[i]) {
+                g->nodes[i].type = recovered_types[i];
+                /* An array filled in a loop: no proof that every element was
+                 * written, but the C reads the same object where it was not. */
+                if (f->msvc_c && objects->retain_loads[i] == 1) objects->retain_loads[i] = 2;
+            }
     free(recovered_types);
     if (error) return source_error(r, XXDECOMPILER_UNSUPPORTED, "memory-recovery", "local-object", error), false;
     return true;
@@ -2552,6 +2557,10 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
             if (!xdc_x86_infer_call_prototype(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address, return_bits, &proto,
                                               &problem))
                 break;
+            if (proto.gap && !(body && f->msvc_c && (contract.complete || (contract.stack_pop_known && contract.stack_pop)))) {
+                problem = "x86-32 call arguments are not contiguous stack slots";
+                break;
+            }
             unsigned registers[4] = {0}, register_total = 0, register_limit;
             const unsigned *const register_order = source_x86_registers(f->abi, &register_limit);
             bool float_result = false;

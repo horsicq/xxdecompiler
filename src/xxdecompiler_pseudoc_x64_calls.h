@@ -70,6 +70,7 @@ typedef struct xdc_x86_call_prototype {
     unsigned integer_count; /* 4-byte argument slots from the call's ESP, at most 16. */
     unsigned return_bits;   /* 0 for no observed EAX result. */
     unsigned sites;
+    bool gap; /* Some words written at a call do not follow the others: the callee must tell the count. */
 } xdc_x86_call_prototype;
 bool xdc_x86_direct_call_targets(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                  size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error);

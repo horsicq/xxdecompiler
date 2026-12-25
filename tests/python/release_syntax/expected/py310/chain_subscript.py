@@ -1,1 +1,0 @@
-a = values[index()] = producer()
