@@ -1,0 +1,18 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * Tiny C Compiler modes: XDM_TCC(id, name, arch, extra, version). TCC has no
+ * optimizer: of its options only -funsigned-char (UCHAR) and -b (BCHECK)
+ * change the code of a function. Append only, as xxdecompiler_mode_msvc.def. */
+XDM_TCC(X86_TCC_C_0927, "x86_tcc_c_0927", X86, NONE, 927)
+XDM_TCC(X86_TCC_C_UCHAR_0927, "x86_tcc_c_uchar_0927", X86, UCHAR, 927)
+XDM_TCC(X86_TCC_C_BCHECK_0927, "x86_tcc_c_bcheck_0927", X86, BCHECK, 927)
+XDM_TCC(X64_TCC_C_0927, "x64_tcc_c_0927", X64, NONE, 927)
+XDM_TCC(X64_TCC_C_UCHAR_0927, "x64_tcc_c_uchar_0927", X64, UCHAR, 927)
+XDM_TCC(X64_TCC_C_BCHECK_0927, "x64_tcc_c_bcheck_0927", X64, BCHECK, 927)
+XDM_TCC(X86_TCC_C_0926, "x86_tcc_c_0926", X86, NONE, 926)
+XDM_TCC(X86_TCC_C_UCHAR_0926, "x86_tcc_c_uchar_0926", X86, UCHAR, 926)
+XDM_TCC(X86_TCC_C_BCHECK_0926, "x86_tcc_c_bcheck_0926", X86, BCHECK, 926)
+XDM_TCC(X86_TCC_C_0925, "x86_tcc_c_0925", X86, NONE, 925)
+XDM_TCC(X86_TCC_C_UCHAR_0925, "x86_tcc_c_uchar_0925", X86, UCHAR, 925)
+XDM_TCC(X86_TCC_C_0924, "x86_tcc_c_0924", X86, NONE, 924)
+XDM_TCC(X86_TCC_C_UCHAR_0924, "x86_tcc_c_uchar_0924", X86, UCHAR, 924)
