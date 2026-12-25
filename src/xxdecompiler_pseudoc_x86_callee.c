@@ -639,7 +639,9 @@ static bool restored_real(const xdc_x86_image *image, uint64_t at, int r)
             }
             if (d.name_id == CDISASM_X86_NAME_POP && d.opcode[0].type == CDISASM_OPERAND_REGISTER) popped = popped || gpr_index(d.opcode[0].reg, &bits) == r;
             else if (d.name_id != CDISASM_X86_NAME_LEAVE && d.name_id != CDISASM_X86_NAME_JMP &&
-                     !(d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == CDISASM_X86_REG_SP))
+                     !(d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == CDISASM_X86_REG_SP) &&
+                     /* The far frame of Windows counts BP back down after its pop. */
+                     !(r != 5 && d.name_id == CDISASM_X86_NAME_DEC && d.operand_count == 1 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == CDISASM_X86_REG_BP))
                 popped = false;
             at += length;
             if (d.name_id == CDISASM_X86_NAME_JMP) {
@@ -808,6 +810,13 @@ static bool step(scan *s, size_t at)
     unsigned bits;
     bool wide;
     if (d.name_id == CDISASM_X86_NAME_INT3 || d.name_id == CDISASM_X86_NAME_UD2 || (d.name_id == CDISASM_X86_NAME_INT && d.operand_count && d.opcode[0].imm == 0x29)) return true;
+    /* The far frame of Windows: INC BP before PUSH BP / MOV BP, SP marks the
+     * saved word for the stack walker and takes no value from the caller. */
+    if (word == 16 && length == 1 && s->image->size - offset >= 4 && s->image->code[offset] == 0x45 && s->image->code[offset + 1] == 0x55 &&
+        ((s->image->code[offset + 2] == 0x8b && s->image->code[offset + 3] == 0xec) || (s->image->code[offset + 2] == 0x89 && s->image->code[offset + 3] == 0xe5))) {
+        enqueue(s, next, &state);
+        return true;
+    }
     /* Addresses are read whatever the instruction does. */
     for (unsigned i = 0; i < d.operand_count; i++)
         if (d.opcode[i].type == CDISASM_OPERAND_MEMORY) {

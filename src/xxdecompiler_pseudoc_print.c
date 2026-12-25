@@ -6542,6 +6542,16 @@ static bool switch_shape(source_printer *p, uint32_t first, source_switch *shape
     return true;
 }
 static bool guarded_switch_shape(source_printer *p, uint32_t root, source_switch *shape);
+/* What a switch goes by. C does the arithmetic of a value narrower than an int
+ * in an int, where it does not wrap as the value does: the cast puts it back
+ * in its width, which is where the labels are. */
+static bool switch_selector(source_printer *p, xdc_ast_id selector)
+{
+    const xdc_ast_expression e = p->ast.expressions[selector];
+    const bool wraps = e.type.kind == XDC_IR_INTEGER && e.type.bits > 1 && e.type.bits < 32 && (e.op == XDC_IR_ADD || e.op == XDC_IR_SUB || e.op == XDC_IR_MUL || e.op == XDC_IR_SHL || e.op == XDC_IR_XOR);
+    if (!wraps) return expression(p, selector, 0, e.type, 0);
+    return xdc_append(&p->text, "(") && type(p, e.type) && xdc_append(&p->text, ")(") && expression(p, selector, 0, e.type, 0) && xdc_append(&p->text, ")");
+}
 static int switch_gotos(source_printer *p, uint32_t block, unsigned level)
 {
     /* A dispatch whose range check this block makes is one switch: the check
@@ -6551,7 +6561,7 @@ static int switch_gotos(source_printer *p, uint32_t block, unsigned level)
     p->block = block;
     p->on_edge = false;
     if (!indent(p, level) || !xdc_append(&p->text, display(p) ? "switch(" : "switch (") ||
-        !expression(p, shape.selector, 0, p->ast.expressions[shape.selector].type, 0) || !xdc_append(&p->text, ") {\n"))
+        !switch_selector(p, shape.selector) || !xdc_append(&p->text, ") {\n"))
         return -1;
     for (size_t i = 0; i < shape.count; i++) {
         /* A label whose target is the default's, with nothing of its own on
@@ -6753,7 +6763,7 @@ static int pure_terminal_switch(source_printer *p, uint32_t root, const source_s
     p->on_edge = false;
     result = -1;
     if (!indent(p, level) || !xdc_append(&p->text, display(p) ? "switch(" : "switch (") ||
-        !expression(p, shape->selector, 0, p->ast.expressions[shape->selector].type, 0) || !xdc_append(&p->text, ") {\n"))
+        !switch_selector(p, shape->selector) || !xdc_append(&p->text, ") {\n"))
         goto done;
     for (size_t i = 0; i < count; i++) {
         /* A shared destination retains grouped case labels only when its
@@ -6814,7 +6824,7 @@ static int terminal_switch(source_printer *p, uint32_t block, unsigned level, un
     p->block = block;
     p->on_edge = false;
     if (!indent(p, level) || !xdc_append(&p->text, display(p) ? "switch(" : "switch (") ||
-        !expression(p, shape.selector, 0, p->ast.expressions[shape.selector].type, 0) || !xdc_append(&p->text, ") {\n"))
+        !switch_selector(p, shape.selector) || !xdc_append(&p->text, ") {\n"))
         return -1;
     for (size_t i = 0; i < shape.count; i++) {
         if (!exhaustive && shape.targets[i] == shape.default_to) continue;
@@ -7012,7 +7022,7 @@ static int structured_switch(source_printer *p, uint32_t block, uint32_t stop, u
     p->block = head;
     p->on_edge = false;
     if (!indent(p, level) || !xdc_append(&p->text, display(p) ? "switch(" : "switch (") ||
-        !expression(p, shape.selector, 0, p->ast.expressions[shape.selector].type, 0) || !xdc_append(&p->text, ") {\n"))
+        !switch_selector(p, shape.selector) || !xdc_append(&p->text, ") {\n"))
         return -1;
     for (size_t i = 0; i < shape.count; i++) {
         if (!exhaustive && shape.targets[i] == shape.default_to) continue;
@@ -8521,6 +8531,27 @@ static bool parameter_in_slot(const source_printer *p, xdc_ir_id parameter)
         if (p->slot_parameter[i] == parameter + 1) return true;
     return false;
 }
+/* Whether control can come back to a block once it has run. True also when
+ * that cannot be decided. */
+static bool block_on_cycle(const xdc_ir_graph *g, uint32_t block)
+{
+    unsigned char *seen = calloc(g->block_count ? g->block_count : 1, 1);
+    uint32_t *queue = malloc((g->block_count ? g->block_count : 1) * sizeof(*queue));
+    size_t head = 0, tail = 0;
+    bool back = !seen || !queue;
+    if (!back) queue[tail++] = block;
+    while (!back && head < tail) {
+        const xdc_ir_block *at = g->blocks + queue[head++];
+        for (unsigned e = 0; e < at->successor_count; e++) {
+            const uint32_t next = at->successors[e];
+            if (next == block || next >= g->block_count) back = true;
+            else if (!seen[next]) seen[next] = 1, queue[tail++] = next;
+        }
+    }
+    free(seen);
+    free(queue);
+    return back;
+}
 /* Ghidra's adjacent merge (Merge::mergeAdjacent): an explicit operation
  * output takes the variable of a parameter input of the same width and type
  * class when that parameter has no other observable use (its range ends at
@@ -8553,6 +8584,9 @@ static xdc_ir_id adjacent_parameter(source_printer *p, xdc_ir_id id)
     for (size_t i = 0; i < g->node_count; i++)
         if (p->coalesced[i] == parameter) return XDC_IR_NONE;
     if (parameter_in_slot(p, parameter)) return XDC_IR_NONE;
+    /* An operation in a loop reads the parameter again the next time round:
+     * its own output must not have replaced it. */
+    if (n->block >= g->block_count || block_on_cycle(g, n->block)) return XDC_IR_NONE;
     uint32_t saved_block = p->block;
     bool saved_edge = p->on_edge, other = false;
     for (size_t b = 0; !other && b < g->block_count; b++)

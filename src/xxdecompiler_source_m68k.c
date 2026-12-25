@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_source_machine.h"
+#include "xxdecompiler_source_small8.h"
 #include "xxdecompiler_assembly.h"
 #include "xxdecompiler_internal.h"
 #include <inttypes.h>
@@ -29,6 +30,7 @@ typedef struct machine_callees {
 xxdecompiler_status xdc_source_machine_decompile(const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r)
 {
     if (!r) return XXDECOMPILER_INVALID_ARGUMENT;
+    if (f && f->family == XXDECOMPILER_FAMILY_Z80 && f->abi == XXDECOMPILER_SOURCE_ABI_Z80_SDCC) return xdc_source_small8_decompile(f, options, r);
     if (f && f->family == XXDECOMPILER_FAMILY_Z80) return xdc_source_i8080_decompile(f, options, r);
     memset(r, 0, sizeof(*r));
     if (!f || f->family != XXDECOMPILER_FAMILY_M68K) return machine_error(r, XXDECOMPILER_INVALID_ARGUMENT, "validation", "metadata", "missing function descriptor", 0, NULL);
@@ -155,6 +157,7 @@ xxdecompiler_status xdc_source_machine_decompile(const xxdecompiler_source_funct
 bool xdc_source_machine_own(const xxdecompiler_source_function *f, xdc_x86_callee_contract *own)
 {
     const xdc_source_machine *m = f->machine;
+    if (m->kind == XDC_SOURCE_MACHINE_SMALL8) return xdc_small8_own(f, own);
     if (m->kind == XDC_SOURCE_MACHINE_I8080) {
         const xdc_i80_image function = {f->code, f->code_valid, f->code_size, f->address, m->abi};
         unsigned how;
@@ -169,6 +172,7 @@ bool xdc_source_machine_own(const xxdecompiler_source_function *f, xdc_x86_calle
 bool xdc_source_machine_lift(const xxdecompiler_source_function *f, const xdc_x64_input *base, const xxdecompiler_options *options, xdc_ir_graph *g, xxdecompiler_result *r)
 {
     const xdc_source_machine *m = f->machine;
+    if (m->kind == XDC_SOURCE_MACHINE_SMALL8) return xdc_small8_lift(f, base, options, g, r);
     if (m->kind == XDC_SOURCE_MACHINE_I8080) {
         xdc_i80_input i80 = {*base, m->abi, m->program};
         i80.base.undefined_registers |= xdc_i80_volatile();
@@ -183,11 +187,13 @@ bool xdc_source_machine_lift(const xxdecompiler_source_function *f, const xdc_x6
 uint64_t xdc_source_machine_preserved(const xxdecompiler_source_function *f)
 {
     const xdc_source_machine *m = f->machine;
+    if (m->kind == XDC_SOURCE_MACHINE_SMALL8) return xdc_small8_preserved(f);
     return m->kind == XDC_SOURCE_MACHINE_I8080 ? xdc_i80_preserved() : xdc_m68k_preserved(m->abi);
 }
 const char *const *xdc_source_machine_registers(const xxdecompiler_source_function *f, size_t *count)
 {
     const xdc_source_machine *m = f->machine;
+    if (m->kind == XDC_SOURCE_MACHINE_SMALL8) return xdc_small8_registers(f, count);
     *count = 16;
     return m->kind == XDC_SOURCE_MACHINE_I8080 ? xdc_i80_register_names : xdc_m68k_register_names;
 }

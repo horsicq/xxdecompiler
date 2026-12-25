@@ -270,7 +270,16 @@ typedef enum xxdecompiler_source_abi {
      * D0-D2, A0 and A1 are free. */
     XXDECOMPILER_SOURCE_ABI_M68K_STACK = 40,
     XXDECOMPILER_SOURCE_ABI_M68K_CC68K = 41,
-    XXDECOMPILER_SOURCE_ABI_I8080_AZTEC = 42
+    XXDECOMPILER_SOURCE_ABI_I8080_AZTEC = 42,
+    /* 8-bit processors, DISPLAY only. AVR_GCC: arguments in the register
+     * pairs from r25:r24 down to r9:r8, the result in r24 upward. */
+    XXDECOMPILER_SOURCE_ABI_AVR_GCC = 60,
+    /* Z80_SDCC: __sdcccall(1) of SDCC 4.2 and later; see xxdecompiler_pseudoc_z80sdcc.h. */
+    XXDECOMPILER_SOURCE_ABI_Z80_SDCC = 61,
+    /* MOS6502_CC65: the fastcall of cc65 2.19; see xxdecompiler_pseudoc_m65cc.h. */
+    XXDECOMPILER_SOURCE_ABI_MOS6502_CC65 = 62,
+    /* MCS51_SDCC: SDCC 4.x for the 8051, functions that are not reentrant; see xxdecompiler_pseudoc_s51.h. */
+    XXDECOMPILER_SOURCE_ABI_MCS51_SDCC = 63
 } xxdecompiler_source_abi;
 /* A DISPLAY instruction comment: rendered once as a block comment line
  * before the statement or construct produced by the block that contains the
@@ -415,6 +424,12 @@ typedef struct xxdecompiler_source_function {
     /* RISC-V and MIPS: the value gp holds throughout the program. */
     bool has_global_pointer;
     uint64_t global_pointer;
+    /* 6502 (XXDECOMPILER_SOURCE_ABI_MOS6502_CC65): where the program's C
+     * functions start. A call of one is a call; any other routine is the
+     * runtime's and is followed through its instructions. global_pointer is
+     * where the runtime's zero page starts (the C stack pointer). */
+    const uint64_t *function_starts;
+    size_t function_start_count;
 } xxdecompiler_source_function;
 
 /* All inputs are borrowed for this call. Initialize result to zero and free it

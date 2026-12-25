@@ -132,6 +132,14 @@ typedef enum xxdecompiler_mode {
 #define XDM_LINUX(id, name, arch, compiler, optimization, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_risc.def"
 #undef XDM_LINUX
+    /* C compiled for Windows 3.x and OS/2 1.x by a 16-bit compiler: XXDECOMPILER_MODE_X86_16_WATCOM_C_OD_WIN_S_0200. */
+#define XDM_WIN16(id, name, compiler, optimization, convention, model, version, system) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_win16.def"
+#undef XDM_WIN16
+    /* C compiled for 8-bit processors: XXDECOMPILER_MODE_AVR_GCC_C_O2_1610. */
+#define XDM_SMALL8(id, name, cpu, compiler, optimization, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_small8.def"
+#undef XDM_SMALL8
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -191,7 +199,9 @@ typedef enum xxdecompiler_msvc_extra {
 typedef enum xxdecompiler_mode_system {
     XXDECOMPILER_SYSTEM_WINDOWS = 0, /* PE and COFF */
     XXDECOMPILER_SYSTEM_LINUX,       /* ELF, System V conventions */
-    XXDECOMPILER_SYSTEM_DOS          /* MZ and COM, real mode */
+    XXDECOMPILER_SYSTEM_DOS,         /* MZ and COM, real mode */
+    XXDECOMPILER_SYSTEM_WIN16,       /* NE of Windows 3.x, 16-bit protected mode */
+    XXDECOMPILER_SYSTEM_OS2_16       /* NE of OS/2 1.x */
 } xxdecompiler_mode_system;
 
 /* How 16-bit code reaches code and data. NONE for every flat mode. */
@@ -285,6 +295,28 @@ typedef struct xxdecompiler_retro_profile {
 } xxdecompiler_retro_profile;
 /* False, leaving *profile unchanged, for a mode of none of these compilers. */
 bool xxdecompiler_mode_retro_profile(xxdecompiler_mode mode, xxdecompiler_retro_profile *profile);
+
+/* What a C mode of an 8-bit processor states about the code it is given. */
+typedef enum xxdecompiler_small8_compiler {
+    XXDECOMPILER_SMALL8_GCC = 0, /* avr-gcc */
+    XXDECOMPILER_SMALL8_SDCC,    /* Small Device C Compiler */
+    XXDECOMPILER_SMALL8_CC65     /* cc65 */
+} xxdecompiler_small8_compiler;
+typedef enum xxdecompiler_small8_optimization {
+    XXDECOMPILER_SMALL8_O0 = 0,
+    XXDECOMPILER_SMALL8_O1,
+    XXDECOMPILER_SMALL8_O2,
+    XXDECOMPILER_SMALL8_OS
+} xxdecompiler_small8_optimization;
+typedef struct xxdecompiler_small8_profile {
+    xxdecompiler_family family;
+    uint32_t decode_mode; /* XXDECOMPILER_AVR_AVR5, ... */
+    xxdecompiler_small8_compiler compiler;
+    xxdecompiler_small8_optimization optimization;
+    uint32_t version; /* 1610: GCC 16.1.0. */
+} xxdecompiler_small8_profile;
+/* False, leaving *profile unchanged, for a mode of none of these compilers. */
+bool xxdecompiler_mode_small8_profile(xxdecompiler_mode mode, xxdecompiler_small8_profile *profile);
 
 /* The C conventions of an MSVC, TCC, GCC, Borland or Watcom mode, as
  * an MSVC profile: TCC follows /Gd and never optimizes. toolset is 0 for all

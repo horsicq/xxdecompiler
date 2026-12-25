@@ -129,7 +129,11 @@ add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/x
 add_library(xxdecompiler::xxdecompiler ALIAS xxdecompiler)
 if(XXDECOMPILER_ENABLE_X86)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_x86.c src/xxdecompiler_pseudoc_x64.c src/xxdecompiler_pseudoc_x64_calls.c src/xxdecompiler_pseudoc_x86_callee.c src/xxdecompiler_pseudoc_x86_real.c
-        src/xxdecompiler_pseudoc_m68k.c src/xxdecompiler_source_m68k.c src/xxdecompiler_pseudoc_i8080.c src/xxdecompiler_source_i8080.c)
+        src/xxdecompiler_pseudoc_m68k.c src/xxdecompiler_source_m68k.c src/xxdecompiler_pseudoc_i8080.c src/xxdecompiler_source_i8080.c
+        src/xxdecompiler_pseudoc_avr.c src/xxdecompiler_source_avr.c
+        src/xxdecompiler_pseudoc_z80sdcc.c src/xxdecompiler_source_z80sdcc.c
+        src/xxdecompiler_pseudoc_m65cc.c src/xxdecompiler_source_m65cc.c
+        src/xxdecompiler_pseudoc_s51.c src/xxdecompiler_source_s51.c)
     target_link_libraries(xxdecompiler PRIVATE cdisasm::cdisasm_x86)
 endif()
 if(UNIX AND NOT APPLE)

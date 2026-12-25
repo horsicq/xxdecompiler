@@ -13,7 +13,7 @@
  * one with xxdecompiler_source_function.machine set, and the pipeline asks
  * here for the four things that differ: what the body says about itself, the
  * graph, the registers a function must restore, and their names. */
-enum { XDC_SOURCE_MACHINE_M68K = 1, XDC_SOURCE_MACHINE_I8080 = 2 };
+enum { XDC_SOURCE_MACHINE_M68K = 1, XDC_SOURCE_MACHINE_I8080 = 2, XDC_SOURCE_MACHINE_SMALL8 = 3 /* xxdecompiler_source_small8.h */ };
 typedef struct xdc_source_machine {
     unsigned kind;
     unsigned abi;   /* XDC_M68K_ABI_* */
@@ -22,6 +22,7 @@ typedef struct xdc_source_machine {
     uint32_t a5;
     xdc_i80_image program; /* I8080: the whole program. */
     xdc_m68k_image image;  /* M68K: the image, when there is one. */
+    const void *small8;    /* SMALL8: its xdc_small8_machine. */
 } xdc_source_machine;
 /* The entry: a function of family M68K or Z80. */
 xxdecompiler_status xdc_source_machine_decompile(const xxdecompiler_source_function *, const xxdecompiler_options *, xxdecompiler_result *);

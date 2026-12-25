@@ -231,6 +231,17 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_LINUX(id, name, arch, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_risc.def"
 #undef XDM_LINUX
+#define XDM_WIN16(id, name, compiler, optimization, convention, model, version, system) \
+    [XXDECOMPILER_MODE_##id] = {name, XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_16, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_win16.def"
+#undef XDM_WIN16
+#define XDM_SMALL8_AVR XXDECOMPILER_FAMILY_AVR, XXDECOMPILER_C, XXDECOMPILER_AVR_AVR5
+#define XDM_SMALL8_Z80 XXDECOMPILER_FAMILY_Z80, XXDECOMPILER_C, XXDECOMPILER_Z80_Z80
+#define XDM_SMALL8_MOS65XX XXDECOMPILER_FAMILY_MOS65XX, XXDECOMPILER_C, XXDECOMPILER_MOS65XX_6502
+#define XDM_SMALL8_MCS51 XXDECOMPILER_FAMILY_MCS51, XXDECOMPILER_C, XXDECOMPILER_MCS51_8051
+#define XDM_SMALL8(id, name, cpu, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_SMALL8_##cpu, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_small8.def"
+#undef XDM_SMALL8
 };
 
 #define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
@@ -305,7 +316,13 @@ static const xxdecompiler_cc_profile xdm_cc_profiles[] = {
     {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_LINUX},
 #include "xxdecompiler/xxdecompiler_mode_risc.def"
 #undef XDM_LINUX
+}, xdm_win16_profiles[] = {
+#define XDM_WIN16(id, name, compiler, optimization, convention, model, version, system) \
+    {XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_16, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_SYSTEM_##system, XXDECOMPILER_MODEL_##model},
+#include "xxdecompiler/xxdecompiler_mode_win16.def"
+#undef XDM_WIN16
 };
+enum { XDM_WIN16_COUNT = sizeof(xdm_win16_profiles) / sizeof(xdm_win16_profiles[0]), XDM_WIN16_FIRST = XXDECOMPILER_MODE_X86_16_WATCOM_C_OD_WIN_S_0200 };
 enum { XDM_DOS16_COUNT = sizeof(xdm_dos16_profiles) / sizeof(xdm_dos16_profiles[0]), XDM_DOS16_FIRST = XXDECOMPILER_MODE_X86_16_TURBOC_C_OD_S_0200 };
 enum { XDM_RISC_COUNT = sizeof(xdm_risc_profiles) / sizeof(xdm_risc_profiles[0]), XDM_RISC_FIRST = XXDECOMPILER_MODE_RISCV64_GCC_C_O0_1520 };
 enum { XDM_CC_COUNT = sizeof(xdm_cc_profiles) / sizeof(xdm_cc_profiles[0]), XDM_CC_FIRST = XXDECOMPILER_MODE_X64_GCC_C_O0_1310 };
@@ -315,6 +332,10 @@ bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profil
 {
     if (profile && (unsigned)mode >= (unsigned)XDM_DOS16_FIRST && (unsigned)mode - (unsigned)XDM_DOS16_FIRST < (unsigned)XDM_DOS16_COUNT) {
         *profile = xdm_dos16_profiles[(unsigned)mode - (unsigned)XDM_DOS16_FIRST];
+        return true;
+    }
+    if (profile && (unsigned)mode >= (unsigned)XDM_WIN16_FIRST && (unsigned)mode - (unsigned)XDM_WIN16_FIRST < (unsigned)XDM_WIN16_COUNT) {
+        *profile = xdm_win16_profiles[(unsigned)mode - (unsigned)XDM_WIN16_FIRST];
         return true;
     }
     if (profile && (unsigned)mode >= (unsigned)XDM_RISC_FIRST && (unsigned)mode - (unsigned)XDM_RISC_FIRST < (unsigned)XDM_RISC_COUNT) {
@@ -349,13 +370,41 @@ bool xxdecompiler_mode_retro_profile(xxdecompiler_mode mode, xxdecompiler_retro_
     return true;
 }
 
+#define XDM_SMALL8_PROFILE_AVR XXDECOMPILER_FAMILY_AVR, XXDECOMPILER_AVR_AVR5
+#define XDM_SMALL8_PROFILE_Z80 XXDECOMPILER_FAMILY_Z80, XXDECOMPILER_Z80_Z80
+#define XDM_SMALL8_PROFILE_MOS65XX XXDECOMPILER_FAMILY_MOS65XX, XXDECOMPILER_MOS65XX_6502
+#define XDM_SMALL8_PROFILE_MCS51 XXDECOMPILER_FAMILY_MCS51, XXDECOMPILER_MCS51_8051
+static const xxdecompiler_small8_profile xdm_small8_profiles[] = {
+#define XDM_SMALL8(id, name, cpu, compiler, optimization, version) {XDM_SMALL8_PROFILE_##cpu, XXDECOMPILER_SMALL8_##compiler, XXDECOMPILER_SMALL8_##optimization, version},
+#include "xxdecompiler/xxdecompiler_mode_small8.def"
+#undef XDM_SMALL8
+};
+enum { XDM_SMALL8_COUNT = sizeof(xdm_small8_profiles) / sizeof(xdm_small8_profiles[0]), XDM_SMALL8_FIRST = XXDECOMPILER_MODE_AVR_GCC_C_O0_1610 };
+
+bool xxdecompiler_mode_small8_profile(xxdecompiler_mode mode, xxdecompiler_small8_profile *profile)
+{
+    if ((unsigned)mode < (unsigned)XDM_SMALL8_FIRST || (unsigned)mode - (unsigned)XDM_SMALL8_FIRST >= (unsigned)XDM_SMALL8_COUNT || !profile) return false;
+    *profile = xdm_small8_profiles[(unsigned)mode - (unsigned)XDM_SMALL8_FIRST];
+    return true;
+}
+
 bool xxdecompiler_mode_c_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile)
 {
+    xxdecompiler_small8_profile small8;
     xxdecompiler_tcc_profile tcc;
     xxdecompiler_cc_profile cc;
     xxdecompiler_retro_profile retro;
     if (xxdecompiler_mode_msvc_profile(mode, profile)) return true;
     if (!profile) return false;
+    if (xxdecompiler_mode_small8_profile(mode, &small8)) {
+        /* No system: the image is the program a microcontroller is flashed with. */
+        memset(profile, 0, sizeof(*profile));
+        profile->family = small8.family;
+        profile->decode_mode = small8.decode_mode;
+        profile->optimization = small8.optimization == XXDECOMPILER_SMALL8_O0 ? XXDECOMPILER_MSVC_OD : small8.optimization == XXDECOMPILER_SMALL8_O2 ? XXDECOMPILER_MSVC_O2 : XXDECOMPILER_MSVC_O1;
+        profile->convention = XXDECOMPILER_MSVC_GD;
+        return true;
+    }
     if (xxdecompiler_mode_retro_profile(mode, &retro)) {
         /* Neither system: the image is an Amiga hunk file or a CP/M program. */
         memset(profile, 0, sizeof(*profile));
@@ -473,6 +522,9 @@ bool xxdecompiler_mode_enabled(xxdecompiler_mode mode)
     if (entry->family == XXDECOMPILER_FAMILY_RISCV || entry->family == XXDECOMPILER_FAMILY_MIPS) return true;
     if (entry->family == XXDECOMPILER_FAMILY_M68K) return entry->decode_mode == XXDECOMPILER_M68K_68000 || entry->decode_mode == XXDECOMPILER_M68K_68020;
     if (entry->family == XXDECOMPILER_FAMILY_Z80) return entry->decode_mode == XXDECOMPILER_Z80_Z80 || entry->decode_mode == XXDECOMPILER_Z80_I8080;
+    if (entry->family == XXDECOMPILER_FAMILY_AVR) return entry->decode_mode == XXDECOMPILER_AVR_AVR5;
+    if (entry->family == XXDECOMPILER_FAMILY_MOS65XX) return entry->decode_mode == XXDECOMPILER_MOS65XX_6502;
+    if (entry->family == XXDECOMPILER_FAMILY_MCS51) return entry->decode_mode == XXDECOMPILER_MCS51_8051;
     return xxbyte_check_mode((xxbyte_family)entry->family, entry->decode_mode) == XXBYTE_STATUS_OK;
 }
 
@@ -996,6 +1048,11 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
     }
     if (profile.family == XXDECOMPILER_FAMILY_M68K) function.abi = XXDECOMPILER_SOURCE_ABI_M68K_CC68K;
     if (profile.family == XXDECOMPILER_FAMILY_Z80) function.abi = XXDECOMPILER_SOURCE_ABI_I8080_AZTEC;
+    if (profile.family == XXDECOMPILER_FAMILY_Z80 && xxdecompiler_mode_small8_profile(mode, &(xxdecompiler_small8_profile){0}))
+        function.abi = XXDECOMPILER_SOURCE_ABI_Z80_SDCC, function.address = 0x21000000; /* The 64 KB, as the Z80 source addresses them. */
+    if (profile.family == XXDECOMPILER_FAMILY_MOS65XX) function.abi = XXDECOMPILER_SOURCE_ABI_MOS6502_CC65, function.address = 0x21000000; /* The 64 KB, as the 6502 source addresses them. */
+    if (profile.family == XXDECOMPILER_FAMILY_MCS51) function.abi = XXDECOMPILER_SOURCE_ABI_MCS51_SDCC, function.address = 0x21000000; /* The program, as the 8051 source addresses it. */
+    if (profile.family == XXDECOMPILER_FAMILY_AVR) function.abi = XXDECOMPILER_SOURCE_ABI_AVR_GCC, function.address = 0x21010000; /* Program memory, as the AVR source addresses it. */
     function.image_code = data;
     function.image_size = size;
     status = xxdecompiler_decompile_source_function(&function, &own, &source);

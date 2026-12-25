@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_x86_decode.h"
+#include "xxdecompiler_pseudoc_x86_win16.h"
 #include "xxdecompiler_pseudoc_x86_callee.h"
 #include "xxdecompiler_pseudoc_x64.h"
 #include "xxdecompiler_pseudoc_x64_machine.h"
@@ -112,6 +113,9 @@ typedef struct x64_lifter {
      * 3 pushed CS). */
     bool es_data, code_read;
     unsigned char seg_last, seg_previous, seg_register, seg_previous_register;
+    /* Real mode: the frame of a far function of Windows, when the function begins with one. */
+    xdc_x86_win16_frame win16;
+    bool win16_known;
     uint32_t dirty_slots; /* Real mode: stack words at SP + 2i a callee may have written. */
     /* Real mode: the bytes last written to AL..BL and AH..BH on the straight
      * line that leads here, and the word each write left in the register. A
@@ -2070,6 +2074,83 @@ static bool real_loop(unsigned name)
 {
     return name == CDISASM_X86_NAME_LOOP || name == CDISASM_X86_NAME_JCXZ;
 }
+/* The frame of a far function of Windows (xxdecompiler_pseudoc_x86_win16.h):
+ * 1 for an instruction of it that does nothing C can see, -1 for one that
+ * breaks the shape the others are read by, 0 for any other instruction. */
+static int real_win16_frame(x64_lifter *l)
+{
+    const cdisasm_instruction *d = l->instruction;
+    const cdisasm_opcode *p = d->opcode;
+    const size_t off = (size_t)(d->address - l->input->address), size = l->input->code_size;
+    const uint8_t *code = l->input->code, *valid = l->input->code_valid;
+    xdc_ir_graph *g = l->graph;
+    if (!l->win16_known) {
+        l->win16_known = true;
+        /* Entered at its first byte only, and run through as it stands. */
+        if (xdc_x86_win16_prologue(code, valid, size, &l->win16) && l->x87_preds && l->x87_preds[0] == 0) {
+            for (size_t at = 1; at < l->win16.length; at++)
+                if (l->map[at] != XDC_IR_NONE && !l->x87_carry[at]) memset(&l->win16, 0, sizeof(l->win16));
+        } else memset(&l->win16, 0, sizeof(l->win16));
+    }
+    const xdc_x86_win16_frame *f = &l->win16;
+    if (!f->length) return 0;
+    if (off < f->length) {
+        if (f->counted && off == f->inc_bp) return 1;
+        if (!f->data) return 0;
+        if (off == f->load_ds) return 1; /* AX is DS since the first instruction. */
+        /* The caller's DS is saved as a preserved register is. */
+        if (off == f->push_ds) {
+            xdc_ir_id sp = binary(l, XDC_IR_SUB, 16, xdc_ir_read(g, XDC_X64_SP), xdc_ir_constant(g, 16, 2));
+            xdc_ir_id in[] = {xdc_ir_read(g, XDC_X64_MEMORY), sp, xdc_ir_read(g, XDC_X86_REAL_DS)};
+            return xdc_ir_write(g, XDC_X64_SP, sp) && xdc_ir_write(g, XDC_X64_MEMORY, xdc_ir_make(g, XDC_IR_STORE, memory_type(), in, 3, 0, origin(l, 0))) ? 1 : -1;
+        }
+        /* The first line: AX is DS, which is no value of C either, and no result where it stays. */
+        if (!off && code[0] == 0x1e) return 1;
+        if ((!off && code[0] == 0x8c) || (off == 1 && code[0] == 0x1e)) return xdc_ir_write(g, 0, make(l, XDC_IR_UNDEFINED, 16, NULL, 0, XDC_X64_NO_RESULT, 0)) ? 1 : -1;
+        return 0;
+    }
+    const bool pop_bp = (d->name_id == CDISASM_X86_NAME_POP && d->operand_count == 1 && p->type == CDISASM_OPERAND_REGISTER && p->reg == CDISASM_X86_REG_BP) ||
+                        d->name_id == CDISASM_X86_NAME_LEAVE;
+    const size_t next = off + d->opcode_size;
+    /* A return follows the instructions that take the frame down, and is
+     * reached from them only: POP BP / DEC BP, POP BP, or POP DS alone. */
+    if (d->name_id == CDISASM_X86_NAME_RET) {
+        const bool counted = off >= 2 && code[off - 1] == 0x4d && (code[off - 2] == 0x5d || code[off - 2] == 0xc9) && l->map[off - 1] != XDC_IR_NONE && l->map[off - 2] != XDC_IR_NONE;
+        const bool plain = off >= 1 && (code[off - 1] == 0x5d || code[off - 1] == 0xc9) && l->map[off - 1] != XDC_IR_NONE;
+        const bool bare = off >= 1 && code[off - 1] == 0x1f && l->map[off - 1] != XDC_IR_NONE;
+        return l->x87_carry[off] && (f->counted ? counted : f->framed ? plain : bare) ? 0 : -1;
+    }
+    if (f->counted) {
+        /* The saved word is BP + 1: whatever takes it back counts it down, at once. */
+        if (pop_bp) return next < size && code[next] == 0x4d && (!valid || valid[next] == 1) ? 0 : -1;
+        /* DEC BP reached from the one-byte POP BP or LEAVE before it, and from nowhere else. */
+        if (code[off] == 0x4d && d->opcode_size == 1 && off && l->x87_carry[off] && l->map[off - 1] != XDC_IR_NONE && (code[off - 1] == 0x5d || code[off - 1] == 0xc9))
+            return 1;
+        /* BP is counted nowhere else. */
+        if (d->name_id == CDISASM_X86_NAME_POPA || ((d->name_id == CDISASM_X86_NAME_INC || d->name_id == CDISASM_X86_NAME_DEC) && d->operand_count == 1 &&
+                                                    p->type == CDISASM_OPERAND_REGISTER && p->reg == CDISASM_X86_REG_BP))
+            return -1;
+    }
+    if (f->data) {
+        /* POP DS where the frame is taken down: before POP BP, or before the
+         * RETF of a function without one. What it loads is DS at the return,
+         * which the proof of the preserved registers compares with the
+         * caller's. */
+        if (code[off] == 0x1f && d->opcode_size == 1) {
+            if (next >= size || (valid && valid[next] != 1) || (f->framed ? code[next] != 0x5d : code[next] != 0xcb && code[next] != 0xca)) return -1;
+            xdc_ir_id sp = xdc_ir_read(g, XDC_X64_SP), in[] = {xdc_ir_read(g, XDC_X64_MEMORY), sp};
+            return xdc_ir_write(g, XDC_X86_REAL_DS, make(l, XDC_IR_LOAD, 16, in, 2, 0, 0)) && xdc_ir_write(g, XDC_X64_SP, binary(l, XDC_IR_ADD, 16, sp, xdc_ir_constant(g, 16, 2))) ? 1 : -1;
+        }
+        /* Nothing else names the saved word. */
+        if (f->framed && d->name_id != CDISASM_X86_NAME_LEA)
+            for (unsigned i = 0; i < d->operand_count; i++)
+                if (p[i].type == CDISASM_OPERAND_MEMORY && p[i].base_reg == CDISASM_X86_REG_BP && !p[i].index_reg) {
+                    const int64_t at = (int16_t)p[i].imm, bytes = p[i].size ? p[i].size : 2;
+                    if (at < 0 && at + bytes > -2) return -1;
+                }
+    }
+    return 0;
+}
 static int real_mode_instruction(x64_lifter *l)
 {
     const cdisasm_instruction *d = l->instruction;
@@ -2077,10 +2158,23 @@ static int real_mode_instruction(x64_lifter *l)
     const unsigned name = d->name_id;
     xdc_ir_graph *g = l->graph;
     unsigned bits = 0, shift = 0;
+    {
+        const int frame = real_win16_frame(l);
+        if (frame) return frame;
+    }
     if (name == CDISASM_X86_NAME_PUSH && d->operand_count == 1 && real_segment(p)) {
         xdc_ir_id sp = binary(l, XDC_IR_SUB, 16, xdc_ir_read(g, XDC_X64_SP), xdc_ir_constant(g, 16, 2));
         xdc_ir_id in[] = {xdc_ir_read(g, XDC_X64_MEMORY), sp, make(l, XDC_IR_UNDEFINED, 16, NULL, 0, 0, 0)};
         l->seg_last = p->reg == CDISASM_X86_REG_DS || p->reg == CDISASM_X86_REG_SS ? 1 : p->reg == CDISASM_X86_REG_CS ? 3 : 0;
+        /* PUSH CS right before a near call is the half of a far call's return
+         * address that CALL does not push: linkage as the other half is, and no
+         * stored value. The call is refused unless its callee returns far. */
+        {
+            const size_t next = (size_t)(d->address - l->input->address) + d->opcode_size;
+            if (p->reg == CDISASM_X86_REG_CS && next < l->input->code_size && l->input->code[next] == 0xe8 && (!l->input->code_valid || l->input->code_valid[next] == 1) &&
+                l->map[next] != XDC_IR_NONE && l->x87_carry[next])
+                return in[2] != XDC_IR_NONE && xdc_ir_write(g, XDC_X64_SP, sp) ? 1 : -1;
+        }
         return in[2] != XDC_IR_NONE && xdc_ir_write(g, XDC_X64_SP, sp) && xdc_ir_write(g, XDC_X64_MEMORY, xdc_ir_make(g, XDC_IR_STORE, memory_type(), in, 3, 0, origin(l, 0))) ? 1 : -1;
     }
     if (name == CDISASM_X86_NAME_POP && d->operand_count == 1 && real_segment(p)) {
@@ -3514,6 +3608,7 @@ static bool build(x64_lifter *l, size_t limit, size_t block_limit)
     free(from);
     free(l->x87_preds);
     l->x87_preds = preds;
+    l->win16_known = false;
     l->x87_waiting_count = 0;
     l->x87_depth = 0;
     for (size_t off = 0; off < l->input->code_size; off++)

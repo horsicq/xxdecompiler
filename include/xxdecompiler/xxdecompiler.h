@@ -57,7 +57,11 @@ typedef enum xxdecompiler_family {
     /* Machine code of processors with big-endian or 16-bit memory, through
      * the source API only (xxdecompiler_decompile_source_function). */
     XXDECOMPILER_FAMILY_M68K = 20, /* Motorola 68000 */
-    XXDECOMPILER_FAMILY_Z80 = 21   /* Zilog Z80 and its Intel 8080 subset */
+    XXDECOMPILER_FAMILY_Z80 = 21,  /* Zilog Z80 and its Intel 8080 subset */
+    /* 8-bit processors, through the source API only as well. */
+    XXDECOMPILER_FAMILY_AVR = 26,     /* Atmel AVR */
+    XXDECOMPILER_FAMILY_MOS65XX = 27, /* MOS 6502 */
+    XXDECOMPILER_FAMILY_MCS51 = 28    /* Intel 8051 */
 } xxdecompiler_family;
 /* Native modes describe instruction sets, all with little-endian encoding
  * except the _BIG ones.
@@ -74,6 +78,9 @@ enum {
     XXDECOMPILER_M68K_68020 = 68020,
     XXDECOMPILER_Z80_Z80 = 80,
     XXDECOMPILER_Z80_I8080 = 8080,
+    XXDECOMPILER_AVR_AVR5 = 5, /* 16-bit program counter, MUL, JMP and CALL: the ATmega328P. */
+    XXDECOMPILER_MOS65XX_6502 = 6502,
+    XXDECOMPILER_MCS51_8051 = 8051,
     XXDECOMPILER_RISCV_32 = 32,
     XXDECOMPILER_RISCV_64 = 64,
     XXDECOMPILER_MIPS_32 = 32,

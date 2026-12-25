@@ -37,6 +37,7 @@
 #include "xxdecompiler_pseudoc_abi.h"
 #include "xxdecompiler_pseudoc_named_values.h"
 #include "xxdecompiler_source_machine.h"
+#include "xxdecompiler_source_small8.h"
 #endif
 
 #if XXDECOMPILER_ENABLE_ARM || XXDECOMPILER_ENABLE_X86
@@ -238,7 +239,7 @@ static const unsigned *source_x86_registers(xxdecompiler_source_abi abi, unsigne
  * the high half of a 64-bit result. */
 static uint64_t source_watcom_preserved(const xdc_x86_callee_contract *own, bool real)
 {
-    uint64_t mask = UINT64_C(0xee);
+    uint64_t mask = real ? UINT64_C(0x1ee) : UINT64_C(0xee); /* Real mode: and DS (xxdecompiler_pseudoc_x86_win16.h). */
     for (unsigned i = 1; i < 4; i++)
         if (own->gpr_bits[i] || (i == 2 && own->result_bits == (real ? 32u : 64u))) mask &= ~(UINT64_C(1) << i);
     return mask;
@@ -3861,6 +3862,7 @@ xxdecompiler_status xdc_decompile_source_function(const xxdecompiler_source_func
 {
 #if XXDECOMPILER_ENABLE_X86
     if (function && (function->family == XXDECOMPILER_FAMILY_M68K || function->family == XXDECOMPILER_FAMILY_Z80)) return xdc_source_machine_decompile(function, options, result);
+    if (function && (function->family == XXDECOMPILER_FAMILY_AVR || function->family == XXDECOMPILER_FAMILY_MOS65XX || function->family == XXDECOMPILER_FAMILY_MCS51)) return xdc_source_small8_decompile(function, options, result);
     if (function && result && function->msvc_c && function->family == XXDECOMPILER_FAMILY_X86 && (function->mode == XXDECOMPILER_X86_32 || function->mode == XXDECOMPILER_X86_64) &&
         function->image_code && function->code && function->address >= function->image_address && function->address - function->image_address < function->image_size &&
         function->code_size <= function->image_size - (size_t)(function->address - function->image_address) &&
@@ -4802,7 +4804,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         if (x86_32) {
             contract.argument_registers = arguments;
             contract.argument_count = 0;
-            contract.preserved_registers = f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM ? source_watcom_preserved(&own, x86_16) : x86_16 ? UINT64_C(0xe0) : UINT64_C(0xe8);
+            contract.preserved_registers = f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM ? source_watcom_preserved(&own, x86_16) : x86_16 ? UINT64_C(0x1e0) : UINT64_C(0xe8);
             if (f->machine) contract.preserved_registers = xdc_source_machine_preserved(f);
             if (own_x87) contract.return_register = XDC_X64_XMM0;
             /* __fastcall and __vectorcall: what the body itself reads. */
@@ -5264,7 +5266,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
          * presented. A register whose incoming value is stored (a save) keeps
          * the restore proof: a corrupted save area is not a scratch use. */
         uint64_t preserved = windows  ? (UINT64_C(0xf0e8) | (UINT64_C(0x3ff) << (XDC_X64_XMM0 + 6)) | (UINT64_C(0x3ff) << (XDC_X64_XMM_HIGH0 + 6)))
-                             : x86_32 ? (f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM ? source_watcom_preserved(&own, x86_16) : x86_16 ? UINT64_C(0xe0) : UINT64_C(0xe8))
+                             : x86_32 ? (f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM ? source_watcom_preserved(&own, x86_16) : x86_16 ? UINT64_C(0x1e0) : UINT64_C(0xe8))
                                       : UINT64_C(0xf028);
         if (f->machine) preserved = xdc_source_machine_preserved(f);
         if (f->dialect == XXDECOMPILER_SOURCE_DISPLAY) {

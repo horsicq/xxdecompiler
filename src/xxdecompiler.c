@@ -18,6 +18,9 @@ const char *xxdecompiler_family_name(xxdecompiler_family family)
     if (family == XXDECOMPILER_FAMILY_MIPS) return "mips";
     if (family == XXDECOMPILER_FAMILY_M68K) return "m68k";
     if (family == XXDECOMPILER_FAMILY_Z80) return "z80";
+    if (family == XXDECOMPILER_FAMILY_AVR) return "avr";
+    if (family == XXDECOMPILER_FAMILY_MOS65XX) return "mos65xx";
+    if (family == XXDECOMPILER_FAMILY_MCS51) return "mcs51";
     return xxbyte_family_name((xxbyte_family)family);
 }
 xxdecompiler_family xxdecompiler_family_from_name(const char *name)
@@ -28,12 +31,16 @@ xxdecompiler_family xxdecompiler_family_from_name(const char *name)
     if (name && !strcmp(name, "mips")) return XXDECOMPILER_FAMILY_MIPS;
     if (name && !strcmp(name, "m68k")) return XXDECOMPILER_FAMILY_M68K;
     if (name && !strcmp(name, "z80")) return XXDECOMPILER_FAMILY_Z80;
+    if (name && !strcmp(name, "avr")) return XXDECOMPILER_FAMILY_AVR;
+    if (name && !strcmp(name, "mos65xx")) return XXDECOMPILER_FAMILY_MOS65XX;
+    if (name && !strcmp(name, "mcs51")) return XXDECOMPILER_FAMILY_MCS51;
     return (xxdecompiler_family)xxbyte_family_from_name(name);
 }
 xxdecompiler_language xxdecompiler_family_language(xxdecompiler_family family)
 {
     if (family == XXDECOMPILER_FAMILY_X86 || family == XXDECOMPILER_FAMILY_ARM || family == XXDECOMPILER_FAMILY_M68K || family == XXDECOMPILER_FAMILY_Z80) return XXDECOMPILER_C;
     if (family == XXDECOMPILER_FAMILY_RISCV || family == XXDECOMPILER_FAMILY_MIPS) return XXDECOMPILER_C;
+    if (family == XXDECOMPILER_FAMILY_AVR || family == XXDECOMPILER_FAMILY_MOS65XX || family == XXDECOMPILER_FAMILY_MCS51) return XXDECOMPILER_C;
     static const xxdecompiler_language languages[] = {XXDECOMPILER_LANGUAGE_DEFAULT,
                                                       XXDECOMPILER_CSHARP,
                                                       XXDECOMPILER_JAVA,
@@ -60,6 +67,9 @@ bool xxdecompiler_family_enabled(xxdecompiler_family family)
         /* Lifted into the x86-32 source pipeline. */
         case XXDECOMPILER_FAMILY_M68K:
         case XXDECOMPILER_FAMILY_Z80: return true;
+        case XXDECOMPILER_FAMILY_AVR:
+        case XXDECOMPILER_FAMILY_MOS65XX:
+        case XXDECOMPILER_FAMILY_MCS51: return true;
 #endif
 #if XXDECOMPILER_ENABLE_ARM
         case XXDECOMPILER_FAMILY_ARM: return true;
