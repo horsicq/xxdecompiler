@@ -341,6 +341,16 @@ static xdc_ir_id address(x64_lifter *l, const cdisasm_opcode *p)
     if (w == 32 && (p->type != CDISASM_OPERAND_MEMORY || (l->instruction->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE) || p->base_reg == CDISASM_X86_REG_RIP ||
                     (p->segment_reg && p->segment_reg != CDISASM_X86_REG_DS && p->segment_reg != CDISASM_X86_REG_SS)))
         return XDC_IR_NONE;
+    /* [index + EBP - 12]: the displacement belongs to the frame pointer. */
+    cdisasm_opcode swapped;
+    if (p->type == CDISASM_OPERAND_MEMORY && p->base_reg && p->scale == 1 && !p->segment_reg &&
+        (p->index_reg == CDISASM_X86_REG_EBP || p->index_reg == CDISASM_X86_REG_RBP) && p->base_reg != CDISASM_X86_REG_RIP && p->base_reg != CDISASM_X86_REG_ESP &&
+        p->base_reg != CDISASM_X86_REG_RSP) {
+        swapped = *p;
+        swapped.base_reg = p->index_reg;
+        swapped.index_reg = p->base_reg;
+        p = &swapped;
+    }
     if (w == 32) {
         /* Flat 32-bit model: DS/SS have base zero. */
         xdc_ir_id value =
@@ -680,6 +690,7 @@ static int widen_shared_ends(x64_lifter *l, xdc_x64_input *merged, uint8_t **cod
     free(outside);
     return result;
 }
+static int condition_index(unsigned name);
 /* Instructions a C compiler emits that the Ghidra-conformant set leaves out.
  * 1 lifted, -1 refused, 0 not one of these. */
 static int msvc_instruction(x64_lifter *l)
@@ -1471,6 +1482,22 @@ static xdc_ir_id x87_arith(x64_lifter *l, xdc_ir_op op, xdc_ir_id left, xdc_ir_i
     xdc_ir_id result = xdc_ir_make(l->graph, op, float_type(80), args, 3, 0, origin(l, 0));
     return x87_after(l, args[0], result) ? result : XDC_IR_NONE;
 }
+static bool string_instruction(unsigned name)
+{
+    switch (name) {
+        case CDISASM_X86_NAME_MOVSB:
+        case CDISASM_X86_NAME_MOVSW:
+        case CDISASM_X86_NAME_MOVSD:
+        case CDISASM_X86_NAME_MOVSQ:
+        case CDISASM_X86_NAME_STOSB:
+        case CDISASM_X86_NAME_STOSW:
+        case CDISASM_X86_NAME_STOSD:
+        case CDISASM_X86_NAME_STOSQ:
+        case CDISASM_X86_NAME_SCASB:
+        case CDISASM_X86_NAME_CMPSB: return true;
+        default: return false;
+    }
+}
 /* A repeated string instruction as the loop it is:
  * while (ecx) { step; ecx--; if (compared and decided) break; } */
 static bool string_loop(x64_lifter *l, const x64_string_site *site, bool from_esi, bool compares, bool until_equal)
@@ -1605,6 +1632,7 @@ static int x87_c_instruction(x64_lifter *l)
             xdc_ir_id minus = x87_widen(l, bitcast(l, xdc_ir_constant(l->graph, 64, UINT64_C(0xbff0000000000000)), float_type(64)));
             xdc_ir_id value = minus == XDC_IR_NONE ? minus : x87_arith(l, XDC_IR_FP_MUL, l->x87[0], minus);
             if (value == XDC_IR_NONE) return -1;
+            l->graph->nodes[value].immediate = 1; /* A NaN changes its sign too: printed as a negation. */
             l->x87[0] = value;
             return 1;
         }
@@ -1940,11 +1968,13 @@ static bool plain_instruction(x64_lifter *l)
             return false;
         return adjust_sp(l, 8) && xdc_ir_jump(l->graph, l->blocks[next - l->input->address]);
     }
-    if (d->name_id == CDISASM_X86_NAME_ENDBR64 || d->name_id == CDISASM_X86_NAME_ENDBR32) return !d->operand_count && !(d->opcode_flags & ~(CDISASM_PREFIX_REP | CDISASM_PREFIX_EFFECTIVE_REP));
+    if (d->name_id == CDISASM_X86_NAME_ENDBR64 || (l->gpr == 32 && d->name_id == CDISASM_X86_NAME_ENDBR32)) return !d->operand_count && !(d->opcode_flags & ~(CDISASM_PREFIX_REP | CDISASM_PREFIX_EFFECTIVE_REP));
     /* "rep ret" (AMD branch-predictor idiom) is an ordinary return. */
     if (d->name_id == CDISASM_X86_NAME_RET && !d->operand_count && !(d->opcode_flags & ~(CDISASM_PREFIX_REP | CDISASM_PREFIX_EFFECTIVE_REP)) &&
         !call_return_at(l, d->address))
         return return_value(l);
+    /* String instructions of another segment, or with the other counter. */
+    if (l->input->c_division && (d->opcode_flags & (CDISASM_PREFIX_SEGMENT | CDISASM_PREFIX_ADDRESS_SIZE)) && string_instruction(d->name_id)) return false;
     /* A repeated copy or fill, stated as the repetitions it performs.
      *
      * The direction flag is taken to be clear. Both calling conventions

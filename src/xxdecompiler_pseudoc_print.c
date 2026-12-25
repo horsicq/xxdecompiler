@@ -233,6 +233,7 @@ static bool register_input(const source_printer *p, xdc_ir_id id, char *name, si
     if (!p->register_inputs || !p->register_inputs[id]) return false;
     for (size_t v = 0; v < p->options->register_name_count && v < g->variable_count; v++)
         if (xdc_ir_resolve(g, g->initial[v]) == id && p->options->register_names[v]) {
+            if (v < 32 && p->options->argument_registers >> v & 1) return false;
             snprintf(name, size, "in_%s", p->options->register_names[v]);
             return true;
         }
@@ -2608,7 +2609,7 @@ static bool lvalue(source_printer *p, xdc_ast_id address, xdc_ir_type t, unsigne
         if (display(p) && whole && (whole->kind == XDC_TYPE_INTEGER || whole->kind == XDC_TYPE_POINTER || whole->kind == XDC_TYPE_ENUM) && t.bits && t.bits % 8 == 0 &&
             t.bits < whole->size * 8 && delta + t.bits / 8 <= whole->size) {
             if (!delta && !p->lvalue_store)
-                return xdc_append(&p->text, "(") && type(p, integer_type(t.bits, true)) && xdc_append(&p->text, ")") && source_identity(p, object->name);
+                return xdc_append(&p->text, "(") && type(p, integer_type(t.bits, !p->options->exact_negation || t.is_signed)) && xdc_append(&p->text, ")") && source_identity(p, object->name);
             /* C has no name for the part: shift it down. */
             if (p->options->standard_types && !p->lvalue_store && whole->kind == XDC_TYPE_INTEGER)
                 return xdc_append(&p->text, "(") && type(p, integer_type(t.bits, t.is_signed)) && xdc_append(&p->text, ")((") &&
@@ -3703,6 +3704,30 @@ static bool cast_expression(source_printer *p, xdc_ast_id id, xdc_ir_type t, uns
     if (display(p)) return xdc_append(&p->text, "(") && type(p, t) && xdc_append(&p->text, ")") && expression(p, id, 12, t, depth + 1);
     return xdc_append(&p->text, "(") && type(p, t) && xdc_append(&p->text, ")(") && expression(p, id, 0, t, depth + 1) && xdc_append(&p->text, ")");
 }
+static size_t padded_formal_read(source_printer *p, xdc_ast_id load, unsigned bits);
+static xdc_ir_id held_variable(const source_printer *p, xdc_ir_id source);
+/* The value in exactly this view, whatever type its own text has. */
+static bool exact_cast(source_printer *p, xdc_ast_id id, xdc_ir_type t, unsigned depth)
+{
+    const xdc_ast_expression *e = p->ast.expressions + id;
+    if (e->op == XDC_IR_TRUNC && e->type.bits == t.bits && t.bits > 1 && p->ast.expressions[e->inputs[0]].type.kind == XDC_IR_INTEGER &&
+        padded_formal_read(p, e->inputs[0], t.bits) == SIZE_MAX) {
+        const xdc_ast_expression *from = p->ast.expressions + e->inputs[0];
+        const xdc_ir_id held = from->op == XDC_AST_LEAF ? held_variable(p, from->source) : XDC_IR_NONE;
+        if (held == XDC_IR_NONE || p->locals[held].bits >= t.bits) id = e->inputs[0];
+    }
+    return cast_expression(p, id, t, depth);
+}
+/* Whether the text of this operand has the type declared_expression_type
+ * tells: it names a variable or an object. C computes in int at least, and
+ * the cast a narrowing is printed with is not known here. */
+static bool stated_type(const source_printer *p, xdc_ast_id id)
+{
+    while (id < p->ast.count && p->ast.expressions[id].op == XDC_IR_COPY) id = p->ast.expressions[id].inputs[0];
+    if (id >= p->ast.count) return false;
+    const xdc_ast_expression *e = p->ast.expressions + id;
+    return e->op == XDC_AST_LEAF || e->op == XDC_IR_LOAD || e->op == XDC_IR_SEXT || e->op == XDC_IR_ZEXT || (e->type.bits >= 32 && e->op != XDC_IR_TRUNC);
+}
 static bool bit_pattern(source_printer *p, xdc_ast_id id, unsigned bits, unsigned depth)
 {
     bool saved = p->bitvector_arithmetic;
@@ -3823,13 +3848,27 @@ static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_ty
         out->is_signed = true;
         return true;
     }
-    if (e->op == XDC_IR_LOAD) return true;
+    if (e->op == XDC_IR_LOAD) {
+        /* A slot spelled as a parameter has that parameter's type. */
+        uint64_t delta;
+        const size_t local = p->options->exact_negation && e->input_count ? local_address(p, e->inputs[0], &delta) : SIZE_MAX;
+        if (local < 64 && !delta && p->slot_parameter[local]) {
+            const xdc_ir_type formal = p->graph->nodes[p->slot_parameter[local] - 1].type;
+            if (formal.kind == XDC_IR_INTEGER && formal.bits == e->type.bits) *out = formal;
+        }
+        return true;
+    }
+    if (p->options->exact_negation && e->type.bits < 32) return false; /* Computed in int. */
     /* C arithmetic of declared signed operands (constants neutral) is signed:
      * int4 * 3 is int4 (DISPLAY needs no cast to view it signed). */
     if (display(p) && (e->op == XDC_IR_ADD || e->op == XDC_IR_SUB || e->op == XDC_IR_MUL) && e->input_count == 2 && e->type.kind == XDC_IR_INTEGER) {
         bool any = false;
         for (unsigned i = 0; i < 2; i++) {
-            if (p->ast.expressions[e->inputs[i]].op == XDC_IR_CONSTANT) continue;
+            if (p->ast.expressions[e->inputs[i]].op == XDC_IR_CONSTANT) {
+                /* A constant above the signed range makes it unsigned. */
+                if (p->options->exact_negation && (p->ast.expressions[e->inputs[i]].immediate >> (e->type.bits - 1) & 1)) return false;
+                continue;
+            }
             xdc_ir_type operand;
             if (!declared_expression_type(p, e->inputs[i], &operand, depth + 1) || operand.kind != XDC_IR_INTEGER || !operand.is_signed || operand.bits != e->type.bits)
                 return false;
@@ -4665,6 +4704,11 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
         bool left_known = declared_expression_type(p, e.inputs[0], &declared_left, 0);
         bool right_known = declared_expression_type(p, e.inputs[1], &declared_right, 0);
         bool signed_compare = e.op == XDC_IR_SLT || e.op == XDC_IR_SLE;
+        const bool exact = display(p) && p->options->exact_negation;
+        if (exact) {
+            left_known = left_known && stated_type(p, e.inputs[0]);
+            right_known = right_known && stated_type(p, e.inputs[1]);
+        }
         bool compare = (e.op >= XDC_IR_EQ && e.op <= XDC_IR_SLE) || e.op == XDC_IR_SUB_BORROW;
         /* Integer arithmetic over a pointer's value: C would scale a typed
          * pointer, and has no such operation at all for a mask or a shift. */
@@ -4712,6 +4756,15 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
                 if (p->ast.expressions[e.inputs[side]].op == XDC_IR_CONSTANT && p->ast.expressions[e.inputs[side ^ 1]].op != XDC_IR_CONSTANT)
                     declared_pointer_type(p, e.inputs[side ^ 1], literal_type + side);
         bool wrap = (!display(p) || p->bitvector_arithmetic) && !compare && e.type.bits > 1;
+        /* Narrow operands of == are promoted: both sides need one view. */
+        bool force[2] = {false, false};
+        if (exact && (e.op == XDC_IR_EQ || e.op == XDC_IR_NE) && !pointer_compare && operand.kind == XDC_IR_INTEGER && (operand.bits == 8 || operand.bits == 16)) {
+            const xdc_ir_type *declared[2] = {&declared_left, &declared_right};
+            const bool known[2] = {left_known, right_known};
+            for (unsigned side = 0; side < 2; side++)
+                force[side] = p->ast.expressions[e.inputs[side]].op != XDC_IR_CONSTANT &&
+                              !(known[side] && declared[side]->kind == XDC_IR_INTEGER && declared[side]->bits == operand.bits && declared[side]->is_signed == operand.is_signed);
+        }
         xdc_ast_id saved_narrow[2] = {p->narrow_operands[0], p->narrow_operands[1]};
         if (display(p) && !wrap && (e.op == XDC_IR_ADD || e.op == XDC_IR_SUB || e.op == XDC_IR_MUL)) {
             p->narrow_operands[0] = e.inputs[0];
@@ -4737,7 +4790,8 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
                                     ((e.op == XDC_IR_ASHR || (signed_compare && !pointer_compare)) && unsigned_factor(p, e.inputs[0])) ||
                                     (e.op == XDC_IR_ASHR && (!left_known || !declared_left.is_signed || declared_left.bits != operand.bits)) ||
                                     (e.op == XDC_IR_LSHR && (!left_known || declared_left.is_signed))))
-                ok = cast_expression(p, e.inputs[0], integer_type(operand.bits, e.op == XDC_IR_ASHR || signed_compare), depth + 1);
+                ok = (exact ? exact_cast : cast_expression)(p, e.inputs[0], integer_type(operand.bits, e.op == XDC_IR_ASHR || signed_compare), depth + 1);
+            else if (force[0]) ok = exact_cast(p, e.inputs[0], integer_type(operand.bits, operand.is_signed), depth + 1);
             else if (display(p) && e.op == XDC_IR_SHL && e.type.bits == 64 && printed_as_int(p, e.inputs[0], 0))
                 ok = xdc_append(&p->text, "(") && type(p, integer_type(64, false)) && xdc_append(&p->text, ")(") && expression(p, e.inputs[0], 0, operand, depth + 1) &&
                      xdc_append(&p->text, ")");
@@ -4755,7 +4809,8 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
             if (e.type.bits == 1 && (e.op == XDC_IR_AND || e.op == XDC_IR_OR)) p->lazy_expression = true;
             if (ok && display(p) && compare && !pointer_compare && e.op != XDC_IR_EQ && e.op != XDC_IR_NE && p->ast.expressions[e.inputs[1]].op != XDC_IR_CONSTANT &&
                 (!right_known || declared_right.is_signed != operand.is_signed))
-                ok = cast_expression(p, e.inputs[1], integer_type(operand.bits, signed_compare), depth + 1);
+                ok = (exact ? exact_cast : cast_expression)(p, e.inputs[1], integer_type(operand.bits, signed_compare), depth + 1);
+            else if (ok && force[1]) ok = exact_cast(p, e.inputs[1], integer_type(operand.bits, operand.is_signed), depth + 1);
             else if (ok) {
                 /* A constant beside a synthesized narrowing keeps the
                  * expression's own (numeric) type. */
@@ -4837,6 +4892,18 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
                     /* Ghidra's NAN(x) predicate. */
                     bool same = xdc_ir_same_fp_operand(p->graph, cmp->inputs[1], cmp->inputs[2]);
                     bool parens = !same && parent > 3;
+                    if (p->options->exact_negation) { /* C proper: only a NaN differs from itself. */
+                        parens = parent > (same ? 7u : 2u);
+                        ok = !parens || xdc_append(&p->text, "(");
+                        for (unsigned side = 1; ok && side <= (same ? 1u : 2u); side++) {
+                            const xdc_ast_id value = value_ast(p, cmp->inputs[side]);
+                            const xdc_ir_type view = p->graph->nodes[cmp->inputs[side]].type;
+                            ok = (side == 1 || xdc_append(&p->text, " || ")) && expression(p, value, 8, view, depth + 1) && xdc_append(&p->text, " != ") &&
+                                 expression(p, value, 8, view, depth + 1);
+                        }
+                        if (ok && parens) ok = xdc_append(&p->text, ")");
+                        break;
+                    }
                     ok = (!parens || xdc_append(&p->text, "(")) && xdc_append(&p->text, "NAN(") &&
                          expression(p, value_ast(p, cmp->inputs[1]), 0, p->graph->nodes[cmp->inputs[1]].type, depth + 1) && xdc_append(&p->text, ")");
                     if (ok && !same)
@@ -4936,6 +5003,13 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
                         }
                     }
                     xdc_ir_type declared;
+                    if (p->options->exact_negation && from.bits > 1) {
+                        const bool plain = stated_type(p, e.inputs[0]) && declared_expression_type(p, e.inputs[0], &declared, 0) && declared.kind == XDC_IR_INTEGER &&
+                                           declared.is_signed && declared.bits == from.bits;
+                        ok = xdc_append(&p->text, "(") && type(p, integer_type(e.type.bits, true)) && xdc_append(&p->text, ")") &&
+                             (plain ? expression(p, e.inputs[0], 12, declared, depth + 1) : exact_cast(p, e.inputs[0], integer_type(from.bits, true), depth + 1));
+                        break;
+                    }
                     if (!from.is_signed && !(p->bitvector_arithmetic && source_e->op != XDC_AST_LEAF && source_e->op != XDC_IR_LOAD) &&
                         declared_expression_type(p, e.inputs[0], &declared, 0) && declared.kind == XDC_IR_INTEGER && declared.is_signed && declared.bits == from.bits) {
                         /* Already a signed C value at its width: (int8)(val * 3). */
@@ -5272,6 +5346,10 @@ static bool fp_expression(source_printer *p, xdc_ir_id id, unsigned parent, unsi
                      declared.is_signed && declared.bits == input.bits;
         ok = xdc_append(&p->text, "(") && type(p, n->type) && xdc_append(&p->text, ")") &&
              (n->op == XDC_IR_FP_I_TO_F && !plain ? cast_expression(p, operand, input, depth + 1) : expression(p, operand, 12, input, depth + 1));
+    } else if (n->op == XDC_IR_FP_MUL && n->immediate) { /* FCHS: also the sign of a NaN. */
+        const xdc_ast_id negated = value_ast(p, n->inputs[1]);
+        if (negated == XDC_IR_NONE) return false;
+        ok = xdc_append(&p->text, "-") && expression(p, negated, 12, p->ast.expressions[negated].type, depth + 1);
     } else {
         xdc_ast_id left = value_ast(p, n->inputs[1]), right = value_ast(p, n->inputs[2]);
         if (left == XDC_IR_NONE || right == XDC_IR_NONE) return false;
@@ -5731,7 +5809,13 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
                     if (display(p) && slot && slot->type == XDC_TYPE_NONE && !slot->count && t.bits && t.bits % 8 == 0 && width < slot->size &&
                         delta + width <= slot->size && (!delta || delta + width == slot->size)) {
                         unsigned rest = (unsigned)(slot->size - width);
-                        if (!delta) { /* The low bytes: the high piece comes first. */
+                        if (p->options->exact_negation) { /* C proper: the part of the object in memory. */
+                            if (!xdc_append(&p->text, "*(") || !type(p, t) || !xdc_append(&p->text, delta ? " *)((" : " *)&") ||
+                                (delta && (!type(p, integer_type(8, false)) || !xdc_append(&p->text, " *)&"))) || !source_identity(p, local_name(p, local)) ||
+                                (delta && !xdc_printf(&p->text, " + %" PRIu64 ")", delta)) || !xdc_append(&p->text, " = "))
+                                return false;
+                            concat_tail = 3;
+                        } else if (!delta) { /* The low bytes: the high piece comes first. */
                             if (!source_identity(p, local_name(p, local)) || !xdc_printf(&p->text, " = CONCAT%u%u(", rest, width) ||
                                 !source_identity(p, local_name(p, local)) || !xdc_printf(&p->text, "._%u_%u_, ", width, rest))
                                 return false;
@@ -8327,6 +8411,37 @@ static xdc_ir_id direct_parameter(source_printer *p, xdc_ast_id id)
     }
     return found;
 }
+/* Whether a block marked here still reads the parameter's incoming value. */
+static bool parameter_read_after(source_printer *p, xdc_ir_id id, xdc_ir_id parameter, const unsigned char *after)
+{
+    for (size_t b = 0; b < p->graph->block_count; b++)
+        if (after[b] && p->graph->blocks[b].reachable) {
+            p->block = (uint32_t)b;
+            const xdc_ir_block *block = p->graph->blocks + b;
+            if (block->condition != XDC_IR_NONE && ast_uses_parameter(p, value_ast(p, block->condition), parameter, 0)) return true;
+            if (block->result != XDC_IR_NONE && ast_uses_parameter(p, value_ast(p, block->result), parameter, 0)) return true;
+            for (size_t n = 0; n < p->graph->node_count; n++) {
+                const xdc_ir_node *node = p->graph->nodes + n;
+                if (node->block != b) continue;
+                if (node->op == XDC_IR_LOAD || node->op == XDC_IR_STORE || node->op == XDC_IR_CALL || fp_operation(node->op))
+                    for (size_t i = 1; i < node->input_count; i++)
+                        if (ast_uses_parameter(p, value_ast(p, node->inputs[i]), parameter, 0)) return true;
+            }
+            for (unsigned e = 0; e < block->successor_count; e++) {
+                const xdc_ir_block *next = p->graph->blocks + block->successors[e];
+                for (size_t v = 0; v < p->graph->variable_count; v++) {
+                    xdc_ir_id target = next->entry[v];
+                    if (!p->needed[target] || target == id) continue;
+                    size_t incoming = 0;
+                    while (incoming < next->predecessor_count && next->predecessors[incoming] != b) incoming++;
+                    if (incoming == next->predecessor_count) return true;
+                    xdc_ir_id source = p->graph->nodes[target].inputs[incoming + (block->successors[e] == 0)];
+                    if (ast_uses_parameter(p, value_ast(p, source), parameter, 0)) return true;
+                }
+            }
+        }
+    return false;
+}
 static xdc_ir_id coalescing_parameter(source_printer *p, xdc_ir_id id)
 {
     if (!display(p) || !p->acyclic || p->options->value_binding_count || p->aggregate_parameters || p->extra_phis) return XDC_IR_NONE;
@@ -8373,33 +8488,18 @@ static xdc_ir_id coalescing_parameter(source_printer *p, xdc_ir_id id)
     for (size_t i = 0; i < p->graph->node_count; i++)
         if (p->coalesced[i] == parameter) return XDC_IR_NONE;
     if (parameter_in_slot(p, parameter)) return XDC_IR_NONE;
-    for (size_t b = 0; b < p->graph->block_count; b++)
-        if (xdc_ir_dominates(p->graph, phi->block, (uint32_t)b)) {
-            p->block = (uint32_t)b;
-            const xdc_ir_block *block = p->graph->blocks + b;
-            if (block->condition != XDC_IR_NONE && ast_uses_parameter(p, value_ast(p, block->condition), parameter, 0)) return XDC_IR_NONE;
-            if (block->result != XDC_IR_NONE && ast_uses_parameter(p, value_ast(p, block->result), parameter, 0)) return XDC_IR_NONE;
-            for (size_t n = 0; n < p->graph->node_count; n++) {
-                const xdc_ir_node *node = p->graph->nodes + n;
-                if (node->block != b) continue;
-                if (node->op == XDC_IR_LOAD || node->op == XDC_IR_STORE || node->op == XDC_IR_CALL || fp_operation(node->op))
-                    for (size_t i = 1; i < node->input_count; i++)
-                        if (ast_uses_parameter(p, value_ast(p, node->inputs[i]), parameter, 0)) return XDC_IR_NONE;
-            }
-            for (unsigned e = 0; e < block->successor_count; e++) {
-                const xdc_ir_block *next = p->graph->blocks + block->successors[e];
-                for (size_t v = 0; v < p->graph->variable_count; v++) {
-                    xdc_ir_id target = next->entry[v];
-                    if (!p->needed[target] || target == id) continue;
-                    size_t incoming = 0;
-                    while (incoming < next->predecessor_count && next->predecessors[incoming] != b) incoming++;
-                    if (incoming == next->predecessor_count) return XDC_IR_NONE;
-                    xdc_ir_id source = p->graph->nodes[target].inputs[incoming + (block->successors[e] == 0)];
-                    if (ast_uses_parameter(p, value_ast(p, source), parameter, 0)) return XDC_IR_NONE;
-                }
-            }
-        }
-    return parameter;
+    unsigned char *after = calloc(p->graph->block_count, 1);
+    if (!after) return XDC_IR_NONE;
+    after[phi->block] = 1;
+    for (bool grown = true; grown;) {
+        grown = false;
+        for (size_t b = 0; b < p->graph->block_count; b++)
+            for (unsigned e = 0; after[b] && e < p->graph->blocks[b].successor_count; e++)
+                if (!after[p->graph->blocks[b].successors[e]]) after[p->graph->blocks[b].successors[e]] = 1, grown = true;
+    }
+    const bool read = parameter_read_after(p, id, parameter, after);
+    free(after);
+    return read ? XDC_IR_NONE : parameter;
 }
 /* DISPLAY: Ghidra merges a register copy of a stack parameter with it when
  * a two-arm MULTIEQUAL is that copy's only use: the PHI is the formal (`y =
@@ -10614,6 +10714,14 @@ static bool fp_inline_path(source_printer *p, uint32_t block, uint32_t use, xdc_
  * only along an all-path, copy-free continuation. An intervening read, write,
  * call, or FP operation forbids the move, so independent operands never gain
  * an unspecified evaluation order. EXEC always retains ordered statements. */
+/* A result merged into the variable of a phi is assigned to it. */
+static bool fp_in_variable(const source_printer *p, xdc_ir_id id)
+{
+    if (p->phi_group[id] != id) return true;
+    for (size_t i = 0; i < p->graph->node_count; i++)
+        if (i != id && p->needed[i] && p->phi_group[i] == id) return true;
+    return false;
+}
 static bool select_inline_fp(source_printer *p)
 {
     if (!display(p)) return false;
@@ -10624,7 +10732,7 @@ static bool select_inline_fp(source_printer *p)
     if (!visited) return false;
     for (size_t id = 0; id < g->node_count && work; id++) {
         const xdc_ir_node *producer = g->nodes + id;
-        if (!fp_operation(producer->op) || !p->needed[id] || p->load_uses[id] != 1 || p->load_conditional[id]) continue;
+        if (!fp_operation(producer->op) || !p->needed[id] || p->load_uses[id] != 1 || p->load_conditional[id] || fp_in_variable(p, (xdc_ir_id)id)) continue;
         uint32_t use = p->load_use_block[id];
         xdc_ir_id consumer = p->load_use_node[id];
         /* A store consumes the value without touching the FP environment. */
@@ -10723,7 +10831,7 @@ static bool fuse_call_stores(source_printer *p)
             if (g->blocks[b].reachable && ((g->blocks[b].condition != XDC_IR_NONE && xdc_ir_resolve(g, g->blocks[b].condition) == c) ||
                                            (g->blocks[b].result != XDC_IR_NONE && xdc_ir_resolve(g, g->blocks[b].result) == c)))
                 uses++;
-        if (store == XDC_IR_NONE || uses != 1 || g->nodes[g->nodes[store].inputs[2]].type.bits != call->type.bits) continue;
+        if (store == XDC_IR_NONE || uses != 1 || folded_store(p, store) || g->nodes[g->nodes[store].inputs[2]].type.bits != call->type.bits) continue;
         /* Straight line from the call to the store with no other rendered effect. */
         uint32_t block = call->block;
         size_t after = c + 1;
@@ -10895,9 +11003,20 @@ static bool fold_dead_stores(source_printer *p)
             if (u->block >= g->block_count || !g->blocks[u->block].reachable || xdc_ir_resolve(g, (xdc_ir_id)q) != q || u->op == XDC_IR_FP_STATE_AFTER)
                 continue; /* The environment chain is not a value use. */
             for (size_t a = 0; a < u->input_count; a++)
-                if (xdc_ir_resolve(g, u->inputs[a]) == value) users++;
+                if (xdc_ir_resolve(g, u->inputs[a]) == value) {
+                    users++;
+                    /* Its bits: each reader of them is one of the value. */
+                    size_t readers = 0;
+                    for (size_t r = 0; p->options->exact_negation && u->op == XDC_IR_BITCAST && r < g->node_count; r++) {
+                        const xdc_ir_node *w = g->nodes + r;
+                        if (w->block >= g->block_count || !g->blocks[w->block].reachable || xdc_ir_resolve(g, (xdc_ir_id)r) != r) continue;
+                        if (w->op == XDC_IR_PHI && !p->needed[r]) continue;
+                        for (size_t k = 0; k < w->input_count; k++) readers += xdc_ir_resolve(g, w->inputs[k]) == q;
+                    }
+                    if (readers > 1) users += readers - 1;
+                }
         }
-        if (value < g->node_count && fp_operation(g->nodes[value].op) && users == 1 && p->inline_fp) p->inline_fp[value] = 1;
+        if (value < g->node_count && fp_operation(g->nodes[value].op) && users == 1 && p->inline_fp && !fp_in_variable(p, value)) p->inline_fp[value] = 1;
     }
     /* A store to an unaddressed local that the function writes again elsewhere.
      * Ghidra's copy propagation gives every read between this write and the

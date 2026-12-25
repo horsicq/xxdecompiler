@@ -11,6 +11,7 @@ typedef struct signature_context {
     xdc_memory memory;
     uint64_t *seen, *hints, *explicit_seen;
     unsigned char *return_state, *void_kill;
+    size_t view_work; /* Left for one walk of value_signedness or entry_garbage. */
     /* Set while the demand is an indirect call's target operand: a live-in
      * there is the called address (a presentation input), not a data value. */
     bool call_target_demand;
@@ -295,10 +296,12 @@ static bool merge_return(signature_context *p, xdc_ir_id value, xdc_ir_type inco
 }
 /* Signedness a value's computation carries: 1 signed, 0 unsigned, -1 neutral
  * (constants). Arithmetic of signed operands stays signed (C int + int). */
-static int value_signedness(const signature_context *p, xdc_ir_id value, unsigned depth)
+static int value_signedness(signature_context *p, xdc_ir_id value, unsigned depth)
 {
     value = xdc_ir_resolve(p->g, value);
-    if (value >= p->g->node_count || depth > 64) return 0;
+    if (!depth) p->view_work = 100000; /* Paths that join again multiply. */
+    if (value >= p->g->node_count || depth > 64 || !p->view_work) return 0;
+    p->view_work--;
     const xdc_ir_node *n = p->g->nodes + value;
     switch (n->op) {
         case XDC_IR_CONSTANT:
@@ -332,14 +335,16 @@ static int value_signedness(const signature_context *p, xdc_ir_id value, unsigne
 }
 /* Bits that depend on what the result register held at entry, which no
  * argument put there: garbage a caller must not read. */
-static uint64_t entry_garbage(const signature_context *p, xdc_ir_id value, unsigned depth)
+static uint64_t entry_garbage(signature_context *p, xdc_ir_id value, unsigned depth)
 {
     value = xdc_ir_resolve(p->g, value);
     if (value >= p->g->node_count) return UINT64_MAX;
+    if (!depth) p->view_work = 100000;
     const xdc_ir_node *n = p->g->nodes + value;
     const uint64_t mask = xdc_pc_width_mask(n->type.bits);
     if (value == p->g->initial[p->contract->return_register]) return mask;
-    if (depth > 24) return 0; /* The ordinary proof decides. */
+    if (depth > 24 || !p->view_work) return 0; /* The ordinary proof decides. */
+    p->view_work--;
     const xdc_ir_id *a = n->inputs;
     switch (n->op) {
         case XDC_IR_COPY:
@@ -356,7 +361,15 @@ static uint64_t entry_garbage(const signature_context *p, xdc_ir_id value, unsig
             return either ? mask & ~((either & (0 - either)) - 1) : 0; /* A carry only goes up. */
         }
         case XDC_IR_AND:
-        case XDC_IR_OR:
+        case XDC_IR_OR: {
+            /* AND with a zero bit and OR with a one bit do not depend on the other side. */
+            uint64_t either = entry_garbage(p, a[0], depth + 1) | entry_garbage(p, a[1], depth + 1);
+            for (unsigned i = 0; i < 2; i++) {
+                const xdc_ir_node *c = p->g->nodes + xdc_ir_resolve(p->g, a[i]);
+                if (c->op == XDC_IR_CONSTANT) either &= n->op == XDC_IR_AND ? c->immediate : ~c->immediate;
+            }
+            return either & mask;
+        }
         case XDC_IR_XOR: return (entry_garbage(p, a[0], depth + 1) | entry_garbage(p, a[1], depth + 1)) & mask;
         case XDC_IR_PHI:
         case XDC_IR_SELECT: {

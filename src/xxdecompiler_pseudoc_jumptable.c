@@ -156,7 +156,7 @@ static bool not_negative(table_query *q, xdc_ast_id selector, uint32_t block)
             uint64_t low;
             if ((e.op != XDC_IR_SLT && e.op != XDC_IR_SLE) || !constant(&q->ast, e.inputs[0], &low)) continue;
             const uint64_t minus_one = xdc_pc_width_mask(q->ast.expressions[e.inputs[0]].type.bits);
-            if (!(low <= INT32_MAX || (e.op == XDC_IR_SLT && low == minus_one))) continue;
+            if (!(low <= minus_one >> 1 || (e.op == XDC_IR_SLT && low == minus_one))) continue;
             if (!same_value(q, e.inputs[1], selector, 0) && !same_value(q, forwarded(q, e.inputs[1]), forwarded(q, selector), 0)) continue;
             if (edge_dominates(q, (uint32_t)b, guard->successors[arm], block)) return true;
             if (q->error) return false;
@@ -179,7 +179,8 @@ static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uin
             const xdc_ast_expression e = q->ast.expressions[condition];
             uint64_t bound;
             bool from_zero = false;
-            if ((e.op == XDC_IR_SLT || e.op == XDC_IR_SLE) && constant(&q->ast, e.inputs[1], &bound) && bound <= XDC_JUMPTABLE_MAX_CASES)
+            if ((e.op == XDC_IR_SLT || e.op == XDC_IR_SLE) && constant(&q->ast, e.inputs[1], &bound) && bound <= XDC_JUMPTABLE_MAX_CASES &&
+                bound <= xdc_pc_width_mask(q->ast.expressions[e.inputs[1]].type.bits) >> 1)
                 from_zero = not_negative(q, selector, (uint32_t)b);
             if (q->error) return false;
             if ((e.op != XDC_IR_ULT && e.op != XDC_IR_ULE && !from_zero) || (!same_value(q, e.inputs[0], selector, 0) && !same_value(q, forwarded(q, e.inputs[0]), forwarded(q, selector), 0)) || !constant(&q->ast, e.inputs[1], &bound)) continue;

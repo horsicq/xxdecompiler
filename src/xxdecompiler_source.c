@@ -764,7 +764,7 @@ static bool source_objects_init(source_objects *objects, xdc_ir_graph *g, const 
  * address. The object keeps the exact frame layout, so an access that lands on
  * a neighbouring variable still reaches the same bytes. */
 static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g, const xdc_type_graph *types, const xdc_stack_proof *stack, unsigned width,
-                                       uint64_t cookie_store)
+                                       uint64_t cookie_store, bool ebx_argument)
 {
     typedef struct frame_base {
         uint64_t depth; /* Bytes below the incoming SP. */
@@ -791,7 +791,7 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
             bool save = n->origin.address == cookie_store && cookie_store;
             for (size_t v = 0; !save && v < g->variable_count; v++)
                 /* The registers a callee preserves; not a spilled argument. */
-                if ((v == 3 || (v >= 5 && v <= 7) || (v >= 12 && v <= 15)) && g->variable_bits[v] == width && xdc_ir_resolve(g, g->initial[v]) == stored) save = true;
+                if (((v == 3 && !ebx_argument) || (v >= 5 && v <= 7) || (v >= 12 && v <= 15)) && g->variable_bits[v] == width && xdc_ir_resolve(g, g->initial[v]) == stored) save = true;
             if (save && barrier_count < 64) barriers[barrier_count++] = (0 - access->offset) & mask;
         } else if (n->op == XDC_IR_CALL)
             for (size_t j = 1; !error && j < n->input_count; j++) {
@@ -826,6 +826,9 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
         if (pick == SIZE_MAX) break;
         const frame_base base = bases[pick];
         top = base.depth;
+        /* No object starts at a register save: the index reaches below it. */
+        for (size_t i = 0; base.indexed && i < barrier_count; i++)
+            if (barriers[i] == base.depth) return "indexed frame access starts at a saved register";
         uint64_t end = 0; /* Depth of the first byte past the object. */
         for (size_t i = 0; i < barrier_count; i++)
             if (barriers[i] < base.depth && barriers[i] > end) end = barriers[i];
@@ -834,18 +837,23 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
         unsigned element = base.element;
         if (!base.indexed) {
             /* Only an address handed out: reads above it that no other handed
-             * out address starts belong to the same object. */
+             * out address starts belong to the same object, and so do writes:
+             * the callee may read them. */
             uint64_t next = end;
             for (size_t i = 0; i < base_count; i++)
                 if (bases[i].depth < base.depth && bases[i].depth > next) next = bases[i].depth;
             bool beyond = false;
             for (size_t i = 0; i < g->node_count; i++) {
                 const xdc_ir_node *n = g->nodes + i;
-                if (n->op != XDC_IR_LOAD || !stack->accesses[i].allocated || !(stack->accesses[i].offset & sign)) continue;
+                const bool store = n->op == XDC_IR_STORE;
+                if ((n->op != XDC_IR_LOAD && !store) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable || !stack->accesses[i].allocated ||
+                    !(stack->accesses[i].offset & sign))
+                    continue;
+                const unsigned bytes = (store ? g->nodes[n->inputs[2]].type.bits : n->type.bits) / 8;
                 uint64_t depth = (0 - stack->accesses[i].offset) & mask;
                 if (depth > base.depth || depth <= next) continue;
                 if (depth < base.depth) beyond = true;
-                if (!element || n->type.bits / 8 < element) element = n->type.bits / 8;
+                if (!element || bytes < element) element = bytes;
             }
             if (!beyond) continue;
             if (!indexed) end = next;
@@ -1098,7 +1106,11 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
         }
         xdc_memory_free(&probe);
     }
-    if (!error && f->msvc_c && f->c_object_model && stack->has_frame && types) error = source_frame_arrays(objects, g, types, stack, width, cookie_store);
+    if (!error && f->msvc_c && f->c_object_model && stack->has_frame && types) {
+        bool ebx_argument = false; /* Watcom: a spilled argument, not a save. */
+        for (size_t i = 0; f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && i < f->parameter_count; i++) ebx_argument = ebx_argument || f->parameters[i].register_index == 3;
+        error = source_frame_arrays(objects, g, types, stack, width, cookie_store, ebx_argument);
+    }
     if (!error && objects->exposable_count) {
         g->objects = objects->exposable;
         g->object_count = objects->exposable_count;
@@ -1596,7 +1608,7 @@ static bool source_local_storage(const source_objects *objects, const xdc_ir_gra
             break;
         }
         /* A bitfield storage unit read may cover members never written. */
-        bool implicit = objects->retain_loads && objects->retain_loads[i] == 3;
+        bool implicit = objects->retain_loads && (objects->retain_loads[i] == 3 || objects->retain_loads[i] == 2);
         for (size_t k = 0; k < objects->local_count; k++)
             if (objects->locals[k].type == XDC_TYPE_NONE && proof.address.kind == XDC_MEMORY_STACK_RELATIVE && proof.address.offset == objects->locals[k].offset)
                 implicit = true;
@@ -2624,6 +2636,8 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 } else if (contract.complete) proto.integer_count = contract.stack_slots;
                 else if (contract.stack_slots > proto.integer_count) proto.integer_count = contract.stack_slots;
                 float_result = contract.returns && (contract.x87_result == 1 || callees[i].xmm_result);
+                /* EAX read after the call is the caller's own. */
+                if (f->msvc_c && contract.complete && !(contract.gpr_written & 1) && !contract.result_bits) proto.return_bits = 0;
                 if (float_result) proto.return_bits = 0;
                 else if (contract.result_bits > proto.return_bits) proto.return_bits = contract.result_bits;
             }
@@ -2673,6 +2687,8 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                                           parameter_bits, microsoft, stated, stated_count, &proto, &problem))
             break;
         if (body && microsoft && !source_win64_contract(&image, f->address, callees[i].address, &contract, &proto, &problem)) break;
+        /* RAX read after the call is the caller's own. */
+        if (body && microsoft && f->msvc_c && contract.complete && !(contract.gpr_written & 1) && !contract.result_bits && !proto.return_float) proto.return_bits = 0;
         if (proto.integer_count + proto.float_count > 8) {
             problem = "inferred callee prototype exceeds eight register arguments";
             break;
@@ -4835,6 +4851,12 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             if (x86_32 && f->msvc_c) print.convention = source_convention(f->abi, f->parameters, f->parameter_count, own.stack_pop, own.float_bits && return_type.kind == XDC_IR_FLOAT && f->abi == XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL);
             print.terminate_labels = f->msvc_c;
             print.exact_negation = f->msvc_c;
+            if (f->msvc_c && x86_32 && (f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL || f->abi == XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL || f->abi >= XXDECOMPILER_SOURCE_ABI_X86_BORLAND)) {
+                unsigned count;
+                const unsigned *order = source_x86_registers(f->abi, &count);
+                for (unsigned i = 0; i < count; i++) print.argument_registers |= 1u << order[i];
+            } else if (f->msvc_c && !x86_32 && f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS)
+                print.argument_registers = 1u << 1 | 1u << 2 | 1u << 8 | 1u << 9;
             print.comments = f->comments;
             print.comment_count = f->comment_count;
             /* Inlining warnings (Ghidra): a header comment per inlined callee and

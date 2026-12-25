@@ -104,6 +104,7 @@ typedef struct xdc_source_print_options {
      * that clobbers it (extraout_REG) is then a named input, as Ghidra shows it. */
     const char *const *register_names;
     size_t register_name_count;
+    uint32_t argument_registers; /* Registers the convention passes arguments in: never an unset in_REG variable. */
     const xxdecompiler_source_label *labels; /* Names for goto targets of irreducible flow. */
     size_t label_count;
     /* DISPLAY: local objects (indices) in the incoming argument area that are
