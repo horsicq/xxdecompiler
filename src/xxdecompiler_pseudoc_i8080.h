@@ -1,0 +1,72 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#ifndef XXDECOMPILER_PSEUDOC_I8080_H
+#define XXDECOMPILER_PSEUDOC_I8080_H
+#include "xxdecompiler_pseudoc_x64.h"
+#include "xxdecompiler_pseudoc_x86_callee.h"
+
+/* Intel 8080 code of a CP/M C compiler for the source pipeline.
+ *
+ * As with the 68000 (xxdecompiler_pseudoc_m68k.h), the lifter builds the
+ * graph the x86-32 lifter builds. The registers stand in the x86 variables as
+ *
+ *   variable  0  1  2  3
+ *   register HL  A DE BC
+ *
+ * each as its 16 (A: 8) bits extended with zeros, and the flags CY, Z and S in
+ * CF, ZF and SF. Parity and the auxiliary carry have no variable: what reads
+ * them (JPE, JPO, DAA, PUSH PSW) is refused.
+ *
+ * Memory. A CP/M program has 64 KB and its pointers are 16-bit numbers. The
+ * source addresses that memory where the program is held: the byte at the
+ * program's address a is the byte at XDC_I80_MEMORY + a, with a taken modulo
+ * 65536. Functions have the addresses XDC_I80_MEMORY + their own.
+ *
+ * The stack. The stack pointer and every address made from it (LXI H,n;
+ * DAD SP) are followed through the instructions, so each access of the
+ * function's frame is known as a cell at a fixed distance from the incoming
+ * stack pointer. A local is a cell of the x86 frame at the same distance; an
+ * argument, a 16-bit cell at 2 + 2k, is the x86 argument cell at 4 + 4k. A
+ * frame address is never a number of the program in this model, so a
+ * function that uses one as a value (stores it, passes it, indexes it with a
+ * value that is not constant) is refused.
+ *
+ * Aztec C (Manx, CP/M-80, 8080 code). A function begins LXI D,-locals;
+ * CALL csave, which saves BC, makes room for the locals and pushes the address
+ * of cret, where the function's RET goes: it restores the stack pointer and
+ * BC, and sets Z from the result in HL. Arithmetic the 8080 has no
+ * instruction for is a call of a support routine with its operands in DE
+ * (left) and HL (right) and its result in HL, Z set when that is 0. csave,
+ * cret and the routines are recognised by their bytes as C.LIB 1.06D holds
+ * them, never by name. Multiplication, subtraction, the logical operations,
+ * comparisons and shifts become operations; division and remainder, whose
+ * results for a divisor of 0 are the routine's own, stay calls of the
+ * routine. CALL .swt with its table is the switch it performs. */
+enum { XDC_I80_ABI_AZTEC = 1 };
+#define XDC_I80_MEMORY UINT32_C(0x21000000)
+/* xdc_x64_callee.runtime_helper of an 8080 callee: its two arguments are DE
+ * and HL (a support routine left as a call); it returns through cret. */
+#define XDC_I80_CALLEE_REGISTERS 0x200u
+#define XDC_I80_CALLEE_CRET 0x400u
+typedef struct xdc_i80_image {
+    const uint8_t *code, *valid;
+    size_t size;
+    uint64_t address; /* XDC_I80_MEMORY + the program's address of code[0]. */
+    unsigned abi;
+} xdc_i80_image;
+typedef struct xdc_i80_input {
+    xdc_x64_input base; /* x86_32 must be set. Stack parameters only. */
+    unsigned abi;
+    xdc_i80_image image; /* The whole program, for the library's routines; code may be NULL. */
+} xdc_i80_input;
+bool xdc_i80_lift(const xdc_i80_input *, const xxdecompiler_options *, xdc_ir_graph *, xxdecompiler_result *);
+uint32_t xdc_i80_volatile(void);
+uint32_t xdc_i80_preserved(void);
+extern const char *const xdc_i80_register_names[16];
+/* What the body at target takes and leaves. *how is XDC_I80_CALLEE_REGISTERS
+ * for a division routine of the library, XDC_I80_CALLEE_CRET for a function
+ * that returns through cret, or 0. False only on allocation failure. */
+bool xdc_i80_callee_scan(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, xdc_x86_callee_contract *, unsigned *how);
+/* Every target of a CALL the function leaves as a call. */
+bool xdc_i80_direct_call_targets(const xdc_i80_image *program, const xdc_i80_image *function, uint64_t *targets, size_t capacity, size_t *count, const char **problem);
+#endif

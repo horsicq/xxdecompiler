@@ -1,0 +1,108 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#ifndef XXDECOMPILER_PSEUDOC_RISC_CALLEE_H
+#define XXDECOMPILER_PSEUDOC_RISC_CALLEE_H
+#include "xxdecompiler_pseudoc_x86_callee.h"
+#include <xxdecompiler/xxdecompiler.h>
+
+/* What a function's own instructions take from its caller and leave behind,
+ * for processors whose arguments travel in registers (the counterpart of
+ * xdc_x86_callee_scan). A processor supplies the effects of one instruction;
+ * the walk over the paths is shared.
+ *
+ * Registers are numbered 0..31 for the general ones and 32..63 for the
+ * floating ones. The contract's gpr_bits hold the first sixteen general
+ * registers and its xmm_bits the first sixteen floating ones. */
+typedef enum xdc_risc_kind {
+    XDC_RISC_PLAIN,
+    XDC_RISC_JUMP,     /* To `target`. */
+    XDC_RISC_BRANCH,   /* To `target`, or on. */
+    XDC_RISC_CALL,     /* `target`, then on. */
+    XDC_RISC_CALL_REG, /* An unknown function, then on. */
+    XDC_RISC_RETURN,
+    XDC_RISC_JUMP_REG, /* To what the first register read holds. */
+    XDC_RISC_STOP,     /* Ends the path: a trap. */
+    XDC_RISC_LOST      /* Not described, or a jump to a computed address. */
+} xdc_risc_kind;
+typedef struct xdc_risc_effect {
+    xdc_risc_kind kind;
+    uint64_t target;
+    unsigned size; /* Bytes. */
+    struct {
+        uint8_t reg, bits;
+        bool stored; /* Only written to memory, not computed with. */
+    } read[36];
+    struct {
+        uint8_t reg, bits;
+    } write[36]; /* `bits` 0: a leftover, not a value the body computed. */
+    unsigned read_count, write_count;
+    /* A general register that becomes another plus a constant. */
+    bool moves;
+    uint8_t to, from;
+    int64_t by;
+    /* Memory at a register plus a constant. */
+    bool memory, load;
+    uint8_t base;
+    int64_t offset;
+    unsigned bytes;
+    bool conditional; /* May also do nothing and go on. */
+    /* 32-bit ARM: registers a PUSH saves (they are not in `read`: a pushed
+     * argument register may be mere room), or a POP takes back. */
+    uint8_t rest; /* A register, plus one, written with `bits` 0 that has a second result: no leftover. */
+    uint16_t homes;
+    bool restores;
+} xdc_risc_effect;
+typedef struct xdc_risc_machine {
+    /* False when the bytes at `address` are not there. */
+    bool (*effect)(const void *context, uint64_t address, xdc_risc_effect *);
+    /* Where a register jump goes: 1 with the targets of a table, 0 for a tail
+     * call through a pointer, -1 when it is neither. */
+    int (*targets)(const void *context, uint64_t address, uint64_t *targets, size_t capacity, size_t *count);
+    unsigned bits;                   /* Of a general register. */
+    unsigned stack, frame;           /* Register numbers. */
+    unsigned argument_first, argument_count, result; /* General. */
+    unsigned float_first, float_count, float_result; /* 32 and up. */
+    uint64_t volatile_registers;     /* What a call may change. */
+    unsigned slot;                   /* Bytes of one stack argument. */
+    unsigned pair;                   /* The register of a result's high half; 0 for none. */
+} xdc_risc_machine;
+/* False only on allocation failure. */
+/* What the argument registers hold at a call instruction. */
+typedef struct xdc_risc_site {
+    bool reached;
+    uint32_t lost;       /* Of these, those some path finds destroyed by a call: no argument. */
+    uint32_t left;       /* General registers holding only an earlier call's leftovers. */
+    uint32_t floats;     /* Floating argument registers holding an unused computed value. */
+    uint8_t bits[16];    /* Width of what the body put there; 0 for the caller's own value. */
+} xdc_risc_site;
+bool xdc_risc_callee_scan(const xdc_risc_machine *, const void *context, uint64_t entry, xdc_x86_callee_contract *);
+bool xdc_risc_site_scan(const xdc_risc_machine *, const void *context, uint64_t entry, uint64_t site, xdc_risc_site *);
+
+struct xdc_arm64_code;
+typedef struct xdc_arm64_code {
+    const uint8_t *code, *valid;
+    size_t size;
+    uint64_t address;
+    const xxdecompiler_pseudoc_readonly *readonly;
+    size_t readonly_count;
+} xdc_arm64_code;
+/* A switch: BR through a table of offsets, guarded by an unsigned comparison
+ * in the same straight line. */
+enum { XDC_ARM64_CASES = 256 };
+typedef struct xdc_arm64_table {
+    uint64_t compare; /* The CMP whose first operand selects the target. */
+    uint64_t fallback;
+    unsigned count;
+    uint64_t targets[XDC_ARM64_CASES];
+} xdc_arm64_table;
+/* 1 a table, 0 a tail call through a pointer, 2 one through a variable at a
+ * fixed address, -1 unknown. Nothing before `first` is considered. */
+int xdc_arm64_jump(const xdc_arm64_code *, uint64_t branch, uint64_t first, xdc_arm64_table *);
+/* The Microsoft stack cookie helpers, which move the caller's stack pointer:
+ * -16 for the one that stores the cookie, 16 for the one that checks it. */
+int xdc_arm64_cookie(const xdc_arm64_code *, uint64_t address);
+/* False only on allocation failure. */
+bool xdc_arm64_site_scan(const xdc_arm64_code *, uint64_t entry, uint64_t site, xdc_risc_site *);
+/* gpr_bits[i] is Xi, xmm_bits[i] is Vi. */
+bool xdc_arm64_callee_scan(const xdc_arm64_code *, uint64_t entry, xdc_x86_callee_contract *);
+#endif

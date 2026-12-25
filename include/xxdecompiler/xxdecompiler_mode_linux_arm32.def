@@ -1,0 +1,13 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * C compiled for 32-bit ARM Linux (hard-float AAPCS): Thumb-2 code, and A32
+ * code where the name says so. Appended to the Linux modes; append only. */
+XDM_LINUX(ARM32_LINUX_CLANG_C_O0_2210, "arm32_linux_clang_c_o0_2210", ARM32, CLANG, OD, 2210)
+XDM_LINUX(ARM32_LINUX_CLANG_C_O1_2210, "arm32_linux_clang_c_o1_2210", ARM32, CLANG, O1, 2210)
+XDM_LINUX(ARM32_LINUX_CLANG_C_O2_2210, "arm32_linux_clang_c_o2_2210", ARM32, CLANG, O2, 2210)
+XDM_LINUX(ARM32_LINUX_CLANG_C_O3_2210, "arm32_linux_clang_c_o3_2210", ARM32, CLANG, O2, 2210)
+XDM_LINUX(ARM32_LINUX_CLANG_C_OS_2210, "arm32_linux_clang_c_os_2210", ARM32, CLANG, O1, 2210)
+XDM_LINUX(ARM32_LINUX_CLANG_C_O2_PIE_2210, "arm32_linux_clang_c_o2_pie_2210", ARM32, CLANG, O2, 2210)
+XDM_LINUX(ARM32_LINUX_CLANG_C_O2_NOINLINE_2210, "arm32_linux_clang_c_o2_noinline_2210", ARM32, CLANG, O2, 2210)
+XDM_LINUX(ARM32_LINUX_CLANG_C_O0_A32_2210, "arm32_linux_clang_c_o0_a32_2210", A32, CLANG, OD, 2210)
+XDM_LINUX(ARM32_LINUX_CLANG_C_O2_A32_2210, "arm32_linux_clang_c_o2_a32_2210", A32, CLANG, O2, 2210)

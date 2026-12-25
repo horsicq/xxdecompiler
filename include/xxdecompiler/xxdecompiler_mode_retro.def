@@ -1,0 +1,16 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * C compiled for the Motorola 68000 and for CP/M on the Z80 and 8080:
+ * XDM_RETRO(id, name, cpu, compiler, extra, version). Append only, as
+ * xxdecompiler_mode_msvc.def.
+ *
+ * CC68K is LADsoft's 68000 compiler (the CC386 package, version 1.20) with
+ * its default options; NOREG is
+ * /O-Rafd (no variable in a register). /C+2 (68020 instructions) has no mode: xxemul's
+ * processor is a 68000, so its code cannot be run against the source.
+ *
+ * AZTEC is Manx Aztec C for CP/M-80, version 1.06D, which writes 8080 code;
+ * the input is the .COM program with its linker's .SYM file beside it. */
+XDM_RETRO(M68K_CC68K_C_120, "m68k_cc68k_c_120", M68000, CC68K, NONE, 120)
+XDM_RETRO(M68K_CC68K_C_NOREG_120, "m68k_cc68k_c_noreg_120", M68000, CC68K, NOREG, 120)
+XDM_RETRO(I8080_AZTEC_C_106D, "i8080_aztec_c_106d", I8080, AZTEC, NONE, 106)

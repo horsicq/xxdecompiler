@@ -1,0 +1,83 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * C compiled for MS-DOS by the 16-bit compilers: real-mode 8086 code in an MZ
+ * program, int of 16 bits, long of 32 bits in DX:AX.
+ * XDM_DOS16(id, name, compiler, optimization, convention, model, version)
+ *   compiler      TURBOC (Turbo C and, named turbocpp, Turbo C++), MSC
+ *                 (Microsoft C and, named quickc, QuickC), WATCOM16, LATTICE
+ *                 (also Microsoft C 2.03, which is Lattice C), ZORTECH, AZTEC,
+ *                 DESMET, MWC or DRC
+ *   optimization  OD: none asked for. O2: Turbo C -O -Z -G, Microsoft C /Ox,
+ *                 Watcom -ox
+ *   convention    GD: cdecl, arguments on the stack. WATCOM: AX, DX, BX, CX
+ *   model         SMALL: near code and data in one DGROUP with SS = DS.
+ *                 MEDIUM: far code. COMPACT, LARGE: far data
+ *   version       0100, 0200: Turbo C 1.0, 2.0; 0101: Turbo C++ 1.01; 0400,
+ *                 0510, 0600: Microsoft C 4.00, 5.10, 6.00AX; 0251: QuickC
+ *                 2.51; 0200 for Watcom: Open Watcom 2.0. Round 2: 0100, 0200
+ *                 QuickC 1.0, 2.0; 0300, 0203 Microsoft C 3.00, 2.03; 0300,
+ *                 0206 Zortech C 3.0, 2.06; 0330, 0212 Lattice C 3.30, 2.12;
+ *                 0340, 0420, 0520 Aztec C86 3.40a, 4.2b (4.10d), 5.2a; 0240,
+ *                 0310 DeSmet C88 2.4, 3.1b; 0311, 0400 Mark Williams C 3.11,
+ *                 4.0; 0110 Digital Research C 1.1
+ * A mode is appended, never inserted: the IDs are stable. */
+XDM_DOS16(X86_16_TURBOC_C_OD_S_0200, "x86_16_turboc_c_od_s_0200", TURBOC, OD, GD, SMALL, 200)
+XDM_DOS16(X86_16_TURBOC_C_O2_S_0200, "x86_16_turboc_c_o2_s_0200", TURBOC, O2, GD, SMALL, 200)
+XDM_DOS16(X86_16_MSC_C_OD_S_0510, "x86_16_msc_c_od_s_0510", MSC, OD, GD, SMALL, 510)
+XDM_DOS16(X86_16_MSC_C_O2_S_0510, "x86_16_msc_c_o2_s_0510", MSC, O2, GD, SMALL, 510)
+XDM_DOS16(X86_16_MSC_C_OD_S_0600, "x86_16_msc_c_od_s_0600", MSC, OD, GD, SMALL, 600)
+XDM_DOS16(X86_16_MSC_C_O2_S_0600, "x86_16_msc_c_o2_s_0600", MSC, O2, GD, SMALL, 600)
+XDM_DOS16(X86_16_WATCOM_C_OD_S_0200, "x86_16_watcom_c_od_s_0200", WATCOM16, OD, WATCOM, SMALL, 200)
+XDM_DOS16(X86_16_WATCOM_C_O2_S_0200, "x86_16_watcom_c_o2_s_0200", WATCOM16, O2, WATCOM, SMALL, 200)
+XDM_DOS16(X86_16_TURBOC_C_OD_M_0200, "x86_16_turboc_c_od_m_0200", TURBOC, OD, GD, MEDIUM, 200)
+XDM_DOS16(X86_16_TURBOC_C_O2_M_0200, "x86_16_turboc_c_o2_m_0200", TURBOC, O2, GD, MEDIUM, 200)
+XDM_DOS16(X86_16_MSC_C_OD_M_0510, "x86_16_msc_c_od_m_0510", MSC, OD, GD, MEDIUM, 510)
+XDM_DOS16(X86_16_MSC_C_O2_M_0510, "x86_16_msc_c_o2_m_0510", MSC, O2, GD, MEDIUM, 510)
+XDM_DOS16(X86_16_MSC_C_OD_M_0600, "x86_16_msc_c_od_m_0600", MSC, OD, GD, MEDIUM, 600)
+XDM_DOS16(X86_16_MSC_C_O2_M_0600, "x86_16_msc_c_o2_m_0600", MSC, O2, GD, MEDIUM, 600)
+XDM_DOS16(X86_16_WATCOM_C_OD_M_0200, "x86_16_watcom_c_od_m_0200", WATCOM16, OD, WATCOM, MEDIUM, 200)
+XDM_DOS16(X86_16_WATCOM_C_O2_M_0200, "x86_16_watcom_c_o2_m_0200", WATCOM16, O2, WATCOM, MEDIUM, 200)
+XDM_DOS16(X86_16_TURBOC_C_OD_S_0100, "x86_16_turboc_c_od_s_0100", TURBOC, OD, GD, SMALL, 100)
+XDM_DOS16(X86_16_TURBOC_C_O2_S_0100, "x86_16_turboc_c_o2_s_0100", TURBOC, O2, GD, SMALL, 100)
+XDM_DOS16(X86_16_TURBOC_C_OD_M_0100, "x86_16_turboc_c_od_m_0100", TURBOC, OD, GD, MEDIUM, 100)
+XDM_DOS16(X86_16_TURBOC_C_O2_M_0100, "x86_16_turboc_c_o2_m_0100", TURBOC, O2, GD, MEDIUM, 100)
+XDM_DOS16(X86_16_TURBOCPP_C_OD_S_0101, "x86_16_turbocpp_c_od_s_0101", TURBOC, OD, GD, SMALL, 101)
+XDM_DOS16(X86_16_TURBOCPP_C_O2_S_0101, "x86_16_turbocpp_c_o2_s_0101", TURBOC, O2, GD, SMALL, 101)
+XDM_DOS16(X86_16_TURBOCPP_C_OD_M_0101, "x86_16_turbocpp_c_od_m_0101", TURBOC, OD, GD, MEDIUM, 101)
+XDM_DOS16(X86_16_TURBOCPP_C_O2_M_0101, "x86_16_turbocpp_c_o2_m_0101", TURBOC, O2, GD, MEDIUM, 101)
+XDM_DOS16(X86_16_MSC_C_OD_S_0400, "x86_16_msc_c_od_s_0400", MSC, OD, GD, SMALL, 400)
+XDM_DOS16(X86_16_MSC_C_O2_S_0400, "x86_16_msc_c_o2_s_0400", MSC, O2, GD, SMALL, 400)
+XDM_DOS16(X86_16_MSC_C_OD_M_0400, "x86_16_msc_c_od_m_0400", MSC, OD, GD, MEDIUM, 400)
+XDM_DOS16(X86_16_MSC_C_O2_M_0400, "x86_16_msc_c_o2_m_0400", MSC, O2, GD, MEDIUM, 400)
+XDM_DOS16(X86_16_QUICKC_C_OD_S_0251, "x86_16_quickc_c_od_s_0251", MSC, OD, GD, SMALL, 251)
+XDM_DOS16(X86_16_QUICKC_C_O2_S_0251, "x86_16_quickc_c_o2_s_0251", MSC, O2, GD, SMALL, 251)
+XDM_DOS16(X86_16_QUICKC_C_OD_M_0251, "x86_16_quickc_c_od_m_0251", MSC, OD, GD, MEDIUM, 251)
+XDM_DOS16(X86_16_QUICKC_C_O2_M_0251, "x86_16_quickc_c_o2_m_0251", MSC, O2, GD, MEDIUM, 251)
+XDM_DOS16(X86_16_QUICKC_C_OD_S_0100, "x86_16_quickc_c_od_s_0100", MSC, OD, GD, SMALL, 100)
+XDM_DOS16(X86_16_QUICKC_C_O2_S_0100, "x86_16_quickc_c_o2_s_0100", MSC, O2, GD, SMALL, 100)
+XDM_DOS16(X86_16_QUICKC_C_OD_M_0100, "x86_16_quickc_c_od_m_0100", MSC, OD, GD, MEDIUM, 100)
+XDM_DOS16(X86_16_QUICKC_C_O2_M_0100, "x86_16_quickc_c_o2_m_0100", MSC, O2, GD, MEDIUM, 100)
+XDM_DOS16(X86_16_QUICKC_C_OD_S_0200, "x86_16_quickc_c_od_s_0200", MSC, OD, GD, SMALL, 200)
+XDM_DOS16(X86_16_QUICKC_C_O2_S_0200, "x86_16_quickc_c_o2_s_0200", MSC, O2, GD, SMALL, 200)
+XDM_DOS16(X86_16_MSC_C_OD_S_0300, "x86_16_msc_c_od_s_0300", MSC, OD, GD, SMALL, 300)
+XDM_DOS16(X86_16_MSC_C_O2_S_0300, "x86_16_msc_c_o2_s_0300", MSC, O2, GD, SMALL, 300)
+XDM_DOS16(X86_16_MSC_C_OD_M_0300, "x86_16_msc_c_od_m_0300", MSC, OD, GD, MEDIUM, 300)
+XDM_DOS16(X86_16_MSC_C_O2_M_0300, "x86_16_msc_c_o2_m_0300", MSC, O2, GD, MEDIUM, 300)
+XDM_DOS16(X86_16_ZORTECH_C_OD_S_0300, "x86_16_zortech_c_od_s_0300", ZORTECH, OD, GD, SMALL, 300)
+XDM_DOS16(X86_16_ZORTECH_C_O2_S_0300, "x86_16_zortech_c_o2_s_0300", ZORTECH, O2, GD, SMALL, 300)
+XDM_DOS16(X86_16_ZORTECH_C_OD_M_0300, "x86_16_zortech_c_od_m_0300", ZORTECH, OD, GD, MEDIUM, 300)
+XDM_DOS16(X86_16_ZORTECH_C_O2_M_0300, "x86_16_zortech_c_o2_m_0300", ZORTECH, O2, GD, MEDIUM, 300)
+XDM_DOS16(X86_16_ZORTECH_C_OD_S_0206, "x86_16_zortech_c_od_s_0206", ZORTECH, OD, GD, SMALL, 206)
+XDM_DOS16(X86_16_ZORTECH_C_O2_S_0206, "x86_16_zortech_c_o2_s_0206", ZORTECH, O2, GD, SMALL, 206)
+XDM_DOS16(X86_16_LATTICE_C_OD_S_0330, "x86_16_lattice_c_od_s_0330", LATTICE, OD, GD, SMALL, 330)
+XDM_DOS16(X86_16_LATTICE_C_OD_M_0330, "x86_16_lattice_c_od_m_0330", LATTICE, OD, GD, MEDIUM, 330)
+XDM_DOS16(X86_16_LATTICE_C_OD_S_0212, "x86_16_lattice_c_od_s_0212", LATTICE, OD, GD, SMALL, 212)
+XDM_DOS16(X86_16_MSC_C_OD_S_0203, "x86_16_msc_c_od_s_0203", LATTICE, OD, GD, SMALL, 203)
+XDM_DOS16(X86_16_AZTEC_C_OD_S_0340, "x86_16_aztec_c_od_s_0340", AZTEC, OD, GD, SMALL, 340)
+XDM_DOS16(X86_16_AZTEC_C_OD_S_0420, "x86_16_aztec_c_od_s_0420", AZTEC, OD, GD, SMALL, 420)
+XDM_DOS16(X86_16_AZTEC_C_OD_S_0520, "x86_16_aztec_c_od_s_0520", AZTEC, OD, GD, SMALL, 520)
+XDM_DOS16(X86_16_DESMET_C_OD_S_0240, "x86_16_desmet_c_od_s_0240", DESMET, OD, GD, SMALL, 240)
+XDM_DOS16(X86_16_DESMET_C_OD_S_0310, "x86_16_desmet_c_od_s_0310", DESMET, OD, GD, SMALL, 310)
+XDM_DOS16(X86_16_MWC_C_OD_S_0311, "x86_16_mwc_c_od_s_0311", MWC, OD, GD, SMALL, 311)
+XDM_DOS16(X86_16_MWC_C_OD_S_0400, "x86_16_mwc_c_od_s_0400", MWC, OD, GD, SMALL, 400)
+XDM_DOS16(X86_16_DRC_C_OD_S_0110, "x86_16_drc_c_od_s_0110", DRC, OD, GD, SMALL, 110)

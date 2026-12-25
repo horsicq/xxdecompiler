@@ -1,0 +1,1098 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#include "xxdecompiler_pseudoc_i8080.h"
+#include "xxdecompiler_internal.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "xxdecompiler_pseudoc_i8080_aztec.inc"
+
+/* ---- the library's routines ---------------------------------------------- */
+enum {
+    H_NONE,
+    H_CSAVE,
+    H_SWITCH,
+    /* Left as calls: DE and HL in, HL out. */
+    H_DV, H_UD, H_RM, H_UM,
+    /* Operations of DE (left) and HL (right). */
+    H_ML, H_SB, H_AN, H_OR, H_XR, H_EQ, H_NE, H_LT, H_GT, H_LE, H_GE, H_UL, H_UG, H_UE, H_UF, H_LS, H_UR, H_RS,
+    /* Of HL alone. */
+    H_CM, H_NG, H_NT
+};
+static const struct { uint16_t offset; uint8_t kind; } aztec_math[] = {
+    {0x000, H_DV}, {0x00e, H_UD}, {0x015, H_RM}, {0x038, H_UM}, {0x06d, H_ML}, {0x085, H_RS}, {0x09f, H_LS}, {0x0af, H_UR}, {0x0c4, H_AN},
+    {0x0cc, H_CM}, {0x0d4, H_OR}, {0x0dc, H_XR}, {0x0e4, H_NT}, {0x0ec, H_EQ}, {0x0fb, H_NE}, {0x10b, H_GE}, {0x10c, H_LE}, {0x126, H_LT},
+    {0x127, H_GT}, {0x140, H_NG}, {0x14a, H_SB}, {0x153, H_SWITCH}, {0x17a, H_UF}, {0x17b, H_UE}, {0x188, H_UL}, {0x189, H_UG}};
+#define AZTEC_CSAVE 8u /* In aztec_frame; cret is at 0. */
+static bool program_bytes(const xdc_i80_image *p, uint32_t at, size_t count, const uint8_t **out)
+{
+    if (!p || !p->code || at > 0x10000 || count > 0x10000 - at) return false;
+    const uint64_t address = (uint64_t)XDC_I80_MEMORY + at;
+    if (address < p->address || address - p->address > p->size || count > p->size - (address - p->address)) return false;
+    const size_t offset = (size_t)(address - p->address);
+    if (p->valid)
+        for (size_t i = 0; i < count; i++)
+            if (!p->valid[offset + i]) return false;
+    *out = p->code + offset;
+    return true;
+}
+/* The routines stand at `at` in the program, their own addresses relocated there. */
+static bool unit_at(const xdc_i80_image *p, uint32_t at, const uint8_t *bytes, size_t size, const uint16_t *addresses, size_t count)
+{
+    const uint8_t *have;
+    size_t next = 0;
+    if (!program_bytes(p, at, size, &have)) return false;
+    for (size_t i = 0; i < size; i++) {
+        if (next < count && addresses[next] == i) {
+            const unsigned held = bytes[i] | (unsigned)bytes[i + 1] << 8, found = have[i] | (unsigned)have[i + 1] << 8;
+            if (((held + at) & 0xffff) != found) return false;
+            next++;
+            i++;
+        } else if (bytes[i] != have[i]) return false;
+    }
+    return true;
+}
+static unsigned routine_at(const xdc_i80_image *p, uint32_t target)
+{
+    if (!p || p->abi != XDC_I80_ABI_AZTEC) return H_NONE;
+    if (target >= AZTEC_CSAVE && unit_at(p, target - AZTEC_CSAVE, aztec_frame_bytes, sizeof(aztec_frame_bytes), aztec_frame_addresses,
+                                         sizeof(aztec_frame_addresses) / sizeof(aztec_frame_addresses[0])))
+        return H_CSAVE;
+    for (size_t i = 0; i < sizeof(aztec_math) / sizeof(aztec_math[0]); i++)
+        if (target >= aztec_math[i].offset && unit_at(p, target - aztec_math[i].offset, aztec_math_bytes, sizeof(aztec_math_bytes), aztec_math_addresses,
+                                                      sizeof(aztec_math_addresses) / sizeof(aztec_math_addresses[0])))
+            return aztec_math[i].kind;
+    return H_NONE;
+}
+
+/* ---- instructions --------------------------------------------------------- */
+enum {
+    I_BAD, I_NOP, I_MOV, I_MVI, I_LXI, I_LDA, I_STA, I_LHLD, I_SHLD, I_XCHG, I_ALU, I_INR, I_DCR, I_INX, I_DCX, I_DAD, I_JMP, I_JCC, I_CALL, I_RET, I_PUSH,
+    I_POP, I_SPHL,
+    I_LOAD16,  /* MOV lo,M; INX H; MOV hi,M (for HL: MOV A,M; INX H; MOV H,M; MOV L,A). a: the pair. */
+    I_STORE16, /* MOV M,lo; INX H; MOV M,hi. */
+    I_ENTER,   /* LXI D,-locals; CALL csave. */
+    I_HELPER,  /* CALL of a support routine: a is its kind. */
+    I_SWITCH   /* CALL .swt and its table: imm cases. */
+};
+enum { R_B, R_C, R_D, R_E, R_H, R_L, R_M, R_A, R_IMM };
+enum { P_BC, P_DE, P_HL, P_SP };
+typedef struct i80_insn {
+    uint8_t op, a, b;
+    uint16_t length, imm;
+} i80_insn;
+enum { V_ANY, V_CONST, V_FRAME, V_MIXED };
+typedef struct i80_value {
+    uint8_t kind;
+    uint8_t halves; /* FRAME: bit 0 the low byte, bit 1 the high byte still is the address's. */
+    int32_t at;     /* CONST: the number. FRAME: the incoming stack pointer plus this. */
+} i80_value;
+typedef struct i80_frame {
+    bool reached, result; /* result: every path here has written HL. */
+    int32_t sp;
+    i80_value hl, de;
+    uint8_t held;      /* Pushed cells that hold a frame address. */
+    int32_t cell[6], cell_at[6];
+} i80_frame;
+typedef struct i80_code {
+    const uint8_t *code, *valid;
+    size_t size;
+    uint32_t address; /* XDC_I80_MEMORY + the program's. */
+    const xdc_i80_image *program;
+    i80_insn *insns;
+    uint32_t *where;
+    i80_frame *frames;
+    uint32_t *map; /* By offset: the instruction, or NONE. */
+    size_t count, capacity;
+    const char *problem;
+    uint32_t problem_at;
+    bool entered, returns, result;
+    int32_t base; /* The stack pointer where the body's own pushes begin. */
+    unsigned slots;
+} i80_code;
+static void i80_free(i80_code *c)
+{
+    free(c->insns);
+    free(c->where);
+    free(c->frames);
+    free(c->map);
+    c->insns = NULL;
+    c->where = NULL;
+    c->frames = NULL;
+    c->map = NULL;
+}
+static bool i80_problem(i80_code *c, const char *text, uint32_t at)
+{
+    if (!c->problem) {
+        c->problem = text;
+        c->problem_at = at;
+    }
+    return false;
+}
+static bool readable(const i80_code *c, size_t offset, size_t count)
+{
+    if (offset > c->size || count > c->size - offset) return false;
+    if (c->valid)
+        for (size_t i = 0; i < count; i++)
+            if (!c->valid[offset + i]) return false;
+    return true;
+}
+static unsigned word_at(const uint8_t *p)
+{
+    return p[0] | (unsigned)p[1] << 8;
+}
+static bool i80_decode(const i80_code *c, size_t offset, i80_insn *x)
+{
+    memset(x, 0, sizeof(*x));
+    if (!readable(c, offset, 1)) return false;
+    const uint8_t *p = c->code + offset;
+    const unsigned op = p[0];
+    const bool two = readable(c, offset, 2), three = readable(c, offset, 3);
+    x->length = 1;
+    if (three && p[1] == 0x23) {
+        static const struct { uint8_t first, last, op, pair; } fused[] = {
+            {0x5e, 0x56, I_LOAD16, P_DE}, {0x4e, 0x46, I_LOAD16, P_BC}, {0x73, 0x72, I_STORE16, P_DE}, {0x71, 0x70, I_STORE16, P_BC}};
+        for (size_t i = 0; i < 4; i++)
+            if (op == fused[i].first && p[2] == fused[i].last) {
+                x->op = fused[i].op;
+                x->a = fused[i].pair;
+                x->length = 3;
+                return true;
+            }
+        if (op == 0x7e && p[2] == 0x66 && readable(c, offset, 4) && p[3] == 0x6f) {
+            x->op = I_LOAD16;
+            x->a = P_HL;
+            x->length = 4;
+            return true;
+        }
+    }
+    if (op == 0x00) x->op = I_NOP;
+    else if ((op & 0xc0) == 0x40 && op != 0x76) x->op = I_MOV, x->a = (op >> 3) & 7, x->b = op & 7;
+    else if ((op & 0xc7) == 0x06) x->op = I_MVI, x->a = (op >> 3) & 7, x->length = 2;
+    else if ((op & 0xcf) == 0x01) x->op = I_LXI, x->a = (op >> 4) & 3, x->length = 3;
+    else if (op == 0x3a) x->op = I_LDA, x->length = 3;
+    else if (op == 0x32) x->op = I_STA, x->length = 3;
+    else if (op == 0x2a) x->op = I_LHLD, x->length = 3;
+    else if (op == 0x22) x->op = I_SHLD, x->length = 3;
+    else if (op == 0xeb) x->op = I_XCHG;
+    else if ((op & 0xc0) == 0x80) x->op = I_ALU, x->a = (op >> 3) & 7, x->b = op & 7;
+    else if ((op & 0xc7) == 0xc6) x->op = I_ALU, x->a = (op >> 3) & 7, x->b = R_IMM, x->length = 2;
+    else if ((op & 0xc7) == 0x04) x->op = I_INR, x->a = (op >> 3) & 7;
+    else if ((op & 0xc7) == 0x05) x->op = I_DCR, x->a = (op >> 3) & 7;
+    else if ((op & 0xcf) == 0x03) x->op = I_INX, x->a = (op >> 4) & 3;
+    else if ((op & 0xcf) == 0x0b) x->op = I_DCX, x->a = (op >> 4) & 3;
+    else if ((op & 0xcf) == 0x09) x->op = I_DAD, x->a = (op >> 4) & 3;
+    else if (op == 0xc3) x->op = I_JMP, x->length = 3;
+    else if ((op & 0xc7) == 0xc2) x->op = I_JCC, x->a = (op >> 3) & 7, x->length = 3;
+    else if (op == 0xcd) x->op = I_CALL, x->length = 3;
+    else if (op == 0xc9) x->op = I_RET;
+    else if ((op & 0xcf) == 0xc5) x->op = I_PUSH, x->a = (op >> 4) & 3;
+    else if ((op & 0xcf) == 0xc1) x->op = I_POP, x->a = (op >> 4) & 3;
+    else if (op == 0xf9) x->op = I_SPHL;
+    else return false;
+    /* Add and subtract with carry, the parity conditions and the flags as a
+     * byte have nothing here that states them. */
+    if (x->op == I_ALU && (x->a == 1 || x->a == 3)) return false;
+    if (x->op == I_JCC && (x->a == 4 || x->a == 5)) return false;
+    if ((x->op == I_PUSH || x->op == I_POP) && x->a == 3) return false;
+    if (x->length == 2) {
+        if (!two) return false;
+        x->imm = p[1];
+    } else if (x->length == 3) {
+        if (!three) return false;
+        x->imm = (uint16_t)word_at(p + 1);
+    }
+    if (x->op == I_LXI && x->a == P_DE && offset == 0 && readable(c, 3, 3) && p[3] == 0xcd && routine_at(c->program, word_at(p + 4)) == H_CSAVE) {
+        x->op = I_ENTER;
+        x->length = 6;
+    } else if (x->op == I_CALL) {
+        const unsigned routine = routine_at(c->program, x->imm);
+        if (routine == H_CSAVE) return false;
+        if (routine == H_SWITCH) {
+            if (!readable(c, offset + 3, 2)) return false;
+            const unsigned cases = word_at(p + 3);
+            if (cases > 512 || !readable(c, offset + 3, 4 + 4 * (size_t)cases)) return false;
+            x->op = I_SWITCH;
+            x->imm = (uint16_t)cases;
+            x->length = (uint16_t)(7 + 4 * cases);
+        } else if (routine != H_NONE) {
+            x->op = I_HELPER;
+            x->a = (uint8_t)routine;
+        }
+    }
+    return true;
+}
+/* The instruction a 16-bit address of the program names. */
+static bool i80_enqueue(i80_code *c, unsigned target, uint32_t source)
+{
+    const uint64_t address = (uint64_t)XDC_I80_MEMORY + target;
+    if (address < c->address || address - c->address >= c->size) return i80_problem(c, "a branch leaves the function", source);
+    const size_t offset = (size_t)(address - c->address);
+    if (c->map[offset] != XDC_IR_NONE) return true;
+    if (c->count >= c->capacity) return i80_problem(c, "reachable instruction limit", source);
+    c->map[offset] = (uint32_t)c->count;
+    c->where[c->count++] = (uint32_t)address;
+    return true;
+}
+static size_t i80_index(const i80_code *c, unsigned target)
+{
+    const uint64_t address = (uint64_t)XDC_I80_MEMORY + target;
+    if (address < c->address || address - c->address >= c->size) return SIZE_MAX;
+    return c->map[address - c->address] == XDC_IR_NONE ? SIZE_MAX : c->map[address - c->address];
+}
+static unsigned switch_target(const i80_code *c, size_t i, unsigned k)
+{
+    /* k < cases: that case; k == cases: the default. */
+    const uint8_t *table = c->code + (c->where[i] - c->address) + 5;
+    return k < c->insns[i].imm ? word_at(table + 4 * k + 2) : word_at(table + 4 * (size_t)c->insns[i].imm);
+}
+static bool i80_walk(i80_code *c, size_t limit)
+{
+    if (!c->size || c->address < XDC_I80_MEMORY || c->address - XDC_I80_MEMORY > 0xffff) return i80_problem(c, "address outside the program's 64 KB", c->address);
+    if (c->size > 0x10000 - (c->address - XDC_I80_MEMORY)) c->size = 0x10000 - (c->address - XDC_I80_MEMORY);
+    c->capacity = c->size < limit ? c->size : limit;
+    c->insns = calloc(c->capacity, sizeof(*c->insns));
+    c->where = calloc(c->capacity, sizeof(*c->where));
+    c->frames = calloc(c->capacity, sizeof(*c->frames));
+    c->map = malloc((c->size + 1) * sizeof(*c->map));
+    if (!c->insns || !c->where || !c->frames || !c->map) return false;
+    for (size_t i = 0; i <= c->size; i++) c->map[i] = XDC_IR_NONE;
+    if (!i80_enqueue(c, c->address - XDC_I80_MEMORY, c->address)) return false;
+    for (size_t i = 0; i < c->count; i++) {
+        const uint32_t at = c->where[i];
+        const size_t offset = at - c->address;
+        const unsigned here = at - XDC_I80_MEMORY;
+        i80_insn *x = c->insns + i;
+        if (!i80_decode(c, offset, x)) return i80_problem(c, "an instruction this decompiler does not describe", at);
+        bool falls = true;
+        switch (x->op) {
+            case I_RET: falls = false; break;
+            case I_JMP:
+                if (!i80_enqueue(c, x->imm, at)) return false;
+                falls = false;
+                break;
+            case I_JCC:
+                if (!i80_enqueue(c, x->imm, at)) return false;
+                break;
+            case I_SWITCH:
+                for (unsigned k = 0; k <= x->imm; k++)
+                    if (!i80_enqueue(c, switch_target(c, i, k), at)) return false;
+                falls = false;
+                break;
+            default: break;
+        }
+        if (falls && (here + x->length > 0xffff || !i80_enqueue(c, here + x->length, at))) return i80_problem(c, "missing instruction after fallthrough", at);
+    }
+    for (size_t i = 0; i < c->count; i++)
+        for (unsigned k = 1; k < c->insns[i].length; k++)
+            if (c->map[c->where[i] - c->address + k] != XDC_IR_NONE) return i80_problem(c, "overlapping instructions", c->where[i]);
+    return true;
+}
+
+/* ---- the frame ------------------------------------------------------------ */
+static int32_t signed16(unsigned v)
+{
+    return (int32_t)(int16_t)(uint16_t)v;
+}
+static bool whole(const i80_value *v)
+{
+    return v->kind == V_FRAME && v->halves == 3;
+}
+/* The register pair is read as a number. */
+static bool number(i80_code *c, const i80_value *v, uint32_t where)
+{
+    return v->kind == V_FRAME || v->kind == V_MIXED ? i80_problem(c, "a frame address used as a number", where) : true;
+}
+/* One byte of the pair is written. */
+static void half_written(i80_value *v, unsigned bit)
+{
+    if (v->kind == V_FRAME) {
+        v->halves &= (uint8_t)~bit;
+        if (!v->halves) v->kind = V_ANY;
+    } else if (v->kind == V_CONST) v->kind = V_ANY;
+    else if (v->kind == V_MIXED) v->kind = V_MIXED;
+}
+/* A cell of the frame: where it is in the x86 frame. False for one that lies
+ * across the return address or two arguments. */
+static bool frame_cell(int32_t at, unsigned bytes, int32_t *x86, unsigned *slot)
+{
+    *slot = 0;
+    if (at < 0) {
+        *x86 = at;
+        return at + (int32_t)bytes <= 0;
+    }
+    if (at < 2 || (unsigned)((at - 2) % 2) + bytes > 2) return false;
+    *slot = (unsigned)(at - 2) / 2 + 1;
+    *x86 = 4 + 4 * ((at - 2) / 2) + (at - 2) % 2;
+    return true;
+}
+/* The byte(s) HL points at are read or written. */
+static bool through_hl(i80_code *c, const i80_frame *s, unsigned bytes, uint32_t where)
+{
+    int32_t x86;
+    unsigned slot;
+    if (s->hl.kind == V_MIXED || (s->hl.kind == V_FRAME && !whole(&s->hl))) return i80_problem(c, "an address that is the frame's on one path only", where);
+    if (s->hl.kind != V_FRAME) return true;
+    if (!frame_cell(s->hl.at, bytes, &x86, &slot)) return i80_problem(c, "a frame access lies across two cells", where);
+    if (slot > c->slots) c->slots = slot;
+    return true;
+}
+static void forget_below(i80_frame *s)
+{
+    unsigned kept = 0;
+    for (unsigned i = 0; i < s->held; i++)
+        if (s->cell[i] >= s->sp) s->cell[kept] = s->cell[i], s->cell_at[kept++] = s->cell_at[i];
+    s->held = (uint8_t)kept;
+}
+static i80_value *pair_value(i80_frame *s, unsigned pair)
+{
+    return pair == P_HL ? &s->hl : pair == P_DE ? &s->de : NULL;
+}
+static i80_value *byte_pair(i80_frame *s, unsigned reg, unsigned *bit)
+{
+    *bit = reg == R_L || reg == R_E ? 1 : 2;
+    return reg == R_H || reg == R_L ? &s->hl : reg == R_D || reg == R_E ? &s->de : NULL;
+}
+static void moved(i80_value *v, int32_t by)
+{
+    if (v->kind == V_CONST) v->at = (v->at + by) & 0xffff;
+    else if (v->kind == V_FRAME) v->at += by;
+}
+static bool byte_read(i80_code *c, i80_frame *s, unsigned reg, uint32_t where)
+{
+    unsigned bit;
+    if (reg == R_M) return through_hl(c, s, 1, where);
+    const i80_value *v = byte_pair(s, reg, &bit);
+    if (v && (v->kind == V_MIXED || (v->kind == V_FRAME && (v->halves & bit)))) return i80_problem(c, "a frame address used as a number", where);
+    return true;
+}
+static bool byte_write(i80_code *c, i80_frame *s, unsigned reg, uint32_t where)
+{
+    unsigned bit;
+    if (reg == R_M) return through_hl(c, s, 1, where);
+    i80_value *v = byte_pair(s, reg, &bit);
+    if (v) half_written(v, bit);
+    if (reg == R_H || reg == R_L) s->result = true;
+    return true;
+}
+static bool frame_step(i80_code *c, size_t i, i80_frame *s)
+{
+    const i80_insn *x = c->insns + i;
+    const uint32_t where = c->where[i];
+    i80_value *v;
+    switch (x->op) {
+        case I_NOP:
+        case I_JMP:
+        case I_JCC: return true;
+        case I_ENTER:
+            s->sp = signed16(x->imm) - 6;
+            if (signed16(x->imm) > 0) return i80_problem(c, "a frame of negative size", where);
+            s->hl.kind = s->de.kind = V_ANY;
+            return true;
+        case I_MOV: return byte_read(c, s, x->b, where) && byte_write(c, s, x->a, where);
+        case I_MVI: return byte_write(c, s, x->a, where);
+        case I_LXI:
+            if (x->a == P_SP) return i80_problem(c, "the stack pointer set to a number", where);
+            if ((v = pair_value(s, x->a)) != NULL) *v = (i80_value){V_CONST, 0, x->imm};
+            if (x->a == P_HL) s->result = true;
+            return true;
+        case I_LDA:
+        case I_STA: return true;
+        case I_LHLD:
+            s->hl.kind = V_ANY;
+            s->result = true;
+            return true;
+        case I_SHLD: return number(c, &s->hl, where);
+        case I_XCHG: {
+            const i80_value t = s->hl;
+            s->hl = s->de;
+            s->de = t;
+            s->result = true;
+            return true;
+        }
+        case I_ALU: return x->b == R_IMM || byte_read(c, s, x->b, where);
+        case I_INR:
+        case I_DCR: return byte_read(c, s, x->a, where) && byte_write(c, s, x->a, where);
+        case I_INX:
+        case I_DCX:
+            if (x->a == P_SP) {
+                s->sp += x->op == I_INX ? 1 : -1;
+                forget_below(s);
+            } else if ((v = pair_value(s, x->a)) != NULL) {
+                if (v->kind == V_FRAME && !whole(v)) return i80_problem(c, "a frame address used as a number", where);
+                moved(v, x->op == I_INX ? 1 : -1);
+            }
+            if (x->a == P_HL) s->result = true;
+            return true;
+        case I_DAD:
+            s->result = true;
+            if (x->a == P_SP) {
+                if (s->hl.kind != V_CONST) return i80_problem(c, "the stack pointer added to a value that is not constant", where);
+                s->hl = (i80_value){V_FRAME, 3, s->sp + signed16((unsigned)s->hl.at)};
+                return true;
+            }
+            if (!number(c, &s->hl, where)) return i80_problem(c, "a frame address indexed by a value", where);
+            if (x->a == P_DE && !number(c, &s->de, where)) return false;
+            if (x->a == P_HL && s->hl.kind == V_CONST) s->hl.at = (s->hl.at * 2) & 0xffff;
+            else if (x->a == P_DE && s->hl.kind == V_CONST && s->de.kind == V_CONST) s->hl.at = (s->hl.at + s->de.at) & 0xffff;
+            else s->hl.kind = V_ANY;
+            return true;
+        case I_PUSH:
+            s->sp -= 2;
+            if ((v = pair_value(s, x->a)) != NULL && (v->kind == V_FRAME || v->kind == V_MIXED)) {
+                if (!whole(v)) return i80_problem(c, "a frame address used as a number", where);
+                if (s->held == 6) return i80_problem(c, "too many frame addresses on the stack", where);
+                s->cell[s->held] = s->sp;
+                s->cell_at[s->held++] = v->at;
+            }
+            return true;
+        case I_POP: {
+            bool held = false;
+            int32_t at = 0;
+            if (s->sp + 2 > c->base) return i80_problem(c, "a pop of what the function did not push", where);
+            for (unsigned k = 0; k < s->held; k++)
+                if (s->cell[k] == s->sp) held = true, at = s->cell_at[k];
+            s->sp += 2;
+            forget_below(s);
+            if ((v = pair_value(s, x->a)) != NULL) *v = held ? (i80_value){V_FRAME, 3, at} : (i80_value){V_ANY, 0, 0};
+            else if (held) return i80_problem(c, "a frame address used as a number", where);
+            if (x->a == P_HL) s->result = true;
+            return true;
+        }
+        case I_SPHL:
+            if (!whole(&s->hl)) return i80_problem(c, "the stack pointer set to a value that is not the frame's", where);
+            if (s->hl.at > c->base) return i80_problem(c, "a pop of what the function did not push", where);
+            s->sp = s->hl.at;
+            forget_below(s);
+            return true;
+        case I_LOAD16:
+            if (!through_hl(c, s, 2, where)) return false;
+            if (x->a == P_HL) s->hl.kind = V_ANY, s->result = true;
+            else {
+                moved(&s->hl, 1);
+                if (x->a == P_DE) s->de.kind = V_ANY;
+            }
+            return true;
+        case I_STORE16:
+            if (!through_hl(c, s, 2, where) || (x->a == P_DE && !number(c, &s->de, where))) return false;
+            moved(&s->hl, 1);
+            return true;
+        case I_HELPER:
+            if (!number(c, &s->hl, where) || (x->a < H_CM && !number(c, &s->de, where))) return false;
+            s->hl.kind = s->de.kind = V_ANY;
+            s->result = true;
+            return true;
+        case I_SWITCH:
+            if (!number(c, &s->hl, where)) return false;
+            s->hl.kind = s->de.kind = V_ANY;
+            return true;
+        case I_CALL:
+            /* Which cells it takes, the lifter knows from its prototype. */
+            s->hl.kind = s->de.kind = V_ANY;
+            s->result = true;
+            return true;
+        case I_RET:
+            if (s->sp != c->base) return i80_problem(c, "a return with the function's own pushes on the stack", where);
+            if (!number(c, &s->hl, where)) return false;
+            c->returns = true;
+            c->result = c->result && s->result;
+            return true;
+        default: return i80_problem(c, "an instruction this decompiler does not describe", where);
+    }
+}
+static void value_merge(i80_value *to, const i80_value *from, bool *changed)
+{
+    if (to->kind == from->kind && (to->kind == V_ANY || to->kind == V_MIXED || (to->at == from->at && to->halves == from->halves))) return;
+    const uint8_t kind = to->kind == V_FRAME || from->kind == V_FRAME || to->kind == V_MIXED || from->kind == V_MIXED ? V_MIXED : V_ANY;
+    if (to->kind != kind) *changed = true;
+    to->kind = kind;
+}
+static bool frame_merge(i80_code *c, size_t to, const i80_frame *s, bool *changed)
+{
+    i80_frame *t = c->frames + to;
+    if (!t->reached) {
+        *t = *s;
+        t->reached = true;
+        *changed = true;
+        return true;
+    }
+    if (t->sp != s->sp || t->held != s->held) return i80_problem(c, "the stack depth differs between two paths", c->where[to]);
+    for (unsigned k = 0; k < t->held; k++)
+        if (t->cell[k] != s->cell[k] || t->cell_at[k] != s->cell_at[k]) return i80_problem(c, "the stack depth differs between two paths", c->where[to]);
+    value_merge(&t->hl, &s->hl, changed);
+    value_merge(&t->de, &s->de, changed);
+    if (t->result && !s->result) t->result = false, *changed = true;
+    return true;
+}
+static bool i80_frames(i80_code *c)
+{
+    c->entered = c->count && c->insns[0].op == I_ENTER;
+    c->base = c->entered ? signed16(c->insns[0].imm) - 6 : 0;
+    c->result = true;
+    memset(c->frames, 0, c->count * sizeof(*c->frames));
+    c->frames[0].reached = true;
+    for (bool changed = true; changed;) {
+        changed = false;
+        c->returns = false;
+        c->result = true;
+        for (size_t i = 0; i < c->count; i++) {
+            if (!c->frames[i].reached) continue;
+            i80_frame s = c->frames[i];
+            const i80_insn *x = c->insns + i;
+            const unsigned next = c->where[i] - XDC_I80_MEMORY + x->length;
+            if (!frame_step(c, i, &s)) return false;
+            if (x->op == I_RET) continue;
+            if (x->op == I_SWITCH) {
+                for (unsigned k = 0; k <= x->imm; k++)
+                    if (!frame_merge(c, i80_index(c, switch_target(c, i, k)), &s, &changed)) return false;
+                continue;
+            }
+            if ((x->op == I_JMP || x->op == I_JCC) && !frame_merge(c, i80_index(c, x->imm), &s, &changed)) return false;
+            if (x->op != I_JMP && !frame_merge(c, i80_index(c, next), &s, &changed)) return false;
+        }
+    }
+    if (!c->returns) c->result = false;
+    return true;
+}
+static bool i80_open(i80_code *c, const xdc_i80_image *program, const uint8_t *code, const uint8_t *valid, size_t size, uint64_t address, size_t limit)
+{
+    memset(c, 0, sizeof(*c));
+    c->code = code;
+    c->valid = valid;
+    c->size = size;
+    c->program = program;
+    if (address > UINT32_MAX) return i80_problem(c, "address outside the program's 64 KB", 0);
+    c->address = (uint32_t)address;
+    return i80_walk(c, limit) && i80_frames(c);
+}
+/* HL, A, DE, BC where EAX, ECX, EDX, EBX are: BC, which a function restores,
+ * where the x86 register is that a function restores. */
+enum { VAR_HL = 0, VAR_A = 1, VAR_DE = 2, VAR_BC = 3 };
+const char *const xdc_i80_register_names[16] = {"HL", "A", "DE", "BC", "SP", "R5", "R6", "R7", "R8", "R9", "R10", "R11", "R12", "R13", "R14", "R15"};
+uint32_t xdc_i80_volatile(void)
+{
+    return UINT32_C(0x07);
+}
+uint32_t xdc_i80_preserved(void)
+{
+    return UINT32_C(0xffef) & ~xdc_i80_volatile();
+}
+bool xdc_i80_callee_scan(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, xdc_x86_callee_contract *contract, unsigned *how)
+{
+    i80_code c;
+    memset(contract, 0, sizeof(*contract));
+    *how = 0;
+    if (target < body->address || target - body->address >= body->size) return true;
+    if (target >= XDC_I80_MEMORY && target - XDC_I80_MEMORY <= 0xffff) {
+        const unsigned routine = routine_at(program, (uint32_t)(target - XDC_I80_MEMORY));
+        if (routine >= H_DV && routine <= H_UM) {
+            contract->complete = contract->returns = contract->stack_pop_known = true;
+            contract->stack_slots = 2;
+            contract->stack_bits[0] = contract->stack_bits[1] = 16;
+            contract->integer_slots = 3;
+            contract->result_bits = 32;
+            contract->gpr_written = xdc_i80_volatile();
+            *how = XDC_I80_CALLEE_REGISTERS;
+            return true;
+        }
+    }
+    const size_t offset = (size_t)(target - body->address);
+    const bool ok = i80_open(&c, program, body->code + offset, body->valid ? body->valid + offset : NULL, body->size - offset, target, 100000);
+    if (!ok && !c.problem) {
+        i80_free(&c);
+        return false;
+    }
+    contract->complete = ok;
+    contract->path_lost = !ok;
+    if (ok) {
+        contract->stack_slots = c.slots;
+        for (unsigned j = 0; j < c.slots && j < 16; j++) contract->stack_bits[j] = 16;
+        contract->integer_slots = c.slots >= 32 ? UINT32_MAX : (1u << c.slots) - 1;
+        contract->returns = c.returns;
+        contract->result_bits = c.returns && c.result ? 32 : 0;
+        contract->stack_pop_known = true;
+        contract->gpr_written = xdc_i80_volatile();
+        if (c.entered) *how = XDC_I80_CALLEE_CRET;
+    }
+    i80_free(&c);
+    return true;
+}
+bool xdc_i80_direct_call_targets(const xdc_i80_image *program, const xdc_i80_image *f, uint64_t *targets, size_t capacity, size_t *count, const char **problem)
+{
+    i80_code c;
+    memset(&c, 0, sizeof(c));
+    c.code = f->code;
+    c.valid = f->valid;
+    c.size = f->size;
+    c.program = program;
+    c.address = (uint32_t)f->address;
+    *count = 0;
+    *problem = NULL;
+    /* What cannot be followed is the lifter's to report, at its instruction. */
+    if (f->address > UINT32_MAX || (!i80_walk(&c, 100000) && !c.problem)) {
+        i80_free(&c);
+        *problem = "instruction allocation";
+        return false;
+    }
+    for (size_t i = 0; i < c.count && c.insns; i++) {
+        const i80_insn *x = c.insns + i;
+        uint64_t target;
+        bool known = false;
+        if (x->op == I_CALL) target = (uint64_t)XDC_I80_MEMORY + x->imm;
+        else if (x->op == I_HELPER && x->a >= H_DV && x->a <= H_UM) target = (uint64_t)XDC_I80_MEMORY + word_at(c.code + (c.where[i] - c.address) + 1);
+        else continue;
+        for (size_t k = 0; k < *count; k++) known = known || targets[k] == target;
+        if (known) continue;
+        if (*count == capacity) {
+            i80_free(&c);
+            *problem = "direct call target count exceeds the limit";
+            return false;
+        }
+        targets[(*count)++] = target;
+    }
+    i80_free(&c);
+    return true;
+}
+
+/* ---- lifting -------------------------------------------------------------- */
+typedef struct i80_lifter {
+    const xdc_i80_input *input;
+    xdc_ir_graph *g;
+    xxdecompiler_result *result;
+    i80_code c;
+    uint32_t *blocks;
+    size_t current;
+    uint32_t sequence;
+    xdc_ir_id stack; /* The incoming stack pointer. */
+    xdc_ir_id bc;    /* BC as csave saved it. */
+} i80_lifter;
+static xdc_ir_type i_type(unsigned bits)
+{
+    return (xdc_ir_type){bits, XDC_IR_INTEGER, false, 0, false};
+}
+static xdc_ir_type i_memory(void)
+{
+    return (xdc_ir_type){0, XDC_IR_MEMORY, false, 0, false};
+}
+static bool i_error(i80_lifter *l, xxdecompiler_status status, const char *category, const char *message, uint32_t address)
+{
+    xdc_fail(l->result, status, address - (uint32_t)l->input->base.address, "8080: %s", message);
+    if (l->result) {
+        xxdecompiler_diagnostic_detail *detail = &l->result->detail;
+        snprintf(detail->phase, sizeof(detail->phase), "i8080-lifting");
+        snprintf(detail->category, sizeof(detail->category), "%s", category);
+        if (address >= l->input->base.address && (uint64_t)address - l->input->base.address < l->input->base.code_size) {
+            detail->has_instruction = true;
+            detail->instruction_address = address;
+        }
+    }
+    return false;
+}
+static xdc_ir_origin i_origin(i80_lifter *l, unsigned operand)
+{
+    return (xdc_ir_origin){l->current < l->c.count ? l->c.where[l->current] : l->input->base.address, l->sequence++, (uint16_t)operand};
+}
+static xdc_ir_id mk(i80_lifter *l, xdc_ir_op op, unsigned bits, const xdc_ir_id *in, size_t count, uint64_t immediate)
+{
+    return xdc_ir_make(l->g, op, i_type(bits), in, count, immediate, i_origin(l, 0));
+}
+static xdc_ir_id cst(i80_lifter *l, unsigned bits, uint64_t value)
+{
+    return xdc_ir_constant(l->g, bits, value & ((UINT64_C(1) << bits) - 1));
+}
+static xdc_ir_id bin(i80_lifter *l, xdc_ir_op op, unsigned bits, xdc_ir_id a, xdc_ir_id b)
+{
+    xdc_ir_id in[] = {a, b};
+    return a == XDC_IR_NONE || b == XDC_IR_NONE ? XDC_IR_NONE : mk(l, op, bits, in, 2, 0);
+}
+static xdc_ir_id resize(i80_lifter *l, xdc_ir_id value, unsigned from, unsigned to)
+{
+    return from == to || value == XDC_IR_NONE ? value : mk(l, from > to ? XDC_IR_TRUNC : XDC_IR_ZEXT, to, &value, 1, 0);
+}
+static xdc_ir_id undefined(i80_lifter *l, unsigned bits, unsigned operand)
+{
+    return xdc_ir_make(l->g, XDC_IR_UNDEFINED, i_type(bits), NULL, 0, 0, i_origin(l, operand));
+}
+static const unsigned char pair_variable[3] = {VAR_BC, VAR_DE, VAR_HL};
+static xdc_ir_id pair_read(i80_lifter *l, unsigned pair)
+{
+    return resize(l, xdc_ir_read(l->g, pair_variable[pair]), 32, 16);
+}
+static bool pair_write(i80_lifter *l, unsigned pair, xdc_ir_id value)
+{
+    return value != XDC_IR_NONE && xdc_ir_write(l->g, pair_variable[pair], resize(l, value, 16, 32));
+}
+static bool a_write(i80_lifter *l, xdc_ir_id value)
+{
+    return value != XDC_IR_NONE && xdc_ir_write(l->g, VAR_A, resize(l, value, 8, 32));
+}
+static xdc_ir_id at_stack(i80_lifter *l, int32_t at)
+{
+    return at ? bin(l, XDC_IR_ADD, 32, l->stack, cst(l, 32, (uint32_t)at)) : l->stack;
+}
+/* Where HL points, for an access of that many bytes, in the state before the
+ * instruction (by: bytes HL has moved within it). */
+static xdc_ir_id hl_address(i80_lifter *l, unsigned bytes, int32_t by)
+{
+    const i80_frame *s = l->c.frames + l->current;
+    if (s->hl.kind == V_FRAME) {
+        int32_t x86;
+        unsigned slot;
+        if (!frame_cell(s->hl.at + by, bytes, &x86, &slot)) return XDC_IR_NONE;
+        return at_stack(l, x86);
+    }
+    if (s->hl.kind == V_CONST) return cst(l, 32, XDC_I80_MEMORY + (((uint32_t)s->hl.at + (uint32_t)by) & 0xffff));
+    xdc_ir_id at = pair_read(l, P_HL);
+    if (by) at = bin(l, XDC_IR_ADD, 16, at, cst(l, 16, (uint32_t)by));
+    return bin(l, XDC_IR_ADD, 32, cst(l, 32, XDC_I80_MEMORY), resize(l, at, 16, 32));
+}
+static xdc_ir_id stack_address(i80_lifter *l, int32_t at)
+{
+    return at_stack(l, at);
+}
+static xdc_ir_id load(i80_lifter *l, xdc_ir_id address, unsigned bits)
+{
+    xdc_ir_id in[] = {xdc_ir_read(l->g, XDC_X64_MEMORY), address};
+    if (address == XDC_IR_NONE) return XDC_IR_NONE;
+    const xdc_ir_id id = mk(l, XDC_IR_LOAD, bits, in, 2, 0);
+    if (id != XDC_IR_NONE) l->g->nodes[id].effects = XDC_IR_EFFECT_READ;
+    return id;
+}
+static bool store(i80_lifter *l, xdc_ir_id address, xdc_ir_id value)
+{
+    xdc_ir_id in[] = {xdc_ir_read(l->g, XDC_X64_MEMORY), address, value};
+    if (address == XDC_IR_NONE || value == XDC_IR_NONE) return false;
+    const xdc_ir_id id = xdc_ir_make(l->g, XDC_IR_STORE, i_memory(), in, 3, 0, i_origin(l, 0));
+    if (id == XDC_IR_NONE) return false;
+    l->g->nodes[id].effects = XDC_IR_EFFECT_WRITE;
+    return xdc_ir_write(l->g, XDC_X64_MEMORY, id);
+}
+static xdc_ir_id byte_get(i80_lifter *l, unsigned reg)
+{
+    if (reg == R_A) return resize(l, xdc_ir_read(l->g, VAR_A), 32, 8);
+    if (reg == R_M) return load(l, hl_address(l, 1, 0), 8);
+    const xdc_ir_id pair = pair_read(l, reg / 2);
+    return reg & 1 ? resize(l, pair, 16, 8) : resize(l, bin(l, XDC_IR_LSHR, 16, pair, cst(l, 8, 8)), 16, 8);
+}
+static bool byte_put(i80_lifter *l, unsigned reg, xdc_ir_id value)
+{
+    if (value == XDC_IR_NONE) return false;
+    if (reg == R_A) return a_write(l, value);
+    if (reg == R_M) return store(l, hl_address(l, 1, 0), value);
+    const xdc_ir_id pair = pair_read(l, reg / 2);
+    if (reg & 1) {
+        xdc_ir_id in[] = {pair, value};
+        return pair_write(l, reg / 2, mk(l, XDC_IR_INSERT, 16, in, 2, 0));
+    }
+    xdc_ir_id in[] = {pair, value};
+    return pair_write(l, reg / 2, mk(l, XDC_IR_BYTE_JOIN, 16, in, 2, 0));
+}
+static bool flags_result(i80_lifter *l, xdc_ir_id value, unsigned bits)
+{
+    return value != XDC_IR_NONE && xdc_ir_write(l->g, XDC_X64_ZF, bin(l, XDC_IR_EQ, 1, value, cst(l, bits, 0))) &&
+           xdc_ir_write(l->g, XDC_X64_SF, mk(l, XDC_IR_EXTRACT, 1, &value, 1, bits - 1));
+}
+static bool flags_unknown(i80_lifter *l)
+{
+    for (unsigned i = XDC_X64_CF; i <= XDC_X64_PF; i++)
+        if (!xdc_ir_write(l->g, i, undefined(l, 1, i))) return false;
+    return true;
+}
+static xdc_ir_id condition(i80_lifter *l, unsigned cc)
+{
+    const xdc_ir_id flag = xdc_ir_read(l->g, cc < 2 ? XDC_X64_ZF : cc < 4 ? XDC_X64_CF : XDC_X64_SF);
+    /* NZ, NC and P are the flag clear. */
+    return cc & 1 ? flag : bin(l, XDC_IR_XOR, 1, flag, xdc_ir_constant(l->g, 1, 1));
+}
+static uint32_t block_at(i80_lifter *l, unsigned target)
+{
+    const size_t i = i80_index(&l->c, target);
+    return i == SIZE_MAX ? XDC_IR_NONE : l->blocks[i];
+}
+/* HL takes a 16-bit result of the library: Z says whether it is 0, and
+ * nothing else the routine leaves is stated. */
+static bool routine_result(i80_lifter *l, xdc_ir_id value)
+{
+    return value != XDC_IR_NONE && flags_unknown(l) && xdc_ir_write(l->g, XDC_X64_ZF, bin(l, XDC_IR_EQ, 1, value, cst(l, 16, 0))) && pair_write(l, P_HL, value) &&
+           xdc_ir_write(l->g, VAR_DE, undefined(l, 32, VAR_DE)) && xdc_ir_write(l->g, VAR_A, undefined(l, 32, VAR_A));
+}
+static bool lift_call(i80_lifter *l, uint32_t target)
+{
+    const xdc_x64_callee *callee = NULL;
+    const uint32_t where = l->c.where[l->current];
+    const i80_frame *s = l->c.frames + l->current;
+    for (size_t i = 0; i < l->input->base.callee_count; i++)
+        if (l->input->base.callees[i].address == target) callee = l->input->base.callees + i;
+    if (!callee) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "explicit callee prototype", where);
+    const bool registers = (callee->runtime_helper & XDC_I80_CALLEE_REGISTERS) != 0;
+    xdc_ir_id inputs[32], memory = xdc_ir_read(l->g, XDC_X64_MEMORY);
+    size_t count = 1;
+    inputs[0] = memory;
+    if (registers && callee->parameter_count != 2) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "a support routine takes DE and HL", where);
+    for (size_t i = 0; i < callee->parameter_count; i++) {
+        const xdc_x64_parameter *p = callee->parameters + i;
+        if (p->reg < 64 || p->reg >= 80 || p->type.kind == XDC_IR_FLOAT || !p->type.bits || p->type.bits > 16 || count == 32)
+            return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "an 8080 argument is a 16-bit cell of the stack", where);
+        xdc_ir_id value;
+        if (registers) value = pair_read(l, p->reg == 64 ? P_DE : P_HL);
+        else {
+            const int32_t at = s->sp + 2 * (int32_t)(p->reg - 64);
+            if (at + 2 > 0) return i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "a call takes more arguments than the function pushed", where);
+            for (unsigned k = 0; k < s->held; k++)
+                if (s->cell[k] == at) return i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "the address of a local is passed to a function", where);
+            value = load(l, stack_address(l, at), 16);
+        }
+        value = resize(l, value, 16, p->type.bits);
+        if (value == XDC_IR_NONE) return false;
+        inputs[count++] = xdc_ir_make(l->g, XDC_IR_COPY, p->type, &value, 1, 0, i_origin(l, (unsigned)i));
+    }
+    xdc_ir_type type = callee->return_type;
+    if (type.kind == XDC_IR_FLOAT || type.bits > 16) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "an 8080 result is HL", where);
+    if (!type.bits) type = i_memory();
+    const xdc_ir_id call = xdc_ir_make(l->g, XDC_IR_CALL, type, inputs, count, target, i_origin(l, 0));
+    if (call == XDC_IR_NONE) return false;
+    l->g->nodes[call].effects = callee->memory_effects;
+    l->g->nodes[call].does_not_return = callee->does_not_return;
+    if (callee->name && !xdc_ir_name(l->g, call, callee->name)) return false;
+    if (callee->memory_effects & (XDC_IR_EFFECT_WRITE | XDC_IR_EFFECT_UNKNOWN)) {
+        xdc_ir_id deps[] = {memory, call};
+        if (!xdc_ir_write(l->g, XDC_X64_MEMORY, xdc_ir_make(l->g, XDC_IR_MEMORY_CLOBBER, i_memory(), deps, 2, 0, i_origin(l, 0)))) return false;
+    }
+    if (!flags_unknown(l) || !xdc_ir_write(l->g, VAR_DE, undefined(l, 32, VAR_DE)) || !xdc_ir_write(l->g, VAR_A, undefined(l, 32, VAR_A))) return false;
+    if (type.kind == XDC_IR_MEMORY) {
+        if (!xdc_ir_write(l->g, VAR_HL, undefined(l, 32, VAR_HL))) return false;
+    } else {
+        const xdc_ir_id value = resize(l, resize(l, call, type.bits, type.bits < 8 ? 8 : type.bits), type.bits < 8 ? 8 : type.bits, 16);
+        if (!pair_write(l, P_HL, value)) return false;
+        /* cret and the division routines end with the test of HL. */
+        if ((callee->runtime_helper & (XDC_I80_CALLEE_CRET | XDC_I80_CALLEE_REGISTERS)) && type.bits == 16 &&
+            !xdc_ir_write(l->g, XDC_X64_ZF, bin(l, XDC_IR_EQ, 1, value, cst(l, 16, 0))))
+            return false;
+    }
+    return !callee->does_not_return || xdc_ir_noreturn(l->g);
+}
+static xdc_ir_id truth(i80_lifter *l, xdc_ir_op op, xdc_ir_id a, xdc_ir_id b)
+{
+    return resize(l, bin(l, op, 1, a, b), 1, 16);
+}
+static bool lift_routine(i80_lifter *l, unsigned kind)
+{
+    const xdc_ir_id left = pair_read(l, P_DE), right = pair_read(l, P_HL);
+    xdc_ir_id r = XDC_IR_NONE;
+    if (kind >= H_DV && kind <= H_UM)
+        return lift_call(l, XDC_I80_MEMORY + word_at(l->c.code + (l->c.where[l->current] - l->c.address) + 1));
+    if (kind == H_LS || kind == H_UR || kind == H_RS) {
+        /* By the low five bits of the count: sixteen or more leave nothing of
+         * the value, or its sign. */
+        const xdc_ir_id count = bin(l, XDC_IR_AND, 8, resize(l, right, 16, 8), cst(l, 8, 31));
+        const xdc_ir_id inside = bin(l, XDC_IR_ULT, 1, count, cst(l, 8, 16)), masked = bin(l, XDC_IR_AND, 8, count, cst(l, 8, 15));
+        if (kind == H_RS) {
+            xdc_ir_id in[] = {inside, masked, cst(l, 8, 15)};
+            r = bin(l, XDC_IR_ASHR, 16, left, mk(l, XDC_IR_SELECT, 8, in, 3, 0));
+        } else {
+            xdc_ir_id in[] = {inside, bin(l, kind == H_LS ? XDC_IR_SHL : XDC_IR_LSHR, 16, left, masked), cst(l, 16, 0)};
+            r = mk(l, XDC_IR_SELECT, 16, in, 3, 0);
+        }
+        return routine_result(l, r);
+    }
+    switch (kind) {
+        case H_ML: r = bin(l, XDC_IR_MUL, 16, left, right); break;
+        case H_SB: r = bin(l, XDC_IR_SUB, 16, left, right); break;
+        case H_AN: r = bin(l, XDC_IR_AND, 16, left, right); break;
+        case H_OR: r = bin(l, XDC_IR_OR, 16, left, right); break;
+        case H_XR: r = bin(l, XDC_IR_XOR, 16, left, right); break;
+        case H_EQ: r = truth(l, XDC_IR_EQ, left, right); break;
+        case H_NE: r = truth(l, XDC_IR_NE, left, right); break;
+        case H_LT: r = truth(l, XDC_IR_SLT, left, right); break;
+        case H_GT: r = truth(l, XDC_IR_SLT, right, left); break;
+        case H_LE: r = truth(l, XDC_IR_SLE, left, right); break;
+        case H_GE: r = truth(l, XDC_IR_SLE, right, left); break;
+        case H_UL: r = truth(l, XDC_IR_ULT, left, right); break;
+        case H_UG: r = truth(l, XDC_IR_ULT, right, left); break;
+        case H_UE: r = truth(l, XDC_IR_ULE, left, right); break;
+        case H_UF: r = truth(l, XDC_IR_ULE, right, left); break;
+        case H_CM: r = bin(l, XDC_IR_XOR, 16, right, cst(l, 16, 0xffff)); break;
+        case H_NG: r = bin(l, XDC_IR_SUB, 16, cst(l, 16, 0), right); break;
+        case H_NT: r = truth(l, XDC_IR_EQ, right, cst(l, 16, 0)); break;
+        default: return false;
+    }
+    return routine_result(l, r);
+}
+static bool lift_switch(i80_lifter *l, const i80_insn *x)
+{
+    const size_t i = l->current;
+    const uint8_t *table = l->c.code + (l->c.where[i] - l->c.address) + 5;
+    const xdc_ir_id value = pair_read(l, P_HL);
+    const uint32_t parent = l->blocks[i];
+    /* The routine leaves the target in HL and the value in DE: neither is a
+     * number the cases may use. */
+    if (!flags_unknown(l) || !xdc_ir_write(l->g, VAR_HL, undefined(l, 32, VAR_HL)) || !xdc_ir_write(l->g, VAR_DE, undefined(l, 32, VAR_DE)) ||
+        !xdc_ir_write(l->g, VAR_A, undefined(l, 32, VAR_A)))
+        return false;
+    for (unsigned k = 0; k < x->imm; k++) {
+        const uint32_t yes = block_at(l, switch_target(&l->c, i, k));
+        const uint32_t no = k + 1 < x->imm ? xdc_ir_add_control_block(l->g, parent) : block_at(l, switch_target(&l->c, i, x->imm));
+        if (yes == XDC_IR_NONE || no == XDC_IR_NONE) return false;
+        if (!xdc_ir_branch(l->g, bin(l, XDC_IR_EQ, 1, value, cst(l, 16, word_at(table + 4 * k))), yes, no)) return false;
+        if (k + 1 < x->imm && !xdc_ir_begin_block(l->g, no)) return false;
+    }
+    if (!x->imm) {
+        const uint32_t to = block_at(l, switch_target(&l->c, i, 0));
+        return to != XDC_IR_NONE && xdc_ir_jump(l->g, to);
+    }
+    return true;
+}
+static bool lift(i80_lifter *l)
+{
+    const i80_insn *x = l->c.insns + l->current;
+    const i80_frame *s = l->c.frames + l->current;
+    const uint32_t where = l->c.where[l->current];
+    const unsigned next = where - XDC_I80_MEMORY + x->length;
+    xdc_ir_id a, b, r;
+    switch (x->op) {
+        case I_NOP: return true;
+        case I_ENTER:
+            /* BC goes where cret takes it from: a cell the body has no name for. */
+            l->bc = xdc_ir_read(l->g, VAR_BC);
+            return xdc_ir_write(l->g, VAR_HL, undefined(l, 32, VAR_HL)) &&
+                   xdc_ir_write(l->g, VAR_DE, undefined(l, 32, VAR_DE));
+        case I_MOV: return byte_put(l, x->a, byte_get(l, x->b));
+        case I_MVI: return byte_put(l, x->a, cst(l, 8, x->imm));
+        case I_LXI: return pair_write(l, x->a, cst(l, 16, x->imm));
+        case I_LDA: return a_write(l, load(l, cst(l, 32, XDC_I80_MEMORY + x->imm), 8));
+        case I_STA: return store(l, cst(l, 32, XDC_I80_MEMORY + x->imm), byte_get(l, R_A));
+        case I_LHLD: return pair_write(l, P_HL, load(l, cst(l, 32, XDC_I80_MEMORY + x->imm), 16));
+        case I_SHLD: return store(l, cst(l, 32, XDC_I80_MEMORY + x->imm), pair_read(l, P_HL));
+        case I_XCHG:
+            a = xdc_ir_read(l->g, VAR_HL);
+            b = xdc_ir_read(l->g, VAR_DE);
+            return xdc_ir_write(l->g, VAR_HL, b) && xdc_ir_write(l->g, VAR_DE, a);
+        case I_ALU: {
+            static const xdc_ir_op ops[8] = {XDC_IR_ADD, XDC_IR_ADD, XDC_IR_SUB, XDC_IR_SUB, XDC_IR_AND, XDC_IR_XOR, XDC_IR_OR, XDC_IR_SUB};
+            a = byte_get(l, R_A);
+            b = x->b == R_IMM ? cst(l, 8, x->imm) : byte_get(l, x->b);
+            r = bin(l, ops[x->a], 8, a, b);
+            if (r == XDC_IR_NONE || !flags_result(l, r, 8)) return false;
+            if (!xdc_ir_write(l->g, XDC_X64_CF, x->a >= 4 && x->a <= 6 ? xdc_ir_constant(l->g, 1, 0) : bin(l, x->a ? XDC_IR_SUB_BORROW : XDC_IR_ADD_CARRY, 1, a, b))) return false;
+            return x->a == 7 || a_write(l, r);
+        }
+        case I_INR:
+        case I_DCR:
+            r = bin(l, x->op == I_INR ? XDC_IR_ADD : XDC_IR_SUB, 8, byte_get(l, x->a), cst(l, 8, 1));
+            return byte_put(l, x->a, r) && flags_result(l, r, 8);
+        case I_INX:
+        case I_DCX:
+            if (x->a == P_SP) return true;
+            if (x->a != P_BC && (x->a == P_HL ? s->hl.kind : s->de.kind) == V_FRAME) return true;
+            return pair_write(l, x->a, bin(l, x->op == I_INX ? XDC_IR_ADD : XDC_IR_SUB, 16, pair_read(l, x->a), cst(l, 16, 1)));
+        case I_DAD:
+            /* A frame address is not held in the variable: it is known. */
+            if (x->a == P_SP) return pair_write(l, P_HL, cst(l, 16, 0));
+            a = pair_read(l, P_HL);
+            b = pair_read(l, x->a);
+            return pair_write(l, P_HL, bin(l, XDC_IR_ADD, 16, a, b)) && xdc_ir_write(l->g, XDC_X64_CF, bin(l, XDC_IR_ADD_CARRY, 1, a, b));
+        case I_PUSH: return store(l, stack_address(l, s->sp - 2), pair_read(l, x->a));
+        case I_POP: return pair_write(l, x->a, load(l, stack_address(l, s->sp), 16));
+        case I_SPHL: return true;
+        case I_LOAD16:
+            r = load(l, hl_address(l, 2, 0), 16);
+            if (x->a == P_HL) return a_write(l, resize(l, r, 16, 8)) && pair_write(l, P_HL, r);
+            if (s->hl.kind != V_FRAME && !pair_write(l, P_HL, bin(l, XDC_IR_ADD, 16, pair_read(l, P_HL), cst(l, 16, 1)))) return false;
+            return pair_write(l, x->a, r);
+        case I_STORE16:
+            if (!store(l, hl_address(l, 2, 0), pair_read(l, x->a))) return false;
+            return s->hl.kind == V_FRAME || pair_write(l, P_HL, bin(l, XDC_IR_ADD, 16, pair_read(l, P_HL), cst(l, 16, 1)));
+        case I_HELPER: return lift_routine(l, x->a);
+        case I_SWITCH: return lift_switch(l, x);
+        case I_JMP: {
+            const uint32_t to = block_at(l, x->imm);
+            return to != XDC_IR_NONE && xdc_ir_jump(l->g, to);
+        }
+        case I_JCC: {
+            const uint32_t yes = block_at(l, x->imm), no = block_at(l, next);
+            return yes != XDC_IR_NONE && no != XDC_IR_NONE && xdc_ir_branch(l->g, condition(l, x->a), yes, no);
+        }
+        case I_CALL: return lift_call(l, XDC_I80_MEMORY + x->imm);
+        case I_RET: {
+            const xdc_ir_type type = l->input->base.return_type;
+            if (l->c.entered && !xdc_ir_write(l->g, VAR_BC, l->bc)) return false;
+            if (!xdc_ir_write(l->g, XDC_X64_SP, l->stack)) return false;
+            if (!type.bits) return xdc_ir_return(l->g, XDC_IR_NONE);
+            if (type.kind == XDC_IR_FLOAT || type.bits > 32) return false;
+            return xdc_ir_return(l->g, resize(l, xdc_ir_read(l->g, VAR_HL), 32, type.bits));
+        }
+        default: return false;
+    }
+}
+bool xdc_i80_lift(const xdc_i80_input *input, const xxdecompiler_options *options, xdc_ir_graph *g, xxdecompiler_result *result)
+{
+    if (result) memset(result, 0, sizeof(*result));
+    if (!g) return false;
+    memset(g, 0, sizeof(*g));
+    const xdc_x64_input *in = input ? &input->base : NULL;
+    if (!in || !in->code || !in->code_size || !in->x86_32 || in->address > UINT32_MAX || in->parameter_count || in->callee_count > 64 || (in->callee_count && !in->callees) ||
+        in->return_type.kind == XDC_IR_FLOAT || in->return_type.bits > 32) {
+        xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "8080: invalid function input");
+        return false;
+    }
+    i80_lifter l = {0};
+    l.input = input;
+    l.g = g;
+    l.result = result;
+    l.current = SIZE_MAX;
+    const size_t limit = options && options->max_instructions ? options->max_instructions : 100000, block_limit = options && options->max_blocks ? options->max_blocks : 4096;
+    if (limit > 1000000 || block_limit > 65536) return i_error(&l, XXDECOMPILER_INVALID_ARGUMENT, "metadata", "invalid graph limits", (uint32_t)in->address);
+    if (!i80_open(&l.c, &input->image, in->code, in->code_valid, in->code_size, in->address, limit)) {
+        const bool decode = l.c.problem && !strcmp(l.c.problem, "an instruction this decompiler does not describe");
+        i_error(&l, l.c.problem ? XXDECOMPILER_UNSUPPORTED : XXDECOMPILER_OUT_OF_MEMORY, !l.c.problem ? "resource-limit" : decode ? "unsupported-semantics" : "stack-allocation",
+                l.c.problem ? l.c.problem : "instruction allocation", l.c.problem ? l.c.problem_at : (uint32_t)in->address);
+        i80_free(&l.c);
+        return false;
+    }
+    unsigned widths[XDC_X64_VARIABLES];
+    for (unsigned i = 0; i < XDC_X64_VARIABLES; i++) widths[i] = i < 16 ? 32 : ((i >= XDC_X64_XMM0 && i < XDC_X64_FP_STATE) || i >= XDC_X64_XMM_HIGH0) ? 64 : i < 21 ? 1 : 0;
+    l.blocks = malloc(l.c.count * sizeof(*l.blocks));
+    bool ok = l.blocks && xdc_ir_graph_init(g, widths, XDC_X64_VARIABLES, limit * 128 + 128, block_limit);
+    if (!ok) i_error(&l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "graph allocation", (uint32_t)in->address);
+    if (ok) {
+        g->external_objects = in->c_object_model;
+        xdc_ir_type pointer = i_type(32);
+        pointer.kind = XDC_IR_POINTER;
+        const xdc_ir_id stack = xdc_ir_make(g, XDC_IR_STACK_ADDRESS, pointer, NULL, 0, 0, i_origin(&l, 0));
+        ok = xdc_ir_set_initial(g, XDC_X64_FP_STATE, xdc_ir_make(g, XDC_IR_FP_STATE_ENTRY, i_memory(), NULL, 0, 0, i_origin(&l, 0))) && xdc_ir_set_initial(g, XDC_X64_SP, stack);
+        l.stack = stack;
+        for (unsigned i = 0; ok && i < 16; i++)
+            if ((in->undefined_registers >> i & 1) && i != XDC_X64_SP) ok = xdc_ir_set_initial(g, i, xdc_ir_make(g, XDC_IR_UNDEFINED, i_type(32), NULL, 0, 0, i_origin(&l, i)));
+        if (!ok) i_error(&l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "entry state allocation", (uint32_t)in->address);
+    }
+    /* Address order, with the entry first: it is block 0. */
+    for (size_t pass = 0; ok && pass < 2; pass++)
+        for (size_t offset = 0; ok && offset < l.c.size; offset++) {
+            const uint32_t i = l.c.map[offset];
+            if (i == XDC_IR_NONE || (pass == 0) != (offset == 0)) continue;
+            l.blocks[i] = xdc_ir_add_block(g, in->address + offset);
+            ok = l.blocks[i] != XDC_IR_NONE;
+        }
+    for (size_t offset = 0; ok && offset < l.c.size; offset++) {
+        const uint32_t i = l.c.map[offset];
+        if (i == XDC_IR_NONE) continue;
+        l.current = i;
+        l.sequence = 0;
+        ok = xdc_ir_begin_block(g, l.blocks[i]) && lift(&l);
+        if (ok && g->blocks[g->current_block].terminator == XDC_IR_OPEN) {
+            /* The stack pointer the instruction leaves. */
+            i80_frame after = l.c.frames[i];
+            ok = frame_step(&l.c, i, &after) && (after.sp == l.c.frames[i].sp || xdc_ir_write(g, XDC_X64_SP, at_stack(&l, after.sp)));
+        }
+        if (ok && g->blocks[g->current_block].terminator == XDC_IR_OPEN) {
+            const uint32_t next = block_at(&l, l.c.where[i] - XDC_I80_MEMORY + l.c.insns[i].length);
+            ok = next != XDC_IR_NONE && xdc_ir_jump(g, next);
+        }
+        if (!ok && (!result || result->status == XXDECOMPILER_OK))
+            i_error(&l, g->error ? XXDECOMPILER_LIMIT_REACHED : XXDECOMPILER_UNSUPPORTED, g->error ? "resource-limit" : "unsupported-semantics",
+                    g->error ? g->error : "instruction semantics", l.c.where[i]);
+    }
+    free(l.blocks);
+    i80_free(&l.c);
+    return ok;
+}
