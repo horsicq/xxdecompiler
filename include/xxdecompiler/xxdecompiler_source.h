@@ -128,7 +128,10 @@ typedef struct xxdecompiler_source_callee {
     bool xmm_result;              /* x86-32 __vectorcall: a floating result comes back in XMM0. */
     uint32_t runtime_helper;        /* x86-32: the runtime helper shifting EDX:EAX by CL: 1 left,
                                    * 2 logical right, 3 arithmetic right; 4 the /RTC1
-                                   * stack check, which changes nothing. */
+                                   * stack check, which changes nothing.
+                                   * 32-bit ARM: 1 __aeabi_idiv(mod), 2 __aeabi_uidiv(mod),
+                                   * 3 __aeabi_ldivmod, 4 __aeabi_uldivmod, 5 __aeabi_lasr,
+                                   * 6 __aeabi_llsr, 7 __aeabi_llsl. */
     uint32_t preserved_xmm;       /* X64/x86: bit n promises that the callee leaves XMMn untouched. */
 } xxdecompiler_source_callee;
 typedef enum xxdecompiler_source_flow_kind {
@@ -259,7 +262,15 @@ typedef enum xxdecompiler_source_abi {
      * __watcall: EAX, EDX, ECX (Borland -pr, GCC -mregparm=3) and EAX, EDX,
      * EBX, ECX (Watcom, whose callee preserves what it takes no argument in). */
     XXDECOMPILER_SOURCE_ABI_X86_BORLAND = 8,
-    XXDECOMPILER_SOURCE_ABI_X86_WATCOM = 9
+    XXDECOMPILER_SOURCE_ABI_X86_WATCOM = 9,
+    /* Motorola 68000, DISPLAY only: 4-byte arguments on the stack, the first
+     * lowest, and the result in D0. STACK is the usual convention (arguments
+     * at 4(A7); D0, D1, A0 and A1 free). CC68K is LADsoft's: the caller copies
+     * A7 to A0 before the call and the callee reads its arguments from there;
+     * D0-D2, A0 and A1 are free. */
+    XXDECOMPILER_SOURCE_ABI_M68K_STACK = 40,
+    XXDECOMPILER_SOURCE_ABI_M68K_CC68K = 41,
+    XXDECOMPILER_SOURCE_ABI_I8080_AZTEC = 42
 } xxdecompiler_source_abi;
 /* A DISPLAY instruction comment: rendered once as a block comment line
  * before the statement or construct produced by the block that contains the
@@ -382,6 +393,25 @@ typedef struct xxdecompiler_source_function {
     /* code_size is the function's extent as its image states it, not merely
      * the bytes that follow its start. Only the assembly fallback reads it. */
     bool code_size_stated;
+    /* Motorola 68000 (family XXDECOMPILER_FAMILY_M68K, mode
+     * XXDECOMPILER_M68K_68000 or XXDECOMPILER_M68K_68020, an M68K abi, DISPLAY).
+     * Memory is big-endian: the source reads and writes it through BE16 and
+     * BE32, which reverse the bytes of a value of the host. The function's own
+     * frame cells are private to it and are plain locals. Parameters and
+     * callee parameters are stack slots (register_index 64..79) of 4 bytes.
+     * With infer_unknown_callees a callee inside image_code is read for the
+     * argument cells it takes and for whether it leaves a result; one outside
+     * it needs an explicit prototype.
+     * m68k_a5_known: A5 holds m68k_a5 at every entry (the base register of
+     * the program's data), so d(A5) is that static address. */
+    bool m68k_a5_known;
+    uint32_t m68k_a5;
+    const void *machine; /* The library's own; leave NULL. */
+    /* XXDECOMPILER_X86_16 only. Code addresses are linear from the program's
+     * load segment (segment * 16 + offset); this is the linear address of the
+     * code segment the function runs in, so address - segment_base is its IP.
+     * Data addresses are offsets in the data segment (near data): SS = DS. */
+    uint64_t segment_base;
 } xxdecompiler_source_function;
 
 /* All inputs are borrowed for this call. Initialize result to zero and free it
@@ -468,6 +498,13 @@ typedef struct xxdecompiler_source_function {
  * recovers an ABI interpretation, not an original source declaration. */
 xxdecompiler_status xxdecompiler_decompile_source_function(const xxdecompiler_source_function *function, const xxdecompiler_options *options,
                                                            xxdecompiler_result *result);
+
+/* Position-independent x86-32 code reads its own address by a call: of a
+ * helper that loads the return address into a register, or of the next
+ * instruction, which pops it. Each such sequence in the mapped image is
+ * replaced, at the same size, by the MOV of that constant. valid may be NULL.
+ * Returns how many were replaced. */
+size_t xxdecompiler_x86_resolve_pic(uint8_t *code, const uint8_t *valid, size_t size, uint64_t address);
 
 #ifdef __cplusplus
 }

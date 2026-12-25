@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <cdisasm/cdisasm_x86.h>
 #include <stdint.h>
+#include <string.h>
 
 /* 64-bit x86 decoding for the decompiler. An operand-size prefix on a near
  * relative CALL/JMP/Jcc (66 E8 iw, 66 E9 iw, 66 0F 8x iw) is vendor-defined
@@ -122,8 +123,48 @@ static inline void xdc_x86_plain_sse(cdisasm_instruction *d)
     for (unsigned i = 1; i + 1 < d->operand_count; i++) p[i] = p[i + 1];
     d->operand_count--;
 }
+/* Real mode (16-bit). Code addresses are linear from the load segment, and
+ * `segment` is the linear address of the code segment the bytes run in, so
+ * address - segment is the instruction pointer.
+ *   - A near relative target wraps in the segment: segment + (IP + rel mod 64K).
+ *   - CALL FAR seg:off becomes a direct CALL of the linear address seg * 16 +
+ *     off: the relocated segment word is the segment's value for load segment
+ *     0, which is how the image is mapped.
+ *   - RETF becomes RET.
+ * A far call or return keeps a mark (xdc_x86_far), for the two bytes more
+ * that its return address takes. */
+static inline bool xdc_x86_far(const cdisasm_instruction *d)
+{
+    return d->operand_count <= 1 && d->opcode[1].segment_reg == CDISASM_X86_REG_CS && (d->name_id == CDISASM_X86_NAME_CALL || d->name_id == CDISASM_X86_NAME_RET);
+}
+static inline uint32_t xdc_x86_decode_real(const uint8_t *code, size_t size, uint64_t address, uint64_t segment, const cdisasm_x86_decode_flags *flags, cdisasm_instruction *d)
+{
+    uint32_t length = cdisasm_x86_decode(CDISASM_CPU_X86, 16, code, size, address, flags, d);
+    if (!length || d->last_error_id) return length;
+    if (d->name_id == CDISASM_X86_NAME_CALL || d->name_id == CDISASM_X86_NAME_RET) d->opcode[1].segment_reg = 0;
+    if (d->operand_count == 1 && d->opcode[0].type == CDISASM_OPERAND_IMMEDIATE && (d->opcode[0].flags & CDISASM_OPERAND_FLAG_PC_RELATIVE)) {
+        d->opcode[0].imm = segment + ((d->opcode[0].imm - segment) & UINT64_C(0xffff));
+        d->branch_target = d->opcode[0].imm;
+    } else if (d->name_id == CDISASM_X86_NAME_CALL_FAR && d->operand_count == 2 && d->opcode[0].type == CDISASM_OPERAND_IMMEDIATE &&
+               d->opcode[1].type == CDISASM_OPERAND_IMMEDIATE) {
+        d->name_id = CDISASM_X86_NAME_CALL;
+        d->opcode[0].imm = (d->opcode[1].imm & UINT64_C(0xffff)) * 16 + (d->opcode[0].imm & UINT64_C(0xffff));
+        d->opcode[0].flags |= CDISASM_OPERAND_FLAG_PC_RELATIVE;
+        d->branch_target = d->opcode[0].imm;
+        d->operand_count = 1;
+        memset(d->opcode + 1, 0, sizeof(d->opcode[1]));
+        d->opcode[1].segment_reg = CDISASM_X86_REG_CS;
+    } else if (d->name_id == CDISASM_X86_NAME_RETF && d->operand_count <= 1) {
+        d->name_id = CDISASM_X86_NAME_RET;
+        memset(d->opcode + 1, 0, sizeof(d->opcode[1]));
+        d->opcode[1].segment_reg = CDISASM_X86_REG_CS;
+    }
+    return length;
+}
 static inline uint32_t xdc_x86_decode_raw(unsigned mode, const uint8_t *code, size_t size, uint64_t address, const cdisasm_x86_decode_flags *flags, cdisasm_instruction *d)
 {
+    /* Without a stated segment: the 64K the address lies in. */
+    if (mode == 16) return xdc_x86_decode_real(code, size, address, address & ~UINT64_C(0xffff), flags, d);
     size_t at = 0;
     int operand16 = 0, wide = 0;
     while (at < size && at < 14) {

@@ -471,3 +471,30 @@ xxdecompiler_status xdc_decompile_x86_listing(const xxdecompiler_method *m, cons
     free(c.ins);
     return r->status;
 }
+size_t xxdecompiler_x86_resolve_pic(uint8_t *code, const uint8_t *valid, size_t size, uint64_t address)
+{
+    size_t replaced = 0;
+    for (size_t at = 0; code && at + 6 <= size; at++) {
+        bool readable = true;
+        unsigned reg;
+        if (code[at] != 0xe8) continue;
+        for (size_t i = 0; valid && i < 6; i++) readable = readable && valid[at + i];
+        if (!readable) continue;
+        const uint32_t away = code[at + 1] | (uint32_t)code[at + 2] << 8 | (uint32_t)code[at + 3] << 16 | (uint32_t)code[at + 4] << 24;
+        const uint32_t next = (uint32_t)address + (uint32_t)at + 5;
+        const size_t target = (size_t)(uint32_t)(next + away - (uint32_t)address);
+        if (!away && code[at + 5] >= 0x58 && code[at + 5] <= 0x5f && code[at + 5] != 0x5c) {
+            reg = code[at + 5] - 0x58u;
+            code[at + 5] = 0x90;
+        } else if (target < size && size - target >= 4 && code[target] == 0x8b && (code[target + 1] & 0xc7) == 0x04 && code[target + 2] == 0x24 && code[target + 3] == 0xc3 &&
+                   (!valid || (valid[target] && valid[target + 1] && valid[target + 2] && valid[target + 3]))) {
+            reg = code[target + 1] >> 3 & 7u;
+            if (reg == 4) continue;
+        } else continue;
+        code[at] = (uint8_t)(0xb8u + reg);
+        for (unsigned i = 0; i < 4; i++) code[at + 1 + i] = (uint8_t)(next >> 8 * i);
+        replaced++;
+        at += 4;
+    }
+    return replaced;
+}

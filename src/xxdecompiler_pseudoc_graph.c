@@ -73,14 +73,14 @@ bool xdc_ir_same_fp_operand(const xdc_ir_graph *g, xdc_ir_id a, xdc_ir_id b)
 bool xdc_ir_is_fp_operation(xdc_ir_op op)
 {
     return op == XDC_IR_FP_I_TO_F || op == XDC_IR_FP_U_TO_F || op == XDC_IR_FP_MUL || op == XDC_IR_FP_ADD || op == XDC_IR_FP_SUB || op == XDC_IR_FP_DIV ||
-           op == XDC_IR_FP_F_TO_I || op == XDC_IR_FP_F_TO_F || op == XDC_IR_FP_COMPARE;
+           op == XDC_IR_FP_F_TO_I || op == XDC_IR_FP_F_TO_F || op == XDC_IR_FP_COMPARE || op == XDC_IR_FP_FUSED;
 }
 xdc_ir_id xdc_ir_make(xdc_ir_graph *g, xdc_ir_op op, xdc_ir_type type, const xdc_ir_id *inputs, size_t count, uint64_t immediate, xdc_ir_origin origin)
 {
     if (!g || g->error) return XDC_IR_NONE;
     bool global = ir_global(op) && !(op == XDC_IR_UNDEFINED && count);
     bool entry_expression = !global && g->current_block == XDC_IR_NONE && op != XDC_IR_PHI && (op < XDC_IR_STACK_ADDRESS || op == XDC_IR_BITCAST);
-    if (g->finalized || (unsigned)op > XDC_IR_UDIV || !ir_valid_type(type) || (count && !inputs) || count > g->node_limit ||
+    if (g->finalized || (unsigned)op > XDC_IR_FP_FUSED || !ir_valid_type(type) || (count && !inputs) || count > g->node_limit ||
         (!global && !entry_expression && g->current_block >= g->block_count)) {
         ir_error(g, "invalid SSA node");
         return XDC_IR_NONE;
@@ -148,7 +148,7 @@ static bool ir_summary_shape(xdc_ir_graph *g, const xdc_ir_call_summary *s)
         return ir_error(g, "invalid call memory summary");
     for (size_t i = 0; i < s->write_count; i++) {
         const xdc_ir_call_write *w = s->writes + i;
-        if (w->address >= g->node_count || w->value >= g->node_count || (g->nodes[w->address].type.bits != 32 && g->nodes[w->address].type.bits != 64) ||
+        if (w->address >= g->node_count || w->value >= g->node_count || !xdc_ir_address_bits(g, g->nodes[w->address].type.bits) ||
             (g->nodes[w->address].type.kind != XDC_IR_INTEGER && g->nodes[w->address].type.kind != XDC_IR_POINTER) || !w->bits || w->bits > 64 || w->bits % 8 ||
             g->nodes[w->value].type.bits != w->bits || (g->nodes[w->value].type.kind != XDC_IR_INTEGER && g->nodes[w->value].type.kind != XDC_IR_POINTER))
             return ir_error(g, "invalid call memory write");
@@ -832,6 +832,10 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
             return count == 3 && (n->op != XDC_IR_FP_DIV || !n->immediate) && n->type.kind == XDC_IR_FLOAT && (w == 32 || w == 64 || w == 80) &&
                    g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && y == w &&
                    g->nodes[n->inputs[2]].type.kind == XDC_IR_FLOAT && g->nodes[n->inputs[2]].type.bits == w;
+        case XDC_IR_FP_FUSED:
+            return count == 4 && n->type.kind == XDC_IR_FLOAT && (w == 32 || w == 64) && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT &&
+                   y == w && g->nodes[n->inputs[2]].type.kind == XDC_IR_FLOAT && g->nodes[n->inputs[2]].type.bits == w && g->nodes[n->inputs[3]].type.kind == XDC_IR_FLOAT &&
+                   g->nodes[n->inputs[3]].type.bits == w;
         case XDC_IR_FP_STATE_AFTER:
             return count == 2 && n->type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY &&
                    xdc_ir_is_fp_operation(g->nodes[n->inputs[1]].op) && g->nodes[n->inputs[1]].inputs[0] == n->inputs[0];

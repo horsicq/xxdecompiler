@@ -115,6 +115,19 @@ typedef enum xxdecompiler_mode {
 #define XDM_MSVC(id, name, arch, optimization, convention, extra, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_msvc_old.def"
 #undef XDM_MSVC
+    /* C compiled for Linux: XXDECOMPILER_MODE_X64_LINUX_GCC_C_O2_1320. */
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_linux.def"
+#include "xxdecompiler_mode_linux_arm32.def"
+#undef XDM_LINUX
+    /* C compiled for the 68000 and for CP/M: XXDECOMPILER_MODE_M68K_CC68K_C_120. */
+#define XDM_RETRO(id, name, cpu, compiler, extra, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_retro.def"
+#undef XDM_RETRO
+    /* C compiled for MS-DOS by a 16-bit compiler: XXDECOMPILER_MODE_X86_16_TURBOC_C_OD_S_0200. */
+#define XDM_DOS16(id, name, compiler, optimization, convention, model, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_dos16.def"
+#undef XDM_DOS16
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -170,6 +183,22 @@ typedef enum xxdecompiler_msvc_extra {
     XXDECOMPILER_MSVC_SSE2    /* /arch:SSE2, before it was the default */
 } xxdecompiler_msvc_extra;
 
+/* The system whose conventions and image format the code has. */
+typedef enum xxdecompiler_mode_system {
+    XXDECOMPILER_SYSTEM_WINDOWS = 0, /* PE and COFF */
+    XXDECOMPILER_SYSTEM_LINUX,       /* ELF, System V conventions */
+    XXDECOMPILER_SYSTEM_DOS          /* MZ and COM, real mode */
+} xxdecompiler_mode_system;
+
+/* How 16-bit code reaches code and data. NONE for every flat mode. */
+typedef enum xxdecompiler_memory_model {
+    XXDECOMPILER_MODEL_NONE = 0,
+    XXDECOMPILER_MODEL_SMALL,   /* near code, near data: SS = DS = DGROUP */
+    XXDECOMPILER_MODEL_MEDIUM,  /* far code, near data */
+    XXDECOMPILER_MODEL_COMPACT, /* near code, far data */
+    XXDECOMPILER_MODEL_LARGE    /* far code, far data */
+} xxdecompiler_memory_model;
+
 typedef struct xxdecompiler_msvc_profile {
     xxdecompiler_family family;
     uint32_t decode_mode;
@@ -177,6 +206,8 @@ typedef struct xxdecompiler_msvc_profile {
     xxdecompiler_msvc_optimization optimization;
     xxdecompiler_msvc_convention convention;
     xxdecompiler_msvc_extra extra;
+    xxdecompiler_mode_system system;
+    xxdecompiler_memory_model model; /* 16-bit modes only. */
 } xxdecompiler_msvc_profile;
 
 /* False, leaving *profile unchanged, for a mode that is not an MSVC C mode. */
@@ -205,7 +236,18 @@ typedef enum xxdecompiler_cc_compiler {
     XXDECOMPILER_CC_INTEL, /* icx-cl, as clang-cl. */
     XXDECOMPILER_CC_DMC,   /* Digital Mars C */
     XXDECOMPILER_CC_PELLES,
-    XXDECOMPILER_CC_LCC
+    XXDECOMPILER_CC_LCC,
+    /* The 16-bit compilers for MS-DOS. */
+    XXDECOMPILER_CC_TURBOC,   /* Borland Turbo C */
+    XXDECOMPILER_CC_MSC,      /* Microsoft C before Visual C++ */
+    XXDECOMPILER_CC_WATCOM16, /* Open Watcom wcc */
+    XXDECOMPILER_CC_LATTICE,  /* Lattice C, and Microsoft C 2, which is Lattice C */
+    XXDECOMPILER_CC_ZORTECH,
+    XXDECOMPILER_CC_AZTEC,    /* Manx Aztec C86 */
+    XXDECOMPILER_CC_DESMET,   /* DeSmet C88 */
+    XXDECOMPILER_CC_MWC,      /* Mark Williams C (Let's C) */
+    XXDECOMPILER_CC_DRC,      /* Digital Research C */
+    XXDECOMPILER_CC_POWERC    /* Mix Power C */
 } xxdecompiler_cc_compiler;
 typedef struct xxdecompiler_cc_profile {
     xxdecompiler_family family;
@@ -214,14 +256,36 @@ typedef struct xxdecompiler_cc_profile {
     uint32_t version; /* 1310: GCC 13.1; 520: Borland C++ 5.2; 200: Open Watcom 2.0; 2210: Clang 22.1; 2026: Intel oneAPI; 857: Digital Mars 8.57; 1450: Pelles C 14.50; 420: LCC 4.2. */
     xxdecompiler_msvc_optimization optimization;
     xxdecompiler_msvc_convention convention;
+    xxdecompiler_mode_system system;
+    xxdecompiler_memory_model model; /* 16-bit modes only. */
 } xxdecompiler_cc_profile;
 /* False, leaving *profile unchanged, for a mode of none of these compilers. */
 bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profile *profile);
 
-/* The Windows C conventions of an MSVC, TCC, GCC, Borland or Watcom mode, as
+/* What a 68000 or CP/M C mode states about the code it is given. */
+typedef enum xxdecompiler_retro_compiler {
+    XXDECOMPILER_RETRO_CC68K = 0, /* LADsoft CC68K */
+    XXDECOMPILER_RETRO_BDSC,      /* BDS C for CP/M-80 */
+    XXDECOMPILER_RETRO_AZTEC      /* Manx Aztec C for CP/M-80 */
+} xxdecompiler_retro_compiler;
+typedef enum xxdecompiler_retro_extra {
+    XXDECOMPILER_RETRO_NONE = 0,
+    XXDECOMPILER_RETRO_NOREG /* CC68K /O-Rafd */
+} xxdecompiler_retro_extra;
+typedef struct xxdecompiler_retro_profile {
+    xxdecompiler_family family;
+    uint32_t decode_mode; /* XXDECOMPILER_M68K_68000, ..._Z80_I8080. */
+    xxdecompiler_retro_compiler compiler;
+    xxdecompiler_retro_extra extra;
+    uint32_t version; /* 120: CC68K 1.20. */
+} xxdecompiler_retro_profile;
+/* False, leaving *profile unchanged, for a mode of none of these compilers. */
+bool xxdecompiler_mode_retro_profile(xxdecompiler_mode mode, xxdecompiler_retro_profile *profile);
+
+/* The C conventions of an MSVC, TCC, GCC, Borland or Watcom mode, as
  * an MSVC profile: TCC follows /Gd and never optimizes. toolset is 0 for all
  * but MSVC. */
-bool xxdecompiler_mode_windows_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile);
+bool xxdecompiler_mode_c_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile);
 
 /* Mode catalog. Names are matched case-insensitively. */
 size_t xxdecompiler_mode_count(void);

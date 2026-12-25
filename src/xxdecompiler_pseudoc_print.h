@@ -104,6 +104,9 @@ typedef struct xdc_source_print_options {
      * that clobbers it (extraout_REG) is then a named input, as Ghidra shows it. */
     const char *const *register_names;
     size_t register_name_count;
+    /* A whole 16- or 32-bit value with its bytes reversed is printed as
+     * BE16(v) or BE32(v): the memory of a big-endian program. */
+    bool byte_swap_macros;
     uint32_t argument_registers; /* Registers the convention passes arguments in: never an unset in_REG variable. */
     const xxdecompiler_source_label *labels; /* Names for goto targets of irreducible flow. */
     size_t label_count;
@@ -116,6 +119,7 @@ typedef struct xdc_source_print_options {
     const char *convention;
     bool terminate_labels; /* A label that ends a block gets the statement C requires. */
     bool exact_negation; /* !(a < b) stays so: b <= a differs for a NaN. */
+    bool arguments_at_stack; /* No return address lies between SP and the stack arguments. */
 } xdc_source_print_options;
 
 /* Shared source lowering, after finalize/analyze. On failure no source escapes.

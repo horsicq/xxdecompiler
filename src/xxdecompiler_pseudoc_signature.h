@@ -19,6 +19,11 @@ typedef struct xdc_signature_contract {
     /* The result register's value stands even when each definition of it has
      * another consumer: the caller has its own evidence of a result. */
     bool keep_result;
+    /* What the body returns, when that is known: an integer in the return
+     * register (64 bits: with the next one above it), a scalar IEEE value in
+     * its low bits, or nothing. Argument types then never conflict: a register
+     * demanded as two kinds is a plain integer. NULL to infer it. */
+    const xdc_ir_type *settled;
 } xdc_signature_contract;
 typedef struct xdc_signature_parameter {
     unsigned reg;

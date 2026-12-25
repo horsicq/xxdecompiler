@@ -262,6 +262,8 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
         case XDC_IR_FP_SUB:
         case XDC_IR_FP_DIV:
         case XDC_IR_FP_COMPARE: return require_full(p, a[1], none, depth + 1) && require_full(p, a[2], none, depth + 1);
+        case XDC_IR_FP_FUSED:
+            return require_full(p, a[1], none, depth + 1) && require_full(p, a[2], none, depth + 1) && require_full(p, n->inputs[3], none, depth + 1);
         case XDC_IR_CALL: return n->name && *n->name ? true : fail(p, value, "unknown callee signature");
         default: return fail(p, value, "unsupported signature demand operation");
     }
@@ -508,7 +510,7 @@ static bool preserved_store(signature_context *p, xdc_ir_id id, bool *preserved)
     int reg = incoming_register(p, value);
     if (reg < 0 || reg >= 64 || !(p->contract->preserved_registers & (UINT64_C(1) << reg))) return true;
     unsigned bits = p->g->nodes[value].type.bits;
-    if (bits != p->g->nodes[n->inputs[2]].type.bits || (bits != 32 && bits != 64)) return true;
+    if (bits != p->g->nodes[n->inputs[2]].type.bits || !xdc_ir_address_bits(p->g, bits)) return true;
     xdc_memory_proof proof;
     if (!xdc_memory_range(&p->memory, id, n->inputs[1], bits / 8, &proof)) return fail(p, id, p->memory.error);
     *preserved = proof.private_frame && (!proof.stack_escaped || p->g->external_objects) && proof.saved_entry_value == value && proof.forwarded_bit_offset == 0;
@@ -828,7 +830,7 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
         return fail(&p, XDC_IR_NONE, "invalid signature probe input");
     for (size_t i = 0; i < c->argument_count; i++) {
         unsigned reg = c->argument_registers[i];
-        if (reg >= g->variable_count || (g->variable_bits[reg] != 32 && g->variable_bits[reg] != 64)) return fail(&p, XDC_IR_NONE, "invalid ABI argument storage");
+        if (reg >= g->variable_count || !xdc_ir_address_bits(g, g->variable_bits[reg])) return fail(&p, XDC_IR_NONE, "invalid ABI argument storage");
         for (size_t j = 0; j < i; j++)
             if (c->argument_registers[j] == reg) return fail(&p, XDC_IR_NONE, "duplicate ABI argument storage");
     }
@@ -857,7 +859,15 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
      * argument, alone it returns nothing. */
     bool kept_argument = false;
     for (size_t i = 0; c->keep_result && i < c->argument_count; i++) kept_argument = kept_argument || c->argument_registers[i] == c->return_register;
-    for (unsigned pass = 0; pass < 2; pass++)
+    if (ok && c->settled) {
+        result->return_type = *c->settled;
+        have_return = true;
+        bool sign = c->settled->kind == XDC_IR_INTEGER && c->settled->bits == 32;
+        for (size_t b = 0; sign && b < g->block_count; b++)
+            if (g->blocks[b].reachable && g->blocks[b].terminator == XDC_IR_RETURN) sign = value_signedness(&p, g->blocks[b].output[c->return_register], 0) == 1;
+        result->return_type.is_signed = sign;
+    }
+    for (unsigned pass = c->settled ? 2 : 0; pass < 2; pass++)
     for (size_t b = 0; ok && b < g->block_count; b++)
         if (g->blocks[b].reachable && g->blocks[b].terminator == XDC_IR_RETURN) {
             xdc_ir_id value = g->blocks[b].output[c->return_register];
@@ -886,13 +896,15 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
      * a result this library chooses for itself, whichever register carries it,
      * and never of one the caller asked to have inferred. See
      * result_undemanded. */
-    if (ok && chosen && !c->keep_result && result->return_type.bits && result_undemanded(g, c)) result->return_type = integer(0);
+    if (ok && chosen && !c->settled && !c->keep_result && result->return_type.bits && result_undemanded(g, c)) result->return_type = integer(0);
     for (size_t b = 0; ok && b < g->block_count; b++)
         if (g->blocks[b].reachable) {
             const xdc_ir_block *block = g->blocks + b;
             if (block->terminator == XDC_IR_BRANCH) ok = require_full(&p, block->condition, integer(0), 0);
             if (ok && block->terminator == XDC_IR_RETURN && result->return_type.bits)
                 ok = need(&p, block->output[c->return_register], xdc_pc_width_mask(result->return_type.bits), result->return_type, 0);
+            if (ok && block->terminator == XDC_IR_RETURN && c->settled && result->return_type.bits > g->variable_bits[c->return_register])
+                ok = need(&p, block->output[c->return_register + 1], UINT32_MAX, integer(0), 0);
         }
     for (size_t i = 0; ok && i < g->node_count; i++) {
         const xdc_ir_node *n = g->nodes + i;
@@ -942,6 +954,9 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
                     if (!have) {
                         type = hint;
                         have = true;
+                    } else if (c->settled && (type.kind != hint.kind || type.bits != hint.bits)) {
+                        type = integer(g->variable_bits[c->argument_registers[i]]);
+                        break;
                     } else if (type.kind != hint.kind || type.bits != hint.bits) {
                         ok = fail(&p, g->initial[c->argument_registers[i]], "conflicting argument type demands");
                         break;
@@ -956,7 +971,7 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
             /* A declared integer formal settles neutral integer interpretations,
              * such as the signedness used by an extending instruction. It does
              * not erase an independently demanded pointer representation. */
-            for (unsigned key = 1; ok && explicit_hints && key < 37; key++)
+            for (unsigned key = 1; ok && explicit_hints && !c->settled && key < 37; key++)
                 if (p.type_hints[i] & (UINT64_C(1) << key)) {
                     xdc_ir_type hint = key_type(key);
                     if (!(p.incoming[i] & ~xdc_pc_width_mask(hint.bits)) && type.kind != hint.kind)

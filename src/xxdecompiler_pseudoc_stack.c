@@ -213,6 +213,7 @@ static bool stack_blocks(stack_analysis *a)
             return stack_error(a, "stack proof requires one atomic instruction per block");
         if (n->op == XDC_IR_CALL) {
             if (p->entry_bytes[block] != p->exit_bytes[block] && !(a->contract.reuse_storage && p->exit_bytes[block] < p->entry_bytes[block])) return stack_error(a, "call and SP write share one instruction block");
+            if (a->contract.tail_calls && !p->entry_bytes[block] && !p->exit_bytes[block] && g->blocks[block].terminator == XDC_IR_RETURN) continue;
             if (p->entry_bytes[block] < common) common = p->entry_bytes[block];
             p->call_count++;
         }
@@ -436,7 +437,14 @@ size_t xdc_stack_fold_phis(xdc_ir_graph *g, unsigned sp_variable, unsigned addre
     a.remaining = (g->node_count + g->block_count) * 128 + 65536;
     proof.root = xdc_ir_resolve(g, g->initial[sp_variable]);
     a.values = (stack_affine *)calloc(g->node_count, sizeof(*a.values));
-    if (a.values && stack_values(&a))
+    /* Real mode: a join inside a nested loop has the outer join among its
+     * inputs, which is closed once that one is folded: passes until none
+     * folds. What then is left reaches the stack through a value the printer
+     * names, as if it were a pointer to the nearest local (compilers that
+     * push their temporaries in loops): counted in g->stack_joins. */
+    bool again = a.values && stack_values(&a);
+    for (unsigned pass = 0; again && pass < (address_bits == 16 ? 64u : 1u); pass++) {
+        const size_t before = folded;
         for (size_t i = 0; i < g->node_count; i++) {
             xdc_ir_node *n = g->nodes + i;
             if (n->op != XDC_IR_PHI || n->type.bits != address_bits || n->replacement != XDC_IR_NONE || a.values[i].state != STACK_AFFINE ||
@@ -452,6 +460,16 @@ size_t xdc_stack_fold_phis(xdc_ir_graph *g, unsigned sp_variable, unsigned addre
                 break;
             }
         }
+        again = folded != before;
+    }
+    g->stack_joins = 0;
+    if (a.values && address_bits == 16)
+        for (size_t i = 0; i < g->node_count; i++) {
+            const xdc_ir_node *n = g->nodes + i;
+            if (n->op == XDC_IR_PHI && n->type.bits == address_bits && n->replacement == XDC_IR_NONE && a.values[i].state == STACK_AFFINE && n->block != XDC_IR_NONE &&
+                g->blocks[n->block].reachable)
+                g->stack_joins++;
+        }
     free(a.values);
     return folded;
 }
@@ -466,13 +484,13 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
     a.contract = contract;
     a.proof = p;
     if (!g || g->error || !g->finalized || !g->node_count || !g->block_count || !contract.atomic_instruction_blocks ||
-        (contract.address_bits != 32 && contract.address_bits != 64) || !contract.physical_address_mask || contract.sp_variable >= g->variable_count ||
+        (contract.address_bits != 16 && contract.address_bits != 32 && contract.address_bits != 64) || !contract.physical_address_mask || contract.sp_variable >= g->variable_count ||
         contract.memory_variable >= g->variable_count || g->variable_bits[contract.sp_variable] != contract.address_bits ||
         g->variable_bits[contract.memory_variable] != 0) {
         p->error = "invalid atomic stack proof contract";
         return false;
     }
-    if (!a.contract.max_frame_bytes) a.contract.max_frame_bytes = UINT64_C(1048576);
+    if (!a.contract.max_frame_bytes) a.contract.max_frame_bytes = contract.address_bits == 16 ? UINT64_C(16384) : UINT64_C(1048576);
     if (a.contract.max_frame_bytes > (xdc_pc_width_mask(contract.address_bits) >> 1)) {
         p->error = "stack frame bound crosses the signed address range";
         return false;

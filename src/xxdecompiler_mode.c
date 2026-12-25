@@ -196,6 +196,7 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_MSVC_FAMILY_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_32
 #define XDM_MSVC_FAMILY_X64 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_64
 #define XDM_MSVC_FAMILY_ARM32 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_THUMB
+#define XDM_MSVC_FAMILY_A32 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_32
 #define XDM_MSVC_FAMILY_ARM64 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_64
 #define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
     [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
@@ -208,21 +209,37 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_CC(id, name, arch, compiler, optimization, convention, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_cc.def"
 #undef XDM_CC
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_linux.def"
+#include "xxdecompiler/xxdecompiler_mode_linux_arm32.def"
+#undef XDM_LINUX
+#define XDM_RETRO_M68000 XXDECOMPILER_FAMILY_M68K, XXDECOMPILER_C, XXDECOMPILER_M68K_68000
+#define XDM_RETRO_M68020 XXDECOMPILER_FAMILY_M68K, XXDECOMPILER_C, XXDECOMPILER_M68K_68020
+#define XDM_RETRO_Z80 XXDECOMPILER_FAMILY_Z80, XXDECOMPILER_C, XXDECOMPILER_Z80_Z80
+#define XDM_RETRO_I8080 XXDECOMPILER_FAMILY_Z80, XXDECOMPILER_C, XXDECOMPILER_Z80_I8080
+#define XDM_RETRO(id, name, cpu, compiler, extra, version) [XXDECOMPILER_MODE_##id] = {name, XDM_RETRO_##cpu, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_retro.def"
+#undef XDM_RETRO
+#define XDM_DOS16(id, name, compiler, optimization, convention, model, version) \
+    [XXDECOMPILER_MODE_##id] = {name, XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_16, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_dos16.def"
+#undef XDM_DOS16
 };
 
 #define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
 #define XDM_MSVC_X64 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_64
 #define XDM_MSVC_ARM32 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_ARM_THUMB
+#define XDM_MSVC_A32 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_ARM_32
 #define XDM_MSVC_ARM64 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_ARM_64
 
 static const xxdecompiler_msvc_profile xdm_msvc_profiles[] = {
 #define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
-    {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra},
+    {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra, XXDECOMPILER_SYSTEM_WINDOWS},
 #include "xxdecompiler/xxdecompiler_mode_msvc.def"
 #undef XDM_MSVC
 }, xdm_msvc_old_profiles[] = {
 #define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
-    {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra},
+    {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra, XXDECOMPILER_SYSTEM_WINDOWS},
 #include "xxdecompiler/xxdecompiler_mode_msvc_old.def"
 #undef XDM_MSVC
 };
@@ -258,32 +275,83 @@ bool xxdecompiler_mode_tcc_profile(xxdecompiler_mode mode, xxdecompiler_tcc_prof
 
 static const xxdecompiler_cc_profile xdm_cc_profiles[] = {
 #define XDM_CC(id, name, arch, compiler, optimization, convention, version) \
-    {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention},
+    {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_SYSTEM_WINDOWS},
 #include "xxdecompiler/xxdecompiler_mode_cc.def"
 #undef XDM_CC
+}, xdm_linux_profiles[] = {
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) \
+    {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_LINUX},
+#include "xxdecompiler/xxdecompiler_mode_linux.def"
+#include "xxdecompiler/xxdecompiler_mode_linux_arm32.def"
+#undef XDM_LINUX
+}, xdm_dos16_profiles[] = {
+#define XDM_DOS16(id, name, compiler, optimization, convention, model, version) \
+    {XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_16, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_SYSTEM_DOS, XXDECOMPILER_MODEL_##model},
+#include "xxdecompiler/xxdecompiler_mode_dos16.def"
+#undef XDM_DOS16
 };
+enum { XDM_DOS16_COUNT = sizeof(xdm_dos16_profiles) / sizeof(xdm_dos16_profiles[0]), XDM_DOS16_FIRST = XXDECOMPILER_MODE_X86_16_TURBOC_C_OD_S_0200 };
 enum { XDM_CC_COUNT = sizeof(xdm_cc_profiles) / sizeof(xdm_cc_profiles[0]), XDM_CC_FIRST = XXDECOMPILER_MODE_X64_GCC_C_O0_1310 };
+enum { XDM_LINUX_COUNT = sizeof(xdm_linux_profiles) / sizeof(xdm_linux_profiles[0]), XDM_LINUX_FIRST = XXDECOMPILER_MODE_X64_LINUX_GCC_C_O0_1320 };
 
 bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profile *profile)
 {
+    if (profile && (unsigned)mode >= (unsigned)XDM_DOS16_FIRST && (unsigned)mode - (unsigned)XDM_DOS16_FIRST < (unsigned)XDM_DOS16_COUNT) {
+        *profile = xdm_dos16_profiles[(unsigned)mode - (unsigned)XDM_DOS16_FIRST];
+        return true;
+    }
+    if (profile && (unsigned)mode >= (unsigned)XDM_LINUX_FIRST && (unsigned)mode - (unsigned)XDM_LINUX_FIRST < (unsigned)XDM_LINUX_COUNT) {
+        *profile = xdm_linux_profiles[(unsigned)mode - (unsigned)XDM_LINUX_FIRST];
+        return true;
+    }
     if ((unsigned)mode < (unsigned)XDM_CC_FIRST || (unsigned)mode - (unsigned)XDM_CC_FIRST >= (unsigned)XDM_CC_COUNT || !profile)
         return false;
     *profile = xdm_cc_profiles[(unsigned)mode - (unsigned)XDM_CC_FIRST];
     return true;
 }
 
-bool xxdecompiler_mode_windows_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile)
+#define XDM_RETRO_PROFILE_M68000 XXDECOMPILER_FAMILY_M68K, XXDECOMPILER_M68K_68000
+#define XDM_RETRO_PROFILE_M68020 XXDECOMPILER_FAMILY_M68K, XXDECOMPILER_M68K_68020
+#define XDM_RETRO_PROFILE_Z80 XXDECOMPILER_FAMILY_Z80, XXDECOMPILER_Z80_Z80
+#define XDM_RETRO_PROFILE_I8080 XXDECOMPILER_FAMILY_Z80, XXDECOMPILER_Z80_I8080
+static const xxdecompiler_retro_profile xdm_retro_profiles[] = {
+#define XDM_RETRO(id, name, cpu, compiler, extra, version) {XDM_RETRO_PROFILE_##cpu, XXDECOMPILER_RETRO_##compiler, XXDECOMPILER_RETRO_##extra, version},
+#include "xxdecompiler/xxdecompiler_mode_retro.def"
+#undef XDM_RETRO
+};
+enum { XDM_RETRO_COUNT = sizeof(xdm_retro_profiles) / sizeof(xdm_retro_profiles[0]), XDM_RETRO_FIRST = XXDECOMPILER_MODE_M68K_CC68K_C_120 };
+
+bool xxdecompiler_mode_retro_profile(xxdecompiler_mode mode, xxdecompiler_retro_profile *profile)
+{
+    if ((unsigned)mode < (unsigned)XDM_RETRO_FIRST || (unsigned)mode - (unsigned)XDM_RETRO_FIRST >= (unsigned)XDM_RETRO_COUNT || !profile) return false;
+    *profile = xdm_retro_profiles[(unsigned)mode - (unsigned)XDM_RETRO_FIRST];
+    return true;
+}
+
+bool xxdecompiler_mode_c_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile)
 {
     xxdecompiler_tcc_profile tcc;
     xxdecompiler_cc_profile cc;
+    xxdecompiler_retro_profile retro;
     if (xxdecompiler_mode_msvc_profile(mode, profile)) return true;
     if (!profile) return false;
+    if (xxdecompiler_mode_retro_profile(mode, &retro)) {
+        /* Neither system: the image is an Amiga hunk file or a CP/M program. */
+        memset(profile, 0, sizeof(*profile));
+        profile->family = retro.family;
+        profile->decode_mode = retro.decode_mode;
+        profile->optimization = XXDECOMPILER_MSVC_OD;
+        profile->convention = XXDECOMPILER_MSVC_GD;
+        return true;
+    }
     if (xxdecompiler_mode_cc_profile(mode, &cc)) {
         memset(profile, 0, sizeof(*profile));
         profile->family = cc.family;
         profile->decode_mode = cc.decode_mode;
         profile->optimization = cc.optimization;
         profile->convention = cc.convention;
+        profile->system = cc.system;
+        profile->model = cc.model;
         return true;
     }
     if (!xxdecompiler_mode_tcc_profile(mode, &tcc)) return false;
@@ -381,6 +449,8 @@ bool xxdecompiler_mode_enabled(xxdecompiler_mode mode)
         return false;
     if (entry->family == XXDECOMPILER_FAMILY_X86 || entry->family == XXDECOMPILER_FAMILY_ARM)
         return entry->decode_mode == 16u || entry->decode_mode == 32u || entry->decode_mode == 64u;
+    if (entry->family == XXDECOMPILER_FAMILY_M68K) return entry->decode_mode == XXDECOMPILER_M68K_68000 || entry->decode_mode == XXDECOMPILER_M68K_68020;
+    if (entry->family == XXDECOMPILER_FAMILY_Z80) return entry->decode_mode == XXDECOMPILER_Z80_Z80 || entry->decode_mode == XXDECOMPILER_Z80_I8080;
     return xxbyte_check_mode((xxbyte_family)entry->family, entry->decode_mode) == XXBYTE_STATUS_OK;
 }
 
@@ -881,7 +951,7 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
     xxdecompiler_status status;
     xxdecompiler_il *il;
     xxdecompiler_il_function *fn;
-    if (!xxdecompiler_mode_windows_profile(mode, &profile)) return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown native C mode");
+    if (!xxdecompiler_mode_c_profile(mode, &profile)) return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown native C mode");
     memset(&function, 0, sizeof(function));
     memset(&source, 0, sizeof(source));
     if (options) own = *options;
@@ -897,10 +967,15 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
     function.c_object_model = true;
     function.msvc_c = true;
     if (profile.family == XXDECOMPILER_FAMILY_X86) {
-        function.abi = profile.decode_mode == XXDECOMPILER_X86_32 ? abis[profile.convention] : XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
-        function.image_code = data;
-        function.image_size = size;
+        function.abi = profile.decode_mode == XXDECOMPILER_X86_32 ? abis[profile.convention]
+                       : profile.system == XXDECOMPILER_SYSTEM_LINUX       ? XXDECOMPILER_SOURCE_ABI_X64_SYSV
+                                                                          : XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
+        if (function.abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV) function.redzone_bytes = 128;
     }
+    if (profile.family == XXDECOMPILER_FAMILY_M68K) function.abi = XXDECOMPILER_SOURCE_ABI_M68K_CC68K;
+    if (profile.family == XXDECOMPILER_FAMILY_Z80) function.abi = XXDECOMPILER_SOURCE_ABI_I8080_AZTEC;
+    function.image_code = data;
+    function.image_size = size;
     status = xxdecompiler_decompile_source_function(&function, &own, &source);
     if (status != XXDECOMPILER_OK || !source.source) {
         char diagnostic[256];

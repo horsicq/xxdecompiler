@@ -15,6 +15,7 @@ typedef struct scan_state {
     unsigned char gpr[16], xmm[16]; /* Written low bits / 4 (so 64 fits as 16, 128 as 32). */
     int32_t depth;                  /* Bytes pushed since entry; the return address is at depth 0. */
     int32_t frame;                  /* Depth EBP/RBP designates, or DEPTH_UNKNOWN. */
+    int32_t base;                   /* Real mode: the depth BX designates after MOV BX, SP, or DEPTH_UNKNOWN. */
     int32_t x87;
     unsigned char left[3];  /* RAX, RDX, XMM0: what a return here would leave. */
     unsigned char width[3]; /* Its bits / 4. */
@@ -37,6 +38,7 @@ typedef struct scan {
     bool other_use[16];
     bool missing[3], value[3]; /* Per return register, over all returns. */
     bool argument_kept;        /* x86-32: some return leaves the entry value of EAX. */
+    bool far_body;             /* Real mode: the body returns with RETF. */
     unsigned widest[3];
     uint64_t site;
     scan_state *at_site;
@@ -117,7 +119,8 @@ static int xmm_index(unsigned r, bool *wide)
 }
 static bool callee_saved(const scan *s, int r)
 {
-    return r == 3 || r == 5 || r == 6 || r == 7 || (s->image->mode == 64 && r >= 12);
+    if (s->image->mode == 16) return r >= 5 && r <= 7;
+    return r == 3 || r == 5 || ((r == 6 || r == 7) && !s->image->sysv) || (s->image->mode == 64 && r >= 12);
 }
 static void read_gpr(scan *s, const scan_state *state, int r, unsigned bits, bool home)
 {
@@ -139,6 +142,7 @@ static void write_gpr(scan *s, scan_state *state, int r, unsigned bits)
     state->dead_gpr &= ~(UINT32_C(1) << r);
     if (state->gpr[r] * 4u < bits) state->gpr[r] = (unsigned char)(bits / 4);
     if (r == 5) state->frame = DEPTH_UNKNOWN;
+    if (r == 3) state->base = DEPTH_UNKNOWN;
 }
 static void enqueue(scan *s, uint64_t address, const scan_state *from)
 {
@@ -169,6 +173,7 @@ static void enqueue(scan *s, uint64_t address, const scan_state *from)
         }
         if (to->depth != from->depth && to->depth != DEPTH_UNKNOWN) to->depth = DEPTH_UNKNOWN, changed = true;
         if (to->frame != from->frame && to->frame != DEPTH_UNKNOWN) to->frame = DEPTH_UNKNOWN, changed = true;
+        if (to->base != from->base && to->base != DEPTH_UNKNOWN) to->base = DEPTH_UNKNOWN, changed = true;
         if (to->x87 != from->x87 && to->x87 != DEPTH_UNKNOWN) to->x87 = DEPTH_UNKNOWN, changed = true;
     }
     if (changed && !s->queued[at]) {
@@ -190,7 +195,7 @@ static void used(scan_state *state, int r)
 static void returned(scan *s, const scan_state *state)
 {
     for (unsigned i = 0; i < 3; i++) {
-        if (!i && s->image->mode == 32 && state->left[i] == LEFT_ENTRY) s->argument_kept = true;
+        if (!i && s->image->mode != 64 && state->left[i] == LEFT_ENTRY) s->argument_kept = true;
         else if (state->left[i] <= LEFT_JUNK) s->missing[i] = true;
         if (state->left[i] == LEFT_VALUE) {
             s->value[i] = true;
@@ -255,9 +260,27 @@ static bool scan_body(const xdc_x86_image *, uint64_t target, xdc_x86_callee_con
                       unsigned *budget);
 /* The inputs of a direct target that this path has not written are inputs
  * here as well. */
-static bool nested(scan *s, scan_state *state, uint64_t target, bool tail)
+static bool nested(scan *s, scan_state *state, uint64_t target, bool tail, bool near_call)
 {
     const unsigned slot = s->image->mode / 8;
+    const unsigned helper = s->image->mode == 16 ? xdc_x86_runtime_helper(s->image, target) : 0;
+    if (helper && !tail) {
+        /* A long-arithmetic routine: its operands, and DX:AX. */
+        const unsigned kind = helper & 0xff, lost = helper >> 8 & 0xff;
+        const bool stack = kind == XDC_X86_HELPER16_SDIV || kind == XDC_X86_HELPER16_UDIV || kind == XDC_X86_HELPER16_SREM || kind == XDC_X86_HELPER16_UREM ||
+                           kind == XDC_X86_HELPER16_MUL_STACK;
+        const bool shift = kind == XDC_X86_HELPER16_SHL || kind == XDC_X86_HELPER16_LSHR || kind == XDC_X86_HELPER16_ASHR;
+        if (!stack) {
+            read_gpr(s, state, 0, 16, false), read_gpr(s, state, 2, 16, false);
+            read_gpr(s, state, 1, shift ? 8 : 16, false);
+            if (!shift) read_gpr(s, state, 3, 16, false);
+        }
+        for (int r = 0; r < 8; r++)
+            if (r == 0 || r == 2 || (lost >> r & 1) || ((kind == XDC_X86_HELPER16_SDIV_REG || kind == XDC_X86_HELPER16_UDIV_REG) && (r == 1 || r == 3))) write_gpr(s, state, r, 16);
+        leave(state, 0, LEFT_VALUE, 16), leave(state, 1, LEFT_VALUE, 16);
+        if (stack && state->depth != DEPTH_UNKNOWN) state->depth -= 8;
+        return true;
+    }
     bool recursive = false;
     for (unsigned i = 0; i <= s->depth; i++) recursive |= s->active[i] == target;
     xdc_x86_callee_contract inner = {0};
@@ -292,9 +315,10 @@ static bool nested(scan *s, scan_state *state, uint64_t target, bool tail)
     if (recursive) leave(state, 0, LEFT_VALUE, 32), leave(state, 1, LEFT_JUNK, 32);
     else {
         leave(state, 0, inner.result_bits ? LEFT_VALUE : LEFT_JUNK, inner.result_bits);
-        leave(state, 1, s->image->mode == 32 && inner.result_bits == 64 ? LEFT_VALUE : LEFT_JUNK, 32);
+        leave(state, 1, s->image->mode != 64 && inner.result_bits == 2 * s->image->mode ? LEFT_VALUE : LEFT_JUNK, 32);
         leave(state, 2, inner.float_bits ? LEFT_VALUE : LEFT_JUNK, inner.float_bits);
         if (s->image->mode == 32 && inner.result_bits == 64) state->width[0] = 8;
+        if (s->image->mode == 16 && inner.result_bits == 32) state->width[0] = 4;
     }
     if (tail) {
         if (recursive || inner.returns) returned(s, state);
@@ -305,13 +329,14 @@ static bool nested(scan *s, scan_state *state, uint64_t target, bool tail)
     for (unsigned i = 0; i < sizeof(sysv); i++)
         if (sysv[i] != 6 && sysv[i] != 7) state->gpr[sysv[i]] = (unsigned char)full;
     for (unsigned i = 0; i < 6; i++) state->xmm[i] = 32;
+    if (s->image->mode == 16) state->gpr[3] = (unsigned char)full;
     /* What the callee provably leaves alone is still this body's value. */
-    state->dead_gpr |= UINT32_C(0xf07) & (inner.complete ? inner.gpr_written : UINT32_MAX);
+    state->dead_gpr |= (s->image->mode == 16 ? UINT32_C(0xf) : UINT32_C(0xf07)) & (inner.complete ? inner.gpr_written : UINT32_MAX);
     state->dead_xmm |= UINT32_C(0x3f) & (inner.complete ? inner.xmm_written : UINT32_MAX);
     if (state->depth != DEPTH_UNKNOWN) {
         if (recursive) state->depth = s->image->mode == 64 ? state->depth : DEPTH_UNKNOWN;
-        else if (s->image->mode == 32 && !inner.stack_pop_known) state->depth = DEPTH_UNKNOWN;
-        else state->depth -= (int32_t)inner.stack_pop;
+        else if (s->image->mode != 64 && !inner.stack_pop_known) state->depth = DEPTH_UNKNOWN;
+        else state->depth -= (int32_t)inner.stack_pop + (near_call && inner.far_return ? 2 : 0); /* PUSH CS came first. */
     }
     if (state->x87 != DEPTH_UNKNOWN) state->x87 = recursive || !inner.complete || inner.x87_unknown ? DEPTH_UNKNOWN : state->x87 + (int32_t)inner.x87_result;
     return true;
@@ -356,15 +381,18 @@ static void incoming_slot(scan *s, const scan_state *state, const cdisasm_instru
     unsigned bits;
     if (!s->out || !o->base_reg) return;
     int base = gpr_index(o->base_reg, &bits);
-    int32_t depth = base == 4 ? state->depth : base == 5 ? state->frame : DEPTH_UNKNOWN;
+    int32_t depth = base == 4 ? state->depth : base == 5 ? state->frame : base == 3 && s->image->mode == 16 && !o->index_reg ? state->base : DEPTH_UNKNOWN;
     if (depth == DEPTH_UNKNOWN) return;
-    int64_t at = (int64_t)(s->image->mode == 64 ? (int64_t)o->imm : (int64_t)(int32_t)o->imm) - depth;
-    const int64_t slot = s->image->mode / 8, first = s->image->mode == 64 ? 40 : 4; /* Past the return address, and on x64 the home area. */
+    int64_t at = (int64_t)(s->image->mode == 64 ? (int64_t)o->imm : s->image->mode == 16 ? (int64_t)(int16_t)o->imm : (int64_t)(int32_t)o->imm) - depth;
+    const int64_t slot = s->image->mode / 8, first = s->image->sysv ? 8 : s->image->mode == 64 ? 40 : s->image->mode == 16 ? (s->far_body ? 4 : 2) : 4; /* Past the return address, and on x64 the home area. */
+    if (s->image->mode == 16 && o->segment_reg && o->segment_reg != CDISASM_X86_REG_SS && o->segment_reg != CDISASM_X86_REG_DS) return;
     if ((o->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY) && at >= slot && at < first + 16 * slot) {
         s->out->frame_address = true;
         s->out->complete = false;
         return;
     }
+    /* So does indexing it, as GCC does to walk the arguments. */
+    if (s->image->mode == 32 && o->index_reg && (base == 4 || o->scale > 1) && at >= slot && at < first + 16 * slot) s->out->frame_address = true;
     if (at < first || at >= first + 64 * slot) return;
     unsigned size = o->size ? o->size : 1u;
     if ((at - first) / slot < 16) {
@@ -479,6 +507,24 @@ static unsigned callee_removes(const xdc_x86_image *image, uint64_t at)
     }
     return 0;
 }
+/* Real mode: the first return the straight path meets is a far one. */
+static bool returns_far(const xdc_x86_image *image, uint64_t at)
+{
+    unsigned follows = 0;
+    for (unsigned steps = 0; steps < 4096; steps++) {
+        cdisasm_instruction d;
+        uint64_t target;
+        uint32_t length = xdc_x86_decode_at(image, at, &d);
+        if (!length) break;
+        if (d.name_id == CDISASM_X86_NAME_RET) return xdc_x86_far(&d);
+        at += length;
+        if (d.name_id == CDISASM_X86_NAME_JMP) {
+            if (!direct_target(&d, &target) || ++follows > 64) break;
+            if (target > at) at = target;
+        }
+    }
+    return false;
+}
 /* x86-32: whether the slot pushed just before `at` is an argument of a call,
  * and not storage a later instruction fills. */
 static bool pushed_argument(const xdc_x86_image *image, uint64_t at)
@@ -523,10 +569,110 @@ static bool pushed_argument(const xdc_x86_image *image, uint64_t at)
 }
 /* The register pushed untouched at the start comes back before the first
  * return the straight path meets: the body saves it. */
+/* Real mode (Watcom shares one epilogue among functions, reached by a
+ * conditional jump): every path from here ends in a return that follows the
+ * pop of the register, and at least one does. */
+static bool restored_real(const xdc_x86_image *image, uint64_t at, int r)
+{
+    uint64_t seen[192], work[64];
+    unsigned seen_count = 0, work_count = 0, bits, returns = 0;
+    work[work_count++] = at;
+    while (work_count) {
+        bool popped = false;
+        at = work[--work_count];
+        for (;;) {
+            cdisasm_instruction d;
+            uint64_t target;
+            bool known = false;
+            for (unsigned i = 0; i < seen_count; i++) known = known || seen[i] == at;
+            if (known) break;
+            if (seen_count == 192) return false;
+            seen[seen_count++] = at;
+            uint32_t length = xdc_x86_decode_at(image, at, &d);
+            if (!length) return false;
+            if (d.name_id == CDISASM_X86_NAME_RET) {
+                if (!popped) return false;
+                returns++;
+                break;
+            }
+            if (d.name_id == CDISASM_X86_NAME_POP && d.opcode[0].type == CDISASM_OPERAND_REGISTER) popped = popped || gpr_index(d.opcode[0].reg, &bits) == r;
+            else if (d.name_id != CDISASM_X86_NAME_LEAVE && d.name_id != CDISASM_X86_NAME_JMP &&
+                     !(d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == CDISASM_X86_REG_SP))
+                popped = false;
+            at += length;
+            if (d.name_id == CDISASM_X86_NAME_JMP) {
+                if (!direct_target(&d, &target)) return false;
+                at = target;
+            } else if (d.name_id != CDISASM_X86_NAME_CALL && direct_target(&d, &target)) {
+                /* A conditional jump: the pops seen so far lead nowhere yet. */
+                if (work_count == 64) return false;
+                work[work_count++] = target;
+            }
+        }
+    }
+    return returns != 0;
+}
+/* Real mode, the library's string functions: SI or DI is kept in DX or BX
+ * (mov dx, di) and moved back before every return, with nothing in between
+ * that could change the holder, and nothing after but other restores. */
+static bool kept_real(const xdc_x86_image *image, uint64_t at, int saved, int holder)
+{
+    uint64_t seen[192], work[32];
+    unsigned char back[32];
+    unsigned seen_count = 0, work_count = 0, bits, returns = 0;
+    work[work_count] = at;
+    back[work_count++] = 0;
+    while (work_count) {
+        at = work[--work_count];
+        bool restored = back[work_count] != 0;
+        for (;;) {
+            cdisasm_instruction d;
+            uint64_t target;
+            bool known = false;
+            for (unsigned i = 0; i < seen_count; i++) known = known || seen[i] == at;
+            if (known) break;
+            if (seen_count == 192) return false;
+            seen[seen_count++] = at;
+            uint32_t length = xdc_x86_decode_at(image, at, &d);
+            if (!length) return false;
+            const int first = d.operand_count && d.opcode[0].type == CDISASM_OPERAND_REGISTER ? gpr_index(d.opcode[0].reg, &bits) : -1;
+            const int second = d.operand_count > 1 && d.opcode[1].type == CDISASM_OPERAND_REGISTER ? gpr_index(d.opcode[1].reg, &bits) : -1;
+            const bool moves = d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER &&
+                               d.opcode[1].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg >= CDISASM_X86_REG_AX && d.opcode[0].reg <= CDISASM_X86_REG_DI &&
+                               d.opcode[1].reg >= CDISASM_X86_REG_AX && d.opcode[1].reg <= CDISASM_X86_REG_DI;
+            if (d.name_id == CDISASM_X86_NAME_RET) {
+                if (!restored) return false;
+                returns++;
+                break;
+            }
+            if (moves && first == saved && second == holder) restored = true;
+            else if (restored) {
+                /* Only other restores may follow. */
+                const bool swaps = d.name_id == CDISASM_X86_NAME_XCHG && first >= 0 && second >= 0 && first != saved && second != saved;
+                if (!(moves && first != saved) && !swaps && !(d.name_id == CDISASM_X86_NAME_POP && first >= 0 && first != saved) && d.name_id != CDISASM_X86_NAME_JMP) return false;
+            } else if (first == holder || (d.name_id == CDISASM_X86_NAME_XCHG && second == holder) || d.name_id == CDISASM_X86_NAME_CALL ||
+                       d.name_id == CDISASM_X86_NAME_INT || d.name_id == CDISASM_X86_NAME_MUL || d.name_id == CDISASM_X86_NAME_IMUL ||
+                       d.name_id == CDISASM_X86_NAME_DIV || d.name_id == CDISASM_X86_NAME_IDIV || d.name_id == CDISASM_X86_NAME_CWD ||
+                       d.name_id == CDISASM_X86_NAME_POPA || d.name_id == CDISASM_X86_NAME_XLATB)
+                return false;
+            at += length;
+            if (d.name_id == CDISASM_X86_NAME_JMP) {
+                if (!direct_target(&d, &target)) return false;
+                at = target;
+            } else if (direct_target(&d, &target)) {
+                if (work_count == 32) return false;
+                work[work_count] = target;
+                back[work_count++] = restored;
+            }
+        }
+    }
+    return returns != 0;
+}
 static bool restored(const xdc_x86_image *image, uint64_t at, int r)
 {
     unsigned follows = 0, bits;
     bool popped = false;
+    if (image->mode == 16) return restored_real(image, at, r);
     for (unsigned steps = 0; steps < 2048; steps++) {
         cdisasm_instruction d;
         uint64_t target;
@@ -547,6 +693,12 @@ static bool restored(const xdc_x86_image *image, uint64_t at, int r)
 unsigned xdc_x86_stack_check(const xdc_x86_image *image, uint64_t entry)
 {
     static const uint8_t check[] = {0x50, 0x8b, 0x44, 0x24, 0x08, 0x50, 0x3b, 0xc4, 0x73};
+    /* That of a DLL built with 10.0, which checks nothing. */
+    static const uint8_t none[] = {0x87, 0x44, 0x24, 0x04, 0x8b, 0x44, 0x24, 0x04, 0xc2, 0x04, 0x00};
+    /* 10.6 and 1.9: the same with the check itself in a function that follows
+     * (its CMP EAX, ESP in either of the two encodings). */
+    static const uint8_t apart[] = {0x87, 0x44, 0x24, 0x04, 0xe8, 0x07, 0x00, 0x00, 0x00, 0x8b, 0x44, 0x24, 0x04, 0xc2, 0x04, 0x00, 0x50, 0x39, 0xe0, 0x73};
+    static const uint8_t apart_other[] = {0x87, 0x44, 0x24, 0x04, 0xe8, 0x07, 0x00, 0x00, 0x00, 0x8b, 0x44, 0x24, 0x04, 0xc2, 0x04, 0x00, 0x50, 0x3b, 0xc4, 0x73};
     const uint64_t at = entry - image->address;
     if (image->mode != 32 || entry < image->address || at >= image->size || image->size - at < 16) return 0;
     const uint8_t *p = image->code + at;
@@ -555,9 +707,10 @@ unsigned xdc_x86_stack_check(const xdc_x86_image *image, uint64_t entry)
     const uint64_t callee = (uint32_t)((uint32_t)entry + 10 + away) - image->address;
     for (size_t i = 0; i < 10; i++)
         if (image->valid && !image->valid[at + i]) return 0;
-    if (callee >= image->size || image->size - callee < sizeof(check)) return 0;
-    for (size_t i = 0; i < sizeof(check); i++)
-        if ((image->valid && !image->valid[callee + i]) || image->code[callee + i] != check[i]) return 0;
+    if (callee >= image->size || image->size - callee < sizeof(apart)) return 0;
+    const uint8_t *const sign = image->code[callee] != none[0] ? check : image->code[callee + 4] != apart[4] ? none : image->code[callee + 17] == apart[17] ? apart : apart_other;
+    for (size_t i = 0; i < (sign == none ? sizeof(none) : sign == apart || sign == apart_other ? sizeof(apart) : sizeof(check)); i++)
+        if ((image->valid && !image->valid[callee + i]) || image->code[callee + i] != sign[i]) return 0;
     return 10;
 }
 /* A preserved register's slot read into another register holds a value the
@@ -587,7 +740,14 @@ static bool step(scan *s, size_t at)
     cdisasm_x86_decode_flags flags;
     if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, s->image->mode, &flags) != CDISASM_STATUS_OK) return false;
     cdisasm_instruction d;
-    uint32_t length = left ? xdc_x86_decode(s->image->mode, s->image->code + offset, left, address, &flags, &d) : 0;
+    uint32_t length = !left ? 0
+                      : s->image->mode == 16 ? xdc_x86_decode_real(s->image->code + offset, left, address, s->image->segment, &flags, &d)
+                                             : xdc_x86_decode(s->image->mode, s->image->code + offset, left, address, &flags, &d);
+    if (s->image->mode == 16) {
+        cdisasm_instruction probed;
+        const uint32_t probe = xdc_x86_real_probe(s->image, address, &probed);
+        if (probe) length = probe, d = probed;
+    }
     if (!length || d.last_error_id) {
         if (s->out) s->out->complete = false;
         return true;
@@ -616,13 +776,25 @@ static bool step(scan *s, size_t at)
             used(&state, b);
             incoming_slot(s, &state, &d, d.opcode + i);
         }
+    if (word == 16 && d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[1].type == CDISASM_OPERAND_REGISTER &&
+        (d.opcode[0].reg == CDISASM_X86_REG_DX || d.opcode[0].reg == CDISASM_X86_REG_BX) && (d.opcode[1].reg == CDISASM_X86_REG_SI || d.opcode[1].reg == CDISASM_X86_REG_DI)) {
+        /* A callee-saved register kept in a free one and moved back before
+         * every return is no input of the body. */
+        const int from = gpr_index(d.opcode[1].reg, &bits), to = gpr_index(d.opcode[0].reg, &bits);
+        if (!state.gpr[from] && !state.branched && kept_real(s->image, next, from, to)) {
+            write_gpr(s, &state, to, 16);
+            enqueue(s, next, &state);
+            return true;
+        }
+    }
     if (d.name_id == CDISASM_X86_NAME_PUSH) {
         const cdisasm_opcode *o = d.opcode;
         int r = o->type == CDISASM_OPERAND_REGISTER ? gpr_index(o->reg, &bits) : -1;
         /* A push of an untouched register saves it, or (ECX on x86-32) only
          * makes room; its stored value is no argument of this body. */
         const bool passed = word == 32 && r == 1 && !state.gpr[1] && pushed_argument(s->image, next);
-        const bool saved = s->image->saves && !passed && !state.branched && r >= 0 && r <= 3 && !state.gpr[r] && restored(s->image, next, r);
+        /* Real mode: the helpers of Microsoft C keep BX, CX and more so. */
+        const bool saved = (s->image->saves || word == 16) && !passed && !state.branched && r >= 0 && r <= 3 && !state.gpr[r] && restored(s->image, next, r);
         const bool empty = !r && s->image->eax_free && !state.gpr[0] && !(word == 32 && pushed_argument(s->image, next));
         if (r >= 0 && !saved && !empty && !callee_saved(s, r) && (passed || !(word == 32 && r == 1 && !state.gpr[1]))) read_gpr(s, &state, r, bits, false);
         used(&state, r);
@@ -669,6 +841,11 @@ static bool step(scan *s, size_t at)
         if (s->out) {
             unsigned pop = d.operand_count && d.opcode[0].type == CDISASM_OPERAND_IMMEDIATE ? (unsigned)(d.opcode[0].imm & 0xffff) : 0;
             unsigned st0 = state.x87 == 1;
+            if (word == 16) {
+                /* Far and near returns of one body, or one unlike its first, state no convention. */
+                if (xdc_x86_far(&d) != s->far_body) s->out->complete = false, s->out->far_mixed = true;
+                s->out->far_return = s->far_body;
+            }
             if (state.x87 != 0 && state.x87 != 1) s->out->x87_unknown = true;
             if (!s->out->returns) {
                 s->out->stack_pop = pop;
@@ -685,19 +862,21 @@ static bool step(scan *s, size_t at)
     if ((d.opcode_groups & CDISASM_GROUP_JUMP) || d.name_id == CDISASM_X86_NAME_CALL) state.branched = true;
     if (d.name_id == CDISASM_X86_NAME_CALL) {
         if (direct_target(&d, &target)) {
-            if (xdc_x86_runtime_helper(s->image, target) == 4) {
+            if (word != 16 && xdc_x86_runtime_helper(s->image, target) == 4) {
                 enqueue(s, next, &state);
                 return true;
             }
-            if (!nested(s, &state, target, false)) return false;
+            if (!nested(s, &state, target, false, word == 16 && !xdc_x86_far(&d))) return false;
         } else {
             if (d.opcode[0].type == CDISASM_OPERAND_REGISTER) read_gpr(s, &state, gpr_index(d.opcode[0].reg, &bits), word, false);
             if (s->out) s->out->complete = false;
             static const unsigned char clobbered[] = {0, 1, 2, 8, 9, 10, 11};
             for (unsigned i = 0; i < sizeof(clobbered); i++) state.gpr[clobbered[i]] = (unsigned char)(word / 4);
-            for (unsigned i = 0; i < 6; i++) state.xmm[i] = 32;
-            state.dead_gpr |= 0xf07, state.dead_xmm |= 0x3f;
-            if (word == 32) state.depth = DEPTH_UNKNOWN;
+            for (unsigned i = 0; i < (s->image->sysv ? 16u : 6u); i++) state.xmm[i] = 32;
+            state.dead_gpr |= 0xf07, state.dead_xmm |= s->image->sysv ? 0xffff : 0x3f;
+            if (s->image->sysv) state.gpr[6] = state.gpr[7] = (unsigned char)(word / 4), state.dead_gpr |= 0xc0;
+            if (word == 16) state.gpr[3] = 4, state.dead_gpr |= 8;
+            if (word != 64) state.depth = DEPTH_UNKNOWN;
             state.x87 = DEPTH_UNKNOWN;
             for (unsigned i = 0; i < 3; i++) leave(&state, i, LEFT_JUNK, 0);
         }
@@ -714,12 +893,16 @@ static bool step(scan *s, size_t at)
             /* A jump with nothing left on the stack to a lower address or far
              * ahead leaves this body: a tail call. Inside it, the same rules
              * apply to either reading, so following it is always correct. */
-            if (target < s->base || target - s->base >= s->span) return nested(s, &state, target, true);
+            if (target < s->base || target - s->base >= s->span) return nested(s, &state, target, true, false);
             enqueue(s, target, &state);
             return true;
         }
+        if (word == 16 && (d.name_id == CDISASM_X86_NAME_LOOP || d.name_id == CDISASM_X86_NAME_LOOPE || d.name_id == CDISASM_X86_NAME_LOOPNE || d.name_id == CDISASM_X86_NAME_JCXZ)) {
+            read_gpr(s, &state, 1, 16, false);
+            if (d.name_id != CDISASM_X86_NAME_JCXZ) write_gpr(s, &state, 1, 16);
+        }
         if (target < s->base || target - s->base >= s->span) {
-            if (!nested(s, &state, target, true)) return false;
+            if (!nested(s, &state, target, true, false)) return false;
         } else enqueue(s, target, &state);
         enqueue(s, next, &state);
         return true;
@@ -729,9 +912,16 @@ static bool step(scan *s, size_t at)
     int first = d.operand_count && d.opcode[0].type == CDISASM_OPERAND_REGISTER ? gpr_index(d.opcode[0].reg, &bits) : -1;
     if (first == 4) {
         int64_t amount = d.operand_count > 1 && d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE ? (int64_t)(int32_t)d.opcode[1].imm : INT64_MIN;
-        if (d.name_id == CDISASM_X86_NAME_SUB && amount != INT64_MIN && state.depth != DEPTH_UNKNOWN) state.depth += (int32_t)amount;
+        if (word == 16 && amount != INT64_MIN) amount = (int16_t)amount;
+        if (word == 16 && d.operand_count == 1 && (d.name_id == CDISASM_X86_NAME_INC || d.name_id == CDISASM_X86_NAME_DEC)) {
+            /* Turbo C makes and releases two bytes of room this way. */
+            if (state.depth != DEPTH_UNKNOWN) state.depth += d.name_id == CDISASM_X86_NAME_DEC ? 1 : -1;
+        } else if (d.name_id == CDISASM_X86_NAME_SUB && amount != INT64_MIN && state.depth != DEPTH_UNKNOWN) state.depth += (int32_t)amount;
         else if (d.name_id == CDISASM_X86_NAME_ADD && amount != INT64_MIN && state.depth != DEPTH_UNKNOWN) state.depth -= (int32_t)amount;
         else if (d.name_id == CDISASM_X86_NAME_MOV && d.opcode[1].type == CDISASM_OPERAND_REGISTER && gpr_index(d.opcode[1].reg, &bits) == 5) state.depth = state.frame;
+        else if (d.name_id == CDISASM_X86_NAME_LEA && word == 64 && gpr_index(d.opcode[1].base_reg, &bits) == 5 && !d.opcode[1].index_reg && state.frame != DEPTH_UNKNOWN &&
+                 (int64_t)d.opcode[1].imm >= -0x100000 && (int64_t)d.opcode[1].imm <= state.frame)
+            state.depth = state.frame - (int32_t)d.opcode[1].imm;
         else if (d.name_id == CDISASM_X86_NAME_AND && s->image->eax_free) {
             /* Alignment: nothing is addressed across it but through a frame
              * register, and an aligned caller's stack makes it no change. */
@@ -744,6 +934,27 @@ static bool step(scan *s, size_t at)
         state.frame = state.depth;
         enqueue(s, next, &state);
         return true;
+    }
+    /* A frame register set above the locals: LEA RBP, [RSP + n]. */
+    if (first == 5 && word == 64 && bits == 64 && d.name_id == CDISASM_X86_NAME_LEA && gpr_index(d.opcode[1].base_reg, &bits) == 4 && !d.opcode[1].index_reg &&
+        state.depth != DEPTH_UNKNOWN && (int64_t)d.opcode[1].imm >= 0 && (int64_t)d.opcode[1].imm <= state.depth) {
+        write_gpr(s, &state, 5, word);
+        state.frame = state.depth - (int32_t)d.opcode[1].imm;
+        enqueue(s, next, &state);
+        return true;
+    }
+    /* Real mode: a library routine without a frame reads its arguments
+     * through BX (MOV BX, SP; MOV r, SS:[BX + 2], Zortech C). The stack
+     * pointer copied anywhere else is the address of the incoming area for
+     * all this pass knows. */
+    if (word == 16 && d.operand_count == 2 && d.opcode[1].type == CDISASM_OPERAND_REGISTER && gpr_index(d.opcode[1].reg, &bits) == 4 && first != 4 && first != 5) {
+        if (d.name_id == CDISASM_X86_NAME_MOV && first == 3) {
+            write_gpr(s, &state, 3, word);
+            state.base = state.depth;
+            enqueue(s, next, &state);
+            return true;
+        }
+        if (s->out) s->out->frame_address = true, s->out->complete = false;
     }
     /* An all-ones or all-zeros idiom reads nothing. */
     bool idiom = (same && (d.name_id == CDISASM_X86_NAME_XOR || d.name_id == CDISASM_X86_NAME_SUB || d.name_id == CDISASM_X86_NAME_SBB || d.name_id == CDISASM_X86_NAME_XORPS ||
@@ -775,7 +986,18 @@ static bool step(scan *s, size_t at)
         home = word == 64 && position >= 0 && base == 4 && state.depth != DEPTH_UNKNOWN && !d.opcode[0].index_reg &&
                (int64_t)d.opcode[0].imm - state.depth == 8 + 8 * position;
     }
-    if (s->out && undescribed(&d)) s->out->complete = false;
+    const bool real_described = word == 16 && (d.name_id == CDISASM_X86_NAME_CBW || d.name_id == CDISASM_X86_NAME_CWD ||
+                                               ((d.name_id == CDISASM_X86_NAME_LODSB || d.name_id == CDISASM_X86_NAME_LODSW) &&
+                                                !(d.opcode_flags & (CDISASM_PREFIX_REP | CDISASM_PREFIX_REPNE))));
+    if (s->out && undescribed(&d) && !real_described) s->out->complete = false;
+    if (word == 16 && (d.name_id == CDISASM_X86_NAME_LODSB || d.name_id == CDISASM_X86_NAME_LODSW || d.name_id == CDISASM_X86_NAME_MOVSB || d.name_id == CDISASM_X86_NAME_MOVSW ||
+                       d.name_id == CDISASM_X86_NAME_CMPSB || d.name_id == CDISASM_X86_NAME_CMPSW))
+        read_gpr(s, &state, 6, 16, false);
+    if (word == 16 && (d.name_id == CDISASM_X86_NAME_STOSB || d.name_id == CDISASM_X86_NAME_STOSW || d.name_id == CDISASM_X86_NAME_MOVSB || d.name_id == CDISASM_X86_NAME_MOVSW ||
+                       d.name_id == CDISASM_X86_NAME_CMPSB || d.name_id == CDISASM_X86_NAME_CMPSW || d.name_id == CDISASM_X86_NAME_SCASB || d.name_id == CDISASM_X86_NAME_SCASW))
+        read_gpr(s, &state, 7, 16, false);
+    if (word == 16 && (d.name_id == CDISASM_X86_NAME_STOSB || d.name_id == CDISASM_X86_NAME_STOSW || d.name_id == CDISASM_X86_NAME_SCASB || d.name_id == CDISASM_X86_NAME_SCASW))
+        read_gpr(s, &state, 0, d.name_id == CDISASM_X86_NAME_STOSW || d.name_id == CDISASM_X86_NAME_SCASW ? 16 : 8, false);
     switch (d.name_id) {
         case CDISASM_X86_NAME_CBW: read_gpr(s, &state, 0, 8, false); break;
         case CDISASM_X86_NAME_CWDE:
@@ -856,6 +1078,15 @@ static bool step(scan *s, size_t at)
         if (r >= 0 && s->out) s->out->xmm_written |= UINT32_C(1) << r;
     }
     switch (d.name_id) {
+        case CDISASM_X86_NAME_CWD:
+        case CDISASM_X86_NAME_CBW:
+        case CDISASM_X86_NAME_LODSB:
+        case CDISASM_X86_NAME_LODSW:
+            if (word != 16) break;
+            if (d.name_id == CDISASM_X86_NAME_CWD) write_gpr(s, &state, 2, 16), leave(&state, 1, LEFT_VALUE, 16);
+            else write_gpr(s, &state, 0, d.name_id == CDISASM_X86_NAME_LODSB ? 8 : 16), leave(&state, 0, LEFT_VALUE, 16);
+            if (d.name_id == CDISASM_X86_NAME_LODSB || d.name_id == CDISASM_X86_NAME_LODSW) write_gpr(s, &state, 6, 16);
+            break;
         case CDISASM_X86_NAME_CDQ:
         case CDISASM_X86_NAME_CQO:
             write_gpr(s, &state, 2, word);
@@ -907,6 +1138,7 @@ static bool scan_body(const xdc_x86_image *image, uint64_t target, xdc_x86_calle
     /* The body may continue before its entry (a rotated loop); the window
      * reaches a little back and mostly ahead. */
     size_t offset = (size_t)(target - image->address), back = offset < 4096 ? offset : 4096;
+    s.far_body = image->mode == 16 && returns_far(image, target);
     s.base = target - back;
     s.span = image->size - offset < CALLEE_SPAN ? image->size - offset + back : CALLEE_SPAN + back;
     s.states = calloc(s.span, sizeof(*s.states));
@@ -916,7 +1148,7 @@ static bool scan_body(const xdc_x86_image *image, uint64_t target, xdc_x86_calle
     if (ok) {
         if (out) out->complete = true;
         scan_state entry = {0};
-        entry.frame = DEPTH_UNKNOWN;
+        entry.frame = entry.base = DEPTH_UNKNOWN;
         enqueue(&s, target + xdc_x86_stack_check(image, target), &entry);
         while (ok && s.head != s.tail) {
             if (!*budget) {
@@ -938,6 +1170,7 @@ static bool scan_body(const xdc_x86_image *image, uint64_t target, xdc_x86_calle
             if (s.value[0] && !s.missing[0]) out->result_bits = s.widest[0];
             if (image->mode == 32 && out->result_bits && s.value[1] && !s.missing[1]) out->result_bits = 64;
             if (image->mode == 64 && !out->result_bits && s.value[2] && !s.missing[2]) out->float_bits = s.widest[2];
+            if (image->mode == 16 && out->result_bits) out->result_bits = s.value[1] && !s.missing[1] ? 32 : 16;
         }
     }
     free(s.states);
@@ -974,6 +1207,7 @@ bool xdc_x86_leftovers_at(const xdc_x86_image *image, uint64_t entry, uint64_t s
     if (ok && at.seen && !contract.path_lost) *out = (xdc_x86_leftovers){true, at.dead_gpr, at.dead_xmm};
     return ok;
 }
+unsigned xdc_x86_real_helper(const xdc_x86_image *image, uint64_t address);
 unsigned xdc_x86_runtime_helper(const xdc_x86_image *image, uint64_t address)
 {
     static const uint8_t left[] = {0x80, 0xf9, 0x40, 0x73, 0x15, 0x80, 0xf9, 0x20, 0x73, 0x06, 0x0f, 0xa5, 0xc2, 0xd3, 0xe0, 0xc3,
@@ -986,6 +1220,7 @@ unsigned xdc_x86_runtime_helper(const xdc_x86_image *image, uint64_t address)
         const uint8_t *bytes;
         size_t size;
     } helpers[] = {{left, sizeof(left)}, {logical, sizeof(logical)}, {arithmetic, sizeof(arithmetic)}};
+    if (image->mode == 16) return xdc_x86_real_helper(image, address);
     if (image->mode != 32 || !image->code || address < image->address || address - image->address >= image->size) return 0;
     size_t offset = (size_t)(address - image->address), room = image->size - offset;
     /* jne +1; ret; push ebp; mov ebp, esp; sub esp, 0: the report follows. */
@@ -1009,7 +1244,13 @@ uint32_t xdc_x86_decode_at(const xdc_x86_image *image, uint64_t address, cdisasm
         if (!image->valid[offset + i]) left = i;
     cdisasm_x86_decode_flags flags;
     if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, image->mode, &flags) != CDISASM_STATUS_OK) return 0;
-    uint32_t length = left ? xdc_x86_decode(image->mode, image->code + offset, left, address, &flags, d) : 0;
+    if (image->mode == 16) {
+        const uint32_t probe = xdc_x86_real_probe(image, address, d);
+        if (probe) return probe;
+    }
+    uint32_t length = !left ? 0
+                      : image->mode == 16 ? xdc_x86_decode_real(image->code + offset, left, address, image->segment, &flags, d)
+                                          : xdc_x86_decode(image->mode, image->code + offset, left, address, &flags, d);
     return length && !d->last_error_id ? length : 0;
 }
 static bool absolute(const cdisasm_instruction *d, const cdisasm_opcode *o, uint64_t *at)

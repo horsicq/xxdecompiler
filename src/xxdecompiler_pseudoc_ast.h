@@ -22,7 +22,10 @@ enum {
     XDC_AST_UDIV = 261,
     XDC_AST_UREM = 262,
     /* One FP_COMPARE leaf input: the operands are unordered (a NaN). */
-    XDC_AST_FP_UNORDERED = 263
+    XDC_AST_FP_UNORDERED = 263,
+    /* One INTEGER16/32 input of the same width with its bytes in the reverse
+     * order: a BYTE_JOIN that is exactly that, when byte_swaps is set. */
+    XDC_AST_BYTESWAP = 264
 };
 typedef struct xdc_ast_expression {
     unsigned op;
@@ -58,6 +61,9 @@ typedef struct xdc_ast {
     /* Presentation only: (V + c) + d collapses to V + (c + d) for a non-address
      * V (Ghidra's RuleAddMultCollapse). Proof clients keep the written terms. */
     bool collapse_constants;
+    /* A whole-value byte reversal stays one XDC_AST_BYTESWAP (big-endian
+     * memory of a 68000 program) instead of an OR of shifted bytes. */
+    bool byte_swaps;
 } xdc_ast;
 bool xdc_ast_init(xdc_ast *, const xdc_ir_graph *, size_t limit);
 void xdc_ast_free(xdc_ast *);

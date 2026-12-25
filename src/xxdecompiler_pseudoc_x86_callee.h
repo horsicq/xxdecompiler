@@ -45,15 +45,22 @@ typedef struct xdc_x86_callee_contract {
     unsigned float_bits;    /* x64 XMM0: 32 or 64; 0 for none. */
     unsigned x87_result;    /* 1 when every return leaves exactly one x87 value. */
     bool x87_unknown;       /* The x87 stack effect is not that: a helper taking ST0, say. */
+    bool far_return;        /* Real mode: the body returns with RETF, so its arguments start 4 bytes up. */
+    bool far_mixed;         /* Real mode: some returns are far and some near. */
 } xdc_x86_callee_contract;
 
 typedef struct xdc_x86_image {
     const uint8_t *code, *valid; /* valid: nonzero per readable byte, or NULL. */
     size_t size;
     uint64_t address;
-    unsigned mode; /* 64 or 32. */
+    unsigned mode; /* 64, 32, or 16 (real mode; see segment). */
     bool saves; /* Watcom: a body preserves ECX, EDX and EBX it takes no argument in. */
     bool eax_free; /* The calling convention passes nothing in (R)AX. */
+    bool sysv; /* x64: RSI, RDI and every XMM register are volatile, and there is no home area. */
+    /* Real mode: the linear address of the code segment the bodies run in
+     * (xdc_x86_decode_real). There a slot is 2 bytes, BX is as free as AX, CX
+     * and DX, and a result is AX (16) or DX:AX (32). */
+    uint64_t segment;
 } xdc_x86_image;
 
 /* The 64-bit shift helpers of the 32-bit Microsoft C runtime (EDX:EAX shifted
@@ -62,6 +69,33 @@ typedef struct xdc_x86_image {
  * 4 is __RTC_CheckEsp (/RTC1): it returns with nothing changed unless a call
  * left the stack pointer wrong, which the stack proof excludes. */
 unsigned xdc_x86_runtime_helper(const xdc_x86_image *, uint64_t address);
+/* Real mode (image mode 16): the long-arithmetic routines of the 16-bit
+ * compilers' libraries, recognized by their exact bytes as well. The low byte
+ * is the operation; bits 8..15 are the registers (variables 0..7) it leaves
+ * undefined besides its result.
+ *   MUL        DX:AX = DX:AX * CX:BX
+ *   SHL, LSHR, ASHR  DX:AX shifted by CL
+ *   SDIV, UDIV, SREM, UREM  DX:AX = the long at SP + 0 by the long at SP + 4,
+ *              both removed by the routine
+ *   MUL_STACK  DX:AX = the product of those two
+ *   SDIV_REG, UDIV_REG  DX:AX = DX:AX / CX:BX and CX:BX = the remainder */
+enum {
+    XDC_X86_HELPER16_MUL = 16,
+    XDC_X86_HELPER16_SHL,
+    XDC_X86_HELPER16_LSHR,
+    XDC_X86_HELPER16_ASHR,
+    XDC_X86_HELPER16_SDIV,
+    XDC_X86_HELPER16_UDIV,
+    XDC_X86_HELPER16_SREM,
+    XDC_X86_HELPER16_UREM,
+    XDC_X86_HELPER16_MUL_STACK,
+    XDC_X86_HELPER16_SDIV_REG,
+    XDC_X86_HELPER16_UDIV_REG
+};
+/* Real mode: the stack probe of Lattice C 2 at this address, decoded as its
+ * CMP SP, [limit] with the length of the whole probe; 0 when there is none
+ * (xxdecompiler_pseudoc_x86_real.c). */
+uint32_t xdc_x86_real_probe(const xdc_x86_image *, uint64_t address, cdisasm_instruction *);
 /* One instruction of the image; 0 when it cannot be decoded. */
 uint32_t xdc_x86_decode_at(const xdc_x86_image *, uint64_t address, cdisasm_instruction *);
 /* The size of Watcom's stack check at a body's start (push size; call __CHK),

@@ -40,6 +40,9 @@ typedef struct xdc_stack_contract {
      * also by a call whose callee removes its arguments. Every read of bytes
      * released earlier must then follow a write on every path since. */
     bool reuse_storage;
+    /* A call with nothing allocated right before a return is a tail call: no
+     * part of the frame has to outlive it. */
+    bool tail_calls;
 } xdc_stack_contract;
 typedef struct xdc_stack_access {
     bool allocated;

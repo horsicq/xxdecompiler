@@ -1079,7 +1079,7 @@ xxdecompiler_status xdc_raw_print(const xdc_ir_graph *g, const xdc_raw_print_opt
 {
     if (!result) return XXDECOMPILER_INVALID_ARGUMENT;
     memset(result, 0, sizeof(*result));
-    if (!g || !options || !g->finalized || g->error || (options->address_bits != 32 && options->address_bits != 64) || options->sp_variable >= g->variable_count ||
+    if (!g || !options || !g->finalized || g->error || (options->address_bits != 16 && options->address_bits != 32 && options->address_bits != 64) || options->sp_variable >= g->variable_count ||
         options->memory_variable >= g->variable_count)
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "raw p-code: invalid request");
     raw_printer p;

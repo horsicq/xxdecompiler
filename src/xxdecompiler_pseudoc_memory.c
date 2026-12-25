@@ -36,7 +36,7 @@ typedef struct mem_query {
     uint32_t trail_count, position, cut;
     bool stack_tainted; /* An enclosing load proof was open: remember nothing. */
 } mem_query;
-enum { MEM_STACK_UNKNOWN, MEM_STACK_NO, MEM_STACK_YES, MEM_STACK_NO_YET };
+enum { MEM_STACK_UNKNOWN, MEM_STACK_NO, MEM_STACK_NO_YET };
 #define MEM_NO_CUT UINT32_MAX
 
 static bool mem_error(xdc_memory *m, const char *error)
@@ -132,7 +132,7 @@ static xdc_memory_address mem_address(mem_query *q, xdc_ir_id id)
         return out;
     }
     q->address_active[id] = 1;
-    if (n->type.bits != 32 && n->type.bits != 64) goto done;
+    if (!xdc_ir_address_bits(g, n->type.bits)) goto done;
     for (size_t i = 0; i < q->owner->binding_count; i++)
         if (xdc_ir_resolve(g, q->owner->bindings[i].base) == id) {
             out.kind = XDC_MEMORY_BOUND_OBJECT;
@@ -581,7 +581,7 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
         goto done;
     }
     q->target_external = g->external_objects && target.kind != XDC_MEMORY_STACK_RELATIVE && !q->owner->stack_escaped && !mem_stack_value(q, address);
-    states = (mem_state *)calloc(g->node_count, sizeof(*states));
+    states = (mem_state *)malloc(g->node_count * sizeof(*states)); /* Set below, for the nodes needed. */
     needed = (unsigned char *)calloc(g->node_count, 1);
     pending = (xdc_ir_id *)calloc(g->node_count, sizeof(*pending));
     if (!states || !needed || !pending) {
@@ -606,11 +606,17 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
             }
         }
     }
-    for (size_t i = 0; i < g->node_count; i++) states[i] = mem_empty_state(false);
+    size_t needed_count = 0;
+    for (size_t i = 0; i < g->node_count; i++)
+        if (needed[i]) {
+            states[i] = mem_empty_state(false);
+            pending[needed_count++] = (xdc_ir_id)i;
+        }
     bool changed = true;
     while (changed) {
         changed = false;
-        for (size_t i = 0; i < g->node_count; i++) {
+        for (size_t k = 0; k < needed_count; k++) {
+            const size_t i = pending[k];
             const xdc_ir_node *n = g->nodes + i;
             if (!needed[i] || n->type.kind != XDC_IR_MEMORY || !mem_reachable(g, n)) continue;
             if (!mem_step(q)) goto done;
@@ -814,7 +820,7 @@ static bool mem_stack_value(mem_query *q, xdc_ir_id id)
     }
     if (!q->assumed && q->stack_answer[id] != MEM_STACK_UNKNOWN) {
         if (q->stack_answer[id] == MEM_STACK_NO_YET && q->stack_cut[id] < q->cut) q->cut = q->stack_cut[id];
-        return !mem_step(q) || q->stack_answer[id] == MEM_STACK_YES;
+        return !mem_step(q);
     }
     const uint32_t outer_cut = q->cut, mark = q->trail_count, position = q->position++;
     const bool outer_tainted = q->stack_tainted;
@@ -827,7 +833,9 @@ static bool mem_stack_value(mem_query *q, xdc_ir_id id)
     if (result || tainted || cut == MEM_NO_CUT) {
         /* What relied on this value is now settled with it, or void. */
         while (q->trail_count > mark) q->stack_answer[q->stack_trail[--q->trail_count]] = result || tainted ? MEM_STACK_UNKNOWN : MEM_STACK_NO;
-        if (!tainted) q->stack_answer[id] = result ? MEM_STACK_YES : MEM_STACK_NO;
+        /* A positive answer may only be this proof's caution, made inside
+         * others still open: asked again on its own it can turn out negative. */
+        if (!tainted && !result) q->stack_answer[id] = MEM_STACK_NO;
     } else {
         q->stack_answer[id] = MEM_STACK_NO_YET;
         q->stack_cut[id] = cut;
@@ -953,7 +961,7 @@ bool xdc_memory_init_with_frames(xdc_memory *m, const xdc_ir_graph *g, const xdc
         const xdc_memory_binding *b = bindings + i;
         if (b->base >= g->node_count || !b->size) return mem_error(m, "invalid memory object binding");
         unsigned bits = g->nodes[b->base].type.bits;
-        if ((bits != 32 && bits != 64) || b->size > xdc_pc_width_mask(bits) || b->offset > xdc_pc_width_mask(bits)) return mem_error(m, "invalid memory object range");
+        if (!xdc_ir_address_bits(g, bits) || b->size > xdc_pc_width_mask(bits) || b->offset > xdc_pc_width_mask(bits)) return mem_error(m, "invalid memory object range");
         for (size_t j = 0; j < i; j++)
             if (xdc_ir_resolve(g, b->base) == xdc_ir_resolve(g, bindings[j].base)) return mem_error(m, "duplicate memory object base");
         if (g->nodes[xdc_ir_resolve(g, b->base)].op == XDC_IR_STACK_ADDRESS) return mem_error(m, "private stack cannot be an external binding");
@@ -962,7 +970,7 @@ bool xdc_memory_init_with_frames(xdc_memory *m, const xdc_ir_graph *g, const xdc
         const xdc_memory_frame *f = frames + i;
         if (f->base >= g->node_count || !f->size) return mem_error(m, "invalid private frame binding");
         const xdc_ir_node *n = g->nodes + xdc_ir_resolve(g, f->base);
-        if (n->op != XDC_IR_STACK_ADDRESS || (n->type.bits != 32 && n->type.bits != 64) || f->size > xdc_pc_width_mask(n->type.bits) ||
+        if (n->op != XDC_IR_STACK_ADDRESS || !xdc_ir_address_bits(g, n->type.bits) || f->size > xdc_pc_width_mask(n->type.bits) ||
             f->offset > xdc_pc_width_mask(n->type.bits))
             return mem_error(m, "invalid private frame range");
     }

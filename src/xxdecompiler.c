@@ -14,17 +14,21 @@ const char *xxdecompiler_family_name(xxdecompiler_family family)
 {
     if (family == XXDECOMPILER_FAMILY_X86) return "x86";
     if (family == XXDECOMPILER_FAMILY_ARM) return "arm";
+    if (family == XXDECOMPILER_FAMILY_M68K) return "m68k";
+    if (family == XXDECOMPILER_FAMILY_Z80) return "z80";
     return xxbyte_family_name((xxbyte_family)family);
 }
 xxdecompiler_family xxdecompiler_family_from_name(const char *name)
 {
     if (name && !strcmp(name, "x86")) return XXDECOMPILER_FAMILY_X86;
     if (name && !strcmp(name, "arm")) return XXDECOMPILER_FAMILY_ARM;
+    if (name && !strcmp(name, "m68k")) return XXDECOMPILER_FAMILY_M68K;
+    if (name && !strcmp(name, "z80")) return XXDECOMPILER_FAMILY_Z80;
     return (xxdecompiler_family)xxbyte_family_from_name(name);
 }
 xxdecompiler_language xxdecompiler_family_language(xxdecompiler_family family)
 {
-    if (family == XXDECOMPILER_FAMILY_X86 || family == XXDECOMPILER_FAMILY_ARM) return XXDECOMPILER_C;
+    if (family == XXDECOMPILER_FAMILY_X86 || family == XXDECOMPILER_FAMILY_ARM || family == XXDECOMPILER_FAMILY_M68K || family == XXDECOMPILER_FAMILY_Z80) return XXDECOMPILER_C;
     static const xxdecompiler_language languages[] = {XXDECOMPILER_LANGUAGE_DEFAULT,
                                                       XXDECOMPILER_CSHARP,
                                                       XXDECOMPILER_JAVA,
@@ -48,6 +52,9 @@ bool xxdecompiler_family_enabled(xxdecompiler_family family)
     switch (family) {
 #if XXDECOMPILER_ENABLE_X86
         case XXDECOMPILER_FAMILY_X86: return true;
+        /* Lifted into the x86-32 source pipeline. */
+        case XXDECOMPILER_FAMILY_M68K:
+        case XXDECOMPILER_FAMILY_Z80: return true;
 #endif
 #if XXDECOMPILER_ENABLE_ARM
         case XXDECOMPILER_FAMILY_ARM: return true;

@@ -32,7 +32,7 @@ static bool a64_conditional(const cdisasm_arm_instruction *d)
 /* Ends a straight-line segment (branches, calls and returns). */
 static bool a64_control(const cdisasm_arm_instruction *d)
 {
-    return d->name_id == CDISASM_ARM_NAME_B || d->name_id == CDISASM_ARM_NAME_BL || d->name_id == CDISASM_ARM_NAME_RET || a64_conditional(d);
+    return d->name_id == CDISASM_ARM_NAME_B || d->name_id == CDISASM_ARM_NAME_BL || d->name_id == CDISASM_ARM_NAME_BR || d->name_id == CDISASM_ARM_NAME_RET || a64_conditional(d);
 }
 static bool a64_decode_all(a64_scan *s, const char **error)
 {
@@ -58,7 +58,7 @@ static bool a64_decode_all(a64_scan *s, const char **error)
             continue;
         }
         bool returns = a64_call_return(s, d->address);
-        bool falls = !returns && d->name_id != CDISASM_ARM_NAME_RET && !(d->name_id == CDISASM_ARM_NAME_B && !a64_conditional(d));
+        bool falls = !returns && d->name_id != CDISASM_ARM_NAME_RET && d->name_id != CDISASM_ARM_NAME_BR && !(d->name_id == CDISASM_ARM_NAME_B && !a64_conditional(d));
         if (!returns && (d->name_id == CDISASM_ARM_NAME_B || a64_conditional(d)) && d->branch_target >= s->address && d->branch_target - s->address < s->words * 4 &&
             !((d->branch_target - s->address) & 3)) {
             size_t next = (size_t)((d->branch_target - s->address) / 4);

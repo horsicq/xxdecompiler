@@ -122,6 +122,13 @@ typedef struct xdc_x64_input {
      * register 64+k is the stack argument at the call's SP + 4k, and a 64-bit
      * integer result travels in EDX:EAX. */
     bool x86_32;
+    /* Real mode (x86-16), with x86_32 clear: AX..DI are the whole GPR
+     * variables 0..7 (16 bits), an address is a 16-bit offset in the data
+     * segment (SS = DS), SP is 16 bits, a stack argument is at the call's
+     * SP + 2k and a 32-bit integer result travels in DX:AX. Code addresses
+     * are linear; segment_base is the linear address of the code segment. */
+    bool x86_16;
+    uint64_t segment_base;
     /* The image around the function, or NULL: a compiler that shares equal
      * ends between functions branches into another one's. */
     const uint8_t *image_code, *image_valid;

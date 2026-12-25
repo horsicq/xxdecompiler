@@ -285,7 +285,7 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
     q.work = limit ? limit : 1000000;
     const char *error = NULL;
     bool ok = false;
-    if (!g || !g->finalized || g->error || dispatch >= g->block_count || !g->blocks[dispatch].reachable || target >= g->node_count || (g->nodes[target].type.bits != 64 && g->nodes[target].type.bits != 32) ||
+    if (!g || !g->finalized || g->error || dispatch >= g->block_count || !g->blocks[dispatch].reachable || target >= g->node_count || (g->nodes[target].type.bits != 64 && g->nodes[target].type.bits != 32 && g->nodes[target].type.bits != 16) ||
         !xdc_readonly_validate(regions, region_count, 64, &error)) {
         q.error = error ? error : "invalid jump-table proof input";
         goto done;
@@ -299,17 +299,27 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
     uint64_t relative_base = 0;
     bool relative = false, zero_extended = false;
     const unsigned address_bits = g->nodes[target].type.bits;
-    if (expression < q.ast.count && q.ast.expressions[expression].op == XDC_IR_ADD) {
+    bool subtracted = false; /* GCC's position-independent x86-32 code: base - table[index]. */
+    if (address_bits == 32 && expression < q.ast.count && q.ast.expressions[expression].op == XDC_IR_SUB &&
+        constant(&q.ast, q.ast.expressions[expression].inputs[0], &relative_base) && q.ast.expressions[expression].inputs[1] < q.ast.count &&
+        q.ast.expressions[q.ast.expressions[expression].inputs[1]].op == XDC_IR_LOAD) {
+        loaded = q.ast.expressions[expression].inputs[1];
+        relative_base = (uint32_t)relative_base;
+        relative = subtracted = true;
+    } else if (expression < q.ast.count && q.ast.expressions[expression].op == XDC_IR_ADD) {
         if (!split_constant(&q.ast, expression, XDC_IR_ADD, &relative_base, &loaded)) {
             q.error = "indirect target is not a bounded table expression";
             goto done;
         }
         zero_extended = loaded < q.ast.count && q.ast.expressions[loaded].op == XDC_IR_ZEXT;
-        if (loaded >= q.ast.count || (q.ast.expressions[loaded].op != XDC_IR_SEXT && !zero_extended)) {
+        /* On x86-32 the offset is as wide as the address and wraps. */
+        const bool whole = address_bits == 32 && loaded < q.ast.count && q.ast.expressions[loaded].op == XDC_IR_LOAD && q.ast.expressions[loaded].type.bits == 32;
+        if (whole) relative_base = (uint32_t)relative_base;
+        else if (loaded >= q.ast.count || (q.ast.expressions[loaded].op != XDC_IR_SEXT && !zero_extended)) {
             q.error = "relative jump-table offset is not sign extended";
             goto done;
         }
-        loaded = q.ast.expressions[loaded].inputs[0];
+        if (!whole) loaded = q.ast.expressions[loaded].inputs[0];
         relative = true;
     }
     if (loaded >= q.ast.count || q.ast.expressions[loaded].op != XDC_IR_LOAD || q.ast.expressions[loaded].type.bits != (relative ? 32u : address_bits)) {
@@ -413,7 +423,8 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
         if (!read_element(&q, regions, region_count, base + (mapped ? selected[i] : i) * stride, (unsigned)stride, &value)) goto done;
         out->values[i] = value;
         if (relative && !zero_extended && (value & UINT64_C(0x80000000))) value |= UINT64_C(0xffffffff00000000);
-        out->targets[i] = relative ? relative_base + value : value;
+        out->targets[i] = subtracted ? relative_base - value : relative ? relative_base + value : value;
+        out->targets[i] &= xdc_pc_width_mask(address_bits);
         if (out->targets[i] >= base && out->targets[i] - base < out->entries * stride) {
             q.error = "jump target overlaps table data";
             goto done;

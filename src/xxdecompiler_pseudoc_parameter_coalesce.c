@@ -111,10 +111,12 @@ bool xdc_parameter_coalesce(const xdc_ir_graph *g, xdc_ast *ast, xdc_flow *flow,
         if (!spend(&work, 1)) goto done;
         const xdc_ir_node *n = g->nodes + i;
         if (n->block >= g->block_count || !g->blocks[n->block].reachable ||
-            (n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE && n->op != XDC_IR_CALL && !xdc_ir_is_fp_operation(n->op)) ||
+            (n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE && n->op != XDC_IR_CALL && !xdc_ir_is_fp_operation(n->op) &&
+             (n->op == XDC_IR_PHI || !ast->materialized || !ast->materialized[i])) ||
             (n->op == XDC_IR_STORE && private_stores && private_stores[i]))
             continue;
-        for (size_t a = 1; a < n->input_count; a++)
+        /* A value kept in a variable reads its first operand too. */
+        for (size_t a = n->input_count && g->nodes[n->inputs[0]].type.kind != XDC_IR_MEMORY ? 0 : 1; a < n->input_count; a++)
             if (!uses_ast(ast, xdc_ast_value_at(ast, flow, n->block, n->inputs[a]), index, inline_load, uses + n->block * parameter_count, &work, 0)) goto done;
     }
     for (size_t b = 0; b < g->block_count; b++)

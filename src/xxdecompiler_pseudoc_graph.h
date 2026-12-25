@@ -93,7 +93,9 @@ typedef enum xdc_ir_op {
      * UDIV come from a machine divide, which raises on a zero divisor and on
      * an overflowing quotient: a value exists only after normal completion,
      * and C leaves the same inputs undefined. */
-    XDC_IR_UDIV
+    XDC_IR_UDIV,
+    /* [state,a,b,c] -> a * b + c rounded once, one FLOAT32/64 format. */
+    XDC_IR_FP_FUSED
 } xdc_ir_op;
 enum {
     XDC_IR_EFFECT_READ = 1u,
@@ -172,6 +174,10 @@ typedef struct xdc_ir_graph {
     xdc_ir_call_summary *call_summaries;
     size_t call_summary_count;
     bool finalized;
+    /* Real mode: an address is a 16-bit offset in the data segment. Set by
+     * the lifter; elsewhere an address is 32 or 64 bits wide. */
+    size_t stack_joins; /* Real mode: stack-pointer joins xdc_stack_fold_phis could not fold. */
+    bool address16;
     /* Explicit C object model: an address not derived from this activation's
      * STACK_ADDRESS root designates storage that existed before entry. It
      * therefore never names this frame or the return continuation. */
@@ -186,6 +192,11 @@ typedef struct xdc_ir_graph {
     size_t object_count;
     const char *error; /* Static diagnostic; first error is retained. */
 } xdc_ir_graph;
+/* The widths an address value may have in this graph. */
+static inline bool xdc_ir_address_bits(const xdc_ir_graph *g, unsigned bits)
+{
+    return bits == 32 || bits == 64 || (bits == 16 && g->address16);
+}
 
 /* width 0 is an opaque version variable; scalar storage uses 1..64 bits.
  * Replace a dedicated FP variable's default entry with FP_STATE_ENTRY.

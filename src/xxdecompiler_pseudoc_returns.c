@@ -193,7 +193,7 @@ bool xdc_registers_preserved_validate_with_frames(const xdc_ir_graph *g, uint64_
     }
     for (unsigned reg = 0; reg < 64; reg++)
         if (mask & (UINT64_C(1) << reg))
-            if (g->variable_bits[reg] != 32 && g->variable_bits[reg] != 64) {
+            if (!xdc_ir_address_bits(g, g->variable_bits[reg])) {
                 if (error) *error = "preserved register is not full-width physical scalar storage";
                 return false;
             }

@@ -1255,6 +1255,16 @@ static xdc_ir_id correlated_phi_input(const xdc_ast *a, uint32_t block, xdc_ir_i
     }
     return XDC_IR_NONE;
 }
+/* The one value a BYTE_JOIN reverses the bytes of, or XDC_IR_NONE. */
+static xdc_ir_id byte_swap_source(const xdc_ast *a, const xdc_ir_node *node)
+{
+    if (!a->byte_swaps || node->type.kind != XDC_IR_INTEGER || (node->type.bits != 16 && node->type.bits != 32) || node->input_count != node->type.bits / 8)
+        return XDC_IR_NONE;
+    for (unsigned i = 0; i < node->input_count; i++)
+        if (node->inputs[i] != node->inputs[0] || ((node->immediate >> (i * 3)) & 7) != node->input_count - 1 - i) return XDC_IR_NONE;
+    const xdc_ir_node *source = a->graph->nodes + xdc_ir_resolve(a->graph, node->inputs[0]);
+    return source->type.kind == XDC_IR_INTEGER && source->type.bits == node->type.bits ? node->inputs[0] : XDC_IR_NONE;
+}
 static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_context *context)
 {
     if (a->error) return XDC_IR_NONE;
@@ -1366,6 +1376,11 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
     if (node->op == XDC_IR_UNDEFINED || node->op == XDC_IR_PARAMETER || node->op == XDC_IR_PHI || node->op == XDC_IR_STACK_ADDRESS || node->op == XDC_IR_SEGMENT_BASE ||
         node->op == XDC_IR_CALL || xdc_ir_is_fp_operation(node->op) || node->type.kind == XDC_IR_MEMORY)
         return cache[id] = ast_raw(a, XDC_AST_LEAF, node->type, NULL, 0, 0, id);
+    if (node->op == XDC_IR_BYTE_JOIN && byte_swap_source(a, node) != XDC_IR_NONE) {
+        xdc_ast_id source = value_context(a, byte_swap_source(a, node), depth + 1, context);
+        if (source == XDC_IR_NONE) return cache[id] = source;
+        return cache[id] = ast_raw(a, XDC_AST_BYTESWAP, projection_type(node->type.bits), &source, 1, 0, id);
+    }
     if (node->op == XDC_IR_BYTE_JOIN) {
         xdc_ast_id result = literal(a, projection_type(node->type.bits), 0);
         for (unsigned at = 0; at < node->input_count;) {
@@ -1495,6 +1510,11 @@ static xdc_ast_id path_value(ast_linear_path *p, xdc_ir_id id, unsigned depth)
     if (n->facts_reached && xdc_pc_bits_constant(n->facts)) return p->values[id] = literal(a, n->type, n->facts.value);
     if (n->op == XDC_IR_UNDEFINED || n->op == XDC_IR_PARAMETER || n->op == XDC_IR_PHI || n->op == XDC_IR_STACK_ADDRESS || n->op == XDC_IR_SEGMENT_BASE)
         return p->values[id] = ast_raw(a, XDC_AST_LEAF, n->type, NULL, 0, 0, id);
+    if (n->op == XDC_IR_BYTE_JOIN && byte_swap_source(a, n) != XDC_IR_NONE) {
+        xdc_ast_id source = path_value(p, byte_swap_source(a, n), depth + 1);
+        if (source == XDC_IR_NONE) return source;
+        return p->values[id] = ast_raw(a, XDC_AST_BYTESWAP, projection_type(n->type.bits), &source, 1, 0, id);
+    }
     if (n->op == XDC_IR_BYTE_JOIN) {
         xdc_ast_id result = literal(a, projection_type(n->type.bits), 0);
         for (unsigned at = 0; at < n->input_count;) {

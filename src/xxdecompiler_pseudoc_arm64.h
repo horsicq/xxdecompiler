@@ -13,10 +13,14 @@ enum {
     XDC_A64_C = 34,
     XDC_A64_V = 35,
     XDC_A64_MEMORY = 36,
-    XDC_A64_VARIABLES = 37
+    XDC_A64_V0 = 37,       /* Bits 0..63 of V0..V31. */
+    XDC_A64_HIGH0 = 69,    /* Bits 64..127. */
+    XDC_A64_FP_STATE = 101,
+    XDC_A64_SELECTOR = 102, /* What a switch's guard compared. */
+    XDC_A64_VARIABLES = 103
 };
 typedef struct xdc_arm64_parameter {
-    unsigned reg; /* X0..X30. Narrow scalar parameters define only their low bits. */
+    unsigned reg; /* X0..X30, or XDC_A64_V0 + n for a floating value. Narrow scalar parameters define only their low bits. */
     xdc_ir_type type;
     const char *name;
 } xdc_arm64_parameter;
@@ -31,6 +35,7 @@ typedef struct xdc_arm64_callee {
     unsigned memory_effects;
     bool does_not_return;
     const struct xdc_summary *summary; /* Checked owned body proof, borrowed. */
+    uint32_t preserved_vectors; /* V registers the body is known not to change. */
 } xdc_arm64_callee;
 typedef enum xdc_arm64_flow_kind {
     XDC_A64_CALL_RETURN = 1
@@ -59,6 +64,11 @@ typedef struct xdc_arm64_input {
      * unaffected; they leave these zero. */
     const xdc_arm64_callee *indirect_calls;
     size_t indirect_call_count; /* At most 64. */
+    /* The function was compiled from C: a quotient is written as a division,
+     * whose zero divisor C leaves undefined (the instruction gives zero). */
+    bool c_division;
+    /* The whole image and its constants, for switch tables; may be absent. */
+    const struct xdc_arm64_code *image;
 } xdc_arm64_input;
 
 /* Decode reachable instructions, validate targets and overrides, then lift to
