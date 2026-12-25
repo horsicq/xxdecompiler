@@ -1,5 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
+#include "xxdecompiler/xxdecompiler_source.h"
 #include "xxdecompiler/xxdecompiler_mode.h"
 #include "xxdecompiler_internal.h"
 #include <stdio.h>
@@ -191,7 +192,37 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
     [XXDECOMPILER_MODE_ARM_THUMB] = {"arm_thumb", XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_THUMB, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
     [XXDECOMPILER_MODE_ARM_32] = {"arm_32", XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_32, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
     [XXDECOMPILER_MODE_ARM_64] = {"arm_64", XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_64, XXDECOMPILER_MODE_INPUT_RAW_FUNCTION},
+
+#define XDM_MSVC_FAMILY_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_32
+#define XDM_MSVC_FAMILY_X64 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_C, XXDECOMPILER_X86_64
+#define XDM_MSVC_FAMILY_ARM32 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_THUMB
+#define XDM_MSVC_FAMILY_ARM64 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_C, XXDECOMPILER_ARM_64
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
+    [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_msvc.def"
+#undef XDM_MSVC
 };
+
+#define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
+#define XDM_MSVC_X64 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_64
+#define XDM_MSVC_ARM32 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_ARM_THUMB
+#define XDM_MSVC_ARM64 XXDECOMPILER_FAMILY_ARM, XXDECOMPILER_ARM_64
+
+static const xxdecompiler_msvc_profile xdm_msvc_profiles[] = {
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
+    {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra},
+#include "xxdecompiler/xxdecompiler_mode_msvc.def"
+#undef XDM_MSVC
+};
+enum { XDM_MSVC_COUNT = sizeof(xdm_msvc_profiles) / sizeof(xdm_msvc_profiles[0]), XDM_MSVC_FIRST = XXDECOMPILER_MODE_COUNT - XDM_MSVC_COUNT };
+
+bool xxdecompiler_mode_msvc_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile)
+{
+    if ((unsigned)mode < (unsigned)XDM_MSVC_FIRST || (unsigned)mode >= (unsigned)XXDECOMPILER_MODE_COUNT || !profile)
+        return false;
+    *profile = xdm_msvc_profiles[(unsigned)mode - (unsigned)XDM_MSVC_FIRST];
+    return true;
+}
 
 static const xdm_mode_entry *xdm_entry(xxdecompiler_mode mode)
 {
@@ -753,6 +784,62 @@ static xxdecompiler_status xdm_raw_to_il(const xdm_mode_entry *entry, xxdecompil
     return XXDECOMPILER_OK;
 }
 
+/* One function of an MSVC C mode, at address 0 and without the image around it:
+ * what needs other functions or data of the program is refused. */
+static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecompiler_mode mode, const uint8_t *data, size_t size, const xxdecompiler_options *options,
+                                            xxdecompiler_il **il_out, xxdecompiler_result *result)
+{
+    static const xxdecompiler_source_abi abis[] = {XXDECOMPILER_SOURCE_ABI_X86_MSVC, XXDECOMPILER_SOURCE_ABI_X86_STDCALL, XXDECOMPILER_SOURCE_ABI_X86_FASTCALL,
+                                                   XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL};
+    xxdecompiler_msvc_profile profile;
+    xxdecompiler_source_function function;
+    xxdecompiler_options own = {0};
+    xxdecompiler_result source;
+    xxdecompiler_status status;
+    xxdecompiler_il *il;
+    xxdecompiler_il_function *fn;
+    if (!xxdecompiler_mode_msvc_profile(mode, &profile)) return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown MSVC mode");
+    memset(&function, 0, sizeof(function));
+    memset(&source, 0, sizeof(source));
+    if (options) own = *options;
+    if (own.syntax == XXDECOMPILER_SYNTAX_DEFAULT) own.syntax = XXDECOMPILER_SYNTAX_PSEUDO_C;
+    function.family = profile.family;
+    function.mode = profile.decode_mode;
+    function.name = "decompiled";
+    function.code = data;
+    function.code_size = size;
+    function.dialect = XXDECOMPILER_SOURCE_DISPLAY;
+    function.infer_signature = true;
+    function.infer_unknown_callees = true;
+    function.c_object_model = true;
+    function.msvc_c = true;
+    if (profile.family == XXDECOMPILER_FAMILY_X86) {
+        function.abi = profile.decode_mode == XXDECOMPILER_X86_32 ? abis[profile.convention] : XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
+        function.image_code = data;
+        function.image_size = size;
+    }
+    status = xxdecompiler_decompile_source_function(&function, &own, &source);
+    if (status != XXDECOMPILER_OK || !source.source) {
+        char diagnostic[256];
+        uint32_t offset = source.byte_offset;
+        snprintf(diagnostic, sizeof(diagnostic), "%s", source.diagnostic[0] ? source.diagnostic : xxdecompiler_status_string(status));
+        xxdecompiler_result_free(&source);
+        return xdc_fail(result, status != XXDECOMPILER_OK ? status : XXDECOMPILER_INVALID_IMAGE, offset, "%s", diagnostic);
+    }
+    il = xdm_il_create(entry, mode, true);
+    fn = il ? xdm_il_add_function(il, function.name, NULL, "Decompiled", entry->family, entry->language, entry->decode_mode) : NULL;
+    if (!fn || !xdm_il_add_lines(fn, source.source, source.source_size, entry->language, false)) {
+        xxdecompiler_il_free(il);
+        xxdecompiler_result_free(&source);
+        return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+    }
+    fn->status = XXDECOMPILER_OK;
+    fn->complete = true;
+    xxdecompiler_result_free(&source);
+    *il_out = il;
+    result->status = XXDECOMPILER_OK;
+    return XXDECOMPILER_OK;
+}
 xxdecompiler_status xxdecompiler_decompile_to_il(const uint8_t *data, size_t size, xxdecompiler_mode mode, const xxdecompiler_options *options,
                                                  xxdecompiler_il **il_out, xxdecompiler_result *result)
 {
@@ -786,6 +873,9 @@ xxdecompiler_status xxdecompiler_decompile_to_il(const uint8_t *data, size_t siz
             break;
         case XXDECOMPILER_MODE_INPUT_RAW_FUNCTION:
             status = xdm_raw_to_il(entry, mode, data, size, options, il_out, result);
+            break;
+        case XXDECOMPILER_MODE_INPUT_NATIVE:
+            status = xdm_native_to_il(entry, mode, data, size, options, il_out, result);
             break;
         default:
             status = xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported mode input kind");

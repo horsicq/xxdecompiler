@@ -96,6 +96,11 @@ typedef enum xxdecompiler_mode {
     XXDECOMPILER_MODE_ARM_THUMB,
     XXDECOMPILER_MODE_ARM_32,
     XXDECOMPILER_MODE_ARM_64,
+    /* C code compiled by one MSVC version with one set of options, e.g.
+     * XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444; output language C. */
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_msvc.def"
+#undef XDM_MSVC
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -105,7 +110,8 @@ typedef enum xxdecompiler_mode_input {
     XXDECOMPILER_MODE_INPUT_CLASS = 2,          /* JVM class file. */
     XXDECOMPILER_MODE_INPUT_DEX_OR_APK = 3,     /* Dalvik DEX or APK containing DEX files. */
     XXDECOMPILER_MODE_INPUT_MANAGED_PE = 4,     /* Managed PE with CLI metadata. */
-    XXDECOMPILER_MODE_INPUT_RAW_FUNCTION = 5    /* One raw function/method body or machine-code block. */
+    XXDECOMPILER_MODE_INPUT_RAW_FUNCTION = 5,   /* One raw function/method body or machine-code block. */
+    XXDECOMPILER_MODE_INPUT_NATIVE = 6          /* One function's machine code, compiled as the mode's profile states. */
 } xxdecompiler_mode_input;
 
 typedef struct xxdecompiler_mode_descriptor {
@@ -116,6 +122,47 @@ typedef struct xxdecompiler_mode_descriptor {
     uint32_t decode_mode;           /* Underlying xxbyte/native decode mode. */
     xxdecompiler_mode_input input;
 } xxdecompiler_mode_descriptor;
+
+/* What an MSVC C mode states about the code it is given. The profile selects
+ * conventions the machine code alone does not state. It is an expectation, not
+ * evidence: code that contradicts it is refused, never reinterpreted. */
+typedef enum xxdecompiler_msvc_convention {
+    XXDECOMPILER_MSVC_GD = 0, /* /Gd __cdecl */
+    XXDECOMPILER_MSVC_GZ,     /* /Gz __stdcall */
+    XXDECOMPILER_MSVC_GR,     /* /Gr __fastcall */
+    XXDECOMPILER_MSVC_GV      /* /Gv __vectorcall */
+} xxdecompiler_msvc_convention;
+
+typedef enum xxdecompiler_msvc_optimization {
+    XXDECOMPILER_MSVC_OD = 0,
+    XXDECOMPILER_MSVC_O1,
+    XXDECOMPILER_MSVC_O2
+} xxdecompiler_msvc_optimization;
+
+typedef enum xxdecompiler_msvc_extra {
+    XXDECOMPILER_MSVC_NONE = 0,
+    XXDECOMPILER_MSVC_OB0,    /* /Ob0 */
+    XXDECOMPILER_MSVC_GSOFF,  /* /GS- */
+    XXDECOMPILER_MSVC_GL,     /* /GL with /LTCG */
+    XXDECOMPILER_MSVC_CF,     /* /guard:cf */
+    XXDECOMPILER_MSVC_FPFAST, /* /fp:fast */
+    XXDECOMPILER_MSVC_AVX2,   /* /arch:AVX2 */
+    XXDECOMPILER_MSVC_OYOFF,  /* /Oy- */
+    XXDECOMPILER_MSVC_IA32,   /* /arch:IA32 */
+    XXDECOMPILER_MSVC_RTC1    /* /RTC1 */
+} xxdecompiler_msvc_extra;
+
+typedef struct xxdecompiler_msvc_profile {
+    xxdecompiler_family family;
+    uint32_t decode_mode;
+    uint32_t toolset; /* 1444 for MSVC 14.44. */
+    xxdecompiler_msvc_optimization optimization;
+    xxdecompiler_msvc_convention convention;
+    xxdecompiler_msvc_extra extra;
+} xxdecompiler_msvc_profile;
+
+/* False, leaving *profile unchanged, for a mode that is not an MSVC C mode. */
+bool xxdecompiler_mode_msvc_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile);
 
 /* Mode catalog. Names are matched case-insensitively. */
 size_t xxdecompiler_mode_count(void);

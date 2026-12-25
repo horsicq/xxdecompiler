@@ -111,7 +111,25 @@ static void catalog_tests(void)
     CHECK(xxdecompiler_mode_name(XXDECOMPILER_MODE_INVALID) == NULL);
     CHECK(xxdecompiler_mode_name(XXDECOMPILER_MODE_COUNT) == NULL);
     CHECK(xxdecompiler_mode_at(0) == XXDECOMPILER_MODE_PYTHON_27);
-    CHECK(xxdecompiler_mode_at(count - 1u) == XXDECOMPILER_MODE_ARM_64);
+    CHECK(XXDECOMPILER_MODE_ARM_64 == 67);
+    CHECK(xxdecompiler_mode_at(count - 1u) == XXDECOMPILER_MODE_X64_MSVC_C_O2_GV_1416);
+    {
+        xxdecompiler_msvc_profile profile;
+        size_t msvc = 0;
+        CHECK(!xxdecompiler_mode_msvc_profile(XXDECOMPILER_MODE_ARM_64, &profile));
+        CHECK(!xxdecompiler_mode_msvc_profile(XXDECOMPILER_MODE_COUNT, &profile));
+        for (i = 0; i < count; ++i)
+            if (xxdecompiler_mode_msvc_profile(xxdecompiler_mode_at(i), &profile)) {
+                CHECK(xxdecompiler_mode_describe(xxdecompiler_mode_at(i), &descriptor));
+                CHECK(descriptor.family == profile.family && descriptor.decode_mode == profile.decode_mode);
+                CHECK(descriptor.input == XXDECOMPILER_MODE_INPUT_NATIVE);
+                ++msvc;
+            }
+        CHECK(msvc == 92);
+        CHECK(xxdecompiler_mode_from_name("X86_MSVC_C_O2_GZ_1444") == XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444);
+        CHECK(xxdecompiler_mode_msvc_profile(XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444, &profile));
+        CHECK(profile.toolset == 1444 && profile.convention == XXDECOMPILER_MSVC_GZ && profile.optimization == XXDECOMPILER_MSVC_O2);
+    }
     CHECK(xxdecompiler_mode_at(count) == XXDECOMPILER_MODE_INVALID);
     CHECK(!xxdecompiler_mode_enabled(XXDECOMPILER_MODE_INVALID));
     CHECK(xxdecompiler_mode_from_name(NULL) == XXDECOMPILER_MODE_INVALID);
@@ -525,6 +543,59 @@ int main(int argc, char **argv)
 
     catalog_tests();
     raw_mode_tests();
+    {
+        /* int f(int a, int b) { return a + b; }, /O2 /Gd. Its RET removes nothing,
+         * so a /Gz mode must not call it __stdcall: the code outweighs the mode. */
+        static const uint8_t x86[] = {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x03, 0x45, 0x0c, 0x5d, 0xc3};
+        static const uint8_t x64[] = {0x8d, 0x04, 0x11, 0xc3};
+        xxdecompiler_il *il = NULL;
+        xxdecompiler_result result = {0};
+        CHECK(xxdecompiler_decompile_to_il(x86, sizeof(x86), XXDECOMPILER_MODE_X86_MSVC_C_O2_GD_1444, NULL, &il, &result) == XXDECOMPILER_OK && il != NULL);
+        xxdecompiler_il_free(il);
+        il = NULL;
+        CHECK(xxdecompiler_decompile_to_il(x64, sizeof(x64), XXDECOMPILER_MODE_X64_MSVC_C_O2_GD_1444, NULL, &il, &result) == XXDECOMPILER_OK && il != NULL);
+        xxdecompiler_il_free(il);
+        il = NULL;
+        if (xxdecompiler_decompile_to_il(x86, sizeof(x86), XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444, NULL, &il, &result) == XXDECOMPILER_OK) {
+            xxdecompiler_result source = {0};
+            CHECK(xxdecompiler_il_to_source(il, XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444, NULL, &source) == XXDECOMPILER_OK);
+            CHECK(source.source != NULL && strstr(source.source, "decompiled(") != NULL && strstr(source.source, "stdcall") == NULL);
+            if (failures) puts(source.source ? source.source : "(none)");
+            xxdecompiler_result_free(&source);
+            xxdecompiler_il_free(il);
+            il = NULL;
+        }
+        CHECK(xxdecompiler_decompile_to_il(x86, 4, XXDECOMPILER_MODE_X86_MSVC_C_O2_GD_1444, NULL, &il, &result) != XXDECOMPILER_OK && il == NULL);
+    }
+    {
+        /* Code no compiler run of the corpus produced, where a wrong guess would
+         * give wrong C: each may be refused, and must not print `never`. */
+        static const uint8_t high_byte[] = {0xb5, 0x00, 0x0f, 0xb6, 0xc1, 0xc3};
+        /* fld qword [esp+4]; call +1; ret; helper: sub esp,4; fistp dword [esp]; pop eax; ret */
+        static const uint8_t takes_st0[] = {0xdd, 0x44, 0x24, 0x04, 0xe8, 0x01, 0x00, 0x00, 0x00, 0xc3, 0x83, 0xec, 0x04, 0xdb, 0x1c, 0x24, 0x58, 0xc3};
+        /* push 100; call [40h]; add esp,8; ret: eight bytes are not one argument's. */
+        static const uint8_t cleanup[] = {0x6a, 0x64, 0xff, 0x15, 0x40, 0x00, 0x00, 0x00, 0x83, 0xc4, 0x08, 0xc3};
+        static const struct {
+            const uint8_t *code;
+            size_t size;
+            xxdecompiler_mode mode;
+            const char *never, *always;
+        } cases[] = {{high_byte, sizeof(high_byte), XXDECOMPILER_MODE_X86_MSVC_C_O2_GR_1444, "decompiled(void)", "param_1"},
+                     {takes_st0, sizeof(takes_st0), XXDECOMPILER_MODE_X86_MSVC_C_O2_GD_1444, "double decompiled", ""},
+                     {cleanup, sizeof(cleanup), XXDECOMPILER_MODE_X86_MSVC_C_O2_GD_1444, "(100,", ""}};
+        for (size_t k = 0; k < sizeof(cases) / sizeof(cases[0]); ++k) {
+            xxdecompiler_il *il = NULL;
+            xxdecompiler_result result = {0}, source = {0};
+            if (xxdecompiler_decompile_to_il(cases[k].code, cases[k].size, cases[k].mode, NULL, &il, &result) != XXDECOMPILER_OK) continue;
+            CHECK(xxdecompiler_il_to_source(il, cases[k].mode, NULL, &source) == XXDECOMPILER_OK && source.source != NULL);
+            if (source.source) {
+                if (strstr(source.source, cases[k].never) || !strstr(source.source, cases[k].always)) puts(source.source);
+                CHECK(!strstr(source.source, cases[k].never) && strstr(source.source, cases[k].always));
+            }
+            xxdecompiler_result_free(&source);
+            xxdecompiler_il_free(il);
+        }
+    }
     if (py310)
         check_python_file(py310, XXDECOMPILER_MODE_PYTHON_310, XXDECOMPILER_MODE_PYTHON_311);
     if (py313)

@@ -56,6 +56,11 @@ typedef struct xdc_x64_callee {
      * callee transfers to the address in variable dispatch_register - 1: a
      * proven constant callee, else the indirect prototype of that site. */
     unsigned dispatch_register;
+    /* x86-32: bytes the callee's RET removes beyond the return address. */
+    uint32_t stack_pop;
+    uint32_t preserved_xmm; /* Bit n: the callee never writes XMMn. */
+    unsigned runtime_helper; /* x86-32 runtime shift of EDX:EAX by CL: 1 left, 2 logical, 3 arithmetic right. */
+    bool xmm_result; /* x86-32 __vectorcall: a floating result is in XMM0, not ST0. */
 } xdc_x64_callee;
 /* Ghidra `override dest`: the destination of the call, or of the other
  * operation (SYSCALL), at address becomes target. CALL_CALL replaces a
@@ -137,6 +142,18 @@ typedef struct xdc_x64_input {
     uint64_t *inlined_callees;
     uint64_t *refused_inline_sites;
     size_t *refused_inline_count;
+    /* C semantics of a compiler's own output: a divide's faulting inputs are
+     * the ones the source leaves undefined. */
+    bool c_division;
+    bool xmm_result; /* x86-32 __vectorcall, as in xdc_x64_callee. */
+    const uint64_t *room; /* x86-32 pushes that only make room for a local. */
+    size_t room_count;
+    uint64_t *cookie_store; /* Out, may be NULL: the instruction that stores the cookie in the frame. */
+    uint32_t undefined_registers; /* GPRs that carry nothing at entry, by the ABI and the body. */
+    /* The compiler's stack cookie: its variable, and the function that checks
+     * it. A value loaded from the variable is never used for anything but the
+     * check, so both are lifted as nothing. */
+    uint64_t cookie_address, cookie_check;
 } xdc_x64_input;
 
 /* XMM variables represent only their low 64 raw bits. Supported scalar SSE

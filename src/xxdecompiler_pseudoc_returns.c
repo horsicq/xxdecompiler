@@ -18,10 +18,13 @@ typedef struct return_links {
 /* C object model: the store that last wrote exactly this frame slot on every
  * path. Calls and stores without stack provenance reach C objects only, never
  * a register save; frame stores must not overlap it. */
+#define SAVE_CYCLE (XDC_IR_NONE - 1)
 static xdc_ir_id save_writer(return_links *p, xdc_ir_id token, const xdc_memory_address *slot, unsigned bytes, unsigned char *active, unsigned depth)
 {
     const xdc_ir_graph *g = p->graph;
-    if (depth > 256 || !p->work || token >= g->node_count || active[token]) return XDC_IR_NONE;
+    if (depth > 256 || !p->work || token >= g->node_count) return XDC_IR_NONE;
+    /* Back at a state already being followed: this path adds no writer. */
+    if (active[token]) return SAVE_CYCLE;
     p->work--;
     const xdc_ir_node *n = g->nodes + token;
     xdc_ir_id writer = XDC_IR_NONE;
@@ -30,20 +33,25 @@ static xdc_ir_id save_writer(return_links *p, xdc_ir_id token, const xdc_memory_
     if (n->op == XDC_IR_COPY) writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
     else if (n->op == XDC_IR_PHI && n->block < g->block_count && n->block) {
         const xdc_ir_block *block = g->blocks + n->block;
-        bool found = false;
+        bool found = false, cycle = false, failed = false;
         if (n->input_count == block->predecessor_count)
             for (size_t i = 0; i < n->input_count; i++)
                 if (g->blocks[block->predecessors[i]].reachable) {
                     xdc_ir_id incoming = save_writer(p, n->inputs[i], slot, bytes, active, depth + 1);
+                    if (incoming == SAVE_CYCLE) {
+                        cycle = true;
+                        continue;
+                    }
                     if (incoming == XDC_IR_NONE || (found && incoming != writer)) {
                         writer = XDC_IR_NONE;
                         found = false;
+                        failed = true;
                         break;
                     }
                     writer = incoming;
                     found = true;
                 }
-        if (!found) writer = XDC_IR_NONE;
+        if (!found) writer = cycle && writer == XDC_IR_NONE && !failed ? SAVE_CYCLE : XDC_IR_NONE;
     } else if (n->op == XDC_IR_STORE && !(n->effects & ~XDC_IR_EFFECT_WRITE)) {
         xdc_memory_address at;
         unsigned written = g->nodes[n->inputs[2]].type.bits / 8;
@@ -54,6 +62,10 @@ static xdc_ir_id save_writer(return_links *p, xdc_ir_id token, const xdc_memory_
             if (at.offset == slot->offset && written == bytes) writer = token;
             else if (((at.offset - slot->offset) & mask) >= bytes && ((slot->offset - at.offset) & mask) >= written)
                 writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
+        } else if (g->fold_stack) {
+            /* Microsoft C: an address that is no constant displacement is an
+             * element of a C object, and no object holds a register save. */
+            writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
         } else if (xdc_memory_may_be_stack(&p->memory, n->inputs[1], &stack_value) && !stack_value) writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
     } else if (n->op == XDC_IR_MEMORY_CLOBBER || n->op == XDC_IR_CALL) writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
     active[token] = 0;
@@ -100,7 +112,7 @@ static bool link_value(return_links *p, xdc_ir_id value, unsigned depth)
             unsigned char *active = calloc(g->node_count, 1);
             xdc_ir_id store = active ? save_writer(p, n->inputs[0], &proof.address, p->bits / 8, active, 0) : XDC_IR_NONE;
             free(active);
-            if (store != XDC_IR_NONE && g->nodes[store].input_count > 2) valid = link_value(p, g->nodes[store].inputs[2], depth + 1);
+            if (store != XDC_IR_NONE && store != SAVE_CYCLE && g->nodes[store].input_count > 2) valid = link_value(p, g->nodes[store].inputs[2], depth + 1);
         }
     }
     p->state[value] = valid ? 2 : 3;

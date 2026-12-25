@@ -212,7 +212,7 @@ static bool stack_blocks(stack_analysis *a)
         if (n->op != XDC_IR_PHI && (n->origin.address & a->contract.physical_address_mask) != (g->blocks[block].address & a->contract.physical_address_mask))
             return stack_error(a, "stack proof requires one atomic instruction per block");
         if (n->op == XDC_IR_CALL) {
-            if (p->entry_bytes[block] != p->exit_bytes[block]) return stack_error(a, "call and SP write share one instruction block");
+            if (p->entry_bytes[block] != p->exit_bytes[block] && !(a->contract.reuse_storage && p->exit_bytes[block] < p->entry_bytes[block])) return stack_error(a, "call and SP write share one instruction block");
             if (p->entry_bytes[block] < common) common = p->entry_bytes[block];
             p->call_count++;
         }
@@ -287,7 +287,7 @@ static bool stack_blocks(stack_analysis *a)
     }
     return true;
 }
-static bool stack_lifetime(stack_analysis *a)
+static bool stack_lifetime(stack_analysis *a, bool *reused)
 {
     const xdc_ir_graph *g = a->graph;
     unsigned char *phases = (unsigned char *)calloc(g->block_count, 1);
@@ -306,7 +306,8 @@ static bool stack_lifetime(stack_analysis *a)
                 if (!incoming) continue;
                 unsigned char output = incoming;
                 if (a->proof->exit_bytes[b] > a->proof->entry_bytes[b]) {
-                    if (incoming & 4) {
+                    if ((incoming & 4) && a->contract.reuse_storage) *reused = true;
+                    else if (incoming & 4) {
                         stack_error(a, "frame storage is reallocated after a lifetime release");
                         goto done;
                     }
@@ -323,6 +324,78 @@ done:
     free(phases);
     return ok;
 }
+/* Bytes released since they were last written, per block, indexed by depth
+ * below the incoming SP (byte d covers address SP - d - 1). A union at joins;
+ * a read of such a byte has no value of this function's own. */
+enum {
+    STACK_REUSE_LIMIT = 4096
+};
+static bool stack_reuse(stack_analysis *a)
+{
+    const xdc_ir_graph *g = a->graph;
+    const xdc_stack_proof *p = a->proof;
+    const size_t peak = (size_t)p->peak_bytes;
+    if (p->peak_bytes > STACK_REUSE_LIMIT || p->uses_redzone || g->block_count > SIZE_MAX / (peak + 1)) return stack_error(a, "reused frame storage exceeds the proof limit");
+    const uint64_t mask = xdc_pc_width_mask(a->contract.address_bits), sign = UINT64_C(1) << (a->contract.address_bits - 1);
+    /* Memory nodes per block, so that one visit costs only its own nodes. */
+    uint32_t *first = (uint32_t *)malloc(g->block_count * sizeof(*first)), *next = (uint32_t *)malloc(g->node_count * sizeof(*next));
+    unsigned char *stale = (unsigned char *)calloc(g->block_count, peak + 1), *now = (unsigned char *)malloc(peak + 1);
+    bool ok = first && next && stale && now;
+    if (!ok) stack_error(a, "stack proof allocation failed");
+    if (ok) {
+        for (size_t b = 0; b < g->block_count; b++) first[b] = UINT32_MAX;
+        for (size_t i = g->node_count; i-- > 0;) {
+            const xdc_ir_node *n = g->nodes + i;
+            if ((n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
+            next[i] = first[n->block];
+            first[n->block] = (uint32_t)i;
+        }
+    }
+    /* The last pass, after the sets are stable, checks the reads. */
+    for (bool changed = true, check = false; ok && (changed || check);) {
+        changed = false;
+        for (size_t b = 0; ok && b < g->block_count; b++) {
+            const xdc_ir_block *block = g->blocks + b;
+            if (!block->reachable) continue;
+            if (!stack_step(a)) ok = false;
+            memset(now, 0, peak + 1);
+            for (size_t i = 0; i < block->predecessor_count; i++)
+                if (g->blocks[block->predecessors[i]].reachable)
+                    for (size_t d = 0; d < peak; d++) now[d] |= stale[block->predecessors[i] * (peak + 1) + d];
+            for (uint32_t i = first[b]; ok && check && i != UINT32_MAX; i = next[i]) {
+                const xdc_stack_access *access = p->accesses + i;
+                if (g->nodes[i].op != XDC_IR_LOAD) continue;
+                uint64_t low = 0, high = 0; /* Depth interval [low, high). */
+                if (access->indexed && (access->object_offset & sign)) {
+                    high = (0 - access->object_offset) & mask;
+                    low = access->object_size && access->object_size < high ? high - access->object_size : 0;
+                } else if (access->allocated && (access->offset & sign)) {
+                    high = (0 - access->offset) & mask;
+                    low = high - access->bytes;
+                }
+                for (uint64_t d = low; ok && d < high && d < peak; d++)
+                    if (now[d]) ok = stack_error(a, "reused frame storage is read before it is written again");
+            }
+            for (uint32_t i = first[b]; i != UINT32_MAX; i = next[i]) {
+                const xdc_stack_access *access = p->accesses + i;
+                if (g->nodes[i].op != XDC_IR_STORE || !access->allocated || !(access->offset & sign)) continue;
+                uint64_t high = (0 - access->offset) & mask;
+                for (uint64_t d = high - access->bytes; d < high && d < peak; d++) now[d] = 0;
+            }
+            for (uint64_t d = p->exit_bytes[b]; d < p->entry_bytes[b]; d++) now[d] = 1;
+            unsigned char *out = stale + b * (peak + 1);
+            for (size_t d = 0; d < peak; d++)
+                if (now[d] && !out[d]) out[d] = 1, changed = true;
+        }
+        if (check) break;
+        if (!changed) check = true;
+    }
+    free(first);
+    free(next);
+    free(stale);
+    free(now);
+    return ok;
+}
 void xdc_stack_free(xdc_stack_proof *p)
 {
     if (!p) return;
@@ -331,6 +404,50 @@ void xdc_stack_free(xdc_stack_proof *p)
     free(p->exit_bytes);
     memset(p, 0, sizeof(*p));
     p->root = XDC_IR_NONE;
+}
+/* Arithmetic on the incoming SP and constants only: valid in any block. */
+static bool stack_closed(const xdc_ir_graph *g, xdc_ir_id id, xdc_ir_id root, unsigned depth)
+{
+    id = xdc_ir_resolve(g, id);
+    if (id == root) return true;
+    if (id >= g->node_count || depth > 64) return false;
+    const xdc_ir_node *n = g->nodes + id;
+    if (n->op == XDC_IR_CONSTANT) return true;
+    if (n->op != XDC_IR_ADD && n->op != XDC_IR_SUB && n->op != XDC_IR_COPY) return false;
+    for (size_t i = 0; i < n->input_count; i++)
+        if (!stack_closed(g, n->inputs[i], root, depth + 1)) return false;
+    return n->input_count != 0;
+}
+size_t xdc_stack_fold_phis(xdc_ir_graph *g, unsigned sp_variable, unsigned address_bits)
+{
+    xdc_stack_proof proof = {0};
+    stack_analysis a = {0};
+    size_t folded = 0;
+    if (!g || g->error || !g->finalized || sp_variable >= g->variable_count || !g->node_count) return 0;
+    a.graph = g;
+    a.contract.address_bits = address_bits;
+    a.proof = &proof;
+    a.remaining = (g->node_count + g->block_count) * 128 + 65536;
+    proof.root = xdc_ir_resolve(g, g->initial[sp_variable]);
+    a.values = (stack_affine *)calloc(g->node_count, sizeof(*a.values));
+    if (a.values && stack_values(&a))
+        for (size_t i = 0; i < g->node_count; i++) {
+            xdc_ir_node *n = g->nodes + i;
+            if (n->op != XDC_IR_PHI || n->type.bits != address_bits || n->replacement != XDC_IR_NONE || a.values[i].state != STACK_AFFINE ||
+                n->block == XDC_IR_NONE || !g->blocks[n->block].reachable)
+                continue;
+            for (size_t k = 0; k < n->input_count; k++) {
+                xdc_ir_id input = xdc_ir_resolve(g, n->inputs[k]);
+                if (input == (xdc_ir_id)i || input >= g->node_count || a.values[input].state != STACK_AFFINE || a.values[input].offset != a.values[i].offset ||
+                    !stack_closed(g, input, proof.root, 0))
+                    continue;
+                n->replacement = input;
+                folded++;
+                break;
+            }
+        }
+    free(a.values);
+    return folded;
 }
 bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_stack_proof *p)
 {
@@ -385,7 +502,8 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
                 ok = stack_error(&a, "stack proof graph is not analyzed");
                 break;
             }
-    if (ok) ok = stack_values(&a) && stack_blocks(&a) && stack_lifetime(&a);
+    bool reused = false;
+    if (ok) ok = stack_values(&a) && stack_blocks(&a) && stack_lifetime(&a, &reused) && (!reused || stack_reuse(&a));
     free(a.values);
     if (!ok) {
         const char *error = a.error;

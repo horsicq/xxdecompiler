@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_signature.h"
 #include <stdlib.h>
-#include <stdio.h>
 #include <string.h>
 
 typedef struct signature_context {
@@ -238,6 +237,7 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
         case XDC_IR_SLT:
         case XDC_IR_SLE:
         case XDC_IR_SDIV:
+        case XDC_IR_UDIV:
         case XDC_IR_ADD_CARRY:
         case XDC_IR_ADD_OVERFLOW:
         case XDC_IR_SUB_BORROW:
@@ -366,10 +366,15 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
             if (p->g->nodes[xdc_ir_resolve(p->g, n->inputs[i])].op != XDC_IR_CONSTANT) typed = true;
         }
         xdc_ir_type neutral = {0};
-        bool neutral_seen = false, void_merge = false;
+        bool neutral_seen = false, void_merge = false, cyclic = false;
         for (size_t i = first; ok && i < n->input_count; i++) {
             if (block && !(n->block == 0 && i == 0) && !p->g->blocks[block->predecessors[i - (n->block == 0)]].reachable) continue;
             xdc_ir_type child;
+            /* A value carried round a loop adds no representation of its own. */
+            if (p->contract->keep_result && p->return_state[xdc_ir_resolve(p->g, n->inputs[i])]) {
+                cyclic = true;
+                continue;
+            }
             ok = result_type(p, n->inputs[i], &child, depth + 1);
             if (ok && typed && p->g->nodes[xdc_ir_resolve(p->g, n->inputs[i])].op == XDC_IR_CONSTANT) {
                 neutral = child;
@@ -390,6 +395,10 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
         /* A constant beside only void (untouched) paths still conflicts. */
         if (ok && neutral_seen && !void_merge && (!have || !type->bits || neutral.bits != type->bits || neutral.kind != type->kind))
             ok = merge_return(p, value, neutral, type, &have);
+        if (ok && !have && cyclic) {
+            *type = integer(n->type.bits);
+            have = true;
+        }
         ok = ok && have;
     } else if (n->op == XDC_IR_COPY) {
         ok = result_type(p, n->inputs[0], type, depth + 1);
@@ -799,7 +808,7 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
      * a result this library chooses for itself, whichever register carries it,
      * and never of one the caller asked to have inferred. See
      * result_undemanded. */
-    if (ok && chosen && result->return_type.bits && result_undemanded(g, c)) result->return_type = integer(0);
+    if (ok && chosen && !c->keep_result && result->return_type.bits && result_undemanded(g, c)) result->return_type = integer(0);
     for (size_t b = 0; ok && b < g->block_count; b++)
         if (g->blocks[b].reachable) {
             const xdc_ir_block *block = g->blocks + b;

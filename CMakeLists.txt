@@ -91,7 +91,7 @@ if(NOT TARGET xxbyte::xxbyte)
     set(XXBYTE_INSTALL ${XXDECOMPILER_INSTALL} CACHE BOOL "" FORCE)
     add_subdirectory("${XXDECOMPILER_XXBYTE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/xxbyte")
 endif()
-add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c
+add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c src/xxdecompiler_assembly.c
     src/xxdecompiler_arena.c src/xxdecompiler_writer.c src/xxdecompiler_graph.c
     src/xxdecompiler_python_policy.c
     src/xxdecompiler_x64_runner.c
@@ -123,7 +123,7 @@ add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/x
     src/xxdecompiler_pseudoc_values.c)
 add_library(xxdecompiler::xxdecompiler ALIAS xxdecompiler)
 if(XXDECOMPILER_ENABLE_X86)
-    target_sources(xxdecompiler PRIVATE src/xxdecompiler_x86.c src/xxdecompiler_pseudoc_x64.c src/xxdecompiler_pseudoc_x64_calls.c)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_x86.c src/xxdecompiler_pseudoc_x64.c src/xxdecompiler_pseudoc_x64_calls.c src/xxdecompiler_pseudoc_x86_callee.c)
     target_link_libraries(xxdecompiler PRIVATE cdisasm::cdisasm_x86)
 endif()
 if(UNIX AND NOT APPLE)

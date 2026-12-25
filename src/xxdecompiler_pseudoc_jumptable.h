@@ -10,9 +10,14 @@ typedef struct xdc_jumptable_proof {
     uint32_t guard, default_block; /* Both NONE for a proven global intrinsic bound. */
     uint64_t table_base, target_base;
     unsigned element_bits, count;
+    unsigned entries;   /* Elements of the target table; count unless an index table selects them. */
+    bool keep_load;     /* values[] are not the elements at table_base + k: the load stays a load. */
     uint64_t values[XDC_JUMPTABLE_MAX_CASES], targets[XDC_JUMPTABLE_MAX_CASES];
     const char *error;
 } xdc_jumptable_proof;
+/* Also recognized (Microsoft C): x86-32 tables of absolute 32-bit addresses,
+ * zero-extended 32-bit image offsets, a sign-extended guarded index, and a
+ * readonly byte table that maps the guarded index to a target element. */
 /* Recognize a readonly indexed64 absolute or signed32 relative target. An
  * unsigned upper-bound edge must dominate dispatch, or a global unsigned AST
  * interval must bound every possible index. Both forms use the exact same SSA

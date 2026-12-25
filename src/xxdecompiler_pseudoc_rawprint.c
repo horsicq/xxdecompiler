@@ -695,6 +695,7 @@ static const char *raw_infix_name(xdc_ir_op op)
         case XDC_IR_SLT: return "s<";
         case XDC_IR_SLE: return "s<=";
         case XDC_IR_SDIV: return "s/";
+        case XDC_IR_UDIV: return "/";
         case XDC_IR_FP_ADD: return "f+";
         case XDC_IR_FP_SUB: return "f-";
         case XDC_IR_FP_MUL: return "f*";

@@ -16,6 +16,9 @@ typedef struct xdc_signature_contract {
     /* DISPLAY: a live-in of a non-argument register is a presentation input
      * (Ghidra's in_REG), not a signature failure. */
     bool display_inputs;
+    /* The result register's value stands even when each definition of it has
+     * another consumer: the caller has its own evidence of a result. */
+    bool keep_result;
 } xdc_signature_contract;
 typedef struct xdc_signature_parameter {
     unsigned reg;

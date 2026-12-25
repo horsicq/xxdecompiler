@@ -36,6 +36,10 @@ typedef struct xdc_stack_contract {
      * value. The frame is abandoned there, as Ghidra presents such bodies;
      * the return continuation itself is not modelled. */
     bool unbalanced_returns;
+    /* Storage may be released and allocated again (x86-32 argument pushes),
+     * also by a call whose callee removes its arguments. Every read of bytes
+     * released earlier must then follow a write on every path since. */
+    bool reuse_storage;
 } xdc_stack_contract;
 typedef struct xdc_stack_access {
     bool allocated;
@@ -75,6 +79,10 @@ typedef struct xdc_stack_proof {
  * storage. max_frame_bytes also bounds any red-zone extension.
  * On failure all owned arrays/derived proofs are cleared; error is retained. */
 bool xdc_stack_analyze(const xdc_ir_graph *, xdc_stack_contract, xdc_stack_proof *);
+/* A PHI whose inputs all hold the same displacement from the incoming SP (by
+ * induction around loops) resolves to an input that states it as arithmetic on
+ * that SP alone. Finalized, analyzed graphs only; returns the PHIs resolved. */
+size_t xdc_stack_fold_phis(xdc_ir_graph *, unsigned sp_variable, unsigned address_bits);
 void xdc_stack_free(xdc_stack_proof *);
 const xdc_stack_access *xdc_stack_get_access(const xdc_stack_proof *, xdc_ir_id);
 #endif

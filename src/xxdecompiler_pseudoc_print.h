@@ -47,6 +47,7 @@ typedef struct xdc_source_callee_binding {
     size_t parameter_count;
     bool indirect_result;
     bool variadic; /* Further arguments after parameter_count keep their IR types. */
+    const char *convention;
 } xdc_source_callee_binding;
 /* Validated named SSA definitions, materialized at their original node. */
 typedef struct xdc_source_value_binding {
@@ -110,6 +111,9 @@ typedef struct xdc_source_print_options {
      * in the signature, not the body. */
     const size_t *stack_parameters;
     size_t stack_parameter_count;
+    /* A Microsoft C calling convention keyword before the name, or NULL. */
+    const char *convention;
+    bool terminate_labels; /* A label that ends a block gets the statement C requires. */
 } xdc_source_print_options;
 
 /* Shared source lowering, after finalize/analyze. On failure no source escapes.

@@ -88,7 +88,12 @@ typedef enum xdc_ir_op {
     XDC_IR_FP_F_TO_I,
     /* Opaque thread segment base (immediate 0=FS, 1=GS): a pure 64-bit
      * incoming value that never designates this activation's frame. */
-    XDC_IR_SEGMENT_BASE
+    XDC_IR_SEGMENT_BASE,
+    /* Unsigned quotient of equal-width operands. SDIV with immediate 1 and
+     * UDIV come from a machine divide, which raises on a zero divisor and on
+     * an overflowing quotient: a value exists only after normal completion,
+     * and C leaves the same inputs undefined. */
+    XDC_IR_UDIV
 } xdc_ir_op;
 enum {
     XDC_IR_EFFECT_READ = 1u,
@@ -170,6 +175,9 @@ typedef struct xdc_ir_graph {
      * STACK_ADDRESS root designates storage that existed before entry. It
      * therefore never names this frame or the return continuation. */
     bool external_objects;
+    /* Nonzero: variable index + 1 of a stack pointer whose joins resolve to
+     * proven displacements from its incoming value on every analysis. */
+    unsigned fold_stack;
     /* Borrowed declared local objects (explicit source declarations) inside
      * the proven frame. Passing exactly an object's base address to a call
      * exposes only that object's bytes instead of the whole frame. */

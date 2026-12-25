@@ -42,7 +42,47 @@ lower-case and matched case-insensitively (for example `"python_314"`).
 | Machines | `WASM_10`, `WASM_20`, `WASM_30`, `EBPF`, `SBPF_V0` ... `SBPF_V4`, `EVM_FRONTIER` ... `EVM_AMSTERDAM`, `EBC` |
 | Native | `X86_16`, `X86_32`, `X86_64`, `ARM_THUMB`, `ARM_32`, `ARM_64` |
 
+### MSVC C modes
+
+92 modes state how a native function was compiled:
+`XXDECOMPILER_MODE_<ARCH>_MSVC_C_<OPT>_<CC>[_<EXTRA>]_<VERSION>`, for example
+`XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444` = x86, C, `/O2 /Gz`, MSVC 14.44.
+
+| Part | Values |
+|---|---|
+| `ARCH` | `X86`, `X64`, `ARM32`, `ARM64` |
+| `OPT` | `OD`, `O1`, `O2` |
+| `CC` | `GD` cdecl, `GZ` stdcall, `GR` fastcall, `GV` vectorcall |
+| `EXTRA` | `OB0`, `GSOFF` (`/GS-`), `GL`, `CF` (`/guard:cf`), `FPFAST`, `AVX2`, `OYOFF` (`/Oy-`), `IA32`, `RTC1` |
+| `VERSION` | `1444`, `1429`, `1416` |
+
+`include/xxdecompiler/xxdecompiler_mode_msvc.def` lists every row, and
+`xxdecompiler_mode_msvc_profile()` returns a mode's parts. The mode is an
+expectation, not evidence. A mode that does not fit the code may make the
+decompiler refuse a function; it is not a reason to print C the code
+contradicts. Where the code shows its own convention, the code decides.
+
+Tested state (`private_tests/msvc`, 171 functions per mode, each result
+recompiled and run against the original):
+
+- x86 and x64, 72 modes: 11008 of 12312 functions verified (89%), none wrong,
+  the rest refused or given another signature. No mode is below 80%.
+- `ARM32` and `ARM64`, 20 modes: **not tested**. No MSVC ARM compiler was
+  available, so these modes only select the general ARM backend.
+- On this corpus `X86_..._OB0`, `X64_..._OB0` and the three x64 `GV` modes give
+  the same machine code as their base mode (`compare_modes.py`).
+
+Refused by design: functions that take the address of their variable
+arguments. Not supported yet: 256-bit vectors, `mul r64`, string instructions
+with a variable count, two-level jump tables. Division by a variable prints
+`a / b` without a note that zero traps.
+
 ## Input contracts
+
+- **MSVC C modes** take one raw function placed at address 0. A function that
+  needs the rest of its image (callees, constants, jump tables) needs the
+  source API, `xxdecompiler_decompile_source_function()`, or CXDecompiler's
+  `--msvc-mode`, which reads a PE image or a COFF object.
 
 - **Python modes** require a complete `.pyc` module whose header release
   matches the mode.  A mismatching release returns `XXDECOMPILER_INVALID_IMAGE`.

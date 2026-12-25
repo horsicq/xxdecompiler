@@ -202,6 +202,22 @@ static bool read_element(table_query *q, const xxdecompiler_pseudoc_readonly *re
     }
     return true;
 }
+/* base + index * stride, the stride being a constant multiplier or shift. */
+static bool table_address(table_query *q, xdc_ast_id address, uint64_t *base, uint64_t *stride, xdc_ast_id *index)
+{
+    xdc_ast_id scaled;
+    if (!split_constant(&q->ast, address, XDC_IR_ADD, base, &scaled)) return fail(q, "table address has no constant base");
+    if (split_constant(&q->ast, scaled, XDC_IR_MUL, stride, index)) return true;
+    if (scaled < q->ast.count && q->ast.expressions[scaled].op == XDC_IR_SHL && constant(&q->ast, q->ast.expressions[scaled].inputs[1], stride)) {
+        if (*stride >= 64) return fail(q, "unsupported jump-table stride");
+        *index = q->ast.expressions[scaled].inputs[0];
+        *stride = UINT64_C(1) << *stride;
+        return true;
+    }
+    *index = scaled;
+    *stride = 1;
+    return true;
+}
 static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, const xxdecompiler_pseudoc_readonly *regions, size_t region_count, size_t limit,
                     bool signature_probe, xdc_jumptable_proof *out)
 {
@@ -215,7 +231,7 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
     q.work = limit ? limit : 1000000;
     const char *error = NULL;
     bool ok = false;
-    if (!g || !g->finalized || g->error || dispatch >= g->block_count || !g->blocks[dispatch].reachable || target >= g->node_count || g->nodes[target].type.bits != 64 ||
+    if (!g || !g->finalized || g->error || dispatch >= g->block_count || !g->blocks[dispatch].reachable || target >= g->node_count || (g->nodes[target].type.bits != 64 && g->nodes[target].type.bits != 32) ||
         !xdc_readonly_validate(regions, region_count, 64, &error)) {
         q.error = error ? error : "invalid jump-table proof input";
         goto done;
@@ -227,20 +243,22 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
     q.ast.preserve_scalar_phis = true;
     xdc_ast_id expression = xdc_ast_value(&q.ast, target), loaded = expression;
     uint64_t relative_base = 0;
-    bool relative = false;
+    bool relative = false, zero_extended = false;
+    const unsigned address_bits = g->nodes[target].type.bits;
     if (expression < q.ast.count && q.ast.expressions[expression].op == XDC_IR_ADD) {
         if (!split_constant(&q.ast, expression, XDC_IR_ADD, &relative_base, &loaded)) {
             q.error = "indirect target is not a bounded table expression";
             goto done;
         }
-        if (loaded >= q.ast.count || q.ast.expressions[loaded].op != XDC_IR_SEXT) {
+        zero_extended = loaded < q.ast.count && q.ast.expressions[loaded].op == XDC_IR_ZEXT;
+        if (loaded >= q.ast.count || (q.ast.expressions[loaded].op != XDC_IR_SEXT && !zero_extended)) {
             q.error = "relative jump-table offset is not sign extended";
             goto done;
         }
         loaded = q.ast.expressions[loaded].inputs[0];
         relative = true;
     }
-    if (loaded >= q.ast.count || q.ast.expressions[loaded].op != XDC_IR_LOAD || q.ast.expressions[loaded].type.bits != (relative ? 32u : 64u)) {
+    if (loaded >= q.ast.count || q.ast.expressions[loaded].op != XDC_IR_LOAD || q.ast.expressions[loaded].type.bits != (relative ? 32u : address_bits)) {
         q.error = "indirect target has no supported table load";
         goto done;
     }
@@ -252,31 +270,43 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
         goto done;
     }
     /* Table bytes and relative target arithmetic are interpreted in the
-     * 64-bit address space. A narrower LOAD address could wrap independently
+     * full address space. A narrower LOAD address could wrap independently
      * even when the proposed 64-bit table interval does not. */
-    if (g->nodes[g->nodes[load.source].inputs[1]].type.bits != 64 || q.ast.expressions[load.inputs[0]].type.bits != 64) {
-        q.error = "jump-table address must use 64-bit arithmetic";
+    if (g->nodes[g->nodes[load.source].inputs[1]].type.bits != address_bits || q.ast.expressions[load.inputs[0]].type.bits != address_bits) {
+        q.error = "jump-table address must use full-width arithmetic";
         goto done;
     }
-    xdc_ast_id scaled, index;
-    uint64_t base, stride;
-    if (!split_constant(&q.ast, load.inputs[0], XDC_IR_ADD, &base, &scaled)) {
-        q.error = "table address has no constant base";
-        goto done;
-    }
-    if (!split_constant(&q.ast, scaled, XDC_IR_MUL, &stride, &index)) {
-        if (scaled >= q.ast.count || q.ast.expressions[scaled].op != XDC_IR_SHL || !constant(&q.ast, q.ast.expressions[scaled].inputs[1], &stride) || stride >= 64) {
-            q.error = "unsupported jump-table stride";
-            goto done;
-        }
-        index = q.ast.expressions[scaled].inputs[0];
-        stride = UINT64_C(1) << stride;
-    }
-    if (stride != (relative ? 4u : 8u)) {
+    xdc_ast_id index;
+    uint64_t base, stride, index_base = 0;
+    if (!table_address(&q, load.inputs[0], &base, &stride, &index)) goto done;
+    if (stride != (relative ? 4u : address_bits / 8)) {
         q.error = "jump-table stride differs from element size";
         goto done;
     }
     if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_ZEXT) index = q.ast.expressions[index].inputs[0];
+    /* A byte table maps the guarded index to an element of the target table. */
+    bool mapped = false;
+    xdc_ir_id slice = g->nodes[load.source].inputs[1];
+    if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_LOAD && q.ast.expressions[index].type.bits == 8) {
+        const xdc_ast_expression inner = q.ast.expressions[index];
+        uint64_t inner_stride, probe;
+        xdc_ast_id inner_index;
+        if (inner.source < g->node_count && !(g->nodes[inner.source].effects & XDC_IR_EFFECT_VOLATILE) && g->nodes[inner.source].block < g->block_count &&
+            g->nodes[g->nodes[inner.source].inputs[1]].type.bits == address_bits && table_address(&q, inner.inputs[0], &index_base, &inner_stride, &inner_index) &&
+            inner_stride == 1 && read_element(&q, regions, region_count, index_base, 1, &probe)) {
+            mapped = true;
+            index = inner_index;
+            slice = g->nodes[inner.source].inputs[1];
+            q.load_block = g->nodes[inner.source].block;
+            if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_ZEXT) index = q.ast.expressions[index].inputs[0];
+        } else q.error = NULL;
+    }
+    /* Below a guard far under its sign bit, a sign-extended index is itself. */
+    bool sign_extended = false;
+    if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_SEXT && q.ast.expressions[q.ast.expressions[index].inputs[0]].type.bits >= 16) {
+        index = q.ast.expressions[index].inputs[0];
+        sign_extended = true;
+    }
     if (index >= q.ast.count || q.ast.expressions[index].type.kind != XDC_IR_INTEGER) goto done;
     /* Retain an existing guarding-edge proof first: its bound can be tighter
      * than a global mask/range and need fewer mapped elements. Otherwise a
@@ -284,6 +314,10 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
      * checked separately, including after a non-emitting signature probe. */
     if (!find_guard(&q, index, &out->count, &out->guard, &out->default_block)) {
         if (q.error) goto done;
+        if (sign_extended) {
+            q.error = "sign-extended table index has no dominating unsigned bound";
+            goto done;
+        }
         uint64_t minimum = 0, maximum = 0;
         size_t range_work = q.work < 4096 ? q.work : 4096;
         bool intrinsic = range_work && spend(&q, range_work) && xdc_ast_unsigned_range(&q.ast, index, &minimum, &maximum, range_work) && minimum == 0 &&
@@ -294,12 +328,26 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
         }
         out->count = (unsigned)maximum + 1;
     }
-    out->selector = selector_source(&q, g->nodes[load.source].inputs[1], index);
+    out->selector = selector_source(&q, slice, index);
     if (out->selector == XDC_IR_NONE || (!signature_probe && g->nodes[out->selector].facts.defined != xdc_pc_width_mask(g->nodes[out->selector].type.bits))) {
         q.error = "table selector is not a fully defined dominating SSA value";
         goto done;
     }
-    if (base > UINT64_MAX - (uint64_t)out->count * stride) {
+    uint64_t selected[XDC_JUMPTABLE_MAX_CASES];
+    out->entries = out->count;
+    if (mapped) {
+        if (index_base > xdc_pc_width_mask(address_bits) - out->count) {
+            q.error = "jump-table address range wraps";
+            goto done;
+        }
+        out->entries = 0;
+        for (unsigned i = 0; i < out->count; i++) {
+            if (!read_element(&q, regions, region_count, index_base + i, 1, &selected[i])) goto done;
+            if (selected[i] >= out->entries) out->entries = (unsigned)selected[i] + 1;
+        }
+    }
+    out->keep_load = mapped || address_bits == 32;
+    if (base > xdc_pc_width_mask(address_bits) - (uint64_t)out->entries * stride) {
         q.error = "jump-table address range wraps";
         goto done;
     }
@@ -308,11 +356,11 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
     out->element_bits = (unsigned)stride * 8;
     for (unsigned i = 0; i < out->count; i++) {
         uint64_t value;
-        if (!read_element(&q, regions, region_count, base + i * stride, (unsigned)stride, &value)) goto done;
+        if (!read_element(&q, regions, region_count, base + (mapped ? selected[i] : i) * stride, (unsigned)stride, &value)) goto done;
         out->values[i] = value;
-        if (relative && (value & UINT64_C(0x80000000))) value |= UINT64_C(0xffffffff00000000);
+        if (relative && !zero_extended && (value & UINT64_C(0x80000000))) value |= UINT64_C(0xffffffff00000000);
         out->targets[i] = relative ? relative_base + value : value;
-        if (out->targets[i] >= base && out->targets[i] - base < out->count * stride) {
+        if (out->targets[i] >= base && out->targets[i] - base < out->entries * stride) {
             q.error = "jump target overlaps table data";
             goto done;
         }

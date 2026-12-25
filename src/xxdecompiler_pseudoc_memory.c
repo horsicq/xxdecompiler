@@ -15,7 +15,13 @@ typedef struct mem_state {
     bool reached;
     mem_byte bytes[16];
 } mem_state; /* Up to 16-byte (x87) accesses. */
+typedef struct mem_assumption {
+    xdc_ir_id phi;
+    xdc_memory_address address;
+    const struct mem_assumption *next;
+} mem_assumption;
 typedef struct mem_query {
+    const mem_assumption *assumed;
     xdc_memory *owner;
     size_t remaining;
     unsigned depth;
@@ -112,6 +118,8 @@ static xdc_memory_address mem_address(mem_query *q, xdc_ir_id id)
     if (!mem_enter(q)) return out;
     if (q->address_active[id]) {
         q->depth--;
+        for (const mem_assumption *a = q->assumed; a; a = a->next)
+            if (a->phi == id) return a->address;
         return out;
     }
     q->address_active[id] = 1;
@@ -140,6 +148,23 @@ static xdc_memory_address mem_address(mem_query *q, xdc_ir_id id)
             }
             out = a;
             any = true;
+        }
+        if (conflict && g->external_objects && !q->assumed && !q->owner->error) {
+            /* Induction: if the inputs that do not depend on the phi name one
+             * stack address, and every input names it once the phi is assumed
+             * to, the phi holds that address (SP around a loop that pushes
+             * and releases). */
+            mem_assumption step = {id, mem_unknown(n->type.bits), NULL};
+            for (size_t i = 0; i < n->input_count && step.address.kind == XDC_MEMORY_UNKNOWN; i++)
+                if (mem_phi_input(g, n, i)) step.address = mem_address(q, n->inputs[i]);
+            if (step.address.kind == XDC_MEMORY_STACK_RELATIVE) {
+                q->assumed = &step;
+                conflict = false;
+                for (size_t i = 0; i < n->input_count && !conflict; i++)
+                    if (mem_phi_input(g, n, i) && !mem_same_address(mem_address(q, n->inputs[i]), step.address)) conflict = true;
+                q->assumed = NULL;
+                out = step.address;
+            }
         }
         if (conflict) out = mem_unknown(n->type.bits);
         else if (!any) {
@@ -393,7 +418,8 @@ static xdc_pc_bitvector mem_scalar(mem_query *q, xdc_ir_id id)
         case XDC_IR_XOR: out = xdc_pc_bits_logic(a[0], a[1], n->op == XDC_IR_AND ? '&' : n->op == XDC_IR_OR ? '|' : '^'); break;
         case XDC_IR_FP_F_TO_I: out = xdc_pc_bits(w, mem_full(a[1]) ? mask : 0, 0, 0); break;
         case XDC_IR_FP_DIV: out = xdc_pc_bits_x86_fp_div(a[1], a[2]); break;
-        case XDC_IR_SDIV: out = xdc_pc_bits_sdiv(a[0], a[1]); break;
+        case XDC_IR_SDIV: out = n->immediate ? xdc_pc_bits_checked_div(a[0], a[1], true) : xdc_pc_bits_sdiv(a[0], a[1]); break;
+        case XDC_IR_UDIV: out = xdc_pc_bits_checked_div(a[0], a[1], false); break;
         case XDC_IR_BYTE_JOIN: out = xdc_pc_bits_byte_join(w, a, (unsigned)n->input_count, n->immediate); break;
         case XDC_IR_SELECT: out = xdc_pc_bits_constant(a[0]) ? a[a[0].value ? 1 : 2] : mem_full(a[0]) ? xdc_pc_bits_join(a[1], a[2]) : xdc_pc_bits(w, 0, 0, 0); break;
         case XDC_IR_ADD:

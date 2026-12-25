@@ -124,6 +124,12 @@ typedef struct xxdecompiler_source_callee {
                                    * transfers to the address in GPR dispatch_register - 1,
                                    * a proven constant callee, else the call site's
                                    * indirect prototype (an unknown target prints as in_REG). */
+    uint32_t stack_pop;           /* x86-32: bytes of stack arguments the callee removes (RET n). */
+    bool xmm_result;              /* x86-32 __vectorcall: a floating result comes back in XMM0. */
+    uint32_t runtime_helper;        /* x86-32: the runtime helper shifting EDX:EAX by CL: 1 left,
+                                   * 2 logical right, 3 arithmetic right; 4 the /RTC1
+                                   * stack check, which changes nothing. */
+    uint32_t preserved_xmm;       /* X64/x86: bit n promises that the callee leaves XMMn untouched. */
 } xxdecompiler_source_callee;
 typedef enum xxdecompiler_source_flow_kind {
     XXDECOMPILER_SOURCE_CALL_RETURN = 1
@@ -241,7 +247,14 @@ typedef enum xxdecompiler_source_abi {
     XXDECOMPILER_SOURCE_ABI_X86_CDECL = 3,
     /* As X86_CDECL, and an 8-byte record result is returned in EDX:EAX
      * (Microsoft C, padding-free INTEGER records). */
-    XXDECOMPILER_SOURCE_ABI_X86_MSVC = 4
+    XXDECOMPILER_SOURCE_ABI_X86_MSVC = 4,
+    /* The other MSVC C conventions. The callee releases its stack arguments
+     * (RET n). FASTCALL and VECTORCALL pass the first two arguments that fit
+     * one register in ECX and EDX; VECTORCALL also passes float and double in
+     * XMM0..5 and returns them in XMM0. DISPLAY only. */
+    XXDECOMPILER_SOURCE_ABI_X86_STDCALL = 5,
+    XXDECOMPILER_SOURCE_ABI_X86_FASTCALL = 6,
+    XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL = 7
 } xxdecompiler_source_abi;
 /* A DISPLAY instruction comment: rendered once as a block comment line
  * before the statement or construct produced by the block that contains the
@@ -349,6 +362,21 @@ typedef struct xxdecompiler_source_function {
     size_t comment_count;
     const xxdecompiler_source_label *labels; /* DISPLAY only, at most 64 distinct addresses. */
     size_t label_count;
+    /* DISPLAY only. The code is compiled C: a division or an indirect call it
+     * performs is stated as the C operation, whose conditions (a nonzero
+     * divisor, no quotient overflow) were the source program's own. Off, such
+     * a site must be proved not to fault. */
+    bool msvc_c;
+    /* Optional, with infer_unknown_callees: every mapped byte of the image the
+     * code belongs to. A callee inside it is read for the arguments it takes,
+     * which a call site alone cannot show when the caller passes on a register
+     * it never wrote. */
+    const uint8_t *image_code, *image_valid;
+    size_t image_size;
+    uint64_t image_address;
+    /* code_size is the function's extent as its image states it, not merely
+     * the bytes that follow its start. Only the assembly fallback reads it. */
+    bool code_size_stated;
 } xxdecompiler_source_function;
 
 /* All inputs are borrowed for this call. Initialize result to zero and free it

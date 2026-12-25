@@ -224,6 +224,11 @@ typedef struct xxdecompiler_options {
     bool pseudoc_require_global_radix;
     xxdecompiler_output_syntax syntax; /* Output syntax; DEFAULT preserves each family's stable presentation. */
     xxdecompiler_native_abi native_abi;
+    /* x86-32 and x86-64 source output: a function that cannot be decompiled is
+     * written as C with inline assembly, not refused. The refusal stays in
+     * result.diagnostic and result.source_is_assembly is set. Off by default.
+     * Other machines, damaged input and exhausted memory are still refused. */
+    bool assembly_fallback;
 } xxdecompiler_options;
 /* Additive, best-effort diagnostics for source pseudo-C and signature recovery.
  * Empty strings/false presence flags mean unavailable, never a guessed cause.
@@ -297,6 +302,7 @@ typedef struct xxdecompiler_result {
     uint64_t source_comment_used_mask; /* Source API: rendered comments by input index, success only. */
     uint64_t source_label_used_mask;   /* Source API: rendered goto labels by input index, success only. */
     uint64_t source_facet_used_mask;   /* Source API: applied union facets by input index, success only. */
+    bool source_is_assembly;           /* options.assembly_fallback: source is inline assembly; diagnostic says why. */
 } xxdecompiler_result;
 
 const char *xxdecompiler_version(void);

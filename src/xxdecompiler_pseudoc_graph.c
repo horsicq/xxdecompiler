@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_graph.h"
+#include "xxdecompiler_pseudoc_stack.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -79,7 +80,7 @@ xdc_ir_id xdc_ir_make(xdc_ir_graph *g, xdc_ir_op op, xdc_ir_type type, const xdc
     if (!g || g->error) return XDC_IR_NONE;
     bool global = ir_global(op) && !(op == XDC_IR_UNDEFINED && count);
     bool entry_expression = !global && g->current_block == XDC_IR_NONE && op != XDC_IR_PHI && (op < XDC_IR_STACK_ADDRESS || op == XDC_IR_BITCAST);
-    if (g->finalized || (unsigned)op > XDC_IR_SEGMENT_BASE || !ir_valid_type(type) || (count && !inputs) || count > g->node_limit ||
+    if (g->finalized || (unsigned)op > XDC_IR_UDIV || !ir_valid_type(type) || (count && !inputs) || count > g->node_limit ||
         (!global && !entry_expression && g->current_block >= g->block_count)) {
         ir_error(g, "invalid SSA node");
         return XDC_IR_NONE;
@@ -618,7 +619,8 @@ static xdc_pc_bitvector ir_eval(const xdc_ir_node *n, const xdc_pc_bitvector *a)
             }
             if (n->op == XDC_IR_MUL && ((ir_constant(x) && !x.value) || (ir_constant(y) && !y.value))) defined = known = mask;
             break;
-        case XDC_IR_SDIV: return xdc_pc_bits_sdiv(x, y);
+        case XDC_IR_SDIV: return n->immediate ? xdc_pc_bits_checked_div(x, y, true) : xdc_pc_bits_sdiv(x, y);
+        case XDC_IR_UDIV: return xdc_pc_bits_checked_div(x, y, false);
         case XDC_IR_BYTE_JOIN: return xdc_pc_bits_byte_join(width, a, (unsigned)n->input_count, n->immediate);
         case XDC_IR_SHL:
         case XDC_IR_LSHR:
@@ -775,6 +777,7 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_OR:
         case XDC_IR_XOR: return count == 2 && w == x && x == y && w > 0;
         case XDC_IR_SDIV:
+        case XDC_IR_UDIV:
             return count == 2 && w == x && x == y && w > 0 && n->type.kind == XDC_IR_INTEGER && g->nodes[n->inputs[0]].type.kind == XDC_IR_INTEGER &&
                    g->nodes[n->inputs[1]].type.kind == XDC_IR_INTEGER;
         case XDC_IR_SHL:
@@ -1043,6 +1046,7 @@ bool xdc_ir_analyze(xdc_ir_graph *g, size_t limit)
         }
         if (!changed) changed = ir_collapse_phi_webs(g);
     }
+    if (g->fold_stack && !g->error) (void)xdc_stack_fold_phis(g, g->fold_stack - 1, g->variable_bits[g->fold_stack - 1]);
     return !g->error;
 }
 static bool ir_same_type(xdc_ir_type a, xdc_ir_type b)

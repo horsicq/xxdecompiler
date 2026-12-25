@@ -808,6 +808,17 @@ static xdc_ast_id make(xdc_ast *a, unsigned op, xdc_ir_type type, const xdc_ast_
             return ast_raw(a, XDC_IR_ZEXT, type, &quotient, 1, 0, source);
         }
     }
+    if (op == XDC_IR_UDIV) return ast_raw(a, XDC_AST_UDIV, type, inputs, count, 0, source);
+    /* x - x / y * y after a machine divide is its remainder. */
+    if (op == XDC_IR_SUB && count == 2 && a->expressions[inputs[1]].op == XDC_IR_MUL && a->expressions[inputs[1]].input_count == 2)
+        for (unsigned side = 0; side < 2; side++) {
+            const xdc_ast_expression *q = a->expressions + a->expressions[inputs[1]].inputs[side];
+            if (q->op != XDC_AST_UDIV || q->source >= a->graph->node_count || a->graph->nodes[q->source].op != XDC_IR_UDIV || q->inputs[0] != inputs[0] ||
+                q->inputs[1] != a->expressions[inputs[1]].inputs[side ^ 1])
+                continue;
+            xdc_ast_id args[] = {inputs[0], q->inputs[1]};
+            return ast_raw(a, XDC_AST_UREM, type, args, 2, 0, source);
+        }
     if (op == XDC_IR_SUB && count == 2 && type.kind == XDC_IR_INTEGER && storage_width(type.bits) && source < a->graph->node_count &&
         a->graph->nodes[source].op == XDC_IR_SUB && a->graph->nodes[source].type.bits == type.bits) {
         size_t work = 512;

@@ -76,6 +76,17 @@ xdc_pc_bitvector xdc_pc_bits_sdiv(xdc_pc_bitvector left, xdc_pc_bitvector right)
     return xdc_pc_bits(width, mask, mask, value);
 }
 
+xdc_pc_bitvector xdc_pc_bits_checked_div(xdc_pc_bitvector left, xdc_pc_bitvector right, bool is_signed)
+{
+    uint64_t mask = xdc_pc_width_mask(left.width);
+    if (!left.width || left.width > 64 || right.width != left.width || left.defined != mask || right.defined != mask) return xdc_pc_bits(left.width, 0, 0, 0);
+    if (is_signed) {
+        xdc_pc_bitvector exact = xdc_pc_bits_sdiv(left, right);
+        if (exact.defined == mask) return exact;
+    } else if (xdc_pc_bits_constant(left) && xdc_pc_bits_constant(right) && right.value) return xdc_pc_bits(left.width, mask, mask, left.value / right.value);
+    return xdc_pc_bits(left.width, mask, 0, 0);
+}
+
 /* Exact bit provenance: no unselected source bit becomes defined or known. */
 xdc_pc_bitvector xdc_pc_bits_byte_join(unsigned width, const xdc_pc_bitvector *a, unsigned count, uint64_t offsets)
 {

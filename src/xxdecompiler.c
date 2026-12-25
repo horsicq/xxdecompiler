@@ -116,6 +116,7 @@ xxdecompiler_options xdc_options(const xxdecompiler_options *options)
         if (options->max_output_bytes) result.max_output_bytes = options->max_output_bytes;
         result.syntax = options->syntax;
         result.native_abi = options->native_abi;
+        result.assembly_fallback = options->assembly_fallback;
     }
     return result;
 }
