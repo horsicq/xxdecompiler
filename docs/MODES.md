@@ -87,8 +87,9 @@ is, so only two options have modes of their own, `uchar` (`-funsigned-char`) and
 
 In the tests `private_tests/msvc/run_modes.py` (`--mode TCC`, compilers in `TCC_ROOT`, default `F:\dev\tinyc`)
 a plain mode has no wrong result. With `-b` ten results differ from the original and are kept in the baseline:
-eight because the bounds checker's own state changes from call to call (`--self` shows it), two because TCC 0.9.27
-for x64 passes the checker's arguments in RDI and RSI, which overwrites registers its caller relies on.
+eight because the bounds checker's own state changes from call to call (`--self` shows it), two
+(x64 `m_setg`, `m_tobuf`) because TCC 0.9.27 leaves the checker's second argument to whatever RDX holds, and the
+harness gives the two sides different upper halves of an `int` there; with equal registers they agree.
 
 Not decompiled yet: x87 code that keeps a value across branches, 64-bit integers converted with `fild`, and, with
 `-b` on x86, every call of the checker, which takes an argument in EAX. A function whose result is only known

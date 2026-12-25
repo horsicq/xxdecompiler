@@ -254,7 +254,12 @@ typedef enum xxdecompiler_source_abi {
      * XMM0..5 and returns them in XMM0. DISPLAY only. */
     XXDECOMPILER_SOURCE_ABI_X86_STDCALL = 5,
     XXDECOMPILER_SOURCE_ABI_X86_FASTCALL = 6,
-    XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL = 7
+    XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL = 7,
+    /* Register conventions of other Windows compilers, printed __fastcall and
+     * __watcall: EAX, EDX, ECX (Borland -pr, GCC -mregparm=3) and EAX, EDX,
+     * EBX, ECX (Watcom, whose callee preserves what it takes no argument in). */
+    XXDECOMPILER_SOURCE_ABI_X86_BORLAND = 8,
+    XXDECOMPILER_SOURCE_ABI_X86_WATCOM = 9
 } xxdecompiler_source_abi;
 /* A DISPLAY instruction comment: rendered once as a block comment line
  * before the statement or construct produced by the block that contains the

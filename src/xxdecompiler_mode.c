@@ -204,6 +204,9 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_TCC(id, name, arch, extra, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_tcc.def"
 #undef XDM_TCC
+#define XDM_CC(id, name, arch, compiler, optimization, convention, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_cc.def"
+#undef XDM_CC
 };
 
 #define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
@@ -242,11 +245,37 @@ bool xxdecompiler_mode_tcc_profile(xxdecompiler_mode mode, xxdecompiler_tcc_prof
     return true;
 }
 
+static const xxdecompiler_cc_profile xdm_cc_profiles[] = {
+#define XDM_CC(id, name, arch, compiler, optimization, convention, version) \
+    {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention},
+#include "xxdecompiler/xxdecompiler_mode_cc.def"
+#undef XDM_CC
+};
+enum { XDM_CC_COUNT = sizeof(xdm_cc_profiles) / sizeof(xdm_cc_profiles[0]), XDM_CC_FIRST = XXDECOMPILER_MODE_X64_GCC_C_O0_1310 };
+
+bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profile *profile)
+{
+    if ((unsigned)mode < (unsigned)XDM_CC_FIRST || (unsigned)mode - (unsigned)XDM_CC_FIRST >= (unsigned)XDM_CC_COUNT || !profile)
+        return false;
+    *profile = xdm_cc_profiles[(unsigned)mode - (unsigned)XDM_CC_FIRST];
+    return true;
+}
+
 bool xxdecompiler_mode_windows_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile)
 {
     xxdecompiler_tcc_profile tcc;
+    xxdecompiler_cc_profile cc;
     if (xxdecompiler_mode_msvc_profile(mode, profile)) return true;
-    if (!profile || !xxdecompiler_mode_tcc_profile(mode, &tcc)) return false;
+    if (!profile) return false;
+    if (xxdecompiler_mode_cc_profile(mode, &cc)) {
+        memset(profile, 0, sizeof(*profile));
+        profile->family = cc.family;
+        profile->decode_mode = cc.decode_mode;
+        profile->optimization = cc.optimization;
+        profile->convention = cc.convention;
+        return true;
+    }
+    if (!xxdecompiler_mode_tcc_profile(mode, &tcc)) return false;
     memset(profile, 0, sizeof(*profile));
     profile->family = tcc.family;
     profile->decode_mode = tcc.decode_mode;
@@ -289,9 +318,21 @@ static int xdm_ascii_lower(int c)
 
 xxdecompiler_mode xxdecompiler_mode_from_name(const char *name)
 {
+    char alias[64];
     size_t i;
     if (!name)
         return XXDECOMPILER_MODE_INVALID;
+    /* MinGW is GCC for Windows: x64_mingw_c_o2_1310 is x64_gcc_c_o2_1310. */
+    if ((name[0] == 'x' || name[0] == 'X') && strlen(name) > 9 && strlen(name) < sizeof(alias) && name[3] == '_' && name[9] == '_') {
+        static const char mingw[] = "mingw";
+        for (i = 0; i < 5 && mingw[i] == xdm_ascii_lower((unsigned char)name[4 + i]); ++i) {}
+        if (i == 5) {
+            memcpy(alias, name, 4);
+            memcpy(alias + 4, "gcc", 3);
+            memcpy(alias + 7, name + 9, strlen(name + 9) + 1);
+            name = alias;
+        }
+    }
     for (i = 0; i < XXDECOMPILER_MODE_COUNT; ++i) {
         const char *a = xdm_modes[i].name, *b = name;
         if (!a)
@@ -821,7 +862,7 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
                                             xxdecompiler_il **il_out, xxdecompiler_result *result)
 {
     static const xxdecompiler_source_abi abis[] = {XXDECOMPILER_SOURCE_ABI_X86_MSVC, XXDECOMPILER_SOURCE_ABI_X86_STDCALL, XXDECOMPILER_SOURCE_ABI_X86_FASTCALL,
-                                                   XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL};
+                                                   XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL, XXDECOMPILER_SOURCE_ABI_X86_BORLAND, XXDECOMPILER_SOURCE_ABI_X86_WATCOM};
     xxdecompiler_msvc_profile profile;
     xxdecompiler_source_function function;
     xxdecompiler_options own = {0};

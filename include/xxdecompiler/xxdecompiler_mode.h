@@ -106,6 +106,11 @@ typedef enum xxdecompiler_mode {
 #define XDM_TCC(id, name, arch, extra, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_tcc.def"
 #undef XDM_TCC
+    /* C compiled by GCC for Windows (MinGW), Borland C++ and Open Watcom:
+     * XXDECOMPILER_MODE_X64_GCC_C_O2_1310; output language C. */
+#define XDM_CC(id, name, arch, compiler, optimization, convention, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_cc.def"
+#undef XDM_CC
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -135,7 +140,10 @@ typedef enum xxdecompiler_msvc_convention {
     XXDECOMPILER_MSVC_GD = 0, /* /Gd __cdecl */
     XXDECOMPILER_MSVC_GZ,     /* /Gz __stdcall */
     XXDECOMPILER_MSVC_GR,     /* /Gr __fastcall */
-    XXDECOMPILER_MSVC_GV      /* /Gv __vectorcall */
+    XXDECOMPILER_MSVC_GV,     /* /Gv __vectorcall */
+    /* Not of MSVC: the register conventions of the other compilers' modes. */
+    XXDECOMPILER_MSVC_BORLAND, /* EAX, EDX, ECX: Borland -pr, GCC -mregparm=3 */
+    XXDECOMPILER_MSVC_WATCOM   /* EAX, EDX, EBX, ECX: Watcom's own */
 } xxdecompiler_msvc_convention;
 
 typedef enum xxdecompiler_msvc_optimization {
@@ -184,8 +192,25 @@ typedef struct xxdecompiler_tcc_profile {
 /* False, leaving *profile unchanged, for a mode that is not a TCC C mode. */
 bool xxdecompiler_mode_tcc_profile(xxdecompiler_mode mode, xxdecompiler_tcc_profile *profile);
 
-/* The Windows C conventions of an MSVC or a TCC mode, as an MSVC profile: TCC
- * follows /Gd and never optimizes. toolset is 0 for TCC. */
+typedef enum xxdecompiler_cc_compiler {
+    XXDECOMPILER_CC_GCC = 0,
+    XXDECOMPILER_CC_BORLAND,
+    XXDECOMPILER_CC_WATCOM
+} xxdecompiler_cc_compiler;
+typedef struct xxdecompiler_cc_profile {
+    xxdecompiler_family family;
+    uint32_t decode_mode;
+    xxdecompiler_cc_compiler compiler;
+    uint32_t version; /* 1310: GCC 13.1; 520: Borland C++ 5.2; 200: Open Watcom 2.0. */
+    xxdecompiler_msvc_optimization optimization;
+    xxdecompiler_msvc_convention convention;
+} xxdecompiler_cc_profile;
+/* False, leaving *profile unchanged, for a mode of none of these compilers. */
+bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profile *profile);
+
+/* The Windows C conventions of an MSVC, TCC, GCC, Borland or Watcom mode, as
+ * an MSVC profile: TCC follows /Gd and never optimizes. toolset is 0 for all
+ * but MSVC. */
 bool xxdecompiler_mode_windows_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile);
 
 /* Mode catalog. Names are matched case-insensitively. */
