@@ -4427,6 +4427,24 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
         if (scalar != SIZE_MAX && (varies || (constant & xdc_pc_width_mask(e.type.bits)) > p->options->local_objects[scalar].size))
             return fail(p, "arithmetic on the address of a single stack variable", e.source);
     }
+    if (display(p) && p->options->exact_negation && e.input_count == 2 && p->options->local_count &&
+        (e.op == XDC_IR_EQ || e.op == XDC_IR_ULT || e.op == XDC_IR_SUB)) {
+        /* A pointer compared with where an array ends is not compared with the
+         * variable that happens to follow the array. */
+        uint64_t delta, other;
+        for (unsigned side = 0; side < 2; side++) {
+            const size_t local = local_address(p, e.inputs[side], &delta);
+            if (local == SIZE_MAX || delta || local_address(p, e.inputs[side ^ 1], &other) != SIZE_MAX) continue;
+            if (e.op == XDC_IR_SUB && p->ast.expressions[e.inputs[side ^ 1]].op == XDC_IR_CONSTANT) continue;
+            const xdc_source_local_object *next = p->options->local_objects + local;
+            const uint64_t mask = xdc_pc_width_mask(p->ast.expressions[e.inputs[side]].type.bits);
+            for (size_t i = 0; i < p->options->local_count; i++) {
+                const xdc_source_local_object *before = p->options->local_objects + i;
+                if (i != local && before->size > 1 && !((before->offset + before->size - next->offset) & mask) && xdc_ir_resolve(p->graph, before->base) == xdc_ir_resolve(p->graph, next->base))
+                    return fail(p, "comparison with the end of a stack object", e.source);
+            }
+        }
+    }
     if (display(p)) {
         int member = parameter_member_expression(p, id);
         if (member) return member > 0;

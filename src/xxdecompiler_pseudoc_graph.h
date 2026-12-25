@@ -182,6 +182,9 @@ typedef struct xdc_ir_graph {
      * STACK_ADDRESS root designates storage that existed before entry. It
      * therefore never names this frame or the return continuation. */
     bool external_objects;
+    /* Bit v: variable v holds a declared argument on entry. Storing one into
+     * storage a callee can reach is the program's own store, not a save. */
+    uint64_t argument_variables[2];
     /* Nonzero: variable index + 1 of a stack pointer whose joins resolve to
      * proven displacements from its incoming value on every analysis. */
     unsigned fold_stack;

@@ -1078,7 +1078,7 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
                             bool spill = false;
                             xdc_ir_id stored = xdc_ir_resolve(g, st->inputs[2]);
                             for (size_t v = 0; v < g->variable_count; v++)
-                                if (g->variable_bits[v] && xdc_ir_resolve(g, g->initial[v]) == stored) spill = true;
+                                if (g->variable_bits[v] && xdc_ir_resolve(g, g->initial[v]) == stored && !(v < 128 && g->argument_variables[v / 64] >> (v % 64) & 1)) spill = true;
                             if (spill) continue;
                             xdc_memory_address at;
                             if (!xdc_memory_resolve_address(&probe, st->inputs[1], &at)) {
@@ -1142,7 +1142,7 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
         for (size_t i = 0; f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && i < f->parameter_count; i++) ebx_argument = ebx_argument || f->parameters[i].register_index == 3;
         error = source_frame_arrays(objects, g, types, stack, width, cookie_store,
                                     /* The registers a function preserves; AArch64: X19-X30, and V8-V15 as the lifter numbers them. */
-                                    a32 ? UINT64_C(0x4ff0) : f->family == XXDECOMPILER_FAMILY_ARM ? UINT64_C(0x7ff80000) | UINT64_C(0xff) << 45 : ebx_argument ? UINT64_C(0xf0e0) : UINT64_C(0xf0e8),
+                                    a32 ? UINT64_C(0x4ff0) : f->family == XXDECOMPILER_FAMILY_ARM ? UINT64_C(0x7ff80000) | UINT64_C(0xff) << 45 : ebx_argument ? UINT64_C(0xf0e0) : f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV ? UINT64_C(0xf028) : UINT64_C(0xf0e8),
                                     a32, f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? 32 : 0);
     }
     if (!error && objects->exposable_count) {
@@ -3023,6 +3023,8 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         if (contracted && !source_sysv_contract(&contract, &proto, &sysv_slots, &problem)) break;
         /* RAX read after the call is the caller's own. */
         if (body && f->msvc_c && contract.complete && !(contract.gpr_written & 1) && !contract.result_bits && !proto.return_float) proto.return_bits = 0;
+        /* So is XMM0 where the callee never writes it. */
+        if (body && f->msvc_c && contract.complete && proto.return_float && !(contract.xmm_written & 1)) proto.return_float = false, proto.return_bits = contract.result_bits;
         if (proto.integer_count + proto.float_count + sysv_slots > 8) {
             problem = "inferred callee prototype exceeds eight register arguments";
             break;
@@ -4382,6 +4384,12 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
 #endif
     /* The explicit C object model applies to every source backend. */
     if (ok) graph.external_objects = f->c_object_model;
+    for (size_t i = 0; ok && f->parameters && i < f->parameter_count; i++) {
+        const unsigned at = f->parameters[i].register_index;
+        const bool vector = at >= XXDECOMPILER_SOURCE_X64_XMM0 && at <= XXDECOMPILER_SOURCE_X64_XMM15, arm = f->family == XXDECOMPILER_FAMILY_ARM;
+        const unsigned v = !vector ? at : at - XXDECOMPILER_SOURCE_X64_XMM0 + (!arm ? 22u : f->mode == XXDECOMPILER_ARM_64 ? 37u : 64u); /* As each lifter numbers its registers. */
+        if ((vector || at < 32) && v < 128 && (vector || at < XXDECOMPILER_SOURCE_X64_XMM0)) graph.argument_variables[v / 64] |= UINT64_C(1) << (v % 64);
+    }
     for (size_t i = 0; i < 64; i++) xdc_summary_free(summaries + i);
     free(bindings);
     if (ok && (!xdc_ir_finalize(&graph) || !xdc_ir_analyze(&graph, 0))) {

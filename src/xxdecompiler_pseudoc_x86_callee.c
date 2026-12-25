@@ -728,6 +728,7 @@ static bool slot_loaded_elsewhere(const xdc_x86_image *image, uint64_t at, uint6
     }
     return false;
 }
+static bool cookie_check_at(const xdc_x86_image *image, uint64_t at, uint64_t *variable);
 static bool step(scan *s, size_t at)
 {
     scan_state state = s->states[at];
@@ -862,7 +863,9 @@ static bool step(scan *s, size_t at)
     if ((d.opcode_groups & CDISASM_GROUP_JUMP) || d.name_id == CDISASM_X86_NAME_CALL) state.branched = true;
     if (d.name_id == CDISASM_X86_NAME_CALL) {
         if (direct_target(&d, &target)) {
-            if (word != 16 && xdc_x86_runtime_helper(s->image, target) == 4) {
+            uint64_t cookie;
+            /* The check of a stack cookie leaves the result alone. */
+            if (word != 16 && (xdc_x86_runtime_helper(s->image, target) == 4 || cookie_check_at(s->image, target, &cookie))) {
                 enqueue(s, next, &state);
                 return true;
             }
@@ -879,6 +882,8 @@ static bool step(scan *s, size_t at)
             if (word != 64) state.depth = DEPTH_UNKNOWN;
             state.x87 = DEPTH_UNKNOWN;
             for (unsigned i = 0; i < 3; i++) leave(&state, i, LEFT_JUNK, 0);
+            /* What it returned, if anything, is still there at a return. */
+            leave(&state, 0, LEFT_VALUE, word);
         }
         enqueue(s, next, &state);
         return true;

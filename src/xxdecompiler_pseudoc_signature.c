@@ -277,6 +277,12 @@ static bool merge_return(signature_context *p, xdc_ir_id value, xdc_ir_type inco
     }
     /* Paths leaving RAX with different representations only share scratch
      * contents; without a declaration there is no common result: void. */
+    if (p->contract->keep_result && type->kind == XDC_IR_INTEGER && incoming.kind == XDC_IR_INTEGER && type->bits + incoming.bits == 96) {
+        /* The body leaves a result on every path, and a 32-bit one is zero
+         * above: the 64 bits hold either. */
+        *type = integer(64);
+        return true;
+    }
     if (type->bits && incoming.bits && (type->bits != incoming.bits || type->kind != incoming.kind)) {
         *type = integer(0);
         return true;
