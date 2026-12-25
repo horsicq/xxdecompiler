@@ -1,0 +1,41 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * C compiled for Windows 3.x and OS/2 1.x by the 16-bit compilers: 80286
+ * protected-mode code in a segmented executable (NE), int of 16 bits, long of
+ * 32 bits in DX:AX. The code generators are those of the MS-DOS modes
+ * (xxdecompiler_mode_dos16.def); what differs is the frame of a far function
+ * (INC BP before PUSH BP marks it for the stack walker of real-mode Windows),
+ * the data segment an exported function loads from AX, and 80186 instructions.
+ * XDM_WIN16(id, name, compiler, optimization, convention, model, version, system)
+ *   compiler      WATCOM16 (Open Watcom wcc -bt=windows / -bt=os2)
+ *                 TURBOC (Borland C++ 5.02 bcc -W, the 16-bit compiler)
+ *                 MSC (Microsoft C 5.10 and 6.00A cl /G2 with the OS/2 libraries)
+ *   optimization  OD: none asked for. O2: Watcom -ox, Borland -O2, Microsoft /Ox
+ *   convention    WATCOM: AX, DX, BX, CX. GD: cdecl
+ *   model         SMALL: near code and data. MEDIUM: far code
+ *   system        WIN16: Windows 3.x. OS2_16: OS/2 1.x
+ * A mode is appended, never inserted: the IDs are stable. */
+XDM_WIN16(X86_16_WATCOM_C_OD_WIN_S_0200, "x86_16_watcom_c_od_win_s_0200", WATCOM16, OD, WATCOM, SMALL, 200, WIN16)
+XDM_WIN16(X86_16_WATCOM_C_O2_WIN_S_0200, "x86_16_watcom_c_o2_win_s_0200", WATCOM16, O2, WATCOM, SMALL, 200, WIN16)
+XDM_WIN16(X86_16_WATCOM_C_OD_WIN_M_0200, "x86_16_watcom_c_od_win_m_0200", WATCOM16, OD, WATCOM, MEDIUM, 200, WIN16)
+XDM_WIN16(X86_16_WATCOM_C_O2_WIN_M_0200, "x86_16_watcom_c_o2_win_m_0200", WATCOM16, O2, WATCOM, MEDIUM, 200, WIN16)
+XDM_WIN16(X86_16_WATCOM_C_OD_OS2_S_0200, "x86_16_watcom_c_od_os2_s_0200", WATCOM16, OD, WATCOM, SMALL, 200, OS2_16)
+XDM_WIN16(X86_16_WATCOM_C_O2_OS2_S_0200, "x86_16_watcom_c_o2_os2_s_0200", WATCOM16, O2, WATCOM, SMALL, 200, OS2_16)
+XDM_WIN16(X86_16_WATCOM_C_OD_OS2_M_0200, "x86_16_watcom_c_od_os2_m_0200", WATCOM16, OD, WATCOM, MEDIUM, 200, OS2_16)
+XDM_WIN16(X86_16_WATCOM_C_O2_OS2_M_0200, "x86_16_watcom_c_o2_os2_m_0200", WATCOM16, O2, WATCOM, MEDIUM, 200, OS2_16)
+XDM_WIN16(X86_16_BORLAND_C_OD_WIN_S_0502, "x86_16_borland_c_od_win_s_0502", TURBOC, OD, GD, SMALL, 502, WIN16)
+XDM_WIN16(X86_16_BORLAND_C_O2_WIN_S_0502, "x86_16_borland_c_o2_win_s_0502", TURBOC, O2, GD, SMALL, 502, WIN16)
+XDM_WIN16(X86_16_BORLAND_C_OD_WIN_M_0502, "x86_16_borland_c_od_win_m_0502", TURBOC, OD, GD, MEDIUM, 502, WIN16)
+XDM_WIN16(X86_16_BORLAND_C_O2_WIN_M_0502, "x86_16_borland_c_o2_win_m_0502", TURBOC, O2, GD, MEDIUM, 502, WIN16)
+XDM_WIN16(X86_16_MSC_C_OD_OS2_S_0600, "x86_16_msc_c_od_os2_s_0600", MSC, OD, GD, SMALL, 600, OS2_16)
+XDM_WIN16(X86_16_MSC_C_O2_OS2_S_0600, "x86_16_msc_c_o2_os2_s_0600", MSC, O2, GD, SMALL, 600, OS2_16)
+XDM_WIN16(X86_16_MSC_C_OD_OS2_M_0600, "x86_16_msc_c_od_os2_m_0600", MSC, OD, GD, MEDIUM, 600, OS2_16)
+XDM_WIN16(X86_16_MSC_C_O2_OS2_M_0600, "x86_16_msc_c_o2_os2_m_0600", MSC, O2, GD, MEDIUM, 600, OS2_16)
+XDM_WIN16(X86_16_MSC_C_OD_OS2_S_0510, "x86_16_msc_c_od_os2_s_0510", MSC, OD, GD, SMALL, 510, OS2_16)
+XDM_WIN16(X86_16_MSC_C_O2_OS2_S_0510, "x86_16_msc_c_o2_os2_s_0510", MSC, O2, GD, SMALL, 510, OS2_16)
+XDM_WIN16(X86_16_MSC_C_OD_OS2_M_0510, "x86_16_msc_c_od_os2_m_0510", MSC, OD, GD, MEDIUM, 510, OS2_16)
+XDM_WIN16(X86_16_MSC_C_O2_OS2_M_0510, "x86_16_msc_c_o2_os2_m_0510", MSC, O2, GD, MEDIUM, 510, OS2_16)
+XDM_WIN16(X86_16_BORLAND_C_OD_WIN_S_0402, "x86_16_borland_c_od_win_s_0402", TURBOC, OD, GD, SMALL, 402, WIN16)
+XDM_WIN16(X86_16_BORLAND_C_O2_WIN_S_0402, "x86_16_borland_c_o2_win_s_0402", TURBOC, O2, GD, SMALL, 402, WIN16)
+XDM_WIN16(X86_16_BORLAND_C_OD_WIN_M_0402, "x86_16_borland_c_od_win_m_0402", TURBOC, OD, GD, MEDIUM, 402, WIN16)
+XDM_WIN16(X86_16_BORLAND_C_O2_WIN_M_0402, "x86_16_borland_c_o2_win_m_0402", TURBOC, O2, GD, MEDIUM, 402, WIN16)

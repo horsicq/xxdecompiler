@@ -1,0 +1,28 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * C compiled for 8-bit processors:
+ * XDM_SMALL8(id, name, cpu, compiler, optimization, version). Append only, as
+ * xxdecompiler_mode_msvc.def.
+ *
+ * AVR is GCC 16.1.0 for the AVR (avr-gcc -mmcu=atmega328p): the input is the
+ * linked ELF program, whose symbol table names the functions. */
+XDM_SMALL8(AVR_GCC_C_O0_1610, "avr_gcc_c_o0_1610", AVR, GCC, O0, 1610)
+XDM_SMALL8(AVR_GCC_C_O1_1610, "avr_gcc_c_o1_1610", AVR, GCC, O1, 1610)
+XDM_SMALL8(AVR_GCC_C_O2_1610, "avr_gcc_c_o2_1610", AVR, GCC, O2, 1610)
+XDM_SMALL8(AVR_GCC_C_OS_1610, "avr_gcc_c_os_1610", AVR, GCC, OS, 1610)
+/* Z80 is SDCC 4.5.0 (sdcc -mz80, --opt-code-size or --opt-code-speed), whose
+ * calls are __sdcccall(1): the input is the Intel HEX program beside its .noi
+ * or .map file, which names the functions. */
+XDM_SMALL8(Z80_SDCC_C_SIZE_450, "z80_sdcc_c_size_450", Z80, SDCC, OS, 450)
+XDM_SMALL8(Z80_SDCC_C_SPEED_450, "z80_sdcc_c_speed_450", Z80, SDCC, O2, 450)
+/* 6502 is cc65 2.19 (cc65 without -O, with -O and with -Oirs): the input is
+ * the linked program for sim65 beside its label file (ld65 -Ln), which names
+ * the functions and the runtime's zero page. */
+XDM_SMALL8(MOS6502_CC65_C_O0_219, "mos6502_cc65_c_o0_219", MOS65XX, CC65, O0, 219)
+XDM_SMALL8(MOS6502_CC65_C_O_219, "mos6502_cc65_c_o_219", MOS65XX, CC65, O1, 219)
+XDM_SMALL8(MOS6502_CC65_C_OIRS_219, "mos6502_cc65_c_oirs_219", MOS65XX, CC65, O2, 219)
+/* 8051 is SDCC 4.5.0 (sdcc -mmcs51 --model-small or --model-large; the model
+ * is in the name only, the optimization is SDCC's own in both): the input is
+ * the Intel HEX program beside its .map file, which names the functions. */
+XDM_SMALL8(MCS51_SDCC_C_SMALL_450, "mcs51_sdcc_c_small_450", MCS51, SDCC, O1, 450)
+XDM_SMALL8(MCS51_SDCC_C_LARGE_450, "mcs51_sdcc_c_large_450", MCS51, SDCC, O1, 450)
