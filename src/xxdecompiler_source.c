@@ -2513,8 +2513,15 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 if (vectorcall && contract.float_bits && contract.returns) callees[i].xmm_result = true;
                 callees[i].runtime_helper = f->msvc_c ? xdc_x86_runtime_helper(&image, callees[i].address) : 0;
                 if (callees[i].runtime_helper) memset(contract.gpr_bits, 0, sizeof(contract.gpr_bits));
+                /* In a partly read callee a register read may be of a leftover
+                 * value (memcpy). Not in one of Tiny C, which begins with its
+                 * own prologue and stores its register arguments at once: the
+                 * bounds checker takes one in EAX. */
+                static const uint8_t tcc_prologue[5] = {0x55, 0x89, 0xe5, 0x81, 0xec};
+                const uint64_t callee_at = callees[i].address - f->image_address;
+                const bool tcc_callee = f->image_size - callee_at >= sizeof(tcc_prologue) && !memcmp(f->image_code + callee_at, tcc_prologue, sizeof(tcc_prologue));
                 for (unsigned j = 0; j < 8; j++)
-                    if (contract.complete && contract.gpr_bits[j] && j != 1 && j != 2) problem = "callee takes an argument in a register no C calling convention uses";
+                    if ((contract.complete || tcc_callee) && contract.gpr_bits[j] && j != 1 && j != 2) problem = "callee takes an argument in a register no C calling convention uses";
                 if (problem) break;
                 registers[0] = contract.gpr_bits[1];
                 registers[1] = contract.gpr_bits[2];

@@ -77,6 +77,29 @@ arguments. Not supported yet: 256-bit vectors, `mul r64`, string instructions
 with a variable count, two-level jump tables. Division by a variable prints
 `a / b` without a note that zero traps.
 
+### Tiny C modes
+
+13 modes from `xxdecompiler_mode_tcc.def`: `<arch>_tcc_c[_<option>]_<version>`, x86 for TCC 0.9.24 to 0.9.27
+(`0924`..`0927`) and x64 for 0.9.27. TCC has no optimizer: `-O`, `-g` and the rest leave a function's code as it
+is, so only two options have modes of their own, `uchar` (`-funsigned-char`) and `bcheck` (`-b`, which 0.9.24 and
+0.9.25 do not have). `xxdecompiler_mode_tcc_profile` tells what a mode states;
+`xxdecompiler_mode_windows_profile` answers for MSVC and TCC modes alike.
+
+In the tests `private_tests/msvc/run_modes.py` (`--mode TCC`, compilers in `TCC_ROOT`, default `F:\dev\tinyc`)
+a plain mode has no wrong result. With `-b` ten results differ from the original and are kept in the baseline:
+eight because the bounds checker's own state changes from call to call (`--self` shows it), two because TCC 0.9.27
+for x64 passes the checker's arguments in RDI and RSI, which overwrites registers its caller relies on.
+
+Not decompiled yet: x87 code that keeps a value across branches, 64-bit integers converted with `fild`, and, with
+`-b` on x86, every call of the checker, which takes an argument in EAX. A function whose result is only known
+through several branches may be written as `void`.
+
+### Inline assembly for refused functions
+
+`xxdecompiler_options.assembly_fallback` works with every x86-32 and x86-64 mode through
+`xxdecompiler_decompile_source_function`: a function that is refused is written whole as a naked function with
+inline assembly, and `result.source_is_assembly` is set. Off by default; other families are not affected.
+
 ## Input contracts
 
 - **MSVC C modes** take one raw function placed at address 0. A function that

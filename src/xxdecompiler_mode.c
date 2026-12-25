@@ -201,6 +201,9 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
     [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_msvc.def"
 #undef XDM_MSVC
+#define XDM_TCC(id, name, arch, extra, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_tcc.def"
+#undef XDM_TCC
 };
 
 #define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
@@ -214,13 +217,41 @@ static const xxdecompiler_msvc_profile xdm_msvc_profiles[] = {
 #include "xxdecompiler/xxdecompiler_mode_msvc.def"
 #undef XDM_MSVC
 };
-enum { XDM_MSVC_COUNT = sizeof(xdm_msvc_profiles) / sizeof(xdm_msvc_profiles[0]), XDM_MSVC_FIRST = XXDECOMPILER_MODE_COUNT - XDM_MSVC_COUNT };
+enum { XDM_MSVC_COUNT = sizeof(xdm_msvc_profiles) / sizeof(xdm_msvc_profiles[0]), XDM_MSVC_FIRST = XXDECOMPILER_MODE_X86_MSVC_C_OD_GD_1444 };
 
 bool xxdecompiler_mode_msvc_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile)
 {
-    if ((unsigned)mode < (unsigned)XDM_MSVC_FIRST || (unsigned)mode >= (unsigned)XXDECOMPILER_MODE_COUNT || !profile)
+    if ((unsigned)mode < (unsigned)XDM_MSVC_FIRST || (unsigned)mode - (unsigned)XDM_MSVC_FIRST >= (unsigned)XDM_MSVC_COUNT || !profile)
         return false;
     *profile = xdm_msvc_profiles[(unsigned)mode - (unsigned)XDM_MSVC_FIRST];
+    return true;
+}
+
+static const xxdecompiler_tcc_profile xdm_tcc_profiles[] = {
+#define XDM_TCC(id, name, arch, extra, version) {XDM_MSVC_##arch, version, XXDECOMPILER_TCC_##extra},
+#include "xxdecompiler/xxdecompiler_mode_tcc.def"
+#undef XDM_TCC
+};
+enum { XDM_TCC_COUNT = sizeof(xdm_tcc_profiles) / sizeof(xdm_tcc_profiles[0]), XDM_TCC_FIRST = XXDECOMPILER_MODE_X86_TCC_C_0927 };
+
+bool xxdecompiler_mode_tcc_profile(xxdecompiler_mode mode, xxdecompiler_tcc_profile *profile)
+{
+    if ((unsigned)mode < (unsigned)XDM_TCC_FIRST || (unsigned)mode - (unsigned)XDM_TCC_FIRST >= (unsigned)XDM_TCC_COUNT || !profile)
+        return false;
+    *profile = xdm_tcc_profiles[(unsigned)mode - (unsigned)XDM_TCC_FIRST];
+    return true;
+}
+
+bool xxdecompiler_mode_windows_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile)
+{
+    xxdecompiler_tcc_profile tcc;
+    if (xxdecompiler_mode_msvc_profile(mode, profile)) return true;
+    if (!profile || !xxdecompiler_mode_tcc_profile(mode, &tcc)) return false;
+    memset(profile, 0, sizeof(*profile));
+    profile->family = tcc.family;
+    profile->decode_mode = tcc.decode_mode;
+    profile->optimization = XXDECOMPILER_MSVC_OD;
+    profile->convention = XXDECOMPILER_MSVC_GD;
     return true;
 }
 
@@ -784,7 +815,7 @@ static xxdecompiler_status xdm_raw_to_il(const xdm_mode_entry *entry, xxdecompil
     return XXDECOMPILER_OK;
 }
 
-/* One function of an MSVC C mode, at address 0 and without the image around it:
+/* One function of an MSVC or TCC C mode, at address 0 and without the image around it:
  * what needs other functions or data of the program is refused. */
 static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecompiler_mode mode, const uint8_t *data, size_t size, const xxdecompiler_options *options,
                                             xxdecompiler_il **il_out, xxdecompiler_result *result)
@@ -798,7 +829,7 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
     xxdecompiler_status status;
     xxdecompiler_il *il;
     xxdecompiler_il_function *fn;
-    if (!xxdecompiler_mode_msvc_profile(mode, &profile)) return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown MSVC mode");
+    if (!xxdecompiler_mode_windows_profile(mode, &profile)) return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "unknown native C mode");
     memset(&function, 0, sizeof(function));
     memset(&source, 0, sizeof(source));
     if (options) own = *options;

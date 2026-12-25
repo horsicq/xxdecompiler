@@ -101,6 +101,11 @@ typedef enum xxdecompiler_mode {
 #define XDM_MSVC(id, name, arch, optimization, convention, extra, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_msvc.def"
 #undef XDM_MSVC
+    /* C compiled by the Tiny C Compiler for Windows, one mode per option that
+     * changes its code: XXDECOMPILER_MODE_X86_TCC_C_0927; output language C. */
+#define XDM_TCC(id, name, arch, extra, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_tcc.def"
+#undef XDM_TCC
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -163,6 +168,25 @@ typedef struct xxdecompiler_msvc_profile {
 
 /* False, leaving *profile unchanged, for a mode that is not an MSVC C mode. */
 bool xxdecompiler_mode_msvc_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile);
+
+/* What a TCC C mode states about the code it is given. */
+typedef enum xxdecompiler_tcc_extra {
+    XXDECOMPILER_TCC_NONE = 0,
+    XXDECOMPILER_TCC_UCHAR, /* -funsigned-char */
+    XXDECOMPILER_TCC_BCHECK /* -b */
+} xxdecompiler_tcc_extra;
+typedef struct xxdecompiler_tcc_profile {
+    xxdecompiler_family family;
+    uint32_t decode_mode;
+    uint32_t version; /* 927 for TCC 0.9.27. */
+    xxdecompiler_tcc_extra extra;
+} xxdecompiler_tcc_profile;
+/* False, leaving *profile unchanged, for a mode that is not a TCC C mode. */
+bool xxdecompiler_mode_tcc_profile(xxdecompiler_mode mode, xxdecompiler_tcc_profile *profile);
+
+/* The Windows C conventions of an MSVC or a TCC mode, as an MSVC profile: TCC
+ * follows /Gd and never optimizes. toolset is 0 for TCC. */
+bool xxdecompiler_mode_windows_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile);
 
 /* Mode catalog. Names are matched case-insensitively. */
 size_t xxdecompiler_mode_count(void);

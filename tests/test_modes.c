@@ -112,7 +112,7 @@ static void catalog_tests(void)
     CHECK(xxdecompiler_mode_name(XXDECOMPILER_MODE_COUNT) == NULL);
     CHECK(xxdecompiler_mode_at(0) == XXDECOMPILER_MODE_PYTHON_27);
     CHECK(XXDECOMPILER_MODE_ARM_64 == 67);
-    CHECK(xxdecompiler_mode_at(count - 1u) == XXDECOMPILER_MODE_X64_MSVC_C_O2_GV_1416);
+    CHECK(xxdecompiler_mode_at(count - 1u) == XXDECOMPILER_MODE_X86_TCC_C_UCHAR_0924);
     {
         xxdecompiler_msvc_profile profile;
         size_t msvc = 0;
@@ -126,6 +126,21 @@ static void catalog_tests(void)
                 ++msvc;
             }
         CHECK(msvc == 92);
+        {
+            xxdecompiler_tcc_profile tcc;
+            size_t found = 0;
+            for (i = 0; i < count; ++i)
+                if (xxdecompiler_mode_tcc_profile(xxdecompiler_mode_at(i), &tcc)) {
+                    CHECK(!xxdecompiler_mode_msvc_profile(xxdecompiler_mode_at(i), &profile));
+                    CHECK(xxdecompiler_mode_windows_profile(xxdecompiler_mode_at(i), &profile));
+                    CHECK(profile.family == tcc.family && profile.decode_mode == tcc.decode_mode && !profile.toolset);
+                    ++found;
+                }
+            CHECK(found == 13);
+            CHECK(xxdecompiler_mode_tcc_profile(xxdecompiler_mode_from_name("x64_tcc_c_bcheck_0927"), &tcc));
+            CHECK(tcc.version == 927 && tcc.extra == XXDECOMPILER_TCC_BCHECK && tcc.decode_mode == XXDECOMPILER_X86_64);
+            CHECK(!xxdecompiler_mode_tcc_profile(XXDECOMPILER_MODE_COUNT, &tcc) && !xxdecompiler_mode_windows_profile(XXDECOMPILER_MODE_X86_32, &profile));
+        }
         CHECK(xxdecompiler_mode_from_name("X86_MSVC_C_O2_GZ_1444") == XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444);
         CHECK(xxdecompiler_mode_msvc_profile(XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444, &profile));
         CHECK(profile.toolset == 1444 && profile.convention == XXDECOMPILER_MSVC_GZ && profile.optimization == XXDECOMPILER_MSVC_O2);
