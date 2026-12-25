@@ -64,6 +64,8 @@ typedef struct source_printer {
     size_t aggregate_argument_count;
     bool shift_helpers[65], divide_helpers[65];
     char **edge_names;
+    uint32_t *marked, mark_walk; /* The walk that last visited a value, */
+    xdc_ir_type *marked_type;    /* and the type it asked for. */
     unsigned char *needed, *marking, *inline_load, *inline_fp, *edge_temp_used;
     unsigned char *materialized;
     unsigned char *explicit_value;   /* DISPLAY: a pure value kept as its own variable. */
@@ -5100,8 +5102,19 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
 }
 
 static bool mark_value(source_printer *, xdc_ir_id, xdc_ir_type, unsigned);
+/* What a named value or a phi reads depends on nothing but the type asked of
+ * it, so one walk from a root visits it once for each type. */
+static bool already_marked(source_printer *p, xdc_ir_id id, xdc_ir_type type)
+{
+    const xdc_ir_type seen = p->marked_type[id];
+    if (p->marked[id] == p->mark_walk && seen.kind == type.kind && seen.bits == type.bits && seen.is_signed == type.is_signed) return true;
+    p->marked[id] = p->mark_walk;
+    p->marked_type[id] = type;
+    return false;
+}
 static bool mark_expression(source_printer *p, xdc_ast_id id, xdc_ir_type demand, unsigned depth)
 {
+    if (!depth) ++p->mark_walk;
     if (id >= p->ast.count || depth > 512) return fail(p, "source dependency limit exceeded", XDC_IR_NONE);
     xdc_ast_expression e = p->ast.expressions[id];
     if (display(p)) {
@@ -5151,7 +5164,7 @@ static bool mark_expression(source_printer *p, xdc_ast_id id, xdc_ir_type demand
         if (named_value(p, e.source, NULL) ||
             (e.source < p->graph->node_count && p->materialized[e.source] && (conditional_select(p, e.source) || (p->explicit_value && p->explicit_value[e.source])))) {
             p->needed[e.source] = 1;
-            if (!p->marking[e.source]) {
+            if (!p->marking[e.source] && !already_marked(p, e.source, n->type)) {
                 p->marking[e.source] = 1;
                 uint32_t saved_block = p->block;
                 bool saved_edge = p->on_edge;
@@ -5185,8 +5198,9 @@ static bool mark_expression(source_printer *p, xdc_ast_id id, xdc_ir_type demand
                     p->locals[e.source].is_signed = true;
                 demand = p->locals[e.source];
             }
+            const bool again = already_marked(p, e.source, demand);
             const xdc_ir_block *b = p->graph->blocks + n->block;
-            for (size_t i = 0; i < n->input_count; i++) {
+            for (size_t i = 0; i < n->input_count && !again; i++) {
                 if (!(n->block == 0 && !i) && !p->graph->blocks[b->predecessors[i - (n->block == 0)]].reachable) continue;
                 uint32_t saved_block = p->block, saved_from = p->edge_from, saved_to = p->edge_to;
                 bool saved_edge = p->on_edge;
@@ -5223,6 +5237,7 @@ static bool mark_expression(source_printer *p, xdc_ast_id id, xdc_ir_type demand
 }
 static bool mark_value(source_printer *p, xdc_ir_id id, xdc_ir_type demand, unsigned depth)
 {
+    if (!depth) ++p->mark_walk;
     xdc_ast_id ast = value_ast(p, id);
     /* Match the exact low-bit projection used by PHI edge emission. A narrow
      * scalar demand must not visit undefined high neighbors in an INSERT of
@@ -12232,6 +12247,8 @@ return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "local source object e
     p.edge_temp_used = calloc(g->node_count, 1);
     p.inline_fp = calloc(g->node_count, 1);
     p.marking = calloc(g->node_count, 1);
+    p.marked = calloc(g->node_count, sizeof(*p.marked));
+    p.marked_type = calloc(g->node_count, sizeof(*p.marked_type));
     p.inline_load = calloc(g->node_count, 1);
     p.locals = calloc(g->node_count, sizeof(*p.locals));
     p.coalesced = malloc(g->node_count * sizeof(*p.coalesced));
@@ -12260,7 +12277,7 @@ return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "local source object e
     p.load_use_block = calloc(g->node_count, sizeof(*p.load_use_block));
     p.load_conditional = calloc(g->node_count, 1);
     bool ok = p.cloned_phi && p.hoisted_rhs && p.phi_begin && p.phis && p.materialized && p.edge_temp_used && p.hoisted_phi && p.inline_fp && p.load_use_node &&
-              p.names && p.edge_names && p.needed && p.marking && p.inline_load && p.locals && p.coalesced && p.phi_group && p.emitted && p.load_uses &&
+              p.names && p.edge_names && p.needed && p.marking && p.marked && p.marked_type && p.inline_load && p.locals && p.coalesced && p.phi_group && p.emitted && p.load_uses &&
               p.load_use_block && p.load_conditional && xdc_ast_init(&p.ast, real, 100000) && xdc_flow_init(&p.flow, real, 1000000) && xdc_loops_init(&p.loops, g, 0) &&
               (!p.shadowed || xdc_flow_init(&p.join_flow, g, 1000000));
     if (ok) {
@@ -12559,6 +12576,8 @@ return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "local source object e
     free(p.edge_names);
     free(p.needed);
     free(p.marking);
+    free(p.marked);
+    free(p.marked_type);
     free(p.inline_load);
     free(p.locals);
     free(p.coalesced);

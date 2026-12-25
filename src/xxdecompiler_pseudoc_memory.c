@@ -28,7 +28,16 @@ typedef struct mem_query {
     unsigned char *address_active, *scalar_state, *load_active, *stack_active;
     xdc_pc_bitvector *scalar;
     bool target_external; /* Current range query has no stack provenance (C model). */
+    /* Answers of mem_stack_value(). A negative one that relied on a value still
+     * being searched is provisional: stack_cut names the outermost such value,
+     * and the trail drops the answer when that value turns out positive. */
+    unsigned char *stack_answer;
+    uint32_t *stack_cut, *stack_position, *stack_trail;
+    uint32_t trail_count, position, cut;
+    bool stack_tainted; /* An enclosing load proof was open: remember nothing. */
 } mem_query;
+enum { MEM_STACK_UNKNOWN, MEM_STACK_NO, MEM_STACK_YES, MEM_STACK_NO_YET };
+#define MEM_NO_CUT UINT32_MAX
 
 static bool mem_error(xdc_memory *m, const char *error)
 {
@@ -694,7 +703,13 @@ static bool mem_query_init(mem_query *q, xdc_memory *m)
     q->load_active = (unsigned char *)calloc(count, 1);
     q->scalar = (xdc_pc_bitvector *)calloc(count, sizeof(*q->scalar));
     q->stack_active = (unsigned char *)calloc(count, 1);
-    if (!q->address_active || !q->scalar_state || !q->load_active || !q->scalar || !q->stack_active) return mem_error(m, "memory proof allocation failed");
+    q->stack_answer = (unsigned char *)calloc(count, 1);
+    q->stack_cut = (uint32_t *)calloc(count, sizeof(uint32_t));
+    q->stack_position = (uint32_t *)calloc(count, sizeof(uint32_t));
+    q->stack_trail = (uint32_t *)calloc(count, sizeof(uint32_t));
+    q->cut = MEM_NO_CUT;
+    if (!q->address_active || !q->scalar_state || !q->load_active || !q->scalar || !q->stack_active || !q->stack_answer || !q->stack_cut || !q->stack_position ||
+        !q->stack_trail) return mem_error(m, "memory proof allocation failed");
     return true;
 }
 static void mem_query_free(mem_query *q)
@@ -704,6 +719,10 @@ static void mem_query_free(mem_query *q)
     free(q->load_active);
     free(q->scalar);
     free(q->stack_active);
+    free(q->stack_answer);
+    free(q->stack_cut);
+    free(q->stack_position);
+    free(q->stack_trail);
 }
 /* Common SSA identity is stronger than the escape question requires. At a
  * memory join, distinct scalar stores can all be independent of the frame.
@@ -781,20 +800,58 @@ static bool mem_stack_contents(mem_query *q, xdc_ir_id memory, xdc_memory_addres
  * A private LOAD without a complete source proof remains an escape candidate
  * even when its scalar type is integer. Cyclic scalar dependencies
  * are an existential reachability problem: a backedge adds no new root, while
- * every other incoming dependency must still be searched. There is no cached
- * false result, so a later root cannot reuse an incompletely traversed SCC.
+ * every other incoming dependency must still be searched. A false result is
+ * remembered for good only once nothing it relied on is still open, so a later
+ * root cannot reuse an incompletely traversed SCC.
  * Separate active marks keep nested memory/address queries independent. */
+static bool mem_stack_search(mem_query *q, xdc_ir_id id);
 static bool mem_stack_value(mem_query *q, xdc_ir_id id)
 {
+    id = xdc_ir_resolve(q->owner->graph, id);
+    if (q->stack_active[id]) {
+        if (q->stack_position[id] < q->cut) q->cut = q->stack_position[id];
+        return !mem_step(q);
+    }
+    if (!q->assumed && q->stack_answer[id] != MEM_STACK_UNKNOWN) {
+        if (q->stack_answer[id] == MEM_STACK_NO_YET && q->stack_cut[id] < q->cut) q->cut = q->stack_cut[id];
+        return !mem_step(q) || q->stack_answer[id] == MEM_STACK_YES;
+    }
+    const uint32_t outer_cut = q->cut, mark = q->trail_count, position = q->position++;
+    const bool outer_tainted = q->stack_tainted;
+    q->cut = MEM_NO_CUT;
+    q->stack_tainted = false;
+    q->stack_position[id] = position;
+    const bool result = mem_stack_search(q, id), tainted = q->stack_tainted || q->assumed || q->owner->error;
+    const uint32_t cut = q->cut < position ? q->cut : MEM_NO_CUT;
+    q->position = position;
+    if (result || tainted || cut == MEM_NO_CUT) {
+        /* What relied on this value is now settled with it, or void. */
+        while (q->trail_count > mark) q->stack_answer[q->stack_trail[--q->trail_count]] = result || tainted ? MEM_STACK_UNKNOWN : MEM_STACK_NO;
+        if (!tainted) q->stack_answer[id] = result ? MEM_STACK_YES : MEM_STACK_NO;
+    } else {
+        q->stack_answer[id] = MEM_STACK_NO_YET;
+        q->stack_cut[id] = cut;
+        for (uint32_t i = mark; i < q->trail_count; i++)
+            if (q->stack_cut[q->stack_trail[i]] > cut) q->stack_cut[q->stack_trail[i]] = cut;
+        q->stack_trail[q->trail_count++] = id;
+    }
+    /* A positive answer stands by itself; a negative one hands its reliance on. */
+    q->cut = result || cut > outer_cut ? outer_cut : cut;
+    q->stack_tainted = outer_tainted || (tainted && !result);
+    return result;
+}
+/* The frame became observable: earlier negative answers may no longer hold. */
+static void mem_stack_forget(mem_query *q)
+{
+    memset(q->stack_answer, 0, q->owner->graph->node_count);
+    q->trail_count = 0;
+}
+static bool mem_stack_search(mem_query *q, xdc_ir_id id)
+{
     const xdc_ir_graph *g = q->owner->graph;
-    id = xdc_ir_resolve(g, id);
     if (!mem_enter(q)) return true;
     const xdc_ir_node *n = g->nodes + id;
     bool result = false;
-    if (q->stack_active[id]) {
-        q->depth--;
-        return false;
-    }
     q->stack_active[id] = 1;
     /* C object model: an integer narrower than the stack pointer cannot
      * carry a usable address of this activation. */
@@ -806,6 +863,7 @@ static bool mem_stack_value(mem_query *q, xdc_ir_id id)
     else if (n->op == XDC_IR_LOAD && q->load_active[id] && g->external_objects) {
         /* Stack provenance is a least fixed point: a load reached again
          * while its own proof is open adds no new source on this cycle. */
+        q->stack_tainted = true;
         result = false;
     } else if (n->op == XDC_IR_LOAD) {
         xdc_memory_proof p = {0};
@@ -909,12 +967,17 @@ bool xdc_memory_init_with_frames(xdc_memory *m, const xdc_ir_graph *g, const xdc
             return mem_error(m, "invalid private frame range");
     }
     mem_query q;
-    bool ok = mem_query_init(&q, m);
+    bool ok = mem_query_init(&q, m), escaped = m->stack_escaped, exposed = m->frame_exposed;
+    uint64_t objects = m->exposed_objects;
     if (ok)
         for (size_t i = 0; i < g->node_count && !m->error; i++) {
             const xdc_ir_node *n = g->nodes + i;
             if (!mem_reachable(g, n)) continue;
             if (!mem_step(&q)) break;
+            if (m->stack_escaped != escaped || m->frame_exposed != exposed || m->exposed_objects != objects) {
+                mem_stack_forget(&q);
+                escaped = m->stack_escaped, exposed = m->frame_exposed, objects = m->exposed_objects;
+            }
             if (n->op == XDC_IR_STORE) {
                 xdc_memory_address dest = mem_address(&q, n->inputs[1]);
                 unsigned bits = g->nodes[n->inputs[2]].type.bits;
