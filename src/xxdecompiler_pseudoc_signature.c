@@ -338,12 +338,17 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
     const xdc_ir_node *n = p->g->nodes + value;
     if (p->return_state[value]) return fail(p, value, "cyclic scalar return representation");
     if (n->op == XDC_IR_UNDEFINED) {
-        if (value == p->g->initial[p->contract->return_register]) {
+        /* Borland, Watcom and regparm C pass the first argument where the result
+         * goes: beside computed values it is a result (return a > b ? a : b). */
+        bool argument = false;
+        for (size_t i = 0; p->contract->keep_result && depth && p->g->variable_bits[p->contract->return_register] == 32 && i < p->contract->argument_count; i++)
+            if (p->contract->argument_registers[i] == p->contract->return_register) argument = true;
+        if (value == p->g->initial[p->contract->return_register] && !argument) {
             *type = integer(0);
             p->untouched_result = true;
             return true;
         }
-        if (p->void_kill[value]) {
+        if (p->void_kill[value] || (n->immediate == XDC_X64_NO_RESULT && value != p->g->initial[p->contract->return_register])) {
             *type = integer(0);
             return true;
         }
@@ -786,10 +791,22 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
             p.void_kill[i] = 1;
     }
     bool have_return = false;
+    /* A return that leaves the first argument in the result register says no
+     * more than the others do: beside a computed result it returns that
+     * argument, alone it returns nothing. */
+    bool kept_argument = false;
+    for (size_t i = 0; c->keep_result && i < c->argument_count; i++) kept_argument = kept_argument || c->argument_registers[i] == c->return_register;
+    for (unsigned pass = 0; pass < 2; pass++)
     for (size_t b = 0; ok && b < g->block_count; b++)
         if (g->blocks[b].reachable && g->blocks[b].terminator == XDC_IR_RETURN) {
             xdc_ir_id value = g->blocks[b].output[c->return_register];
             xdc_ir_type type = {0};
+            const bool kept = kept_argument && !forced && value != XDC_IR_NONE && xdc_ir_resolve(g, value) == g->initial[c->return_register];
+            if (kept != (pass == 1)) continue;
+            if (kept && have_return && result->return_type.bits == 32 && result->return_type.kind == XDC_IR_INTEGER && g->variable_bits[c->return_register] == 32) {
+                result->return_type.is_signed = false;
+                continue;
+            }
             if (forced) type = *forced;
             ok = (forced || result_type(&p, value, &type, 0)) && merge_return(&p, value, type, &result->return_type, &have_return);
         }

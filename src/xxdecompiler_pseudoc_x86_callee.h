@@ -30,6 +30,7 @@ typedef struct xdc_x86_callee_contract {
     unsigned stack_bits[16]; /* Widest read of each incoming slot. */
     uint64_t room[8];        /* x86-32: pushes before any branch of a register that holds nothing. */
     unsigned room_count;
+    unsigned room_eax;       /* Bit i: room[i] pushes (R)AX under a convention that passes nothing in it. */
     uint32_t gpr_written, xmm_written; /* Registers any path writes; complete only when `complete`. */
     unsigned float_slots, integer_slots; /* Bit i: slot i is read as a scalar IEEE value / otherwise. */
     unsigned wide_slots;     /* Bit i: an 8-byte access starts at slot i (x86-32). */
@@ -51,6 +52,8 @@ typedef struct xdc_x86_image {
     size_t size;
     uint64_t address;
     unsigned mode; /* 64 or 32. */
+    bool saves; /* Watcom: a body preserves ECX, EDX and EBX it takes no argument in. */
+    bool eax_free; /* The calling convention passes nothing in (R)AX. */
 } xdc_x86_image;
 
 /* The 64-bit shift helpers of the 32-bit Microsoft C runtime (EDX:EAX shifted
@@ -61,6 +64,9 @@ typedef struct xdc_x86_image {
 unsigned xdc_x86_runtime_helper(const xdc_x86_image *, uint64_t address);
 /* One instruction of the image; 0 when it cannot be decoded. */
 uint32_t xdc_x86_decode_at(const xdc_x86_image *, uint64_t address, cdisasm_instruction *);
+/* The size of Watcom's stack check at a body's start (push size; call __CHK),
+ * which changes no register, or 0. */
+unsigned xdc_x86_stack_check(const xdc_x86_image *, uint64_t entry);
 /* False only on allocation failure. */
 bool xdc_x86_callee_scan(const xdc_x86_image *, uint64_t target, xdc_x86_callee_contract *);
 /* The Microsoft stack cookie: a direct callee whose body begins by comparing

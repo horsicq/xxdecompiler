@@ -376,7 +376,7 @@ static bool ir_control_blocks(xdc_ir_graph *g)
         if (parent >= g->block_count || parent == i || g->blocks[parent].synthetic_parent != XDC_IR_NONE || b->address != g->blocks[parent].address ||
             (b->reachable && !xdc_ir_dominates(g, parent, (uint32_t)i)) || (b->terminator != XDC_IR_JUMP && b->terminator != XDC_IR_BRANCH))
             return ir_error(g, "invalid synthetic control origin");
-        for (size_t v = 0; v < g->variable_count; v++)
+        for (size_t v = 0; !b->instruction_step && v < g->variable_count; v++)
             if (b->entry[v] != b->output[v]) return ir_error(g, "synthetic control changes physical storage");
         for (size_t p = 0; p < b->predecessor_count; p++) {
             uint32_t from = b->predecessors[p];
@@ -385,7 +385,7 @@ static bool ir_control_blocks(xdc_ir_graph *g)
     }
     for (size_t n = 0; n < g->node_count; n++) {
         const xdc_ir_node *node = g->nodes + n;
-        if (node->block == XDC_IR_NONE || g->blocks[node->block].synthetic_parent == XDC_IR_NONE || node->op == XDC_IR_PHI) continue;
+        if (node->block == XDC_IR_NONE || g->blocks[node->block].synthetic_parent == XDC_IR_NONE || node->op == XDC_IR_PHI || g->blocks[node->block].instruction_step) continue;
         if (node->origin.address != g->blocks[node->block].address || node->effects || !node->type.bits || node->op == XDC_IR_LOAD || node->op == XDC_IR_STORE ||
             node->op == XDC_IR_CALL || xdc_ir_is_fp_operation(node->op))
             return ir_error(g, "effect in synthetic control block");
@@ -812,7 +812,7 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_MEMORY_CLOBBER: return count >= 1 && n->type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY;
         case XDC_IR_FP_I_TO_F:
         case XDC_IR_FP_U_TO_F:
-            return count == 2 && n->type.kind == XDC_IR_FLOAT && (w == 32 || w == 64) && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY &&
+            return count == 2 && n->type.kind == XDC_IR_FLOAT && (w == 32 || w == 64 || (w == 80 && n->op == XDC_IR_FP_I_TO_F)) && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY &&
                    g->nodes[n->inputs[1]].type.kind == XDC_IR_INTEGER && (y == 32 || y == 64) &&
                    (n->op == XDC_IR_FP_U_TO_F ? y == 64 && !g->nodes[n->inputs[1]].type.is_signed : g->nodes[n->inputs[1]].type.is_signed);
         case XDC_IR_FP_F_TO_F:
@@ -820,7 +820,7 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
                    g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80) && y != w;
         case XDC_IR_FP_F_TO_I:
             return count == 2 && n->type.kind == XDC_IR_INTEGER && n->type.is_signed && (w == 32 || w == 64) && n->immediate == 1 &&
-                   g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64);
+                   g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80);
         case XDC_IR_FP_COMPARE:
             return count == 3 && n->type.kind == XDC_IR_INTEGER && w == 8 && !n->type.is_signed && n->immediate <= 1 &&
                    g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64) &&
@@ -904,7 +904,7 @@ static bool ir_collapse_phi_webs(xdc_ir_graph *g)
 {
     size_t n_count = g->node_count ? g->node_count : 1;
     bool changed = false;
-    unsigned char *seen = calloc(n_count, 1);
+    uint32_t *seen = calloc(n_count, sizeof(*seen)), number = 0; /* The web each phi was found in. */
     xdc_ir_id *stack = malloc(n_count * sizeof(*stack)), *web = malloc(n_count * sizeof(*web));
     if (!seen || !stack || !web) {
         free(seen);
@@ -922,7 +922,7 @@ static bool ir_collapse_phi_webs(xdc_ir_graph *g)
         xdc_ir_id source = XDC_IR_NONE;
         bool single = true;
         stack[top++] = (xdc_ir_id)i;
-        seen[i] = 1;
+        seen[i] = ++number;
         while (top) {
             xdc_ir_id id = stack[--top];
             web[members++] = id;
@@ -939,9 +939,11 @@ static bool ir_collapse_phi_webs(xdc_ir_graph *g)
                     continue;
                 }
                 const xdc_ir_node *m = g->nodes + input;
-                if (m->op == XDC_IR_PHI && m->replacement == XDC_IR_NONE && m->block != XDC_IR_NONE) {
+                /* A phi of an earlier web that kept its own value is a source
+                 * like any other: nothing it reaches is left for this web. */
+                if (m->op == XDC_IR_PHI && m->replacement == XDC_IR_NONE && m->block != XDC_IR_NONE && (!seen[input] || seen[input] == number)) {
                     if (!seen[input]) {
-                        seen[input] = 1;
+                        seen[input] = number;
                         stack[top++] = input;
                     }
                 } else if (source == XDC_IR_NONE) source = input;

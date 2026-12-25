@@ -112,7 +112,7 @@ static void catalog_tests(void)
     CHECK(xxdecompiler_mode_name(XXDECOMPILER_MODE_COUNT) == NULL);
     CHECK(xxdecompiler_mode_at(0) == XXDECOMPILER_MODE_PYTHON_27);
     CHECK(XXDECOMPILER_MODE_ARM_64 == 67);
-    CHECK(xxdecompiler_mode_at(count - 1u) == XXDECOMPILER_MODE_X86_TCC_C_UCHAR_0924);
+    CHECK(xxdecompiler_mode_at(count - 1u) == XXDECOMPILER_MODE_X86_CLANG_C_O2_GD_IA32_2210);
     {
         xxdecompiler_msvc_profile profile;
         size_t msvc = 0;
@@ -140,6 +140,25 @@ static void catalog_tests(void)
             CHECK(xxdecompiler_mode_tcc_profile(xxdecompiler_mode_from_name("x64_tcc_c_bcheck_0927"), &tcc));
             CHECK(tcc.version == 927 && tcc.extra == XXDECOMPILER_TCC_BCHECK && tcc.decode_mode == XXDECOMPILER_X86_64);
             CHECK(!xxdecompiler_mode_tcc_profile(XXDECOMPILER_MODE_COUNT, &tcc) && !xxdecompiler_mode_windows_profile(XXDECOMPILER_MODE_X86_32, &profile));
+        }
+        {
+            xxdecompiler_cc_profile cc;
+            size_t found[4] = {0};
+            for (i = 0; i < count; ++i)
+                if (xxdecompiler_mode_cc_profile(xxdecompiler_mode_at(i), &cc)) {
+                    CHECK(!xxdecompiler_mode_msvc_profile(xxdecompiler_mode_at(i), &profile));
+                    CHECK(xxdecompiler_mode_windows_profile(xxdecompiler_mode_at(i), &profile));
+                    CHECK(profile.family == cc.family && profile.decode_mode == cc.decode_mode && !profile.toolset);
+                    CHECK((unsigned)cc.compiler < 4u);
+                    if ((unsigned)cc.compiler < 4u) ++found[cc.compiler];
+                }
+            CHECK(found[0] + found[1] + found[2] == 112 && found[XXDECOMPILER_CC_CLANG] == 45);
+            CHECK(found[XXDECOMPILER_CC_GCC] && found[XXDECOMPILER_CC_BORLAND] && found[XXDECOMPILER_CC_WATCOM]);
+            CHECK(xxdecompiler_mode_from_name("x64_mingw_c_o2_1310") != XXDECOMPILER_MODE_INVALID);
+            CHECK(xxdecompiler_mode_from_name("x64_mingw_c_o2_1310") == xxdecompiler_mode_from_name("x64_gcc_c_o2_1310"));
+            CHECK(xxdecompiler_mode_from_name("x86_mingw_c_none") == XXDECOMPILER_MODE_INVALID);
+            CHECK(xxdecompiler_mode_cc_profile(xxdecompiler_mode_from_name("x86_borland_c_o2_pr_0530"), &cc));
+            CHECK(cc.compiler == XXDECOMPILER_CC_BORLAND && cc.version == 530 && cc.decode_mode == XXDECOMPILER_X86_32);
         }
         CHECK(xxdecompiler_mode_from_name("X86_MSVC_C_O2_GZ_1444") == XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444);
         CHECK(xxdecompiler_mode_msvc_profile(XXDECOMPILER_MODE_X86_MSVC_C_O2_GZ_1444, &profile));

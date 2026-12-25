@@ -137,6 +137,7 @@ typedef struct xdc_ir_block {
     bool started, reachable;
     uint32_t immediate_dominator;
     uint32_t synthetic_parent; /* NONE, or physical parent of a pure control block. */
+    bool instruction_step;     /* A synthetic block that is part of a repeated instruction and may change storage. */
 } xdc_ir_block;
 /* Checked call memory contracts. Writes occur in array order at the call,
  * after argument evaluation. They are proof metadata, never extra emitted

@@ -200,6 +200,7 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
     [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_msvc.def"
+#include "xxdecompiler/xxdecompiler_mode_msvc_old.def"
 #undef XDM_MSVC
 #define XDM_TCC(id, name, arch, extra, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_tcc.def"
@@ -219,11 +220,21 @@ static const xxdecompiler_msvc_profile xdm_msvc_profiles[] = {
     {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra},
 #include "xxdecompiler/xxdecompiler_mode_msvc.def"
 #undef XDM_MSVC
+}, xdm_msvc_old_profiles[] = {
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
+    {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra},
+#include "xxdecompiler/xxdecompiler_mode_msvc_old.def"
+#undef XDM_MSVC
 };
 enum { XDM_MSVC_COUNT = sizeof(xdm_msvc_profiles) / sizeof(xdm_msvc_profiles[0]), XDM_MSVC_FIRST = XXDECOMPILER_MODE_X86_MSVC_C_OD_GD_1444 };
+enum { XDM_MSVC_OLD_COUNT = sizeof(xdm_msvc_old_profiles) / sizeof(xdm_msvc_old_profiles[0]), XDM_MSVC_OLD_FIRST = XXDECOMPILER_MODE_X86_MSVC_C_OD_GD_0600 };
 
 bool xxdecompiler_mode_msvc_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profile *profile)
 {
+    if (profile && (unsigned)mode >= (unsigned)XDM_MSVC_OLD_FIRST && (unsigned)mode - (unsigned)XDM_MSVC_OLD_FIRST < (unsigned)XDM_MSVC_OLD_COUNT) {
+        *profile = xdm_msvc_old_profiles[(unsigned)mode - (unsigned)XDM_MSVC_OLD_FIRST];
+        return true;
+    }
     if ((unsigned)mode < (unsigned)XDM_MSVC_FIRST || (unsigned)mode - (unsigned)XDM_MSVC_FIRST >= (unsigned)XDM_MSVC_COUNT || !profile)
         return false;
     *profile = xdm_msvc_profiles[(unsigned)mode - (unsigned)XDM_MSVC_FIRST];

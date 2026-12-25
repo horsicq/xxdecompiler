@@ -1061,6 +1061,14 @@ static xdc_ast_id make(xdc_ast *a, unsigned op, xdc_ir_type type, const xdc_ast_
                 if (eq.op == XDC_IR_EQ && (lt.op == XDC_IR_SLT || lt.op == XDC_IR_ULT) &&
                     ((eq.inputs[0] == lt.inputs[0] && eq.inputs[1] == lt.inputs[1]) || (eq.inputs[1] == lt.inputs[0] && eq.inputs[0] == lt.inputs[1])))
                     return binary(a, lt.op == XDC_IR_SLT ? XDC_IR_SLE : XDC_IR_ULE, type, lt.inputs[0], lt.inputs[1], depth);
+                /* The same pair with one of them taken on the zero-extended value. */
+                if (eq.op == XDC_IR_EQ && lt.op == XDC_IR_ULT && a->expressions[lt.inputs[1]].op == XDC_IR_CONSTANT && a->expressions[eq.inputs[1]].op == XDC_IR_CONSTANT &&
+                    a->expressions[lt.inputs[1]].immediate == a->expressions[eq.inputs[1]].immediate) {
+                    xdc_ast_id below = lt.inputs[0], same = eq.inputs[0];
+                    if (a->expressions[below].op == XDC_IR_ZEXT) below = a->expressions[below].inputs[0];
+                    if (a->expressions[same].op == XDC_IR_ZEXT) same = a->expressions[same].inputs[0];
+                    if (below == same) return binary(a, XDC_IR_ULE, type, lt.inputs[0], lt.inputs[1], depth);
+                }
                 /* The same pair where the equality was rewritten against the
                  * value the compared slice was taken from: an x86 compare
                  * sets carry and zero from one subtraction, and `jbe` reads

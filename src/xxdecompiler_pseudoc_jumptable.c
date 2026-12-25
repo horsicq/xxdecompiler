@@ -115,6 +115,29 @@ static bool same_value(table_query *q, xdc_ast_id a, xdc_ast_id b, unsigned dept
         if (!same_value(q, x->inputs[i], y->inputs[i], depth + 1)) return false;
     return true;
 }
+/* What a load reads when the write just before it filled exactly its place. */
+static xdc_ast_id forwarded(table_query *q, xdc_ast_id id)
+{
+    for (unsigned depth = 0; depth < 8 && id < q->ast.count; depth++) {
+        const xdc_ast_expression e = q->ast.expressions[id];
+        if (e.op == XDC_IR_ZEXT) {
+            id = e.inputs[0];
+            continue;
+        }
+        if (e.op != XDC_IR_LOAD || e.source >= q->g->node_count || q->g->nodes[e.source].op != XDC_IR_LOAD || (q->g->nodes[e.source].effects & XDC_IR_EFFECT_VOLATILE)) break;
+        const xdc_ir_node *load = q->g->nodes + e.source;
+        const xdc_ir_id memory = xdc_ir_resolve(q->g, load->inputs[0]);
+        if (memory >= q->g->node_count) break;
+        const xdc_ir_node *store = q->g->nodes + memory;
+        if (store->op != XDC_IR_STORE || (store->effects & XDC_IR_EFFECT_VOLATILE) || q->g->nodes[store->inputs[2]].type.bits != load->type.bits ||
+            !same_value(q, xdc_ast_value(&q->ast, store->inputs[1]), xdc_ast_value(&q->ast, load->inputs[1]), 0))
+            break;
+        const xdc_ast_id value = xdc_ast_value(&q->ast, store->inputs[2]);
+        if (value >= q->ast.count) break;
+        id = value;
+    }
+    return id;
+}
 static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uint32_t *guard, uint32_t *fallback)
 {
     const xdc_ir_graph *g = q->g;
@@ -129,7 +152,7 @@ static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uin
             if (condition >= q->ast.count) return false;
             const xdc_ast_expression e = q->ast.expressions[condition];
             uint64_t bound;
-            if ((e.op != XDC_IR_ULT && e.op != XDC_IR_ULE) || !same_value(q, e.inputs[0], selector, 0) || !constant(&q->ast, e.inputs[1], &bound)) continue;
+            if ((e.op != XDC_IR_ULT && e.op != XDC_IR_ULE) || (!same_value(q, e.inputs[0], selector, 0) && !same_value(q, forwarded(q, e.inputs[0]), forwarded(q, selector), 0)) || !constant(&q->ast, e.inputs[1], &bound)) continue;
             if (e.op == XDC_IR_ULE) {
                 if (bound == UINT64_MAX) continue;
                 bound++;

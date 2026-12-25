@@ -83,7 +83,7 @@ with a variable count, two-level jump tables. Division by a variable prints
 (`0924`..`0927`) and x64 for 0.9.27. TCC has no optimizer: `-O`, `-g` and the rest leave a function's code as it
 is, so only two options have modes of their own, `uchar` (`-funsigned-char`) and `bcheck` (`-b`, which 0.9.24 and
 0.9.25 do not have). `xxdecompiler_mode_tcc_profile` tells what a mode states;
-`xxdecompiler_mode_windows_profile` answers for MSVC and TCC modes alike.
+`xxdecompiler_mode_windows_profile` answers for the modes of every C compiler alike.
 
 In the tests `private_tests/msvc/run_modes.py` (`--mode TCC`, compilers in `TCC_ROOT`, default `F:\dev\tinyc`)
 a plain mode has no wrong result. With `-b` ten results differ from the original and are kept in the baseline:
@@ -94,6 +94,30 @@ harness gives the two sides different upper halves of an `int` there; with equal
 Not decompiled yet: x87 code that keeps a value across branches, 64-bit integers converted with `fild`, and, with
 `-b` on x86, every call of the checker, which takes an argument in EAX. A function whose result is only known
 through several branches may be written as `void`.
+
+### GCC (MinGW), Borland C++ and Open Watcom C modes
+
+112 modes from `xxdecompiler_mode_cc.def`, described by `xxdecompiler_mode_cc_profile`:
+
+| Compiler | Name | Modes | Values |
+|---|---|---|---|
+| GCC 13.1 for Windows, x64 | `x64_gcc_c_<opt>[_<option>]_1310` | 21 | `o0 o1 o2 o3 os og oz` |
+| GCC 13.1 for Windows, x86 | `x86_gcc_c_<opt>[_<option>]_1310` | 27 | the same; `rtd` (`-mrtd`), `regparm` (`-mregparm=3`) |
+| Borland C++ 5.2, 5.3, x86 | `x86_borland_c_<opt>_<conv>[_<option>]_<0520,0530>` | 34 | `od o1 o2`; `pc ps pp pr` (`-pc` cdecl, `-ps` stdcall, `pp` = `-p` pascal, `-pr` register) |
+| Open Watcom 2.0, x86 | `x86_watcom_c_<opt>_<conv>[_<option>]_0200` | 30 | `od os ot ox`; `3r` (registers), `3s` (stack), `ecc ecd ecf` (cdecl, stdcall, fastcall) |
+
+MinGW is GCC for Windows with its own runtime library: the compiler, the options and the code are GCC's, so there
+is one family, and `x64_mingw_c_o2_1310` is a second spelling of `x64_gcc_c_o2_1310`. These modes mean the Windows
+calling conventions, not Linux.
+
+Register conventions: Borland passes EAX, EDX, ECX; Watcom EAX, EDX, EBX, ECX and preserves every register it
+passes nothing in; GCC `regparm` EAX, EDX, ECX. Watcom's `__fastcall` puts every argument on the stack once one
+went there. The checks the compilers add (`-fstack-protector`, Watcom's stack check, ENDBR) are left out of the C.
+
+Tests: `private_tests/msvc/run_modes.py --mode "GCC|BORLAND|WATCOM"`; results per function are in `baseline.json`.
+Refused among others: variable arguments, structures returned through a hidden register, packed SSE, x87 values
+kept across a loop. A mode never described here: GCC versions other than 13.1 usually work with the 13.1 modes, but
+were not tested.
 
 ### Inline assembly for refused functions
 

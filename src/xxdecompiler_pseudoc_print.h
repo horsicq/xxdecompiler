@@ -114,6 +114,7 @@ typedef struct xdc_source_print_options {
     /* A Microsoft C calling convention keyword before the name, or NULL. */
     const char *convention;
     bool terminate_labels; /* A label that ends a block gets the statement C requires. */
+    bool exact_negation; /* !(a < b) stays so: b <= a differs for a NaN. */
 } xdc_source_print_options;
 
 /* Shared source lowering, after finalize/analyze. On failure no source escapes.

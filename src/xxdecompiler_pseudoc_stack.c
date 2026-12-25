@@ -330,7 +330,7 @@ done:
 enum {
     STACK_REUSE_LIMIT = 4096
 };
-static bool stack_reuse(stack_analysis *a)
+static bool stack_reuse(stack_analysis *a, bool calls)
 {
     const xdc_ir_graph *g = a->graph;
     const xdc_stack_proof *p = a->proof;
@@ -340,12 +340,14 @@ static bool stack_reuse(stack_analysis *a)
     /* Memory nodes per block, so that one visit costs only its own nodes. */
     uint32_t *first = (uint32_t *)malloc(g->block_count * sizeof(*first)), *next = (uint32_t *)malloc(g->node_count * sizeof(*next));
     unsigned char *stale = (unsigned char *)calloc(g->block_count, peak + 1), *now = (unsigned char *)malloc(peak + 1);
-    bool ok = first && next && stale && now;
+    unsigned char *called = (unsigned char *)calloc(g->block_count, 1);
+    bool ok = first && next && stale && now && called;
     if (!ok) stack_error(a, "stack proof allocation failed");
     if (ok) {
         for (size_t b = 0; b < g->block_count; b++) first[b] = UINT32_MAX;
         for (size_t i = g->node_count; i-- > 0;) {
             const xdc_ir_node *n = g->nodes + i;
+            if (n->op == XDC_IR_CALL && n->block != XDC_IR_NONE) called[n->block] = 1;
             if ((n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
             next[i] = first[n->block];
             first[n->block] = (uint32_t)i;
@@ -383,6 +385,9 @@ static bool stack_reuse(stack_analysis *a)
                 for (uint64_t d = high - access->bytes; d < high && d < peak; d++) now[d] = 0;
             }
             for (uint64_t d = p->exit_bytes[b]; d < p->entry_bytes[b]; d++) now[d] = 1;
+            /* A call may write anything below the SP it is made with. */
+            if (calls && called[b])
+                for (uint64_t d = p->entry_bytes[b]; d < peak; d++) now[d] = 1;
             unsigned char *out = stale + b * (peak + 1);
             for (size_t d = 0; d < peak; d++)
                 if (now[d] && !out[d]) out[d] = 1, changed = true;
@@ -394,6 +399,7 @@ static bool stack_reuse(stack_analysis *a)
     free(next);
     free(stale);
     free(now);
+    free(called);
     return ok;
 }
 void xdc_stack_free(xdc_stack_proof *p)
@@ -503,7 +509,18 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
                 break;
             }
     bool reused = false;
-    if (ok) ok = stack_values(&a) && stack_blocks(&a) && stack_lifetime(&a, &reused) && (!reused || stack_reuse(&a));
+    if (ok) ok = stack_values(&a) && stack_blocks(&a) && stack_lifetime(&a, &reused) && (!reused || stack_reuse(&a, false));
+    /* The frame ends where the shallowest call may write. Calls whose arguments
+     * are left for one later cleanup are made ever deeper: what lies below is
+     * the function's own too when it is always written after such a call. */
+    if (ok && a.contract.reuse_storage && p->call_count > 1 && !a.contract.home_bytes && p->has_frame) {
+        uint64_t deepest = 0;
+        for (size_t i = 0; i < g->node_count; i++)
+            if (g->nodes[i].op == XDC_IR_CALL && g->nodes[i].block != XDC_IR_NONE && g->blocks[g->nodes[i].block].reachable && p->entry_bytes[g->nodes[i].block] > deepest)
+                deepest = p->entry_bytes[g->nodes[i].block];
+        if (deepest > p->frame.size && stack_reuse(&a, true)) p->frame = (xdc_memory_frame){p->root, (0 - deepest) & xdc_pc_width_mask(a.contract.address_bits), deepest};
+        a.error = NULL;
+    }
     free(a.values);
     if (!ok) {
         const char *error = a.error;

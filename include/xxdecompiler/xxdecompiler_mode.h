@@ -111,6 +111,10 @@ typedef enum xxdecompiler_mode {
 #define XDM_CC(id, name, arch, compiler, optimization, convention, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_cc.def"
 #undef XDM_CC
+    /* C compiled by older MSVC versions: XXDECOMPILER_MODE_X86_MSVC_C_O2_GD_0600. */
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_msvc_old.def"
+#undef XDM_MSVC
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -162,13 +166,14 @@ typedef enum xxdecompiler_msvc_extra {
     XXDECOMPILER_MSVC_AVX2,   /* /arch:AVX2 */
     XXDECOMPILER_MSVC_OYOFF,  /* /Oy- */
     XXDECOMPILER_MSVC_IA32,   /* /arch:IA32 */
-    XXDECOMPILER_MSVC_RTC1    /* /RTC1 */
+    XXDECOMPILER_MSVC_RTC1,   /* /RTC1 */
+    XXDECOMPILER_MSVC_SSE2    /* /arch:SSE2, before it was the default */
 } xxdecompiler_msvc_extra;
 
 typedef struct xxdecompiler_msvc_profile {
     xxdecompiler_family family;
     uint32_t decode_mode;
-    uint32_t toolset; /* 1444 for MSVC 14.44. */
+    uint32_t toolset; /* 1444 for MSVC 14.44, 600 for Visual C++ 6.0. */
     xxdecompiler_msvc_optimization optimization;
     xxdecompiler_msvc_convention convention;
     xxdecompiler_msvc_extra extra;
@@ -195,13 +200,18 @@ bool xxdecompiler_mode_tcc_profile(xxdecompiler_mode mode, xxdecompiler_tcc_prof
 typedef enum xxdecompiler_cc_compiler {
     XXDECOMPILER_CC_GCC = 0,
     XXDECOMPILER_CC_BORLAND,
-    XXDECOMPILER_CC_WATCOM
+    XXDECOMPILER_CC_WATCOM,
+    XXDECOMPILER_CC_CLANG, /* clang-cl: the MSVC conventions and runtime. */
+    XXDECOMPILER_CC_INTEL, /* icx-cl, as clang-cl. */
+    XXDECOMPILER_CC_DMC,   /* Digital Mars C */
+    XXDECOMPILER_CC_PELLES,
+    XXDECOMPILER_CC_LCC
 } xxdecompiler_cc_compiler;
 typedef struct xxdecompiler_cc_profile {
     xxdecompiler_family family;
     uint32_t decode_mode;
     xxdecompiler_cc_compiler compiler;
-    uint32_t version; /* 1310: GCC 13.1; 520: Borland C++ 5.2; 200: Open Watcom 2.0. */
+    uint32_t version; /* 1310: GCC 13.1; 520: Borland C++ 5.2; 200: Open Watcom 2.0; 2210: Clang 22.1; 2026: Intel oneAPI; 857: Digital Mars 8.57; 1450: Pelles C 14.50; 420: LCC 4.2. */
     xxdecompiler_msvc_optimization optimization;
     xxdecompiler_msvc_convention convention;
 } xxdecompiler_cc_profile;
