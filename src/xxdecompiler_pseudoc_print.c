@@ -65,6 +65,7 @@ typedef struct source_printer {
     bool shift_helpers[65], divide_helpers[65];
     char **edge_names;
     uint32_t *reread, reread_walk;
+    size_t reread_local; /* The variable the value in question is read from. */
     uint32_t *reader_begin; /* Who reads each value: see next_reader(). */
     xdc_ir_id *readers;
     uint32_t *block_begin; /* The nodes of each block: see next_in_block(). */
@@ -1324,6 +1325,12 @@ static int aggregate_member_expression(source_printer *p, xdc_ast_id id, unsigne
     return 0;
 }
 static bool decimal_coefficient(uint64_t value);
+/* 0.1 is not the number 0.1f is, wherever it stands. */
+static bool single_suffix(source_printer *p, unsigned bits)
+{
+    if (bits != 32 || !p->options->exact_negation || !p->text.size || !isdigit((unsigned char)p->text.data[p->text.size - 1])) return true;
+    return xdc_append(&p->text, "f");
+}
 /* DISPLAY spelling of raw IEEE bits: infinities and the default quiet NaN use
  * the C macro names; every other value keeps its exact round-trip spelling. */
 static bool float_bits_literal(source_printer *p, uint64_t raw, unsigned bits)
@@ -1334,7 +1341,7 @@ static bool float_bits_literal(source_printer *p, uint64_t raw, unsigned bits)
     uint64_t canonical = bits == 32 ? UINT64_C(0x7fc00000) : UINT64_C(0x7ff8000000000000);
     if (abs == infinity || abs == canonical) return xdc_printf(&p->text, "%s%s", sign ? "-" : "", abs == infinity ? "INFINITY" : "NAN");
     char text[96];
-    return (xdc_float_literal(raw, bits, text, sizeof(text)) && xdc_append(&p->text, text)) ||
+    return (xdc_float_literal(raw, bits, text, sizeof(text)) && xdc_append(&p->text, text) && single_suffix(p, bits)) ||
            fail(p, "floating-point literal representation is unavailable", XDC_IR_NONE);
 }
 static bool literal(source_printer *p, uint64_t value, xdc_ir_type t)
@@ -1342,7 +1349,7 @@ static bool literal(source_printer *p, uint64_t value, xdc_ir_type t)
     value &= xdc_pc_width_mask(t.bits);
     if (t.kind == XDC_IR_FLOAT && display(p)) {
         char text[96];
-        return (xdc_float_literal(value, t.bits, text, sizeof(text)) && xdc_append(&p->text, text)) ||
+        return (xdc_float_literal(value, t.bits, text, sizeof(text)) && xdc_append(&p->text, text) && single_suffix(p, t.bits)) ||
                fail(p, "floating-point literal representation is unavailable", XDC_IR_NONE);
     }
     if (t.bits == 1) return xdc_append(&p->text, value ? "true" : "false");
@@ -1368,7 +1375,7 @@ static bool literal(source_printer *p, uint64_t value, xdc_ir_type t)
 static bool expression(source_printer *, xdc_ast_id, unsigned, xdc_ir_type, unsigned);
 
 /* A character constant has no suffix; as an int it already compares alike. */
-static bool unsigned_suffix(source_printer *p)
+static bool unsigned_suffix(source_printer *p, unsigned bits)
 {
     /* The lowest number of a type is written as a sum, which takes no suffix. */
     static const char *const lowest[2] = {"(-2147483647 - 1)", "(-9223372036854775807 - 1)"};
@@ -1378,6 +1385,12 @@ static bool unsigned_suffix(source_printer *p)
         p->text.size -= size;
         p->text.data[p->text.size] = 0;
         return xdc_append(&p->text, i ? "0x8000000000000000U" : "0x80000000U");
+    }
+    if (bits == 64 && p->options->exact_negation) {
+        /* -8U is negated in 32 bits, and its upper half is then zero. */
+        size_t at = p->text.size;
+        while (at && isalnum((unsigned char)p->text.data[at - 1])) --at;
+        if (at && at < p->text.size && (p->text.data[at - 1] == '-' || p->text.data[at - 1] == '~')) return xdc_append(&p->text, "ULL");
     }
     return (p->text.size && p->text.data[p->text.size - 1] == '\'') || xdc_append(&p->text, "U");
 }
@@ -1856,6 +1869,7 @@ typedef struct record_site {
     uint64_t offset;
 } record_site;
 static bool reread_safe(source_printer *, xdc_ir_id, xdc_ir_id, unsigned);
+static bool local_unaddressed(source_printer *p, size_t local);
 /* Record object an address designates: a local record object, a typed
  * record pointer plus constant offset, or a global record. */
 static bool record_at(source_printer *p, xdc_ast_id address, record_site *out)
@@ -3984,6 +3998,24 @@ static bool declared_pointer_type(source_printer *p, xdc_ast_id id, xdc_type_id 
     *out = type;
     return true;
 }
+/* A variable that is kept in a stack parameter is declared by that. */
+static void formal_sign(source_printer *p, xdc_ir_id load, xdc_ir_type *out)
+{
+    if (!p->options->exact_negation || load >= p->graph->node_count || p->graph->nodes[load].op != XDC_IR_LOAD || out->kind != XDC_IR_INTEGER) return;
+    const uint32_t block = p->block;
+    const bool on_edge = p->on_edge;
+    uint64_t delta;
+    p->block = p->graph->nodes[load].block;
+    p->on_edge = false;
+    const size_t local = local_address(p, value_ast(p, p->graph->nodes[load].inputs[1]), &delta);
+    p->block = block;
+    p->on_edge = on_edge;
+    for (size_t k = 0; local != SIZE_MAX && !delta && k < p->options->stack_parameter_count; k++) {
+        const xdc_source_local_object *o = p->options->local_objects + local;
+        const xdc_type_node *t = o->type == XDC_TYPE_NONE ? NULL : xdc_type_get(p->options->types, xdc_type_unalias(p->options->types, o->type));
+        if (p->options->stack_parameters[k] == local && (!t || t->kind == XDC_TYPE_INTEGER)) out->is_signed = t ? t->is_signed : local_scalar(p, local).is_signed;
+    }
+}
 static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_type *out, unsigned depth)
 {
     if (id >= p->ast.count || depth > 512) return false;
@@ -4001,10 +4033,13 @@ static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_ty
     }
     if (e->op == XDC_AST_LEAF) {
         xdc_ir_id variable = held_variable(p, e->source);
-        if (variable != XDC_IR_NONE) *out = p->locals[variable];
+        if (variable != XDC_IR_NONE) {
+            *out = p->locals[variable];
+            formal_sign(p, p->coalesced ? p->coalesced[variable] : XDC_IR_NONE, out);
+        }
         /* A call's result kept in a variable has the type that was declared. */
         else if (p->options->exact_negation && e->source < p->graph->node_count &&
-                 (p->graph->nodes[e->source].op == XDC_IR_CALL || (p->explicit_value && p->explicit_value[e->source]))) {
+                 (p->graph->nodes[e->source].op == XDC_IR_CALL || p->graph->nodes[e->source].op == XDC_IR_LOAD || (p->explicit_value && p->explicit_value[e->source]))) {
             const xdc_ir_type declared = node_type(p, e->source);
             if (declared.kind == XDC_IR_INTEGER && declared.bits == e->type.bits) *out = declared;
         }
@@ -4035,6 +4070,12 @@ static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_ty
         return true;
     }
     if (e->op == XDC_IR_LOAD) {
+        /* One kept in a variable has the type that was declared. */
+        if (p->options->exact_negation && e->source < p->graph->node_count && !p->inline_load[e->source] && p->graph->nodes[e->source].op == XDC_IR_LOAD) {
+            const xdc_ir_type declared = node_type(p, e->source);
+            if (declared.kind == XDC_IR_INTEGER && declared.bits == e->type.bits) *out = declared;
+            return true;
+        }
         /* A slot spelled as a parameter has that parameter's type. */
         uint64_t delta;
         const size_t local = p->options->exact_negation && e->input_count ? local_address(p, e->inputs[0], &delta) : SIZE_MAX;
@@ -5152,7 +5193,7 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
                                                                                       : expression(p, e.inputs[0], operand_parent[0], operand, depth + 1);
                 p->sign_parent = false;
                 p->pointer_literal = XDC_TYPE_NONE;
-                if (ok && explicit_unsigned(p, &e, 0, sign_context)) ok = unsigned_suffix(p);
+                if (ok && explicit_unsigned(p, &e, 0, sign_context)) ok = unsigned_suffix(p, operand.bits);
             }
             ok = ok && xdc_append(&p->text, symbol);
             bool saved_lazy = p->lazy_expression;
@@ -5175,7 +5216,7 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
                                                                                       : expression(p, e.inputs[1], operand_parent[1], operand, depth + 1);
                 p->sign_parent = false;
                 p->pointer_literal = XDC_TYPE_NONE;
-                if (ok && explicit_unsigned(p, &e, 1, sign_context)) ok = unsigned_suffix(p);
+                if (ok && explicit_unsigned(p, &e, 1, sign_context)) ok = unsigned_suffix(p, operand.bits);
             }
             p->lazy_expression = saved_lazy;
         }
@@ -11012,12 +11053,51 @@ static bool flag_consumed(source_printer *p, xdc_ir_id value, unsigned depth)
     }
     return false;
 }
+/* Whether nothing between the memory state `token` and this effect may have
+ * written the local. */
+static bool unwritten_since(source_printer *p, xdc_ir_id effect, xdc_ir_id token)
+{
+    const xdc_ir_graph *g = p->graph;
+    const xdc_ir_node *n = g->nodes + effect;
+    if ((n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE && n->op != XDC_IR_CALL) || !n->input_count) return true;
+    xdc_ir_id at = xdc_ir_resolve(g, n->inputs[0]);
+    int addressed = -1;
+    for (size_t steps = 0; at != token; steps++) {
+        if (at >= g->node_count || steps > g->node_count) return false;
+        const xdc_ir_node *m = g->nodes + at;
+        if (m->op != XDC_IR_STORE && m->op != XDC_IR_CALL) return false;
+        if (m->op == XDC_IR_STORE && p->reread_local != SIZE_MAX && touches_local(p, at, p->reread_local)) return false;
+        if (m->op == XDC_IR_CALL || !private_store(p, at)) {
+            if (p->reread_local == SIZE_MAX) return false;
+            if (addressed < 0) addressed = !local_unaddressed(p, p->reread_local);
+            uint64_t delta;
+            p->block = m->block;
+            p->on_edge = false;
+            if (addressed && (m->op == XDC_IR_CALL || local_address(p, value_ast(p, m->inputs[1]), &delta) == SIZE_MAX)) return false;
+        }
+        at = xdc_ir_resolve(g, m->inputs[0]);
+    }
+    return true;
+}
 static bool reread_safe(source_printer *p, xdc_ir_id value, xdc_ir_id token, unsigned depth)
 {
     const xdc_ir_graph *g = p->graph;
     if (depth > 24) return false;
     /* Within one question a value already followed gives nothing new. */
-    if (!depth) ++p->reread_walk;
+    if (!depth) {
+        ++p->reread_walk;
+        p->reread_local = SIZE_MAX;
+        if (p->options->exact_negation && g->nodes[value].op == XDC_IR_LOAD) {
+            uint64_t delta;
+            const uint32_t block = p->block;
+            const bool on_edge = p->on_edge;
+            p->block = g->nodes[value].block;
+            p->on_edge = false;
+            p->reread_local = local_address(p, value_ast(p, g->nodes[value].inputs[1]), &delta);
+            p->block = block;
+            p->on_edge = on_edge;
+        }
+    }
     else if (p->reread[value] == p->reread_walk) return true;
     p->reread[value] = p->reread_walk;
     for (size_t q, k = 0; next_reader(p, value, &k, &q);) {
@@ -11035,8 +11115,11 @@ static bool reread_safe(source_printer *p, xdc_ir_id value, xdc_ir_id token, uns
         bool same = false;
         for (size_t v = 0; v < g->variable_count; v++)
             if (!g->variable_bits[v] && xdc_ir_resolve(g, g->blocks[u->block].entry[v]) == token) same = true;
-        if (!same) return false;
+        if (!same || (p->options->exact_negation && !unwritten_since(p, (xdc_ir_id)q, token))) return false;
         if (!source_effect(p, q) && !reread_safe(p, (xdc_ir_id)q, token, depth + 1)) return false;
+        /* A store that is not printed: the value is written where it is read back. */
+        for (size_t r = 0; p->options->exact_negation && p->load_forward && u->op == XDC_IR_STORE && r < g->node_count; r++)
+            if (p->load_forward[r] == q && !reread_safe(p, (xdc_ir_id)r, token, depth + 1)) return false;
     }
     for (size_t b = 0; b < g->block_count; b++)
         if (g->blocks[b].reachable) {
@@ -11120,6 +11203,10 @@ static bool select_local_inline_loads(source_printer *p)
         size_t length = 0;
         uint32_t block = n->block;
         bool clear = true;
+        uint64_t delta;
+        p->block = n->block;
+        p->on_edge = false;
+        const size_t own = p->options->exact_negation ? local_address(p, value_ast(p, n->inputs[1]), &delta) : SIZE_MAX;
         for (;;) {
             if (length == 64) {
                 clear = false;
@@ -11141,7 +11228,7 @@ static bool select_local_inline_loads(source_printer *p)
         if (!clear || (use_block == n->block && use != XDC_IR_NONE && use <= i)) continue;
         for (size_t k = 0; k < g->node_count && clear; k++) {
             const xdc_ir_node *m = g->nodes + k;
-            if (k == i || k == use || m->block == XDC_IR_NONE || private_store(p, k) || !source_effect(p, k)) continue;
+            if (k == i || k == use || m->block == XDC_IR_NONE || (private_store(p, k) && (own == SIZE_MAX || !touches_local(p, (xdc_ir_id)k, own))) || !source_effect(p, k)) continue;
             /* Another read consumed by the same statement evaluates there too. */
             if (m->op == XDC_IR_LOAD && !(m->effects & XDC_IR_EFFECT_VOLATILE) && p->load_uses[k] == 1 && p->load_use_block[k] == use_block && p->load_use_node[k] == use)
                 continue;
@@ -11473,6 +11560,12 @@ static bool local_unaddressed(source_printer *p, size_t local)
         size_t first = n->op == XDC_IR_CALL ? 1 : n->op == XDC_IR_STORE ? 2 : SIZE_MAX;
         for (size_t a = first; first != SIZE_MAX && a < n->input_count; a++)
             if (ast_reads_address(p, value_ast(p, n->inputs[a]), local, 0)) return false;
+        if (!p->options->exact_negation) continue;
+        /* It may be one of several that are chosen from before the access. */
+        for (size_t a = 0; n->op == XDC_IR_PHI && n->type.kind != XDC_IR_MEMORY && p->needed[i] && a < n->input_count; a++)
+            if (ast_reads_address(p, value_ast(p, n->inputs[a]), local, 0)) return false;
+        uint64_t delta = 0;
+        if ((n->op == XDC_IR_LOAD || n->op == XDC_IR_STORE) && local_address(p, value_ast(p, n->inputs[1]), &delta) == SIZE_MAX && ast_reads_address(p, value_ast(p, n->inputs[1]), local, 0)) return false;
     }
     return true;
 }
@@ -11486,7 +11579,7 @@ static bool reads_in_place(source_printer *p, xdc_ir_id id, unsigned depth)
     id = xdc_ir_resolve(g, id);
     const xdc_ir_node *n = g->nodes + id;
     if (depth > 24) return true;
-    if (n->op == XDC_IR_PHI || n->op == XDC_IR_CALL || (p->materialized[id] && n->op != XDC_IR_LOAD)) return false;
+    if (n->op == XDC_IR_PHI || n->op == XDC_IR_CALL || (p->materialized[id] && n->op != XDC_IR_LOAD && !fp_operation(n->op) && n->op != XDC_IR_BITCAST)) return false; /* A floating value may be put in line yet. */
     if (n->op == XDC_IR_LOAD) {
         if (p->load_forward && p->load_forward[id] != XDC_IR_NONE) return reads_in_place(p, g->nodes[p->load_forward[id]].inputs[2], depth + 1);
         if (!p->inline_load[id]) return false;
@@ -11518,7 +11611,7 @@ static bool fold_dead_stores(source_printer *p)
             (first->effects & XDC_IR_EFFECT_VOLATILE) || (p->for_skip && p->for_skip[s1]))
             continue;
         size_t local = whole_local(p, (xdc_ir_id)s1);
-        if (local == SIZE_MAX) continue;
+        if (local == SIZE_MAX || (p->options->exact_negation && !local_unaddressed(p, local))) continue;
         /* Straight-line successors: the rest of this block, then single-entry jumps. */
         uint32_t block = first->block;
         size_t after = s1 + 1;
@@ -11532,7 +11625,7 @@ static bool fold_dead_stores(source_printer *p)
                     if (whole_local(p, (xdc_ir_id)i) == local) {
                         if (reread != XDC_IR_NONE) valid = false;
                         reread = (xdc_ir_id)i;
-                    }
+                    } else if (touches_local(p, (xdc_ir_id)i, local)) valid = false; /* Part of it is read. */
                     continue;
                 }
                 if (!source_effect(p, i) || private_store(p, i)) continue;
@@ -11740,7 +11833,8 @@ static bool fold_dead_stores(source_printer *p)
             if (folded_store(p, (xdc_ir_id)k)) folded = true;
             else unfolded = true;
         }
-        if (folded && !unfolded) {
+        /* A folded store may still be printed, as the assignment of a parameter. */
+        if (folded && !unfolded && (!p->options->exact_negation || reread_safe(p, (xdc_ir_id)i, xdc_ir_resolve(g, n->inputs[0]), 0))) {
             p->inline_load[i] = 1;
             p->inline_marked = true;
         }

@@ -369,6 +369,27 @@ static int value_signedness(signature_context *p, xdc_ir_id value, unsigned dept
 /* Bits that depend on what the result register held at entry, which no
  * argument put there, or on what a call without a result left in it: garbage
  * a caller must not read. */
+/* Whether two conditions are each other's opposite: 1, the same: 2. */
+static unsigned conditions_related(const xdc_ir_graph *g, xdc_ir_id a, xdc_ir_id b)
+{
+    unsigned turned = 0;
+    a = xdc_ir_resolve(g, a), b = xdc_ir_resolve(g, b);
+    for (unsigned side = 0; side < 2; side++)
+        for (unsigned steps = 0; steps < 8; steps++) {
+            const xdc_ir_node *n = g->nodes + (side ? b : a);
+            if (n->op != XDC_IR_XOR || n->type.bits != 1) break;
+            const xdc_ir_id left = xdc_ir_resolve(g, n->inputs[0]), right = xdc_ir_resolve(g, n->inputs[1]);
+            const bool on_right = g->nodes[right].op == XDC_IR_CONSTANT;
+            if (!on_right && g->nodes[left].op != XDC_IR_CONSTANT) break;
+            turned ^= g->nodes[on_right ? right : left].immediate & 1;
+            *(side ? &b : &a) = on_right ? left : right;
+        }
+    if (a == b) return turned ? 1 : 2;
+    const xdc_ir_node *x = g->nodes + a, *y = g->nodes + b;
+    if ((x->op != XDC_IR_EQ && x->op != XDC_IR_NE) || (y->op != XDC_IR_EQ && y->op != XDC_IR_NE)) return 0;
+    if (xdc_ir_resolve(g, x->inputs[0]) != xdc_ir_resolve(g, y->inputs[0]) || xdc_ir_resolve(g, x->inputs[1]) != xdc_ir_resolve(g, y->inputs[1])) return 0;
+    return (x->op != y->op) != (turned != 0) ? 1 : 2;
+}
 static uint64_t entry_garbage(signature_context *p, xdc_ir_id value, unsigned depth)
 {
     value = xdc_ir_resolve(p->g, value);
@@ -410,7 +431,16 @@ static uint64_t entry_garbage(signature_context *p, xdc_ir_id value, unsigned de
         case XDC_IR_SELECT: {
             uint64_t bits = 0;
             for (size_t i = n->op == XDC_IR_SELECT; i < n->input_count; i++)
-                if (xdc_ir_resolve(p->g, a[i]) != value) bits |= entry_garbage(p, a[i], depth + 1);
+                if (xdc_ir_resolve(p->g, a[i]) != value) {
+                    /* Two moves on opposite conditions: one of them happens. */
+                    xdc_ir_id arm = xdc_ir_resolve(p->g, a[i]);
+                    for (unsigned steps = 0; n->op == XDC_IR_SELECT && steps < 8 && p->g->nodes[arm].op == XDC_IR_SELECT; steps++) {
+                        const unsigned related = conditions_related(p->g, a[0], p->g->nodes[arm].inputs[0]);
+                        if (!related) break;
+                        arm = xdc_ir_resolve(p->g, p->g->nodes[arm].inputs[(related == 2) == (i == 1) ? 1 : 2]);
+                    }
+                    bits |= entry_garbage(p, arm, depth + 1);
+                }
             return bits & mask;
         }
         default: return 0;
