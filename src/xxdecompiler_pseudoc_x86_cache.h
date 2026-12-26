@@ -32,6 +32,9 @@ typedef struct xdc_x86_body {
 void xdc_x86_body_clear(xdc_x86_body *);
 /* Two places, the one used last first; NULL without a cache. */
 xdc_x86_body *xdc_x86_cached_bodies(xdc_x86_cache *);
+/* `address` is where a call would return to, and `next` its byte or NULL: the
+ * function ends there (or behind that one NOP), so the call never returns. */
+bool xdc_x86_nothing_follows(const xdc_x86_cache *, uint64_t address, const uint8_t *next, size_t size);
 
 /* Buffers of one callee scan: `states` has `span` elements of `element` bytes
  * and, like `marks`, is all zero when taken. Whoever clears what he set gives

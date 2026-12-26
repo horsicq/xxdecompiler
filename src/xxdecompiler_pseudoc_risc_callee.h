@@ -54,6 +54,8 @@ typedef struct xdc_risc_effect {
     bool restores;
     bool variable; /* The mark of a function of variable arguments (xxdecompiler_source.h). */
     bool adds;  /* The register written is the sum of the two read. */
+    bool tests; /* The value written is compared by the instruction itself: a counter's, whose flags are wanted. */
+    bool saves; /* SPARC: the frame register takes what the stack register held before (SAVE). */
     bool below; /* Asks whether the first register read is below the second: a carry, after a sum. */
 } xdc_risc_effect;
 /* Finding a result and its width takes other evidence on each: these say which

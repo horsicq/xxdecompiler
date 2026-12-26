@@ -10,6 +10,10 @@ void xxdecompiler_code_cache_free(xxdecompiler_code_cache *c)
 {
     (void)c;
 }
+void xxdecompiler_code_cache_ends(xxdecompiler_code_cache *c, const uint64_t *ends, size_t count)
+{
+    (void)c, (void)ends, (void)count;
+}
 #else
 #include "xxdecompiler_x86_decode.h"
 #include "xxdecompiler_pseudoc_x86_cache.h"
@@ -35,6 +39,8 @@ struct xxdecompiler_code_cache {
     cdisasm_x86_decode_flags flags[3];
     bool flags_known[3];
     xdc_x86_body bodies[2];
+    const uint64_t *ends; /* See xxdecompiler_code_cache_ends. */
+    size_t end_count;
     xdc_x86_scan_room rooms[ROOMS]; /* Free ones, states NULL where there is none. */
 };
 
@@ -57,6 +63,31 @@ void xxdecompiler_code_cache_free(xxdecompiler_code_cache *c)
     for (unsigned i = 0; i < 2; i++) xdc_x86_body_clear(c->bodies + i);
     for (unsigned i = 0; i < ROOMS; i++) room_free(c->rooms + i);
     free(c);
+}
+void xxdecompiler_code_cache_ends(xxdecompiler_code_cache *c, const uint64_t *ends, size_t count)
+{
+    if (c) c->ends = ends, c->end_count = ends ? count : 0;
+}
+static bool listed_end(const xdc_x86_cache *c, uint64_t address)
+{
+    size_t low = 0, high = c->end_count;
+    while (low < high) {
+        const size_t mid = low + (high - low) / 2;
+        if (c->ends[mid] == address) return true;
+        if (c->ends[mid] < address) low = mid + 1;
+        else high = mid;
+    }
+    return false;
+}
+bool xdc_x86_nothing_follows(const xdc_x86_cache *c, uint64_t address, const uint8_t *next, size_t size)
+{
+    if (!c || !c->end_count) return false;
+    /* A second NOP fills up a call of an import that was bound to a direct one. */
+    for (size_t i = 0; i < 3; i++) {
+        if (listed_end(c, address + i)) return true;
+        if (i >= size || next[i] != 0x90) return false;
+    }
+    return false;
 }
 static uint32_t decode(unsigned mode, uint64_t segment, const uint8_t *code, size_t size, uint64_t address, const cdisasm_x86_decode_flags *flags, cdisasm_instruction *d)
 {

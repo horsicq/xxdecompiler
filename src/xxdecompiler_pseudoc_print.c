@@ -7,6 +7,7 @@
 #include "xxdecompiler_pseudoc_float_literal.h"
 #include "xxdecompiler_pseudoc_fp_coalesce.h"
 #include "xxdecompiler_pseudoc_parameter_coalesce.h"
+#include "xxdecompiler_pseudoc_intrinsic.h"
 #include "xxdecompiler_internal.h"
 #include <ctype.h>
 #include <inttypes.h>
@@ -695,7 +696,7 @@ static bool undefined_signed_result(const source_printer *p, xdc_ir_id id)
 {
     const xdc_ir_graph *g = p->graph;
     const xdc_ir_node *n = g->nodes + id;
-    if (!display(p) || n->op != XDC_IR_CALL || n->type.kind != XDC_IR_INTEGER || n->type.is_signed || n->type.bits < 8) return false;
+    if (!display(p) || n->op != XDC_IR_CALL || n->intrinsic || n->type.kind != XDC_IR_INTEGER || n->type.is_signed || n->type.bits < 8) return false;
     for (size_t i = 0; i < p->options->callee_count; i++)
         if (p->options->callees[i].address == n->immediate && p->options->callees[i].result_type != XDC_TYPE_NONE) return false;
     xdc_ir_id carriers[8];
@@ -3560,6 +3561,7 @@ static bool string_runs(source_printer *p)
         if (value == XDC_IR_NONE || p->ast.expressions[value].op != XDC_IR_CONSTANT || !string_address(p, (xdc_ir_id)i, &base, &where)) continue;
         xdc_ast_id pointer = where.pointer;
         unsigned element = where.element;
+        if (g->big_endian && element > 1) continue; /* The text is read least significant byte first. */
         string_run run;
         memset(&run, 0, sizeof(run));
         run.pointer = pointer;
@@ -3598,7 +3600,7 @@ static bool string_runs(source_printer *p)
                 }
                 uint64_t data = p->ast.expressions[stored].immediate;
                 for (unsigned b = 0; b < bytes; b++) {
-                    run.data[at + 128 + b] = (unsigned char)(data >> (8 * b));
+                    run.data[at + 128 + b] = (unsigned char)(data >> (8 * (g->big_endian ? bytes - 1 - b : b)));
                     written[at + 128 + b] = 1;
                 }
                 if (at < low) low = at;
@@ -3756,6 +3758,7 @@ static bool string_statement(source_printer *p, const string_run *run, unsigned 
     uint64_t count = run->element == 2 ? run->length : run->length / run->element;
     return xdc_append(&p->text, ",") && print_string_literal(p, run) && xdc_append(&p->text, ",") && small_count(p, count) && xdc_append(&p->text, ");\n");
 }
+static unsigned piece_shift(const source_printer *p, const split_piece *piece, unsigned bits);
 static bool split_plans(source_printer *p)
 {
     const xdc_ir_graph *g = p->graph;
@@ -3818,7 +3821,7 @@ static bool split_plans(source_printer *p)
         } else {
             bool sliced = true;
             for (unsigned k = 0; sliced && k < plan.count; k++) {
-                plan.values[k] = ast_slice(p, stored, plan.pieces[k].offset * 8, plan.pieces[k].bits, 0);
+                plan.values[k] = ast_slice(p, stored, piece_shift(p, plan.pieces + k, bits), plan.pieces[k].bits, 0);
                 sliced = plan.values[k] != XDC_IR_NONE;
             }
             if (!sliced) continue;
@@ -3841,6 +3844,12 @@ static const split_plan *store_split(const source_printer *p, xdc_ir_id store)
         if (p->splits[i].store == store) return p->splits + i;
     return NULL;
 }
+/* Where the bits of a member are in a stored value of `bits`. */
+static unsigned piece_shift(const source_printer *p, const split_piece *piece, unsigned bits)
+{
+    const unsigned at = (unsigned)piece->offset * 8;
+    return p->graph->big_endian ? bits - at - piece->bits : at;
+}
 static bool split_store(source_printer *p, const split_plan *plan, unsigned level)
 {
     const xdc_ir_node *n = p->graph->nodes + plan->store;
@@ -3861,7 +3870,7 @@ static bool split_store(source_printer *p, const split_plan *plan, unsigned leve
         bool ok;
         if (plan->values[0] != XDC_IR_NONE && plan->source == XDC_IR_NONE && plan->values[k] != XDC_IR_NONE) ok = expression(p, plan->values[k], 0, piece->type, 0);
         else if (plan->source == XDC_IR_NONE) {
-            uint64_t slice = (constant >> (piece->offset * 8)) & xdc_pc_width_mask(piece->bits);
+            uint64_t slice = (constant >> piece_shift(p, piece, p->graph->nodes[n->inputs[2]].type.bits)) & xdc_pc_width_mask(piece->bits);
             ok = expression(p, xdc_ast_literal(&p->ast, piece->type, slice), 0, piece->type, 0);
         } else if (k && temps) ok = xdc_append(&p->text, plan->temps[k]);
         else ok = lvalue(p, address_plus(p, plan->source, piece->offset), piece->type, 0);
@@ -4041,7 +4050,7 @@ static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_ty
         }
         /* A call's result kept in a variable has the type that was declared. */
         else if (p->options->exact_negation && e->source < p->graph->node_count &&
-                 (p->graph->nodes[e->source].op == XDC_IR_CALL || p->graph->nodes[e->source].op == XDC_IR_LOAD || (p->explicit_value && p->explicit_value[e->source]))) {
+                 (p->graph->nodes[e->source].op == XDC_IR_CALL || (p->graph->nodes[e->source].op == XDC_IR_LOAD && !p->inline_load[e->source]) || (p->explicit_value && p->explicit_value[e->source]))) {
             const xdc_ir_type declared = node_type(p, e->source);
             if (declared.kind == XDC_IR_INTEGER && declared.bits == e->type.bits) *out = declared;
         }
@@ -4072,8 +4081,8 @@ static bool declared_expression_type(source_printer *p, xdc_ast_id id, xdc_ir_ty
         return true;
     }
     if (e->op == XDC_IR_LOAD) {
-        /* One kept in a variable has the type that was declared. */
-        if (p->options->exact_negation && e->source < p->graph->node_count && !p->inline_load[e->source] && p->graph->nodes[e->source].op == XDC_IR_LOAD) {
+        /* A read kept in a variable has the type that was declared for it. */
+        if (p->options->exact_negation && e->source < p->graph->node_count && p->graph->nodes[e->source].op == XDC_IR_LOAD && p->needed[e->source] && !p->inline_load[e->source]) {
             const xdc_ir_type declared = node_type(p, e->source);
             if (declared.kind == XDC_IR_INTEGER && declared.bits == e->type.bits) *out = declared;
             return true;
@@ -6436,7 +6445,8 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
                         const xdc_ast_expression *b = p->ast.expressions + leaf;
                         ok = count ? expression(p, leaf, 15, node_type(p, b->source), 1) && xdc_printf(&p->text, "[%lld]", (long long)count)
                                    : xdc_append(&p->text, "*") && expression(p, leaf, 13, node_type(p, b->source), 1);
-                    } else ok = local ? xdc_append(&p->text, local->name) : expression(p, argument, 0, p->graph->nodes[n->inputs[arg]].type, 0);
+                    } else if (arg == 1 && xdc_intrinsic_pointer(n->intrinsic)) ok = xdc_append(&p->text, xdc_intrinsic_pointer(n->intrinsic)) && expression(p, argument, 13, p->graph->nodes[n->inputs[arg]].type, 0);
+                    else ok = local ? xdc_append(&p->text, local->name) : expression(p, argument, 0, p->graph->nodes[n->inputs[arg]].type, 0);
                     p->untyped_argument = false;
                 }
             }
@@ -7413,6 +7423,18 @@ static int structured_loop_general(source_printer *, uint32_t, uint32_t, unsigne
 static int structured_chain(source_printer *, uint32_t, uint32_t, unsigned, unsigned);
 static bool pure_return_arm(source_printer *, uint32_t, uint32_t, xdc_ast_id *, bool);
 static bool print_return_value(source_printer *, xdc_ast_id, uint32_t, unsigned);
+/* The value a for clause stores in an object of type t: integer-carried bits
+ * put in an IEEE object keep their pattern, as in a store statement. */
+static bool print_stored(source_printer *p, xdc_ir_id value, xdc_ir_type t)
+{
+    if (t.kind != XDC_IR_FLOAT || p->graph->nodes[value].type.kind == XDC_IR_FLOAT) return print_value(p, value, t);
+    const xdc_ast_id stored = value_ast(p, value);
+    if (stored >= p->ast.count) return false;
+    const xdc_ast_expression e = p->ast.expressions[stored];
+    if (e.op == XDC_IR_BITCAST && equal_source_type(p->ast.expressions[e.inputs[0]].type, t)) return expression(p, e.inputs[0], 0, t, 0);
+    if (e.op == XDC_IR_CONSTANT) return float_bits_literal(p, e.immediate, t.bits);
+    return xdc_printf(&p->text, "FLOAT%u_BITS(", t.bits / 8) && print_value(p, value, p->graph->nodes[value].type) && xdc_append(&p->text, ")");
+}
 static int structured_loop(source_printer *p, uint32_t index, uint32_t stop, unsigned level, unsigned depth, uint32_t from)
 {
     const xdc_loop *loop = p->loops.loops + index;
@@ -7545,7 +7567,7 @@ static int structured_loop(source_printer *p, uint32_t index, uint32_t stop, uns
             if (k && (!xdc_append(&p->text, "; ") || !expression(p, condition, 0, integer_type(1, false), 0) || !xdc_append(&p->text, "; "))) return -1;
             if (!lvalue(p, value_ast(p, st->inputs[1]), t, 0) || !xdc_append(&p->text, " = ")) return -1;
             p->pointer_destination = pointer_slot_type(p, value_ast(p, st->inputs[1]), t);
-            bool stored = print_value(p, st->inputs[2], t);
+            bool stored = print_stored(p, st->inputs[2], t);
             p->pointer_destination = XDC_TYPE_NONE;
             if (!stored) return -1;
         }
@@ -8249,7 +8271,7 @@ static int structured_loop_general(source_printer *p, uint32_t index, uint32_t s
                 xdc_ir_type t = memory_type(p, value_ast(p, st->inputs[1]), g->nodes[st->inputs[2]].type);
                 if (!lvalue(p, value_ast(p, st->inputs[1]), t, 0) || !xdc_append(&p->text, " = ")) return -1;
                 p->pointer_destination = pointer_slot_type(p, value_ast(p, st->inputs[1]), t);
-                bool stored = print_value(p, st->inputs[2], t);
+                bool stored = print_stored(p, st->inputs[2], t);
                 p->pointer_destination = XDC_TYPE_NONE;
                 if (!stored) return -1;
             }
@@ -10692,6 +10714,10 @@ static bool declarations(source_printer *p)
                 earlier = true;
             }
             if (earlier) continue;
+            if (n->intrinsic) { /* The compiler's own: a header states it, not this file. */
+                if (!xdc_printf(&p->text, "/* %s: %s. */\n", n->name, xdc_intrinsic_note(n->intrinsic))) return false;
+                continue;
+            }
             char *name = xdc_identifier(n->name, XXDECOMPILER_C);
             if (!name) return fail(p, "callee declaration allocation", (xdc_ir_id)i);
             size_t hidden = binding && binding->indirect_result ? 1 : 0;

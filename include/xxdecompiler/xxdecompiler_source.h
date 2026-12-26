@@ -497,6 +497,11 @@ typedef struct xxdecompiler_source_function {
 typedef struct xxdecompiler_code_cache xxdecompiler_code_cache;
 xxdecompiler_code_cache *xxdecompiler_code_cache_create(void);
 void xxdecompiler_code_cache_free(xxdecompiler_code_cache *cache);
+/* The addresses, ascending, one past the last byte of every function whose
+ * extent the image states (an exception table, symbol sizes). A function that
+ * ends in a call, or in a call and one NOP, never gets control back from it.
+ * The list is not copied and must outlive the cache's use. */
+void xxdecompiler_code_cache_ends(xxdecompiler_code_cache *cache, const uint64_t *ends, size_t count);
 
 /* All inputs are borrowed for this call. Initialize result to zero and free it
  * with xxdecompiler_result_free before reuse. The three resource limits in

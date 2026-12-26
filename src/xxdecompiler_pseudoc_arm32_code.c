@@ -1610,6 +1610,24 @@ bool xdc_arm32_site_scan(const xdc_arm32_code *c, uint32_t entry, uint32_t site,
     return ok;
 }
 
+/* Whether `reg`, just made the stack pointer by the instruction before `at`,
+ * serves only to store words there before the next call. */
+static bool calls_outgoing(const void *w, uint32_t at, unsigned reg)
+{
+    for (unsigned step = 0; step < 16; step++) {
+        xdc_risc_effect e;
+        memset(&e, 0, sizeof(e));
+        if (!walk_effect(w, at, &e) || e.conditional || !e.size) return false;
+        if (e.kind == XDC_RISC_CALL || e.kind == XDC_RISC_CALL_REG) return reg > 3 && !(e.kind == XDC_RISC_CALL_REG && e.read[0].reg == reg);
+        if (e.kind != XDC_RISC_PLAIN) return false;
+        for (unsigned i = 0; i < e.read_count; i++)
+            if (e.read[i].reg == reg && (!e.memory || e.load || e.base != reg || e.read[i].stored)) return false;
+        for (unsigned i = 0; i < e.write_count; i++)
+            if (e.write[i].reg == reg) return true;
+        at += e.size;
+    }
+    return false;
+}
 typedef struct calls_place {
     uint32_t address;
     int32_t at[16];
@@ -1705,7 +1723,7 @@ bool xdc_arm32_find_calls(const xdc_arm32_code *c, uint32_t entry, size_t size, 
             if (e.moves && from != CALLS_UNKNOWN) {
                 const int64_t sum = from + (int64_t)(int32_t)(uint32_t)e.by;
                 p.at[e.to] = sum >= -0x10000000 && sum <= 0x10000000 ? (int32_t)sum : CALLS_UNKNOWN;
-                if (e.to != 13 && e.to != frame && e.to != e.from && sum < 0 && sum >= -4 * CALLS_WORDS) pointed[(-sum + 3) / 4 - 1] = 1;
+                if (e.to != 13 && e.to != frame && e.to != e.from && sum < 0 && sum >= -4 * CALLS_WORDS && !(e.from == 13 && !e.by && !e.conditional && calls_outgoing(&w, at + e.size, e.to))) pointed[(-sum + 3) / 4 - 1] = 1;
             }
             p.address += e.size;
         }

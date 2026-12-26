@@ -164,6 +164,7 @@ typedef struct xdc_x64_input {
     /* C semantics of a compiler's own output: a divide's faulting inputs are
      * the ones the source leaves undefined. */
     bool c_division;
+    bool windows_thread; /* A Windows program: FS (x86-32) or GS (x64) leads to the thread's block. */
     bool xmm_result; /* x86-32 __vectorcall, as in xdc_x64_callee. */
     const uint64_t *room; /* x86-32 pushes that only make room for a local. */
     size_t room_count;

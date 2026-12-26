@@ -140,6 +140,7 @@ bool xdc_risc_call_prototype(const xdc_risc_image *, uint64_t entry, size_t size
 typedef struct xdc_risc_indirect {
     uint64_t address;
     unsigned slot;
+    bool stacked; /* It leaves arguments on the stack. */
 } xdc_risc_indirect;
 bool xdc_risc_indirect_sites(const xdc_risc_image *, uint64_t entry, size_t size, xdc_risc_indirect *, size_t capacity, size_t *count);
 bool xdc_risc_site_at(const xdc_risc_image *, uint64_t entry, uint64_t site, xdc_risc_site *);

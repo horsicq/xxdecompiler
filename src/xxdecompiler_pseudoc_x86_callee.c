@@ -1371,6 +1371,7 @@ static bool step(scan *s, size_t at)
     if (s->out && length == 7 && !memcmp(s->image->code + offset, variable, 7)) s->out->passes_variable = true;
     unsigned bits;
     bool wide;
+    if (word != 16 && d.name_id == CDISASM_X86_NAME_INT && d.operand_count && d.opcode[0].imm == 0x29) read_gpr(s, &state, 1, 32, false); /* __fastfail(ECX) */
     if (d.name_id == CDISASM_X86_NAME_INT3 || d.name_id == CDISASM_X86_NAME_UD2 || (d.name_id == CDISASM_X86_NAME_INT && d.operand_count && d.opcode[0].imm == 0x29)) return true;
     /* The far frame of Windows: INC BP before PUSH BP / MOV BP, SP marks the
      * saved word for the stack walker and takes no value from the caller. */
@@ -1569,6 +1570,8 @@ static bool step(scan *s, size_t at)
     if (d.name_id == CDISASM_X86_NAME_CALL) state.bounded = 0;
     if (d.name_id == CDISASM_X86_NAME_CALL && state.held && !callee_saved(s, state.held - 1)) state.held = 0;
     if (d.name_id == CDISASM_X86_NAME_CALL) {
+        const bool last = word != 16 && next >= s->image->address && xdc_x86_nothing_follows(s->image->cache, next, s->image->code + (next - s->image->address),
+                                                                                                              next - s->image->address < s->image->size ? s->image->size - (size_t)(next - s->image->address) : 0);
         if (direct_target(&d, &target)) {
             uint64_t cookie;
             /* The check of a stack cookie leaves the result alone. */
@@ -1606,7 +1609,7 @@ static bool step(scan *s, size_t at)
                 if (word == 32 && x87 != DEPTH_UNKNOWN) state.x87 = x87 + real;
             }
         }
-        enqueue(s, next, &state);
+        if (!last) enqueue(s, next, &state);
         return true;
     }
     if (d.opcode_groups & CDISASM_GROUP_JUMP) {
@@ -1800,7 +1803,11 @@ static bool step(scan *s, size_t at)
     const bool real_described = word == 16 && (d.name_id == CDISASM_X86_NAME_CBW || d.name_id == CDISASM_X86_NAME_CWD ||
                                                ((d.name_id == CDISASM_X86_NAME_LODSB || d.name_id == CDISASM_X86_NAME_LODSW) &&
                                                 !(d.opcode_flags & (CDISASM_PREFIX_REP | CDISASM_PREFIX_REPNE))));
-    if (s->out && undescribed(&d) && !real_described) {
+    /* CMPXCHG takes its comparand in the accumulator and leaves there what the
+     * memory held; RDTSC and XGETBV give EDX:EAX. */
+    const bool swaps = word != 16 && d.operand_count == 2 && d.name_id == CDISASM_X86_NAME_CMPXCHG, wide_swap = word != 16 && d.name_id == CDISASM_X86_NAME_CMPXCHG8B,
+               pair = word != 16 && (d.name_id == CDISASM_X86_NAME_RDTSC || d.name_id == CDISASM_X86_NAME_XGETBV);
+    if (s->out && undescribed(&d) && !real_described && !swaps && !wide_swap && !pair) {
         s->out->complete = false, s->out->stack_open = true;
         open_registers(s, &state, UINT32_MAX);
     }
@@ -1864,6 +1871,15 @@ static bool step(scan *s, size_t at)
             break;
         case CDISASM_X86_NAME_MOVSD:
             if (string_form(&d) && (d.opcode_flags & (CDISASM_PREFIX_REP | CDISASM_PREFIX_REPNE))) read_gpr(s, &state, 1, word, false);
+            break;
+        case CDISASM_X86_NAME_CMPXCHG:
+            if (swaps) read_gpr(s, &state, 0, d.opcode[0].size * 8u, false), used(&state, 0);
+            break;
+        case CDISASM_X86_NAME_CMPXCHG8B:
+            for (int r = 0; wide_swap && r < 4; r++) read_gpr(s, &state, r, 32, false), used(&state, r);
+            break;
+        case CDISASM_X86_NAME_XGETBV:
+            if (pair) read_gpr(s, &state, 1, 32, false);
             break;
         case CDISASM_X86_NAME_CPUID:
             read_gpr(s, &state, 0, 32, false);
@@ -2001,6 +2017,16 @@ static bool step(scan *s, size_t at)
                 leave(&state, 0, LEFT_VALUE, size == 64 ? 64 : 32);
                 leave(&state, 1, divide ? LEFT_JUNK : LEFT_VALUE, size == 64 ? 64 : 32);
             }
+            break;
+        case CDISASM_X86_NAME_CMPXCHG:
+            if (swaps) write_gpr(s, &state, 0, d.opcode[0].size * 8u), leave(&state, 0, LEFT_VALUE, d.opcode[0].size == 8 ? 64 : 32);
+            break;
+        case CDISASM_X86_NAME_CMPXCHG8B:
+        case CDISASM_X86_NAME_RDTSC:
+        case CDISASM_X86_NAME_XGETBV:
+            if (!wide_swap && !pair) break;
+            write_gpr(s, &state, 0, 32), write_gpr(s, &state, 2, 32);
+            leave(&state, 0, LEFT_VALUE, 32), leave(&state, 1, LEFT_VALUE, 32);
             break;
         default: break;
     }

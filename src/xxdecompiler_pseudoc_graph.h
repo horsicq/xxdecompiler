@@ -118,6 +118,7 @@ typedef struct xdc_ir_node {
     unsigned effects;
     bool does_not_return; /* Explicit CALL contract; never inferred from a later unreachable edge. */
     bool indirect_call;   /* CALL through a computed target: its last input is the target address. */
+    unsigned char intrinsic; /* CALL of a compiler's own function (xdc_intrinsic), or 0. */
     xdc_pc_bitvector facts;
     bool facts_reached;
     xdc_ir_id replacement; /* NONE, or a proven identical value. */

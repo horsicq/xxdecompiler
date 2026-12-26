@@ -114,6 +114,8 @@ add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/x
     src/xxdecompiler_pseudoc_fp_coalesce.c
     src/xxdecompiler_pseudoc_parameter_coalesce.c
     src/xxdecompiler_pseudoc_jumptable.c
+    src/xxdecompiler_pseudoc_intrinsic.c
+    src/xxdecompiler_pseudoc_x86_handler.c
     src/xxdecompiler_pseudoc_names.c
     src/xxdecompiler_pseudoc_memory.c
     src/xxdecompiler_pseudoc_stack.c

@@ -231,7 +231,7 @@ static bool stack_blocks(stack_analysis *a)
         uint32_t block = n->block;
         if (n->op != XDC_IR_PHI && (n->origin.address & a->contract.physical_address_mask) != (g->blocks[block].address & a->contract.physical_address_mask))
             return stack_error(a, "stack proof requires one atomic instruction per block");
-        if (n->op == XDC_IR_CALL) {
+        if (n->op == XDC_IR_CALL && !n->intrinsic) { /* An intrinsic is one instruction, which leaves the stack alone. */
             if (p->entry_bytes[block] != p->exit_bytes[block] && !(a->contract.reuse_storage && p->exit_bytes[block] < p->entry_bytes[block])) return stack_error(a, "call and SP write share one instruction block");
             if (a->contract.tail_calls && !p->entry_bytes[block] && !p->exit_bytes[block] && g->blocks[block].terminator == XDC_IR_RETURN) continue;
             if (p->entry_bytes[block] < common) common = p->entry_bytes[block];
@@ -370,7 +370,7 @@ static bool stack_reuse(stack_analysis *a, bool calls)
         for (size_t b = 0; b < g->block_count; b++) first[b] = UINT32_MAX;
         for (size_t i = g->node_count; i-- > 0;) {
             const xdc_ir_node *n = g->nodes + i;
-            if (n->op == XDC_IR_CALL && n->block != XDC_IR_NONE) called[n->block] = 1;
+            if (n->op == XDC_IR_CALL && !n->intrinsic && n->block != XDC_IR_NONE) called[n->block] = 1;
             if ((n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
             next[i] = first[n->block];
             first[n->block] = (uint32_t)i;
@@ -556,7 +556,7 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
     if (ok && a.contract.reuse_storage && p->call_count > 1 && !a.contract.home_bytes && p->has_frame) {
         uint64_t deepest = 0;
         for (size_t i = 0; i < g->node_count; i++)
-            if (g->nodes[i].op == XDC_IR_CALL && g->nodes[i].block != XDC_IR_NONE && g->blocks[g->nodes[i].block].reachable && p->entry_bytes[g->nodes[i].block] > deepest)
+            if (g->nodes[i].op == XDC_IR_CALL && !g->nodes[i].intrinsic && g->nodes[i].block != XDC_IR_NONE && g->blocks[g->nodes[i].block].reachable && p->entry_bytes[g->nodes[i].block] > deepest)
                 deepest = p->entry_bytes[g->nodes[i].block];
         /* One object of all the frame's bytes has those pushed below every call too. */
         const uint64_t mask = xdc_pc_width_mask(a.contract.address_bits), sign = UINT64_C(1) << (a.contract.address_bits - 1);

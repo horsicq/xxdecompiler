@@ -1248,7 +1248,8 @@ static int branch_side(const xdc_ir_graph *g, uint32_t branch, uint32_t block)
     int side = -1;
     for (unsigned k = 0; k < 2; k++) {
         uint32_t s = b->successors[k];
-        bool via = s == block || (g->blocks[s].predecessor_count == 1 && xdc_ir_dominates(g, s, block));
+        /* A block the other side enters as well is on neither. */
+        bool via = g->blocks[s].predecessor_count == 1 && (s == block || xdc_ir_dominates(g, s, block));
         if (via) {
             if (side >= 0) return -1;
             side = (int)k;
