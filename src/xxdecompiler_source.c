@@ -1658,6 +1658,45 @@ static bool source_only_argument(const xdc_ir_graph *g, xdc_ir_id load)
 }
 /* No path from the entry stores to these bytes of the frame before the read,
  * so it gives what earlier calls left there: C has no such value. */
+/* Whether what the load gives goes nowhere but back to its own stack slot,
+ * which no other load reads: Microsoft C 5.1 keeps a variable in a register,
+ * loads it before its first use and stores it at the end. */
+static bool source_only_stored_back(xdc_memory *memory, const xdc_ir_graph *g, xdc_ir_id load, const xdc_memory_proof *proof)
+{
+    const unsigned bytes = g->nodes[load].type.bits / 8;
+    const uint64_t mask = xdc_pc_width_mask(proof->address.bits);
+    unsigned char *carries = calloc(g->node_count, 1);
+    bool only = carries != NULL, changed = true;
+    if (only) carries[xdc_ir_resolve(g, load)] = 1;
+    while (only && changed) {
+        changed = false;
+        for (size_t i = 0; only && i < g->node_count; i++) {
+            const xdc_ir_node *n = g->nodes + i;
+            if (carries[i] || xdc_ir_resolve(g, (xdc_ir_id)i) != i || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
+            for (size_t k = 0; only && k < n->input_count; k++) {
+                if (!carries[xdc_ir_resolve(g, n->inputs[k])]) continue;
+                if (n->op == XDC_IR_PHI) carries[i] = 1, changed = true;
+                else {
+                    xdc_memory_address at;
+                    only = n->op == XDC_IR_STORE && k == 2 && g->nodes[n->inputs[2]].type.bits / 8 == bytes && xdc_memory_resolve_address(memory, n->inputs[1], &at) &&
+                           at.kind == XDC_MEMORY_STACK_RELATIVE && at.base == proof->address.base && ((at.offset - proof->address.offset) & mask) == 0;
+                }
+            }
+        }
+    }
+    for (size_t i = 0; only && i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        xdc_memory_address at;
+        if (n->op != XDC_IR_LOAD || i == load || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
+        /* The slot is not exposed (source_unset_read): a pointer never reads it. */
+        if (xdc_memory_resolve_address(memory, n->inputs[1], &at) && at.kind == XDC_MEMORY_STACK_RELATIVE)
+            only = at.base == proof->address.base && ((at.offset - proof->address.offset) & mask) >= bytes && ((proof->address.offset - at.offset) & mask) >= n->type.bits / 8;
+    }
+    for (uint32_t b = 0; only && b < g->block_count; b++)
+        if (g->blocks[b].reachable && ((g->blocks[b].result != XDC_IR_NONE && carries[xdc_ir_resolve(g, g->blocks[b].result)]) || (g->blocks[b].condition != XDC_IR_NONE && carries[xdc_ir_resolve(g, g->blocks[b].condition)]))) only = false;
+    free(carries);
+    return only;
+}
 static bool source_unset_read(xdc_memory *memory, const xdc_ir_graph *g, xdc_ir_id load, const xdc_memory_proof *proof)
 {
     const unsigned bytes = g->nodes[load].type.bits / 8;
@@ -1723,7 +1762,7 @@ static bool source_local_storage(const source_objects *objects, const xdc_ir_gra
             (!stack->accesses[i].allocated || !proof.private_frame || (!proof.initialized && !implicit)))
             if (!display || source_value_used(g, (xdc_ir_id)i)) error = "remaining local storage read is not proven initialized";
         if (!error && c_mode && implicit && !caller_area && proof.address.kind == XDC_MEMORY_STACK_RELATIVE && source_unset_read(&memory, g, (xdc_ir_id)i, &proof) &&
-            source_value_used(g, (xdc_ir_id)i) && !source_only_argument(g, (xdc_ir_id)i))
+            source_value_used(g, (xdc_ir_id)i) && !source_only_argument(g, (xdc_ir_id)i) && !source_only_stored_back(&memory, g, (xdc_ir_id)i, &proof))
             error = "read of a stack variable that nothing has set";
     }
     xdc_memory_free(&memory);
