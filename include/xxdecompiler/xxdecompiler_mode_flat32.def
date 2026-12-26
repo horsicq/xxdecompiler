@@ -1,0 +1,40 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * 32-bit C for systems other than Windows and Linux:
+ * XDM_FLAT32(id, name, system, compiler, optimization, version).
+ * GO32: DJGPP, GCC for DOS (COFF behind the go32 stub); 295 is GCC 2.95.3,
+ * 346 is 3.4.6, 494 is 4.9.4, 930 is 9.3.0 and 1220 is 12.2.0. OS2: EMX 0.9d,
+ * GCC 2.8.1 for OS/2 and DOS (LX behind the emx stub). Programs of Open
+ * Watcom for DOS extenders and OS/2 (LE, LX) take the x86_watcom modes: the
+ * code is the same. Append only, as xxdecompiler_mode_msvc.def. */
+XDM_FLAT32(X86_DJGPP_C_O0_1220, "x86_djgpp_c_o0_1220", GO32, GCC, OD, 1220)
+XDM_FLAT32(X86_DJGPP_C_O1_1220, "x86_djgpp_c_o1_1220", GO32, GCC, O1, 1220)
+XDM_FLAT32(X86_DJGPP_C_O2_1220, "x86_djgpp_c_o2_1220", GO32, GCC, O2, 1220)
+XDM_FLAT32(X86_DJGPP_C_O3_1220, "x86_djgpp_c_o3_1220", GO32, GCC, O2, 1220)
+XDM_FLAT32(X86_DJGPP_C_OS_1220, "x86_djgpp_c_os_1220", GO32, GCC, O1, 1220)
+XDM_FLAT32(X86_DJGPP_C_OG_1220, "x86_djgpp_c_og_1220", GO32, GCC, O1, 1220)
+XDM_FLAT32(X86_DJGPP_C_O0_0295, "x86_djgpp_c_o0_0295", GO32, GCC, OD, 295)
+XDM_FLAT32(X86_DJGPP_C_O1_0295, "x86_djgpp_c_o1_0295", GO32, GCC, O1, 295)
+XDM_FLAT32(X86_DJGPP_C_O2_0295, "x86_djgpp_c_o2_0295", GO32, GCC, O2, 295)
+XDM_FLAT32(X86_DJGPP_C_O3_0295, "x86_djgpp_c_o3_0295", GO32, GCC, O2, 295)
+XDM_FLAT32(X86_DJGPP_C_OS_0295, "x86_djgpp_c_os_0295", GO32, GCC, O1, 295)
+XDM_FLAT32(X86_DJGPP_C_O0_0346, "x86_djgpp_c_o0_0346", GO32, GCC, OD, 346)
+XDM_FLAT32(X86_DJGPP_C_O1_0346, "x86_djgpp_c_o1_0346", GO32, GCC, O1, 346)
+XDM_FLAT32(X86_DJGPP_C_O2_0346, "x86_djgpp_c_o2_0346", GO32, GCC, O2, 346)
+XDM_FLAT32(X86_DJGPP_C_O3_0346, "x86_djgpp_c_o3_0346", GO32, GCC, O2, 346)
+XDM_FLAT32(X86_DJGPP_C_OS_0346, "x86_djgpp_c_os_0346", GO32, GCC, O1, 346)
+XDM_FLAT32(X86_DJGPP_C_O0_0494, "x86_djgpp_c_o0_0494", GO32, GCC, OD, 494)
+XDM_FLAT32(X86_DJGPP_C_O1_0494, "x86_djgpp_c_o1_0494", GO32, GCC, O1, 494)
+XDM_FLAT32(X86_DJGPP_C_O2_0494, "x86_djgpp_c_o2_0494", GO32, GCC, O2, 494)
+XDM_FLAT32(X86_DJGPP_C_O3_0494, "x86_djgpp_c_o3_0494", GO32, GCC, O2, 494)
+XDM_FLAT32(X86_DJGPP_C_OS_0494, "x86_djgpp_c_os_0494", GO32, GCC, O1, 494)
+XDM_FLAT32(X86_DJGPP_C_OG_0494, "x86_djgpp_c_og_0494", GO32, GCC, O1, 494)
+XDM_FLAT32(X86_DJGPP_C_O0_0930, "x86_djgpp_c_o0_0930", GO32, GCC, OD, 930)
+XDM_FLAT32(X86_DJGPP_C_O1_0930, "x86_djgpp_c_o1_0930", GO32, GCC, O1, 930)
+XDM_FLAT32(X86_DJGPP_C_O2_0930, "x86_djgpp_c_o2_0930", GO32, GCC, O2, 930)
+XDM_FLAT32(X86_DJGPP_C_O3_0930, "x86_djgpp_c_o3_0930", GO32, GCC, O2, 930)
+XDM_FLAT32(X86_DJGPP_C_OS_0930, "x86_djgpp_c_os_0930", GO32, GCC, O1, 930)
+XDM_FLAT32(X86_DJGPP_C_OG_0930, "x86_djgpp_c_og_0930", GO32, GCC, O1, 930)
+XDM_FLAT32(X86_EMX_C_O0_281, "x86_emx_c_o0_281", OS2, GCC, OD, 281)
+XDM_FLAT32(X86_EMX_C_O1_281, "x86_emx_c_o1_281", OS2, GCC, O1, 281)
+XDM_FLAT32(X86_EMX_C_O2_281, "x86_emx_c_o2_281", OS2, GCC, O2, 281)
