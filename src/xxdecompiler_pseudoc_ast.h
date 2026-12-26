@@ -64,6 +64,12 @@ typedef struct xdc_ast {
     /* A whole-value byte reversal stays one XDC_AST_BYTESWAP (big-endian
      * memory of a 68000 program) instead of an OR of shifted bytes. */
     bool byte_swaps;
+    /* Owned: value maps of contextual constructions, all XDC_IR_NONE between
+     * two of them, and the entries set, those of the innermost one last. */
+    xdc_ast_id **maps;
+    size_t map_count, map_room, map_free; /* maps[0..map_free) are unused. */
+    xdc_ir_id *mapped;
+    size_t mapped_count, mapped_room;
 } xdc_ast;
 bool xdc_ast_init(xdc_ast *, const xdc_ir_graph *, size_t limit);
 void xdc_ast_free(xdc_ast *);

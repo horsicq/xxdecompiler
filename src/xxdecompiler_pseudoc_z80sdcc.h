@@ -39,9 +39,12 @@
  * The stack. The stack pointer and every address made from it (LD HL,n;
  * ADD HL,SP; the frame pointer IX) are followed through the instructions, so
  * each access of the frame is a cell at a fixed distance from the incoming
- * stack pointer. A frame address is never a number of the program in this
- * model: a function that uses one as a value (passes it, stores it, indexes
- * it with a value that is not constant) is refused. A function may remove its
+ * stack pointer. A frame address is no number of the program
+ * as long as every use of it is such an access. A function that uses one as a
+ * value (passes it, stores it, walks it through an array of the frame) is
+ * lifted again with its frame in memory: the frame is then an object at
+ * the stack pointer of the graph, its bytes are read and written there, and
+ * its address is a 16-bit number like any other. A function may remove its
  * arguments itself (POP HL; POP AF; JP (HL)): the return address is followed
  * as such.
  *
@@ -49,7 +52,14 @@
  * it calls: the registers and the stack bytes it reads before it writes them
  * are its arguments, the bytes it removes from the stack are known, and of
  * the registers it writes those the caller goes on to read are its result
- * (A, DE or HL:DE; anything else is refused). */
+ * (A, DE or HL:DE; anything else is refused).
+ *
+ * A call through a register. Nobody knows what the function called takes, so
+ * it is given every place an argument may be in, as the machine has it there,
+ * after the target itself, and its result is as wide as one can be. Only the
+ * function itself may have such a call; a callee that has one is refused.
+ * What was pushed right before it and is not read again may be arguments too
+ * and is given as well. */
 #define XDC_ZS_MEMORY UINT32_C(0x21000000)
 typedef struct xdc_zs_image {
     const uint8_t *code, *valid;
@@ -61,9 +71,11 @@ enum { XDC_ZS_IN_A, XDC_ZS_IN_HL, XDC_ZS_IN_DE, XDC_ZS_IN_BC, XDC_ZS_IN_IY, XDC_
 typedef struct xdc_zs_signature {
     unsigned count;
     uint8_t where[16];
-    unsigned result; /* 0, 8 (A), 16 (DE) or 32 (HL:DE). */
+    unsigned result; /* 0, 8 (A), 16 (DE), 32 (HL:DE), or where the body does not say which: 24 (DE or A) or 40 (HL:DE or A). */
     bool complete;
 } xdc_zs_signature;
+/* The target of a call through a pair: this and the address of the instruction, beyond all memory. */
+#define XDC_ZS_INDIRECT 0x100000u
 /* A function the body calls, as the caller sees it. */
 typedef struct xdc_zs_call {
     uint64_t target;
@@ -71,7 +83,8 @@ typedef struct xdc_zs_call {
     unsigned stack_bytes;     /* Bytes above its return address that it reads. */
     int pop;                  /* Bytes it removes beyond the return address. */
     bool returns;
-    unsigned result_bits;     /* What the callers read of it: 0, 8, 16 or 32. */
+    unsigned result_bits;     /* What the callers read of it: 0, 8, 16 or 32; 64: HL:DE, and A from bit 32. */
+    bool indirect;            /* Through a pair, its first argument, which is the address of the function called. */
     unsigned count;
     uint8_t where[16], bits[16]; /* Each argument: where it is, and 8 or 16 bits. */
 } xdc_zs_call;
@@ -80,8 +93,8 @@ typedef struct xdc_zs_input {
     xdc_zs_image image; /* The whole program. */
 } xdc_zs_input;
 /* The bytes of the frame are variables of the graph, one each, from
- * XDC_ZS_FRAME0 on: no address of the frame is a value, so nothing else
- * reaches them. A frame deeper than XDC_ZS_FRAME_LOW is refused. */
+ * XDC_ZS_FRAME0 on, where no address of the frame is a value, so nothing else
+ * reaches them; else they are bytes of memory. A frame deeper than XDC_ZS_FRAME_LOW is refused. */
 enum { XDC_ZS_FRAME_LOW = -1024, XDC_ZS_FRAME0 = XDC_X64_VARIABLES };
 bool xdc_zs_lift(const xdc_zs_input *, const xxdecompiler_options *, xdc_ir_graph *, xxdecompiler_result *);
 uint64_t xdc_zs_preserved(void);

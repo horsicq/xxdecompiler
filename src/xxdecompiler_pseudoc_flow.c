@@ -17,6 +17,15 @@ typedef struct flow_edge {
     unsigned count;
     uint64_t *dominates;
 } flow_edge;
+typedef struct flow_assigned {
+    uint32_t edge;
+    uint64_t constant;
+} flow_assigned;
+typedef struct flow_answer {
+    uint32_t block, from, to; /* block NONE: free. */
+    xdc_ir_id id;
+    xdc_pc_bitvector facts;
+} flow_answer;
 typedef struct flow_state {
     flow_edge *edges;
     size_t edge_count, words;
@@ -27,13 +36,22 @@ typedef struct flow_state {
      * not justified, and the bounded acyclic answer stands. */
     xdc_loops loops;
     bool loops_ready;
+    /* The assignments of each value, in the order of the edges: those of value
+     * v are assigned[first[v]] to assigned[first[v + 1]]. */
+    uint32_t *first;
+    flow_assigned *assigned;
+    /* Storage of one value query; `visited` is zero between queries. */
+    xdc_pc_bitvector *facts;
+    unsigned char *visited;
+    uint32_t *touched, touched_count;
+    /* Answers already given: the graph does not change while this lives. */
+    flow_answer *answers;
+    size_t answer_count, answer_room; /* A power of two, or 0. */
 } flow_state;
 typedef struct flow_query {
     xdc_flow *flow;
     size_t budget;
     uint32_t block, from, to;
-    xdc_pc_bitvector *facts;
-    unsigned char *visited;
     bool feasible;
 } flow_query;
 static bool flow_error(xdc_flow *f, const char *error)
@@ -183,6 +201,23 @@ bool xdc_flow_init(xdc_flow *f, const xdc_ir_graph *g, size_t limit)
             }
         }
     }
+    s->first = calloc(g->node_count + 1, sizeof(*s->first));
+    s->facts = malloc(g->node_count * sizeof(*s->facts));
+    s->visited = calloc(g->node_count, 1);
+    s->touched = malloc(g->node_count * sizeof(*s->touched));
+    s->assigned = malloc((s->edge_count * 6 + 1) * sizeof(*s->assigned));
+    if (!s->first || !s->facts || !s->visited || !s->touched || !s->assigned) return flow_error(f, "cannot allocate flow tables");
+    for (size_t i = 0; i < s->edge_count; i++)
+        for (unsigned j = 0; j < s->edges[i].count; j++) s->first[s->edges[i].assignments[j].value]++;
+    for (size_t i = 0, at = 0; i <= g->node_count; i++) {
+        at += s->first[i];
+        s->first[i] = (uint32_t)at;
+    }
+    for (size_t i = s->edge_count; i--;) /* Backwards: first[v] moves from the end of v's to their start. */
+        for (unsigned j = s->edges[i].count; j--;) {
+            const flow_assignment *a = s->edges[i].assignments + j;
+            s->assigned[--s->first[a->value]] = (flow_assigned){(uint32_t)i, a->constant};
+        }
     s->loops_ready = xdc_loops_init(&s->loops, g, 0) && s->loops.reducible && !s->loops.error && s->loops.graph == g;
     return true;
 }
@@ -194,6 +229,12 @@ void xdc_flow_free(xdc_flow *f)
         for (size_t i = 0; i < s->edge_count; i++) free(s->edges[i].dominates);
         free(s->edges);
         free(s->joins);
+        free(s->first);
+        free(s->assigned);
+        free(s->facts);
+        free(s->visited);
+        free(s->touched);
+        free(s->answers);
         xdc_loops_free(&s->loops);
         free(s);
     }
@@ -327,12 +368,14 @@ static bool evaluate(flow_query *q, xdc_ir_id id, unsigned depth, xdc_pc_bitvect
     id = xdc_ir_resolve(g, id);
     if (id == XDC_IR_NONE) return flow_error(q->flow, "invalid flow value identity");
     const xdc_ir_node *n = g->nodes + id;
-    if (q->visited[id]) {
-        *out = q->visited[id] == 2 ? q->facts[id] : n->facts;
+    flow_state *s = q->flow->state;
+    if (s->visited[id]) {
+        *out = s->visited[id] == 2 ? s->facts[id] : n->facts;
         return true;
     }
     if (!charge(q, 1)) return false;
-    q->visited[id] = 1;
+    s->visited[id] = 1;
+    s->touched[s->touched_count++] = id;
     xdc_pc_bitvector result = n->facts;
     if ((scalar(n) || n->op == XDC_IR_BITCAST || n->op == XDC_IR_FP_DIV) && n->op != XDC_IR_PHI && n->op != XDC_IR_LOAD && n->op != XDC_IR_CALL && n->input_count <= 8) {
         xdc_pc_bitvector args[8] = {{0}};
@@ -340,25 +383,50 @@ static bool evaluate(flow_query *q, xdc_ir_id id, unsigned depth, xdc_pc_bitvect
             if (!evaluate(q, n->inputs[i], depth + 1, args + i)) return false;
         result = merge(result, fold(n, args));
     }
-    flow_state *s = q->flow->state;
     if (!charge(q, s->edge_count)) return false;
-    for (size_t i = 0; i < s->edge_count && q->feasible; i++) {
-        flow_edge *e = s->edges + i;
-        for (unsigned j = 0; j < e->count; j++)
-            if (e->assignments[j].value == id && active(q, e)) {
-                uint64_t bits = e->assignments[j].constant, mask = xdc_pc_width_mask(n->type.bits);
-                if ((result.value ^ bits) & result.known) {
-                    q->feasible = false;
-                    break;
-                }
-                result = xdc_pc_bits(n->type.bits, mask, mask, bits);
-            }
+    for (uint32_t i = s->first[id]; i < s->first[id + 1] && q->feasible; i++) {
+        if (active(q, s->edges + s->assigned[i].edge)) {
+            uint64_t bits = s->assigned[i].constant, mask = xdc_pc_width_mask(n->type.bits);
+            if ((result.value ^ bits) & result.known) q->feasible = false;
+            else result = xdc_pc_bits(n->type.bits, mask, mask, bits);
+        }
         if (q->flow->error) return false;
     }
-    q->facts[id] = result;
-    q->visited[id] = 2;
+    s->facts[id] = result;
+    s->visited[id] = 2;
     *out = result;
     return true;
+}
+/* Where the answer of this question is or belongs; the table has a free place. */
+static flow_answer *answer_place(const flow_state *s, uint32_t block, uint32_t from, uint32_t to, xdc_ir_id id)
+{
+    const uint64_t mix = (((uint64_t)block << 32 | id) ^ (((uint64_t)from << 32 | to) * UINT64_C(0x9e3779b97f4a7c15))) * UINT64_C(0xff51afd7ed558ccd);
+    size_t at = (size_t)(mix >> 32) & (s->answer_room - 1);
+    for (;; at = (at + 1) & (s->answer_room - 1)) {
+        flow_answer *a = s->answers + at;
+        if (a->block == XDC_IR_NONE || (a->block == block && a->from == from && a->to == to && a->id == id)) return a;
+    }
+}
+/* Without room the question is worked out again. */
+static void answer_keep(flow_state *s, const flow_answer *answer)
+{
+    if (s->answer_count * 2 >= s->answer_room) {
+        flow_state larger = *s;
+        larger.answer_room = s->answer_room ? s->answer_room * 2 : 256;
+        if (larger.answer_room > ((size_t)1 << 20)) return;
+        larger.answers = malloc(larger.answer_room * sizeof(*larger.answers));
+        if (!larger.answers) return;
+        for (size_t i = 0; i < larger.answer_room; i++) larger.answers[i].block = XDC_IR_NONE;
+        for (size_t i = 0; i < s->answer_room; i++) {
+            const flow_answer *a = s->answers + i;
+            if (a->block != XDC_IR_NONE) *answer_place(&larger, a->block, a->from, a->to, a->id) = *a;
+        }
+        free(s->answers);
+        s->answers = larger.answers;
+        s->answer_room = larger.answer_room;
+    }
+    *answer_place(s, answer->block, answer->from, answer->to, answer->id) = *answer;
+    s->answer_count++;
 }
 static bool query(xdc_flow *f, uint32_t block, uint32_t from, uint32_t to, xdc_ir_id id, xdc_pc_bitvector *out)
 {
@@ -366,19 +434,23 @@ static bool query(xdc_flow *f, uint32_t block, uint32_t from, uint32_t to, xdc_i
     if (!f || !f->state || f->error || !out) return false;
     const xdc_ir_graph *g = f->graph;
     if (block >= g->block_count || id >= g->node_count || !g->blocks[block].reachable) return flow_error(f, "invalid flow query");
-    flow_query q = {f, f->work_limit, block, from, to, NULL, NULL, true};
-    if (!charge(&q, g->node_count)) return false;
-    q.facts = calloc(g->node_count, sizeof(*q.facts));
-    q.visited = calloc(g->node_count, 1);
-    if (!q.facts || !q.visited) {
-        free(q.facts);
-        free(q.visited);
-        return flow_error(f, "cannot allocate flow value query");
+    flow_query q = {f, f->work_limit, block, from, to, true};
+    flow_state *s = f->state;
+    if (s->answer_room) {
+        const flow_answer *known = answer_place(s, block, from, to, id);
+        if (known->block != XDC_IR_NONE) {
+            *out = known->facts;
+            return true;
+        }
     }
+    if (!charge(&q, g->node_count)) return false;
     bool ok = evaluate(&q, id, 0, out);
     if (!q.feasible) *out = g->nodes[id].facts;
-    free(q.facts);
-    free(q.visited);
+    while (s->touched_count) s->visited[s->touched[--s->touched_count]] = 0;
+    if (ok) {
+        const flow_answer answer = {block, from, to, id, *out};
+        answer_keep(s, &answer);
+    }
     return ok;
 }
 bool xdc_flow_facts(xdc_flow *f, uint32_t block, xdc_ir_id id, xdc_pc_bitvector *out)
@@ -558,7 +630,7 @@ uint32_t xdc_flow_join(xdc_flow *f, uint32_t branch)
         flow_error(f, "cannot allocate flow join query");
         return XDC_IR_NONE;
     }
-    flow_query q = {f, f->work_limit, 0, 0, 0, NULL, NULL, true};
+    flow_query q = {f, f->work_limit, 0, 0, 0, true};
     uint32_t answer = XDC_IR_NONE;
     bool ranked = distances(&q, b->successors[0], a) && distances(&q, b->successors[1], c);
     if (ranked)
@@ -659,7 +731,7 @@ bool xdc_flow_phi_select(xdc_flow *f, xdc_ir_id phi, xdc_flow_select *out)
         free(no);
         return flow_error(f, "cannot allocate flow phi arms");
     }
-    flow_query q = {f, f->work_limit, 0, 0, 0, NULL, NULL, true};
+    flow_query q = {f, f->work_limit, 0, 0, 0, true};
     bool ok = arm(&q, source->successors[0], join, branch, yes, 0) && arm(&q, source->successors[1], join, branch, no, 0);
     xdc_ir_id values[2] = {XDC_IR_NONE, XDC_IR_NONE};
     uint32_t predecessors[2] = {XDC_IR_NONE, XDC_IR_NONE};

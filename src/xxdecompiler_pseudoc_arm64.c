@@ -194,6 +194,13 @@ static const xdc_arm64_callee *a64_callee(const a64_lifter *l, uint64_t target)
         if (l->input->callees[i].address == target) return l->input->callees + i;
     return NULL;
 }
+/* Where the register branch at address goes, if that is known. */
+static const uint64_t *a64_direct_site(const a64_lifter *l, uint64_t address)
+{
+    for (size_t i = 0; i < l->input->direct_site_count; i++)
+        if (l->input->direct_sites[i][0] == address) return l->input->direct_sites[i] + 1;
+    return NULL;
+}
 /* The prototype declared for the indirect call site at address, if any. */
 static const xdc_arm64_callee *a64_indirect_contract(const a64_lifter *l, uint64_t address)
 {
@@ -213,6 +220,8 @@ static xdc_ir_id a64_result(a64_lifter *l)
 static bool a64_call_to(a64_lifter *l, uint64_t target, bool tail, xdc_ir_id indirect_target)
 {
     const xdc_arm64_callee *callee = indirect_target != XDC_IR_NONE ? a64_indirect_contract(l, l->instruction->address) : a64_callee(l, target);
+    for (size_t i = 0; indirect_target == XDC_IR_NONE && i < l->input->call_site_count; i++)
+        if (l->input->call_sites[i].address == l->instruction->address) callee = l->input->call_sites + i;
     xdc_ir_id prior_link = xdc_ir_read(l->graph, 30);
     xdc_ir_id inputs[34], memory = xdc_ir_read(l->graph, XDC_A64_MEMORY);
     size_t count = 1;
@@ -222,7 +231,14 @@ static bool a64_call_to(a64_lifter *l, uint64_t target, bool tail, xdc_ir_id ind
     if (callee) {
         for (size_t i = 0; i < callee->parameter_count; i++) {
             const xdc_arm64_parameter *parameter = callee->parameters + i;
-            xdc_ir_id value = xdc_ir_read(l->graph, parameter->reg);
+            xdc_ir_id value;
+            if (parameter->reg >= XDC_A64_STACK) {
+                xdc_ir_id at[] = {xdc_ir_read(l->graph, XDC_A64_SP), a64_make(l, XDC_IR_CONSTANT, 64, NULL, 0, 8 * (uint64_t)(parameter->reg - XDC_A64_STACK), (unsigned)i)};
+                xdc_ir_id in[] = {memory, a64_make(l, XDC_IR_ADD, 64, at, 2, 0, (unsigned)i)};
+                value = a64_make(l, XDC_IR_LOAD, 64, in, 2, 0, (unsigned)i);
+                if (value == XDC_IR_NONE) return false;
+                l->graph->nodes[value].effects = XDC_IR_EFFECT_READ;
+            } else value = xdc_ir_read(l->graph, parameter->reg);
             value = a64_resize(l, value, 64, parameter->type.bits, false, (unsigned)i);
             inputs[count++] = xdc_ir_make(l->graph, parameter->type.kind == XDC_IR_FLOAT ? XDC_IR_BITCAST : XDC_IR_COPY, parameter->type, &value, 1, 0, a64_origin(l, (unsigned)i));
         }
@@ -1014,6 +1030,7 @@ static bool a64_instruction(a64_lifter *l)
                     l->switches[i].selector = xdc_ir_read(l->graph, XDC_A64_SELECTOR);
                     return a64_case(l, l->switches + i, 0);
                 }
+            if (a64_direct_site(l, d->address)) return a64_call(l, *a64_direct_site(l, d->address), true);
             return a64_indirect_contract(l, d->address) && a64_call_to(l, 0, true, xdc_ir_read(l->graph, word >> 5 & 31));
         }
         if (l->input->c_division && (word & 0xfffff01fu) == 0xd503201fu) return true; /* Hints: BTI, PACIASP, AUTIASP. */
@@ -1047,6 +1064,7 @@ static bool a64_instruction(a64_lifter *l)
          * site to merge with -- and without one this refuses rather than
          * printing a call that passes nothing. */
         if (d->operand_count != 1 || p[0].type != CDISASM_OPERAND_REGISTER || a64_width(p[0].reg) != 64) return false;
+        if (a64_direct_site(l, d->address)) return a64_call(l, *a64_direct_site(l, d->address), false);
         if (!a64_indirect_contract(l, d->address)) return false;
         xdc_ir_id value = a64_read_register(l, p[0].reg, 0);
         if (value == XDC_IR_NONE) return false;
@@ -1349,6 +1367,7 @@ static bool a64_lift(const xdc_arm64_input *input, const xxdecompiler_options *o
         for (size_t j = 0; j < callee->parameter_count; j++) {
             const xdc_arm64_parameter *parameter = callee->parameters + j;
             if (parameter->type.bits == 1) return a64_error(&l, XXDECOMPILER_UNSUPPORTED, "metadata", "Boolean callee argument canonical-byte proof", input->address);
+            if (parameter->reg >= XDC_A64_STACK || (parameter->type.kind == XDC_IR_FLOAT && parameter->reg < 31)) continue; /* A word of the stack; Windows' variadic functions. */
             if (!a64_place(parameter) || (bound & (UINT64_C(1) << parameter->reg)))
                 return a64_error(&l, XXDECOMPILER_INVALID_ARGUMENT, "metadata", "invalid callee parameter", input->address);
             bound |= UINT64_C(1) << parameter->reg;

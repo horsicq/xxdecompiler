@@ -11,6 +11,7 @@ typedef struct signature_context {
     xdc_memory memory;
     uint64_t *seen, *hints, *explicit_seen;
     unsigned char *return_state, *void_kill;
+    unsigned char *spilled; /* Answers of spilled_register() plus two; zero: not asked. */
     size_t view_work; /* Left for one walk of value_signedness or entry_garbage. */
     /* Set while the demand is an indirect call's target operand: a live-in
      * there is the called address (a presentation input), not a data value. */
@@ -22,6 +23,9 @@ typedef struct signature_context {
     /* A return path leaves the result register as it arrived: that path has
      * no result, and it is not the nothing a void call leaves either. */
     bool untouched_result;
+    bool entry_argument; /* The result register arrives with an argument. */
+    unsigned narrow;     /* The bits of the result some path leaves no garbage above, 0 for all. */
+    bool alone; /* Nothing but a result can be observed of the body: see result_alone. */
     size_t work;
 } signature_context;
 static bool fail(signature_context *p, xdc_ir_id value, const char *error)
@@ -195,7 +199,7 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
             low |= low >> 16;
             low |= low >> 32;
             xdc_ir_type left = none, right = none;
-            if (hint.kind == XDC_IR_POINTER) {
+            if (hint.kind == XDC_IR_POINTER && n->op != XDC_IR_MUL) { /* A scaled index is no pointer. */
                 if (xdc_pc_bits_constant(p->g->nodes[a[1]].facts)) left = hint;
                 else if (n->op == XDC_IR_ADD && xdc_pc_bits_constant(p->g->nodes[a[0]].facts)) right = hint;
             } else if (n->type.kind == XDC_IR_INTEGER) {
@@ -288,7 +292,23 @@ static bool merge_return(signature_context *p, xdc_ir_id value, xdc_ir_type inco
         *type = integer(type->bits);
         return true;
     }
+    if (p->contract->keep_result && p->narrow && type->bits && incoming.bits && type->kind == XDC_IR_INTEGER && incoming.kind != XDC_IR_FLOAT && (type->bits == p->narrow || incoming.bits == p->narrow)) {
+        /* What one path leaves as it was is no result on any other. */
+        *type = integer(type->bits < incoming.bits ? type->bits : incoming.bits);
+        return true;
+    }
     if (type->bits && incoming.bits && (type->bits != incoming.bits || type->kind != incoming.kind)) {
+        /* Numbers and addresses of different widths still share a result: a
+         * path that leaves 8 or 16 bits leaves nothing above them, so that
+         * much is common; 32 bits beside 64 are extended to them. To call it
+         * void would drop a result that returning it never harms. */
+        if (type->kind != XDC_IR_FLOAT && incoming.kind != XDC_IR_FLOAT && type->kind != XDC_IR_MEMORY && incoming.kind != XDC_IR_MEMORY) {
+            const unsigned low = type->bits < incoming.bits ? type->bits : incoming.bits, high = type->bits < incoming.bits ? incoming.bits : type->bits;
+            const bool is_signed = type->bits == incoming.bits ? false : (type->bits < incoming.bits ? type->is_signed : incoming.is_signed);
+            *type = integer(low < 32 ? low : high);
+            type->is_signed = low < 32 && low != high && is_signed;
+            return true;
+        }
         *type = integer(0);
         return true;
     }
@@ -347,7 +367,8 @@ static int value_signedness(signature_context *p, xdc_ir_id value, unsigned dept
     }
 }
 /* Bits that depend on what the result register held at entry, which no
- * argument put there: garbage a caller must not read. */
+ * argument put there, or on what a call without a result left in it: garbage
+ * a caller must not read. */
 static uint64_t entry_garbage(signature_context *p, xdc_ir_id value, unsigned depth)
 {
     value = xdc_ir_resolve(p->g, value);
@@ -355,7 +376,8 @@ static uint64_t entry_garbage(signature_context *p, xdc_ir_id value, unsigned de
     if (!depth) p->view_work = 100000;
     const xdc_ir_node *n = p->g->nodes + value;
     const uint64_t mask = xdc_pc_width_mask(n->type.bits);
-    if (value == p->g->initial[p->contract->return_register]) return mask;
+    if (value == p->g->initial[p->contract->return_register]) return p->entry_argument ? 0 : mask;
+    if (n->op == XDC_IR_UNDEFINED && p->void_kill[value]) return mask;
     if (depth > 24 || !p->view_work) return 0; /* The ordinary proof decides. */
     p->view_work--;
     const xdc_ir_id *a = n->inputs;
@@ -399,9 +421,11 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
     if (!depth && p->contract->keep_result && p->g->variable_bits[p->contract->return_register] <= 64) {
         bool argument = false;
         for (size_t i = 0; i < p->contract->argument_count; i++) argument = argument || p->contract->argument_registers[i] == p->contract->return_register;
-        const uint64_t garbage = argument ? 0 : entry_garbage(p, value, 0);
-        if (garbage && !(garbage & 0xff)) {
+        p->entry_argument = argument;
+        const uint64_t garbage = entry_garbage(p, value, 0);
+        if ((garbage & UINT32_MAX) && !(garbage & 0xff)) {
             *type = integer(garbage & 0xff00 ? 8 : 16);
+            if (!p->narrow || type->bits < p->narrow) p->narrow = type->bits;
             type->is_signed = value_signedness(p, value, 0) == 1;
             return true;
         }
@@ -416,14 +440,14 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
          * goes: beside computed values it is a result (return a > b ? a : b). So it is in
          * X0 where the body itself puts it back before every return. */
         bool argument = false;
-        for (size_t i = 0; p->contract->keep_result && (p->contract->argument_result || depth || p->g->variable_bits[p->contract->return_register] == 64) && i < p->contract->argument_count; i++)
+        for (size_t i = 0; (p->contract->keep_result ? p->contract->argument_result || depth || p->g->variable_bits[p->contract->return_register] == 64 : p->alone && depth) && i < p->contract->argument_count; i++)
             if (p->contract->argument_registers[i] == p->contract->return_register) argument = true;
         if (value == p->g->initial[p->contract->return_register] && !argument) {
             *type = integer(0);
             p->untouched_result = true;
             return true;
         }
-        if (p->void_kill[value] || (n->immediate == XDC_X64_NO_RESULT && value != p->g->initial[p->contract->return_register])) {
+        if (p->void_kill[value] == 1 || (n->immediate == XDC_X64_NO_RESULT && value != p->g->initial[p->contract->return_register])) {
             *type = integer(0);
             return true;
         }
@@ -450,8 +474,10 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
         for (size_t i = first; ok && i < n->input_count; i++) {
             if (block && !(n->block == 0 && i == 0) && !p->g->blocks[block->predecessors[i - (n->block == 0)]].reachable) continue;
             xdc_ir_type child;
-            /* A value carried round a loop adds no representation of its own. */
-            if (p->contract->keep_result && p->return_state[xdc_ir_resolve(p->g, n->inputs[i])]) {
+            /* A value carried round a loop adds no representation of its own:
+             * whatever it is came in through the other inputs, with or without
+             * a result that the body's scan found. */
+            if ((p->contract->keep_result || p->contract->carried_result) && p->return_state[xdc_ir_resolve(p->g, n->inputs[i])]) {
                 cyclic = true;
                 continue;
             }
@@ -514,7 +540,7 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
 /* The preserved register whose incoming value this is, also when it comes back
  * from the slot it was saved in: a function that jumps into another one
  * restores its registers, and that one saves them again. -1: none. */
-static int spilled_register(signature_context *p, xdc_ir_id value)
+static int spilled_search(signature_context *p, xdc_ir_id value)
 {
     for (unsigned depth = 0; depth < 8; depth++) {
         value = xdc_ir_resolve(p->g, value);
@@ -528,6 +554,12 @@ static int spilled_register(signature_context *p, xdc_ir_id value)
         value = proof.forwarded_value;
     }
     return -1;
+}
+static int spilled_register(signature_context *p, xdc_ir_id value)
+{
+    if (value >= p->g->node_count) return -1;
+    if (!p->spilled[value]) p->spilled[value] = (unsigned char)(spilled_search(p, value) + 2);
+    return p->spilled[value] - 2;
 }
 static bool preserved_store(signature_context *p, xdc_ir_id id, bool *preserved)
 {
@@ -781,6 +813,63 @@ static bool result_accounted(const xdc_ir_graph *g, result_uses *u, xdc_ir_id d)
     }
     return false;
 }
+/* The body made a new value out of this one in another place and stored it,
+ * and read this one in no other way: the old value was kept, which code with
+ * no result has no reason to do (return g++). Returning what a result-less
+ * function leaves is harmless; dropping a result is not. */
+static bool result_kept_aside(const xdc_ir_graph *g, result_uses *u, xdc_ir_id d)
+{
+    bool made = false;
+    memset(u->seen, 0, g->node_count);
+    size_t head = 0, tail = 0;
+    u->seen[d] = 1;
+    u->work[tail++] = d;
+    /* seen: 1 a view of the value, 2 a view of a value made from it. */
+    while (head < tail) {
+        xdc_ir_id v = u->work[head++];
+        const unsigned char level = u->seen[v];
+        if (u->flag[v]) return false;
+        for (size_t i = u->offsets[v]; i < u->offsets[v + 1]; i++) {
+            xdc_ir_id q = u->users[i];
+            const xdc_ir_node *n = g->nodes + q;
+            unsigned char next;
+            if (result_view(n->op)) next = level;
+            else if (!u->live[q]) continue;
+            else if (level == 1 && !n->effects && (n->op == XDC_IR_ADD || n->op == XDC_IR_SUB)) next = 2;
+            else if (level == 2 && n->op == XDC_IR_STORE && n->input_count == 3 && xdc_ir_resolve(g, n->inputs[2]) == v && xdc_ir_resolve(g, n->inputs[1]) != v) {
+                made = true;
+                continue;
+            } else return false;
+            if (u->seen[q] && u->seen[q] != next) return false;
+            if (!u->seen[q]) {
+                u->seen[q] = next;
+                u->work[tail++] = q;
+            }
+        }
+    }
+    return made;
+}
+/* Whether anything but the result can be observed of the body: a call, or a
+ * write that is not proved to land in its own stack, or a floating operation
+ * (its result may be the one returned elsewhere). Without one, a body with no
+ * result in the integer register would do nothing at all. */
+static bool result_alone(signature_context *p)
+{
+    const xdc_ir_graph *g = p->g;
+    for (size_t i = 0; i < g->node_count; i++) {
+        const xdc_ir_node *q = g->nodes + i;
+        if (q->block == XDC_IR_NONE || q->block >= g->block_count || !g->blocks[q->block].reachable) continue;
+        if (q->op == XDC_IR_STORE && q->input_count == 3) {
+            xdc_memory_address at = {0};
+            if (!xdc_memory_resolve_address(&p->memory, q->inputs[1], &at) || at.kind != XDC_MEMORY_STACK_RELATIVE) return false;
+            continue;
+        }
+        if ((q->effects & (XDC_IR_EFFECT_WRITE | XDC_IR_EFFECT_UNKNOWN | XDC_IR_EFFECT_VOLATILE)) || q->op == XDC_IR_CALL || q->op == XDC_IR_MEMORY_CLOBBER) return false;
+        /* A floating operation may make a result that is returned elsewhere (ST0, XMM0). */
+        if (xdc_ir_is_fp_operation(q->op) || (q->effects & XDC_IR_EFFECT_FP_STATE) || q->type.kind == XDC_IR_FLOAT) return false;
+    }
+    return true;
+}
 /* A demand model recovers an ABI result only where the function's own code
  * puts a value in the result register FOR the return. Where every definition
  * that can reach the result register at a return is already accounted for by
@@ -836,7 +925,7 @@ static bool result_undemanded(const xdc_ir_graph *g, const xdc_signature_contrac
             break;
         }
         defs++;
-        if (result_accounted(g, &u, (xdc_ir_id)i)) accounted++;
+        if (result_accounted(g, &u, (xdc_ir_id)i) && !result_kept_aside(g, &u, (xdc_ir_id)i)) accounted++;
     }
     withdraw = defs && defs == accounted;
 done:
@@ -870,9 +959,10 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
     p.explicit_seen = calloc(g->node_count, sizeof(*p.explicit_seen));
     p.return_state = calloc(g->node_count, 1);
     p.void_kill = calloc(g->node_count, 1);
-    bool ok = p.seen && p.hints && p.explicit_seen && p.return_state && p.void_kill;
+    p.spilled = calloc(g->node_count, 1);
+    bool ok = p.spilled && p.seen && p.hints && p.explicit_seen && p.return_state && p.void_kill;
     if (!ok) fail(&p, XDC_IR_NONE, "signature proof allocation failed");
-    if (ok && !xdc_memory_init_with_frames(&p.memory, g, c->bindings, c->binding_count, c->frames, c->frame_count, 1000000)) ok = fail(&p, XDC_IR_NONE, p.memory.error);
+    if (ok && !xdc_memory_init_with_frames(&p.memory, g, c->bindings, c->binding_count, c->frames, c->frame_count, 4000000)) ok = fail(&p, XDC_IR_NONE, p.memory.error);
     if (ok) ok = preservation_observers(&p);
     /* Only an explicitly named void call can establish a void result kill. */
     xdc_ir_id call = XDC_IR_NONE;
@@ -881,9 +971,10 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
         if (n->op == XDC_IR_CALL) call = (xdc_ir_id)i;
         else if (call != XDC_IR_NONE && n->block != XDC_IR_NONE && n->block != g->nodes[call].block) call = XDC_IR_NONE;
         else if (n->op == XDC_IR_UNDEFINED && call != XDC_IR_NONE && n->origin.operand == c->return_register && n->origin.address == g->nodes[call].origin.address &&
-                 n->origin.sequence > g->nodes[call].origin.sequence && g->nodes[call].type.kind == XDC_IR_MEMORY && g->nodes[call].name)
-            p.void_kill[i] = 1;
+                 n->origin.sequence > g->nodes[call].origin.sequence)
+            p.void_kill[i] = g->nodes[call].type.kind == XDC_IR_MEMORY && g->nodes[call].name ? 1 : 2; /* 2: beside a narrow result. */
     }
+    if (ok && chosen && !c->settled && !forced) p.alone = result_alone(&p);
     bool have_return = false;
     /* A return that leaves the first argument in the result register says no
      * more than the others do: beside a computed result it returns that
@@ -905,7 +996,7 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
             xdc_ir_type type = {0};
             const bool kept = kept_argument && !forced && value != XDC_IR_NONE && xdc_ir_resolve(g, value) == g->initial[c->return_register];
             if (kept != (pass == 1)) continue;
-            if (kept && have_return && result->return_type.bits == 32 && result->return_type.kind == XDC_IR_INTEGER && g->variable_bits[c->return_register] == 32) {
+            if (kept && have_return && (result->return_type.bits == 32 || result->return_type.bits == 16) && result->return_type.kind == XDC_IR_INTEGER && g->variable_bits[c->return_register] == result->return_type.bits) {
                 result->return_type.is_signed = false;
                 continue;
             }
@@ -927,7 +1018,7 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
      * a result this library chooses for itself, whichever register carries it,
      * and never of one the caller asked to have inferred. See
      * result_undemanded. */
-    if (ok && chosen && !c->settled && !c->keep_result && result->return_type.bits && result_undemanded(g, c)) result->return_type = integer(0);
+    if (ok && chosen && !c->settled && !c->keep_result && result->return_type.bits && !p.alone && result_undemanded(g, c)) result->return_type = integer(0);
     for (size_t b = 0; ok && b < g->block_count; b++)
         if (g->blocks[b].reachable) {
             const xdc_ir_block *block = g->blocks + b;
@@ -991,8 +1082,19 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
                     if (!have) {
                         type = hint;
                         have = true;
-                    } else if (c->settled && (type.kind != hint.kind || type.bits != hint.bits)) {
+                    } else if ((c->settled || c->mixed_arguments || ((c->plain_arguments || c->neutral_arguments) && type.kind != XDC_IR_FLOAT && hint.kind != XDC_IR_FLOAT)) && (type.kind != hint.kind || type.bits != hint.bits)) {
                         type = integer(g->variable_bits[c->argument_registers[i]]);
+                        break;
+                    } else if (c->neutral_types && (type.kind != hint.kind || type.bits != hint.bits)) {
+                        /* Used as an address and as a number: the number, whole. */
+                        type = integer(g->variable_bits[c->argument_registers[i]] > 32 && type.bits <= 32 && hint.bits <= 32 ? 32 : g->variable_bits[c->argument_registers[i]]);
+                        break;
+                    } else if (c->word_pointer && type.bits == hint.bits && type.bits == g->variable_bits[c->argument_registers[i]] &&
+                               ((type.kind == XDC_IR_POINTER && hint.kind == XDC_IR_INTEGER) || (type.kind == XDC_IR_INTEGER && hint.kind == XDC_IR_POINTER))) {
+                        /* A whole register used as an address and as a number
+                         * (the address of the result, handed back): one value,
+                         * declared as the integer; the uses cast it. */
+                        type = integer(type.bits);
                         break;
                     } else if (type.kind != hint.kind || type.bits != hint.bits) {
                         ok = fail(&p, g->initial[c->argument_registers[i]], "conflicting argument type demands");
@@ -1008,10 +1110,12 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
             /* A declared integer formal settles neutral integer interpretations,
              * such as the signedness used by an extending instruction. It does
              * not erase an independently demanded pointer representation. */
-            for (unsigned key = 1; ok && explicit_hints && !c->settled && key < 37; key++)
+            for (unsigned key = 1; ok && explicit_hints && !c->settled && !c->mixed_arguments && !c->neutral_types && key < 37; key++)
                 if (p.type_hints[i] & (UINT64_C(1) << key)) {
                     xdc_ir_type hint = key_type(key);
-                    if (!(p.incoming[i] & ~xdc_pc_width_mask(hint.bits)) && type.kind != hint.kind)
+                    if ((p.incoming[i] & ~xdc_pc_width_mask(hint.bits)) || type.kind == hint.kind) continue;
+                    if ((c->plain_arguments || c->neutral_arguments) && type.kind != XDC_IR_FLOAT && hint.kind != XDC_IR_FLOAT) type = integer(g->variable_bits[c->argument_registers[i]]);
+                    else
                         ok = fail(&p, g->initial[c->argument_registers[i]], "conflicting argument type demands");
                 }
             if (ok && result->parameter_count == 8) ok = fail(&p, XDC_IR_NONE, "inferred parameter list exceeds eight registers");
@@ -1023,6 +1127,7 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
     free(p.explicit_seen);
     free(p.return_state);
     free(p.void_kill);
+    free(p.spilled);
     return ok;
 }
 

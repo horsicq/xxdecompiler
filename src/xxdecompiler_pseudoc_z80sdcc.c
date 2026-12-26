@@ -49,20 +49,26 @@ typedef struct zs_insn {
     uint16_t imm, k;  /* An immediate or an address; the cases of a switch. */
     uint32_t target;
 } zs_insn;
-enum { V_ANY, V_ENTRY, V_CONST, V_FLO, V_FHI, V_POISON, V_RETLO, V_RETHI, V_FLAGS, V_ARG };
+/* DLO, DHI: a half of an address of the frame at a distance not known; NEAR: a number made of one, or one on some path. */
+enum { V_ANY, V_ENTRY, V_CONST, V_FLO, V_FHI, V_POISON, V_RETLO, V_RETHI, V_FLAGS, V_ARG, V_DLO, V_DHI, V_NEAR };
 typedef struct zs_value {
     uint8_t kind;
     uint8_t q;  /* ENTRY: the register whose incoming value this is. */
     int16_t at; /* CONST: the byte. FLO, FHI: a byte of the incoming stack pointer plus this. ARG: the incoming stack byte there. */
+    uint32_t tag; /* DLO, DHI: which address. The place that makes one names it, and nothing of an earlier turn of a
+                   * loop still has the name there: equal names are equal addresses. POISON: one more than the call
+                   * through a register that may have taken it for an argument, `at` its place among those. */
 } zs_value;
-enum { ZS_CELLS = 24 };
+enum { ZS_CELLS = 40, NO_ROOM = INT32_MIN };
 typedef struct zs_state {
     bool reached;
     uint8_t pv;    /* What P/V is: 0 unknown, 1 overflow, 2 parity. */
     int32_t sp;    /* The stack pointer less its incoming value. */
+    int32_t room;  /* Where the stack pointer was set lower: nothing has written the two bytes there since. Else NO_ROOM. */
     zs_value r[R_COUNT];
     uint16_t used; /* Read since it was written. */
     uint8_t flags_of; /* One more than the register whose last value the flags are of, or 0. */
+    uint8_t unsure;   /* 1: a call through a register came before, which may have removed arguments of its own; 2: and the stack was used by SP since. */
     uint16_t left;    /* What a called routine left there, the function itself nothing since. */
     uint8_t held;
     struct {
@@ -97,6 +103,8 @@ typedef struct zs_code {
     uint16_t *live, *after;
     zs_summary *sums;
     uint8_t *summed;
+    uint8_t *limit;      /* Of a call through a register: the bytes of the stack below which nothing is read after it. */
+    bool shorter;        /* One of those has become less. */
     size_t count, capacity, bytes;
     const char *problem;
     uint32_t problem_at;
@@ -106,7 +114,10 @@ typedef struct zs_code {
     unsigned stack_in; /* Incoming stack bytes read. */
     bool returns, pop_known;
     int pop;
-    unsigned result; /* 0, 8, 16 or 32. */
+    unsigned result; /* 0, 8, 16 or 32; 24: DE or A, 40: HL:DE or A. */
+    /* An address of the frame is used as a number: the bytes from bottom to the return address are then memory. */
+    bool escapes, memory;
+    int32_t bottom, settled, lowest, highest; /* settled: the lowest room made or byte named; lowest, highest: the addresses used. */
 } zs_code;
 #define ARG_REGS (BIT(R_A) | BIT(R_H) | BIT(R_L) | BIT(R_D) | BIT(R_E))
 static const uint8_t enter_ix[] = {0xe1, 0xdd, 0xe5, 0xdd, 0x21, 0x00, 0x00, 0xdd, 0x39, 0xe9};
@@ -121,6 +132,7 @@ static void zs_free(zs_code *c)
     free(c->after);
     free(c->sums);
     free(c->summed);
+    free(c->limit);
     memset(c, 0, sizeof(*c));
 }
 static bool zs_problem(zs_code *c, const char *text, uint32_t at)
@@ -384,7 +396,7 @@ static unsigned zs_next(const zs_code *c, size_t i, uint32_t out[2])
     }
 }
 /* LD HL,table; ADD HL,DE; ADD HL,DE; LD E,(HL); INC HL; LD H,(HL); LD L,E; JP (HL):
- * the switch of SDCC, DE its index, the table words of addresses. The bound
+ * the switch of SDCC, DE its index (or BC, C where E is), the table words of addresses. The bound
  * is tested before in more ways than one, so the cases are counted from the
  * table itself: it ends before the first place one of its own entries jumps
  * to, and (in the function itself) at a word that is no address of the
@@ -392,9 +404,11 @@ static unsigned zs_next(const zs_code *c, size_t i, uint32_t out[2])
  * none: a value of DE that leads to one of those does not occur. */
 static bool zs_switch(zs_code *c, uint32_t at, zs_insn *x)
 {
-    static const uint8_t tail[] = {0x19, 0x19, 0x5e, 0x23, 0x66, 0x6b, 0xe9};
+    static const uint8_t tail[2][7] = {{0x09, 0x09, 0x4e, 0x23, 0x66, 0x69, 0xe9}, {0x19, 0x19, 0x5e, 0x23, 0x66, 0x6b, 0xe9}};
     const uint8_t *p;
-    if (x->op != Z_LD16I || x->d != P_HL || !mem(c->program, at + 3, sizeof(tail), &p) || memcmp(p, tail, sizeof(tail))) return false;
+    if (x->op != Z_LD16I || x->d != P_HL || !mem(c->program, at + 3, sizeof(tail[0]), &p)) return false;
+    const unsigned index = !memcmp(p, tail[0], sizeof(tail[0])) ? P_BC : P_DE;
+    if (index == P_DE && memcmp(p, tail[1], sizeof(tail[1]))) return false;
     const uint32_t table = x->imm;
     uint32_t limit = 0x10000;
     unsigned n = 0;
@@ -406,6 +420,7 @@ static bool zs_switch(zs_code *c, uint32_t at, zs_insn *x)
     }
     if (!n || n == 256) return false;
     x->op = Z_SWITCH;
+    x->s = (uint8_t)index;
     x->length = 10;
     x->k = (uint16_t)n;
     x->target = table;
@@ -416,6 +431,13 @@ static uint32_t case_target(const zs_code *c, const zs_insn *x, unsigned k)
     const uint8_t *p;
     if (!mem(c->program, x->target + 2 * k, 2, &p)) return UINT32_MAX;
     return (uint32_t)(p[0] | (unsigned)p[1] << 8);
+}
+/* ___sdcc_call_hl and ___sdcc_call_iy are the jump alone: a CALL of one is a call of the function whose address the pair has. */
+static unsigned goes_through(const xdc_zs_image *p, uint32_t at)
+{
+    const uint8_t *bytes;
+    if (mem(p, at, 1, &bytes) && bytes[0] == 0xe9) return P_HL;
+    return mem(p, at, 2, &bytes) && bytes[0] == 0xfd && bytes[1] == 0xe9 ? P_IY : 0;
 }
 static bool zs_walk(zs_code *c, size_t limit)
 {
@@ -430,8 +452,10 @@ static bool zs_walk(zs_code *c, size_t limit)
     c->after = calloc(c->capacity + 1, sizeof(*c->after));
     c->sums = calloc(c->capacity + 1, sizeof(*c->sums));
     c->summed = calloc(c->capacity + 1, 1);
+    c->limit = malloc(c->capacity + 1);
+    if (c->limit) memset(c->limit, 0xff, c->capacity + 1);
     c->map = malloc((c->bytes + 1) * sizeof(*c->map));
-    if (!c->insns || !c->where || !c->states || !c->leader || !c->live || !c->after || !c->sums || !c->summed || !c->map) return false;
+    if (!c->insns || !c->where || !c->states || !c->leader || !c->live || !c->after || !c->sums || !c->summed || !c->limit || !c->map) return false;
     for (size_t i = 0; i <= c->bytes; i++) c->map[i] = XDC_IR_NONE;
     if (!zs_enqueue(c, c->start, c->start, false)) return false;
     size_t done = 0;
@@ -442,6 +466,7 @@ static bool zs_walk(zs_code *c, size_t limit)
             uint32_t next[2];
             if (!zs_decode(c, at, x)) return zs_problem(c, "an instruction this decompiler does not describe", at);
             if (x->op == Z_CALL && is_enter(c->program, x->target)) x->op = Z_ENTER;
+            if (x->op == Z_CALL && (x->d = (uint8_t)goes_through(c->program, x->target)) != 0) x->target = XDC_ZS_INDIRECT + at;
             if (zs_switch(c, at, x)) {
                 for (unsigned k = 0; k < x->k; k++)
                     if (!zs_enqueue(c, case_target(c, x, k), at, true)) return false;
@@ -471,10 +496,29 @@ static bool reg8(unsigned operand)
 {
     return operand < 8 && operand != OP_MHL;
 }
+static unsigned pair_of(unsigned r)
+{
+    return r / 2;
+}
 /* Not a number of the program. */
 static bool special(const zs_value *v)
 {
-    return v->kind == V_FLO || v->kind == V_FHI || v->kind == V_POISON || v->kind == V_RETLO || v->kind == V_RETHI || v->kind == V_FLAGS;
+    return v->kind == V_FLO || v->kind == V_FHI || v->kind == V_POISON || v->kind == V_RETLO || v->kind == V_RETHI || v->kind == V_FLAGS || v->kind >= V_DLO;
+}
+/* Made of an address of the frame: a number too, once the frame is memory. */
+static bool framed(const zs_value *v)
+{
+    return v->kind == V_FLO || v->kind == V_FHI || v->kind >= V_DLO;
+}
+static void address_used(zs_code *c, int32_t at)
+{
+    if (at < c->lowest) c->lowest = at;
+    if (at > c->highest) c->highest = at;
+}
+static zs_value near_value(zs_code *c, const zs_value *v)
+{
+    if (v->kind == V_FLO || v->kind == V_FHI) address_used(c, v->at);
+    return (zs_value){V_NEAR, 0, 0, 0};
 }
 static void count_arg(zs_code *c, int32_t at)
 {
@@ -485,6 +529,16 @@ static bool not_number(zs_code *c, const zs_value *v, uint32_t where)
     if (!special(v)) return true;
     /* A callee may do with its own frame what it likes, but what it reaches from the address of its arguments is the caller's. */
     if (!c->strict) return (v->kind == V_FLO || v->kind == V_FHI) && v->at >= 0 ? zs_problem(c, "a called routine takes the address of its arguments", where) : true;
+    if (framed(v)) {
+        c->escapes = true;
+        if (v->kind == V_FLO || v->kind == V_FHI) address_used(c, v->at);
+        return true;
+    }
+    if (v->kind == V_POISON && v->tag && v->tag <= c->count && c->limit[v->tag - 1] > v->at) {
+        /* Read after that call: it was kept there, and is no argument, which would be the callee's to change. */
+        c->limit[v->tag - 1] = (uint8_t)v->at;
+        c->shorter = true;
+    }
     return zs_problem(c, v->kind == V_RETLO || v->kind == V_RETHI ? "the return address is used as a number" : v->kind == V_FLAGS ? "the flags are used as a number" : "the address of a local is used as a number", where);
 }
 /* The register is read as a number, to be kept as it is: copied or stored. */
@@ -525,6 +579,15 @@ static bool frame_pair(const zs_state *s, unsigned p, int32_t *at)
     *at = lo->at;
     return true;
 }
+/* A pair that is an address of the frame, at a distance not known. */
+static bool moving_pair(const zs_state *s, unsigned p)
+{
+    return p <= P_IY && p != P_AF && s->r[pair_lo[p]].kind == V_DLO && s->r[pair_hi[p]].kind == V_DHI && s->r[pair_lo[p]].tag == s->r[pair_hi[p]].tag;
+}
+static bool framed_pair(const zs_state *s, unsigned p)
+{
+    return p <= P_IY && p != P_AF && (framed(s->r + pair_lo[p]) || framed(s->r + pair_hi[p]));
+}
 static bool const_pair(const zs_state *s, unsigned p, unsigned *value)
 {
     if (p > P_IY || p == P_AF) return false;
@@ -541,6 +604,12 @@ static void set_frame(zs_state *s, unsigned p, int32_t at)
     }
     put(s, pair_lo[p], V_FLO, at);
     put(s, pair_hi[p], V_FHI, at);
+}
+static void set_moving(zs_state *s, unsigned p, uint32_t tag)
+{
+    put(s, pair_lo[p], V_DLO, 0);
+    put(s, pair_hi[p], V_DHI, 0);
+    s->r[pair_lo[p]].tag = s->r[pair_hi[p]].tag = tag;
 }
 static int find_cell(const zs_state *s, int32_t at)
 {
@@ -574,6 +643,12 @@ static bool hold_cell(zs_code *c, zs_state *s, int32_t at, zs_value v, uint32_t 
 /* A byte goes to the stack at `at`. */
 static bool push_byte(zs_code *c, zs_state *s, int32_t at, zs_value v, uint32_t where)
 {
+    /* A byte of memory: anything that has the address may write it. */
+    if (c->memory && at >= c->bottom && at < 0 && ((v.kind == V_ENTRY && (BIT(v.q) & ARG_REGS)) || framed(&v))) {
+        if (v.kind == V_ENTRY) c->inputs |= (uint16_t)BIT(v.q);
+        drop_cell(s, at);
+        return true;
+    }
     switch (v.kind) {
         case V_ANY:
         case V_CONST:
@@ -586,6 +661,17 @@ static bool push_byte(zs_code *c, zs_state *s, int32_t at, zs_value v, uint32_t 
             return true;
         default: return hold_cell(c, s, at, v, where);
     }
+}
+/* A pair goes to the stack where the stack pointer is. A moving address goes there whole: `at` says from where. */
+static bool push_pair(zs_code *c, zs_state *s, unsigned p, uint32_t where)
+{
+    zs_value lo = p == P_AF ? (zs_value){V_FLAGS, 0, 0, 0} : s->r[pair_lo[p]], hi = s->r[pair_hi[p]];
+    if (moving_pair(s, p)) lo.at = hi.at = (int16_t)s->sp;
+    else {
+        if (lo.kind == V_DLO || lo.kind == V_DHI) lo = near_value(c, &lo);
+        if (hi.kind == V_DLO || hi.kind == V_DHI) hi = near_value(c, &hi);
+    }
+    return push_byte(c, s, s->sp, lo, where) && push_byte(c, s, s->sp + 1, hi, where);
 }
 static zs_value pop_byte(const zs_state *s, int32_t at)
 {
@@ -606,7 +692,16 @@ static bool cell_read(zs_code *c, zs_state *s, int32_t at, uint32_t where)
         return true;
     }
     count_arg(c, at);
+    if (at < c->settled) c->settled = at;
     return true;
+}
+/* A byte a callee takes from the stack: no byte the function names. */
+static bool taken_by_call(zs_code *c, zs_state *s, int32_t at, uint32_t where)
+{
+    const int32_t settled = c->settled;
+    const bool ok = cell_read(c, s, at, where);
+    c->settled = settled;
+    return ok;
 }
 static bool cell_write(zs_code *c, zs_state *s, int32_t at, uint32_t where)
 {
@@ -614,8 +709,18 @@ static bool cell_write(zs_code *c, zs_state *s, int32_t at, uint32_t where)
     if (at < s->sp) return zs_problem(c, "a write below the stack pointer", where);
     if (k >= 0 && (s->cell[k].v.kind == V_RETLO || s->cell[k].v.kind == V_RETHI)) return zs_problem(c, "the return address is overwritten", where);
     drop_cell(s, at);
+    if (at == s->room || at == s->room + 1) s->room = NO_ROOM;
     count_arg(c, at);
+    if (at < c->settled) c->settled = at;
     return true;
+}
+/* The stack pointer goes up over bytes nobody took, no POP and no call: room of the function's own, however it was made. */
+static void room_ends(zs_code *c, const zs_state *s, int32_t to)
+{
+    for (int32_t at = s->sp; at < to && at < 0; at++) {
+        const int k = find_cell(s, at);
+        if ((k < 0 || s->cell[k].v.kind != V_POISON) && at < c->settled) c->settled = at;
+    }
 }
 /* The pair whose value is the address of a memory operand, or P_SP for none. */
 static unsigned operand_pair(unsigned operand)
@@ -633,11 +738,27 @@ static bool mem_access(zs_code *c, zs_state *s, const zs_insn *x, unsigned opera
 {
     int32_t at;
     const unsigned p = operand_pair(operand);
+    if (write && !operand_frame(s, x, operand, &at)) s->room = NO_ROOM;
     if (operand_frame(s, x, operand, &at)) return write ? cell_write(c, s, at, where) : cell_read(c, s, at, where);
+    if (p != P_SP && moving_pair(s, p)) {
+        c->escapes = true;
+        return true;
+    }
     return p == P_SP || num_pair(c, s, p, where);
+}
+/* The function whose address is in a pair. Nobody knows what it takes: it gets every register an argument may be in, as the
+ * machine gives it, and may leave a result in any that one is returned in. */
+static bool through(const zs_insn *x)
+{
+    return (x->op == Z_CALL || x->op == Z_TAIL) && x->target >= XDC_ZS_INDIRECT;
 }
 static bool zs_called(zs_code *c, size_t i, zs_summary *out)
 {
+    if (!c->summed[i] && through(c->insns + i)) {
+        c->sums[i] = (zs_summary){.complete = true, .returns = true, .result = 40, .written = (uint16_t)((1u << R_COUNT) - 1 - PAIR_BITS(P_IX))};
+        c->sums[i].inputs = (uint16_t)(ARG_REGS | PAIR_BITS(c->insns[i].d));
+        c->summed[i] = 1;
+    }
     if (!c->summed[i]) {
         if (!zs_summarize(c->program, c->insns[i].target, c->chain, c->budget, c->sums + i)) return false;
         c->summed[i] = 1;
@@ -647,6 +768,7 @@ static bool zs_called(zs_code *c, size_t i, zs_summary *out)
 }
 static uint16_t result_set(unsigned bits)
 {
+    if (bits == 24 || bits == 40) return (uint16_t)(result_set(bits - 8) | BIT(R_A));
     return (uint16_t)(bits == 32 ? BIT(R_H) | BIT(R_L) | BIT(R_D) | BIT(R_E) : bits == 16 ? BIT(R_D) | BIT(R_E) : bits == 8 ? BIT(R_A) : 0);
 }
 /* The return, having removed `pop` bytes beyond the return address. */
@@ -672,6 +794,54 @@ static bool is_return_address(const zs_state *s, int32_t at)
 static bool parity_jump(zs_code *c, const zs_state *s, const zs_insn *x, uint32_t where)
 {
     return (x->cc != C_PO && x->cc != C_PE) || s->pv == 1 ? true : zs_problem(c, "a jump on parity", where);
+}
+static void set_const(zs_state *s, unsigned p, unsigned value)
+{
+    put(s, pair_lo[p], V_CONST, (int)(value & 0xff));
+    put(s, pair_hi[p], V_CONST, (int)(value >> 8 & 0xff));
+}
+/* How many bytes LDI, LDD, LDIR or LDDR copies, 0 when that is not known. */
+static unsigned block_count(const zs_state *s, const zs_insn *x)
+{
+    unsigned n;
+    if (x->n < 2) return 1;
+    return const_pair(s, P_BC, &n) ? (n ? n : 0x10000) : 0;
+}
+/* LDI, LDD, LDIR, LDDR: one byte after the other. Where an end is a known place of the frame the count is known too, and each byte is one of its cells. */
+static bool block_copy(zs_code *c, size_t i, zs_state *s, uint32_t where)
+{
+    const zs_insn *x = c->insns + i;
+    const int step = x->n & 1 ? -1 : 1;
+    const unsigned n = block_count(s, x);
+    int32_t from = 0, to = 0;
+    unsigned value;
+    const bool in = frame_pair(s, P_HL, &from), out = frame_pair(s, P_DE, &to);
+    if ((in || out) && (!n || n > 256)) return zs_problem(c, "a block of the stack is copied", where);
+    if (!num_pair(c, s, P_BC, where) || (!in && !moving_pair(s, P_HL) && !num_pair(c, s, P_HL, where)) || (!out && !moving_pair(s, P_DE) && !num_pair(c, s, P_DE, where))) return false;
+    if (moving_pair(s, P_HL) || moving_pair(s, P_DE)) c->escapes = true;
+    for (unsigned k = 0; (in || out) && k < n; k++) {
+        if (in && !cell_read(c, s, from + step * (int32_t)k, where)) return false;
+        if (out && !cell_write(c, s, to + step * (int32_t)k, where)) return false;
+    }
+    if (in) set_frame(s, P_HL, from + step * (int32_t)n);
+    else if (moving_pair(s, P_HL)) set_moving(s, P_HL, (uint32_t)i << 8 | 2);
+    else put_pair(s, P_HL, V_ANY);
+    if (out) set_frame(s, P_DE, to + step * (int32_t)n);
+    else if (moving_pair(s, P_DE)) set_moving(s, P_DE, (uint32_t)i << 8 | 3);
+    else put_pair(s, P_DE, V_ANY);
+    if (x->n >= 2) set_const(s, P_BC, 0);
+    else if (const_pair(s, P_BC, &value)) set_const(s, P_BC, value - 1);
+    else put_pair(s, P_BC, V_ANY);
+    return true;
+}
+/* What a pair is after arithmetic on an address of the frame that leaves no address: a number made of one, if it was one before. */
+static void blur(zs_code *c, zs_state *s, unsigned p)
+{
+    const zs_value lo = s->r[pair_lo[p]], hi = s->r[pair_hi[p]];
+    const bool bad = (special(&lo) && !framed(&lo)) || (special(&hi) && !framed(&hi));
+    near_value(c, &lo);
+    near_value(c, &hi);
+    put_pair(s, p, bad ? V_POISON : V_NEAR);
 }
 /* One instruction. False with no problem set only when memory ran out. */
 static void zs_rw(zs_code *c, size_t i, uint16_t *reads, uint16_t *writes);
@@ -715,7 +885,38 @@ static void flag_use(const zs_insn *x, bool *reads, bool *sets, unsigned *of)
         default: break;
     }
 }
+/* PUSH AF; LD HL,n; ADD HL,SP; POP AF, no jump into it: nothing writes the byte or reads a flag in between, so after it the
+ * flags are what they were before. Whether this is its ADD or its POP. */
+static bool flags_kept(const zs_code *c, size_t i)
+{
+    const zs_insn *x = c->insns + i;
+    const uint32_t pop = c->where[i] + (x->op == Z_ADD16), from = pop - 5;
+    const uint8_t *p;
+    if (!(x->op == Z_ADD16 && x->s == P_SP) && !(x->op == Z_POP && x->d == P_AF)) return false;
+    if (pop < c->start + 5 || !mem(c->program, from, 6, &p) || p[0] != 0xf5 || p[1] != 0x21 || p[4] != 0x39 || p[5] != 0xf1) return false;
+    const size_t at[] = {zs_index(c, from), zs_index(c, from + 1), zs_index(c, from + 4), zs_index(c, pop)};
+    for (unsigned k = 0; k < 4; k++)
+        if (at[k] == SIZE_MAX || (k && c->leader[at[k]])) return false;
+    return true;
+}
+/* A call through a register is taken to remove nothing from the stack. The balance at the return proves it: one that did would leave
+ * the pointer too high. It proves nothing when SP is set from IX in between, so then nothing may have used the stack by SP since. */
+static bool balance(zs_code *c, size_t i, zs_state *s)
+{
+    const zs_insn *x = c->insns + i;
+    const bool called = x->op == Z_CALL || x->op == Z_TAIL || x->op == Z_TAILCC;
+    if (s->unsure && (x->op == Z_PUSH || x->op == Z_POP || x->op == Z_EXSP || (x->op == Z_ADD16 && x->s == P_SP) || (called && (x->target >= XDC_ZS_INDIRECT || !c->summed[i] || c->sums[i].stack_bytes)))) s->unsure = 2;
+    if (called && x->target >= XDC_ZS_INDIRECT && !s->unsure) s->unsure = 1;
+    if (x->op != Z_LDSP || !s->unsure) return true;
+    /* SP made from SP keeps what it is wrong by. */
+    if (x->s != P_IX && i && !c->leader[i] && c->insns[i - 1].op == Z_ADD16 && c->insns[i - 1].s == P_SP && c->insns[i - 1].d == x->s && c->where[i - 1] + c->insns[i - 1].length == c->where[i]) return true;
+    if (x->s != P_IX || s->unsure == 2) return zs_problem(c, "a call through a register that may remove its arguments from the stack", c->where[i]);
+    s->unsure = 0;
+    return true;
+}
 static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves);
+static bool zs_covered(const zs_code *c);
+static bool hollow(const zs_value *v);
 /* A value whose flags decide something has been used: it is no result left for the caller. */
 static bool zs_step(zs_code *c, size_t i, zs_state *s, bool *leaves)
 {
@@ -726,12 +927,26 @@ static bool zs_step(zs_code *c, size_t i, zs_state *s, bool *leaves)
     zs_rw(c, i, &r, &w);
     /* A carry that goes on into the next byte of the same number is no test of the value. */
     const uint8_t op = c->insns[i].op;
+    /* What a call through a register may have taken off for itself is computed with: it had not. */
+    for (unsigned n = 0; n < R_COUNT && op != Z_PUSH && op != Z_LD8; n++)
+        if ((r >> n & 1) && s->r[n].kind == V_POISON && s->r[n].tag && !not_number(c, s->r + n, c->where[i])) return false;
     if (reads && s->flags_of && (op == Z_JPCC || op == Z_RETCC || op == Z_TAILCC || op == Z_ADC16 || op == Z_SBC16)) s->used |= (uint16_t)BIT(s->flags_of - 1);
     if (!zs_step_plain(c, i, s, leaves)) return false;
+    if (!balance(c, i, s)) return false;
+    if (sets && flags_kept(c, i)) sets = false;
     if (sets) s->flags_of = (uint8_t)(of < R_COUNT ? of + 1 : 0);
     else if (s->flags_of && (w >> (s->flags_of - 1) & 1)) s->flags_of = 0;
     if (c->insns[i].op == Z_CALL) s->left |= w;
     else s->left &= (uint16_t)~w;
+    return true;
+}
+static bool zs_covered(const zs_code *c)
+{
+    for (uint32_t at = c->start; at < c->end;) {
+        const size_t i = zs_index(c, at);
+        if (i == SIZE_MAX) return false;
+        at += c->insns[i].length;
+    }
     return true;
 }
 static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
@@ -753,17 +968,23 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
                 v = s->r[x->s];
                 if (v.kind == V_ENTRY || v.kind == V_ANY || v.kind == V_ARG) {
                     if (!keep(c, s, x->s, where)) return false;
-                    v = (zs_value){V_ANY, 0, 0};
+                    v = (zs_value){V_ANY, 0, 0, 0};
                 }
+            } else if (operand_frame(s, x, x->s, &at) && at >= s->sp && find_cell(s, at) >= 0 && framed(&s->cell[find_cell(s, at)].v)) {
+                v = s->cell[find_cell(s, at)].v;
+                if (v.kind == V_DLO || v.kind == V_DHI) v = near_value(c, &v);
             } else if (!mem_access(c, s, x, x->s, false, where)) return false;
             if (reg8(x->d)) {
                 /* Moved on: what stays behind is a copy, no result. */
                 if (reg8(x->s)) s->used |= (uint16_t)BIT(x->s);
                 s->r[x->d] = v;
                 s->used &= (uint16_t)~BIT(x->d);
+                /* The second half of a moving address: the whole one stands where the halves came from, or they are numbers. */
+                if (x->d != R_A && moving_pair(s, pair_of(x->d)) && !(reg8(x->s) && x->s != R_A && pair_of(x->s) != pair_of(x->d) && moving_pair(s, pair_of(x->s)) && s->r[x->s].tag == v.tag))
+                    s->r[pair_lo[pair_of(x->d)]] = s->r[pair_hi[pair_of(x->d)]] = (zs_value){V_NEAR, 0, 0, 0};
                 return true;
             }
-            if (special(&v) && c->strict) return zs_problem(c, "the address of a local is stored", where);
+            if (framed(&v) && operand_frame(s, x, x->d, &at)) return cell_write(c, s, at, where) && push_byte(c, s, at, v.kind == V_FLO || v.kind == V_FHI ? v : near_value(c, &v), where);
             if (!not_number(c, &v, where)) return false;
             return mem_access(c, s, x, x->d, true, where);
         }
@@ -778,19 +999,27 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
         case Z_ST16M: return keep(c, s, pair_hi[x->d], where) && keep(c, s, pair_lo[x->d], where);
         case Z_LDSP:
             if (!frame_pair(s, x->s, &at)) return zs_problem(c, "the stack pointer is set to what this cannot follow", where);
+            if (at < s->sp && at < c->settled) c->settled = at;
+            room_ends(c, s, at);
+            if (at < s->sp - 1) s->room = at;
             s->sp = at;
             drop_below(s, s->sp);
             return true;
         case Z_PUSH:
             s->sp -= 2;
-            return push_byte(c, s, s->sp, x->d == P_AF ? (zs_value){V_FLAGS, 0, 0} : s->r[pair_lo[x->d]], where) && push_byte(c, s, s->sp + 1, s->r[pair_hi[x->d]], where);
+            return push_pair(c, s, x->d, where);
         case Z_POP: {
             const zs_value lo = pop_byte(s, s->sp), hi = pop_byte(s, s->sp + 1);
             /* POP AF takes two bytes off the stack, arguments or room of the function's own: what it leaves in A is no result. */
             const bool dropped = x->d == P_AF;
-            if (x->d == P_AF) s->pv = 0;
+            if (dropped) room_ends(c, s, s->sp + 2);
+            /* A moving address on the stack is a number: its bytes are there, not the address. */
+            const bool whole = lo.kind == V_DLO || hi.kind == V_DHI || lo.kind == V_DHI || hi.kind == V_DLO;
+            if (x->d == P_AF) s->pv = flags_kept(c, i) ? s->pv : 0;
             else s->r[pair_lo[x->d]] = lo;
             s->r[pair_hi[x->d]] = hi;
+            if (whole && !dropped && !(lo.kind == V_DLO && hi.kind == V_DHI && lo.tag == hi.tag && lo.at == s->sp && hi.at == s->sp)) s->r[pair_lo[x->d]] = s->r[pair_hi[x->d]] = (zs_value){V_NEAR, 0, 0, 0};
+            else if (whole && !dropped) s->r[pair_lo[x->d]].at = s->r[pair_hi[x->d]].at = 0;
             s->used &= (uint16_t)~PAIR_BITS(x->d);
             if (dropped) s->used |= (uint16_t)BIT(R_A);
             s->sp += 2;
@@ -805,10 +1034,15 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
             return true;
         }
         case Z_EXSP: {
-            const zs_value lo = pop_byte(s, s->sp), hi = pop_byte(s, s->sp + 1);
-            if (!push_byte(c, s, s->sp, s->r[pair_lo[x->d]], where) || !push_byte(c, s, s->sp + 1, s->r[pair_hi[x->d]], where)) return false;
+            zs_value lo = pop_byte(s, s->sp), hi = pop_byte(s, s->sp + 1);
+            /* What it gets for it is nothing yet. */
+            if (s->room == s->sp) lo = hi = (zs_value){V_POISON, 0, 0, 0};
+            s->room = NO_ROOM;
+            if (!push_pair(c, s, x->d, where)) return false;
             s->r[pair_lo[x->d]] = lo;
             s->r[pair_hi[x->d]] = hi;
+            if (lo.kind == V_DLO && hi.kind == V_DHI && lo.tag == hi.tag && lo.at == s->sp && hi.at == s->sp) s->r[pair_lo[x->d]].at = s->r[pair_hi[x->d]].at = 0;
+            else if (lo.kind >= V_DLO || hi.kind >= V_DLO) s->r[pair_lo[x->d]] = s->r[pair_hi[x->d]] = (zs_value){V_NEAR, 0, 0, 0};
             s->used &= (uint16_t)~PAIR_BITS(x->d);
             return true;
         }
@@ -832,6 +1066,11 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
         case Z_DEC8:
             s->pv = 1;
             if (!reg8(x->d)) return mem_access(c, s, x, x->d, false, where) && mem_access(c, s, x, x->d, true, where);
+            if (framed(s->r + x->d) && c->strict) {
+                const zs_value v = near_value(c, s->r + x->d);
+                put(s, x->d, V_NEAR, 0);
+                return v.kind == V_NEAR;
+            }
             if (special(s->r + x->d)) {
                 if (!c->strict && !not_number(c, s->r + x->d, where)) return false;
                 put(s, x->d, V_POISON, 0);
@@ -844,6 +1083,9 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
         case Z_DEC16: {
             const int step = x->op == Z_INC16 ? 1 : -1;
             if (x->d == P_SP) {
+                /* PUSH AF; INC SP is the one byte A. */
+                if (step < 0 && s->sp + step < c->settled) c->settled = s->sp + step;
+                if (step > 0 && !(find_cell(s, s->sp) >= 0 && s->cell[find_cell(s, s->sp)].v.kind == V_FLAGS)) room_ends(c, s, s->sp + 1);
                 s->sp += step;
                 drop_below(s, s->sp);
                 return true;
@@ -858,8 +1100,12 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
                 put(s, pair_hi[x->d], V_CONST, (int)(value >> 8));
                 return true;
             }
+            if (moving_pair(s, x->d)) {
+                set_moving(s, x->d, (uint32_t)i << 8 | 1);
+                return true;
+            }
             if (special(s->r + pair_lo[x->d]) || special(s->r + pair_hi[x->d])) {
-                put_pair(s, x->d, V_POISON);
+                blur(c, s, x->d);
                 return true;
             }
             if (!num_pair(c, s, x->d, where)) return false;
@@ -869,7 +1115,13 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
         case Z_ADD16:
             if (x->s == P_SP) {
                 if (const_pair(s, x->d, &value)) set_frame(s, x->d, s->sp + (int16_t)value);
-                else put_pair(s, x->d, V_POISON);
+                else if (special(s->r + pair_lo[x->d]) || special(s->r + pair_hi[x->d])) put_pair(s, x->d, V_POISON);
+                else {
+                    /* The number has the array's place in it: any byte from here on. */
+                    if (!num_pair(c, s, x->d, where)) return false;
+                    address_used(c, s->sp);
+                    set_moving(s, x->d, (uint32_t)i << 8 | 1);
+                }
                 return true;
             }
             if (x->s != x->d) {
@@ -886,12 +1138,31 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
                     /* An element of an array in the frame: where is not followed. */
                     if (!num_pair(c, s, fa ? x->s : x->d, where)) return false;
                     if (!c->strict && (fa ? at : other) >= 0) return zs_problem(c, "a called routine takes the address of its arguments", where);
-                    put_pair(s, x->d, V_POISON);
+                    if (framed_pair(s, fa ? x->s : x->d)) {
+                        blur(c, s, x->d);
+                        return true;
+                    }
+                    /* A C pointer stays in its object: an address of the frame. */
+                    address_used(c, fa ? at : other);
+                    set_moving(s, x->d, (uint32_t)i << 8 | 1);
                     return true;
+                }
+                if (moving_pair(s, x->d) != moving_pair(s, x->s)) {
+                    const unsigned number = moving_pair(s, x->d) ? x->s : x->d;
+                    if (!special(s->r + pair_lo[number]) && !special(s->r + pair_hi[number])) {
+                        if (!num_pair(c, s, number, where)) return false;
+                        set_moving(s, x->d, (uint32_t)i << 8 | 1);
+                        return true;
+                    }
                 }
             }
             if (special(s->r + pair_lo[x->d]) || special(s->r + pair_hi[x->d]) || special(s->r + pair_lo[x->s]) || special(s->r + pair_hi[x->s])) {
-                put_pair(s, x->d, V_POISON);
+                if (framed_pair(s, x->d) || framed_pair(s, x->s)) {
+                    for (unsigned k = 0; k < 2; k++) near_value(c, s->r + (k ? pair_hi : pair_lo)[x->s]);
+                    const bool bad = (special(s->r + pair_lo[x->s]) && !framed(s->r + pair_lo[x->s])) || (special(s->r + pair_hi[x->s]) && !framed(s->r + pair_hi[x->s]));
+                    blur(c, s, x->d);
+                    if (bad) put_pair(s, x->d, V_POISON);
+                } else put_pair(s, x->d, V_POISON);
                 return true;
             }
             if (!num_pair(c, s, x->d, where) || !num_pair(c, s, x->s, where)) return false;
@@ -935,7 +1206,14 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
             put(s, R_B, V_ANY, 0);
             return true;
         case Z_JPR:
-            if (s->r[pair_lo[x->d]].kind != V_RETLO || s->r[pair_hi[x->d]].kind != V_RETHI) return zs_problem(c, "a jump through a register", where);
+            if (s->r[pair_lo[x->d]].kind != V_RETLO || s->r[pair_hi[x->d]].kind != V_RETHI) {
+                /* Every byte of the function is an instruction the walk has come to, so no case of a switch is left that this
+                 * may lead to: it is a call in place of a return. */
+                if (!c->strict || !zs_covered(c)) return zs_problem(c, "a jump through a register", where);
+                c->insns[i].op = Z_TAIL;
+                c->insns[i].target = XDC_ZS_INDIRECT + where;
+                return zs_step_plain(c, i, s, leaves);
+            }
             *leaves = true;
             return returned(c, s, s->sp - 2, where);
         case Z_RET:
@@ -963,21 +1241,33 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
                 return false;
             }
             if (!sum.complete) return zs_problem(c, sum.problem ? sum.problem : "a callee that cannot be followed", where);
+            const bool indirect = through(x);
+            if (indirect && !c->strict) return zs_problem(c, "a call through a register", where);
+            if (indirect && x->op == Z_CALL) {
+                /* What it has pushed and does not read again may be arguments the caller takes off again. (Those a callee
+                 * takes off itself it cannot have: the function's returns find the stack as it is without that.) */
+                unsigned n = 0;
+                for (; n < c->limit[i] && args + (int32_t)n < 0; n++) {
+                    const int cell = find_cell(s, args + (int32_t)n);
+                    if (cell >= 0 && hollow(&s->cell[cell].v)) break;
+                }
+                if (n > 20) return zs_problem(c, "a call through a register that may have arguments on the stack", where);
+                sum.stack_bytes = c->sums[i].stack_bytes = n & ~1u;
+            }
             if (x->op == Z_TAIL && !is_return_address(s, s->sp)) return zs_problem(c, "a jump out of the function that is no call", where);
             for (unsigned r = 0; r < R_COUNT; r++)
                 if (sum.inputs >> r & 1) {
-                    if (special(s->r + r) && c->strict) return zs_problem(c, "the address of a local is passed to a function", where);
                     if (!num(c, s, r, where)) return false;
                 }
             for (unsigned k = 0; k < sum.stack_bytes; k++) {
                 const int cell = find_cell(s, args + (int32_t)k);
-                if (cell >= 0 && (s->cell[cell].v.kind == V_FLO || s->cell[cell].v.kind == V_FHI) && c->strict) return zs_problem(c, "the address of a local is passed to a function", where);
-                if (!cell_read(c, s, args + (int32_t)k, where)) return false;
+                if (cell >= 0 && framed(&s->cell[cell].v) ? !not_number(c, &s->cell[cell].v, where) : !taken_by_call(c, s, args + (int32_t)k, where)) return false;
                 /* The callee may have written it: nothing to read any more. */
-                if (!hold_cell(c, s, args + (int32_t)k, (zs_value){V_POISON, 0, 0}, where)) return false;
+                if (!hold_cell(c, s, args + (int32_t)k, (zs_value){V_POISON, 0, (int16_t)k, indirect ? (uint32_t)i + 1 : 0}, where)) return false;
             }
             for (unsigned r = 0; r < R_COUNT; r++)
-                if (sum.written >> r & 1) put(s, r, V_ANY, 0);
+                if (sum.written >> r & 1) put(s, r, BIT(r) & (result_set(40) | BIT(R_F)) ? V_ANY : V_POISON, 0); /* No result is ever anywhere else. */
+            s->room = NO_ROOM;
             /* What it leaves besides its result is nothing to take; with a result in DE, HL may be its high half. */
             /* The compiler keeps nothing in a register over a call: what was there before is no result either. */
             s->used |= (uint16_t)~(sum.written & (result_set(sum.result) | (sum.result >= 16 ? PAIR_BITS(P_HL) : 0u)));
@@ -996,18 +1286,14 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
         }
         case Z_BLOCK:
             s->pv = 0;
+            s->room = NO_ROOM;
             if (x->n >= 4) {
                 if (!num(c, s, R_A, where) || !num_pair(c, s, P_BC, where) || !num_pair(c, s, P_HL, where)) return false;
                 put_pair(s, P_BC, V_ANY);
                 put_pair(s, P_HL, V_ANY);
                 return true;
             }
-            if ((frame_pair(s, P_HL, &at) || frame_pair(s, P_DE, &at)) && !c->strict) return zs_problem(c, "a block of the stack is copied", where);
-            if (!num_pair(c, s, P_BC, where) || !num_pair(c, s, P_DE, where) || !num_pair(c, s, P_HL, where)) return false;
-            put_pair(s, P_BC, V_ANY);
-            put_pair(s, P_DE, V_ANY);
-            put_pair(s, P_HL, V_ANY);
-            return true;
+            return block_copy(c, i, s, where);
         case Z_ENTER:
             s->sp -= 2;
             if (!push_byte(c, s, s->sp, s->r[R_IXL], where) || !push_byte(c, s, s->sp + 1, s->r[R_IXH], where)) return false;
@@ -1015,10 +1301,11 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
             put_pair(s, P_HL, V_POISON);
             return true;
         case Z_SWITCH:
-            if (!num_pair(c, s, P_DE, where)) return false;
-            put_pair(s, P_HL, V_ANY);
-            put(s, R_E, V_ANY, 0);
-            s->used |= (uint16_t)(BIT(R_H) | BIT(R_L) | BIT(R_E));
+            if (!num_pair(c, s, x->s, where)) return false;
+            /* The jump's own address, and what made it, are nothing of the program. */
+            put_pair(s, P_HL, V_POISON);
+            put(s, pair_lo[x->s], V_POISON, 0);
+            s->used |= (uint16_t)(BIT(R_H) | BIT(R_L) | BIT(pair_lo[x->s]));
             return true;
         default: return zs_problem(c, "an instruction this decompiler does not describe", where);
     }
@@ -1026,7 +1313,7 @@ static bool zs_step_plain(zs_code *c, size_t i, zs_state *s, bool *leaves)
 static bool same_value(const zs_value *a, const zs_value *b)
 {
     if (a->kind != b->kind) return false;
-    return a->kind == V_ENTRY ? a->q == b->q : a->kind == V_CONST || a->kind == V_FLO || a->kind == V_FHI || a->kind == V_ARG ? a->at == b->at : true;
+    return a->kind == V_ENTRY ? a->q == b->q : a->kind == V_CONST || a->kind == V_FLO || a->kind == V_FHI || a->kind == V_ARG ? a->at == b->at : a->kind == V_DLO || a->kind == V_DHI ? a->tag == b->tag && a->at == b->at : true;
 }
 /* A value that stops being what it was where two paths meet. */
 static void forget(zs_code *c, const zs_value *v)
@@ -1038,7 +1325,7 @@ static void forget(zs_code *c, const zs_value *v)
  * the function, so where it meets one the result is neither. */
 static bool hollow(const zs_value *v)
 {
-    return special(v) || (v->kind == V_ENTRY && !(BIT(v->q) & ARG_REGS));
+    return (special(v) && !framed(v)) || (v->kind == V_ENTRY && !(BIT(v->q) & ARG_REGS));
 }
 static bool zs_merge(zs_code *c, uint32_t target, const zs_state *s, bool *changed)
 {
@@ -1052,16 +1339,44 @@ static bool zs_merge(zs_code *c, uint32_t target, const zs_state *s, bool *chang
         return true;
     }
     if (t->sp != s->sp) return zs_problem(c, "paths that leave the stack differently", target);
+    for (unsigned p = 0; p <= P_IY; p++) {
+        /* Two places of the frame: an address of it either way. */
+        int32_t a, b;
+        const bool here = frame_pair(t, p, &a), there = frame_pair(s, p, &b);
+        const uint32_t tag = (uint32_t)j << 8 | 16 | p;
+        if (p == P_AF || !(here || moving_pair(t, p)) || !(there || moving_pair(s, p)) || (here && there && a == b) || (!here && t->r[pair_lo[p]].tag == tag) ||
+            (!here && !there && t->r[pair_lo[p]].tag == s->r[pair_lo[p]].tag))
+            continue;
+        if (here) address_used(c, a);
+        if (there) address_used(c, b);
+        const uint16_t used = t->used;
+        set_moving(t, p, tag);
+        t->used = used;
+        *changed = true;
+    }
     for (unsigned r = 0; r < R_COUNT; r++) {
         if (same_value(t->r + r, s->r + r)) continue;
+        if (t->r[r].kind == V_DLO || t->r[r].kind == V_DHI) {
+            const unsigned p = r / 2;
+            int32_t at;
+            if (r != R_A && r != R_F && t->r[r].tag == ((uint32_t)j << 8 | 16 | p) && (moving_pair(s, p) || frame_pair(s, p, &at)) && moving_pair(t, p)) {
+                if (frame_pair(s, p, &at)) address_used(c, at);
+                continue;
+            }
+        }
         forget(c, t->r + r);
         forget(c, s->r + r);
         if (!c->strict && (!not_number(c, t->r + r, target) || !not_number(c, s->r + r, target))) return false;
-        const uint8_t kind = hollow(t->r + r) || hollow(s->r + r) ? V_POISON : V_ANY;
-        if (t->r[r].kind != kind) t->r[r] = (zs_value){kind, 0, 0}, *changed = true;
+        const uint8_t kind = hollow(t->r + r) || hollow(s->r + r) ? V_POISON : framed(t->r + r) || framed(s->r + r) ? V_NEAR : V_ANY;
+        near_value(c, t->r + r);
+        near_value(c, s->r + r);
+        const zs_value *taken = t->r[r].kind == V_POISON && t->r[r].tag ? t->r + r : s->r + r;
+        if (t->r[r].kind != kind) t->r[r] = kind == V_POISON && taken->kind == V_POISON ? *taken : (zs_value){kind, 0, 0, 0}, *changed = true;
     }
     if (t->pv != s->pv && t->pv) t->pv = 0, *changed = true;
     if (s->used & ~t->used) t->used |= s->used, *changed = true;
+    if (t->unsure < s->unsure) t->unsure = s->unsure, *changed = true;
+    if (t->room != s->room && t->room != NO_ROOM) t->room = NO_ROOM, *changed = true;
     if (t->flags_of != s->flags_of && t->flags_of) t->flags_of = 0, *changed = true;
     if (s->left & ~t->left) t->left |= s->left, *changed = true;
     /* A byte that is a number on both paths is one; one kept otherwise on one
@@ -1072,6 +1387,15 @@ static bool zs_merge(zs_code *c, uint32_t target, const zs_state *s, bool *chang
             k++;
             continue;
         }
+        if (!hollow(&t->cell[k].v) && (m < 0 || !hollow(&s->cell[m].v)) && (framed(&t->cell[k].v) || (m >= 0 && framed(&s->cell[m].v)))) {
+            near_value(c, &t->cell[k].v);
+            if (m >= 0) near_value(c, &s->cell[m].v);
+            forget(c, &t->cell[k].v);
+            if (m >= 0) forget(c, &s->cell[m].v);
+            if (t->cell[k].v.kind != V_NEAR) t->cell[k].v = (zs_value){V_NEAR, 0, 0, 0}, *changed = true;
+            k++;
+            continue;
+        }
         if (!hollow(&t->cell[k].v) && (m < 0 || !hollow(&s->cell[m].v))) {
             forget(c, &t->cell[k].v);
             if (m >= 0) forget(c, &s->cell[m].v);
@@ -1079,28 +1403,36 @@ static bool zs_merge(zs_code *c, uint32_t target, const zs_state *s, bool *chang
             *changed = true;
             continue;
         }
-        if (t->cell[k].v.kind != V_POISON) t->cell[k].v = (zs_value){V_POISON, 0, 0}, *changed = true;
+        if (t->cell[k].v.kind != V_POISON) t->cell[k].v = m >= 0 && s->cell[m].v.kind == V_POISON ? s->cell[m].v : (zs_value){V_POISON, 0, 0}, *changed = true;
         k++;
     }
     for (unsigned k = 0; k < s->held; k++)
         if (find_cell(t, s->cell[k].at) < 0) {
+            if (framed(&s->cell[k].v)) {
+                near_value(c, &s->cell[k].v);
+                if (s->cell[k].at < t->sp) continue;
+                if (!hold_cell(c, t, s->cell[k].at, (zs_value){V_NEAR, 0, 0, 0}, target)) return false;
+                *changed = true;
+                continue;
+            }
             if (!hollow(&s->cell[k].v)) {
                 forget(c, &s->cell[k].v);
                 continue;
             }
             if (s->cell[k].at < t->sp) continue;
-            if (!hold_cell(c, t, s->cell[k].at, (zs_value){V_POISON, 0, 0}, target)) return false;
+            if (!hold_cell(c, t, s->cell[k].at, s->cell[k].v.kind == V_POISON ? s->cell[k].v : (zs_value){V_POISON, 0, 0, 0}, target)) return false;
             *changed = true;
         }
     return true;
 }
-static bool zs_states(zs_code *c)
+static bool zs_states_once(zs_code *c)
 {
     zs_state first;
     memset(&first, 0, sizeof(first));
     first.reached = true;
     for (unsigned r = 0; r < R_COUNT; r++) first.r[r] = (zs_value){V_ENTRY, (uint8_t)r, 0};
     first.r[R_F] = (zs_value){V_FLAGS, 0, 0};
+    first.room = NO_ROOM;
     first.held = 2;
     first.cell[0].at = 0, first.cell[0].v = (zs_value){V_RETLO, 0, 0};
     first.cell[1].at = 1, first.cell[1].v = (zs_value){V_RETHI, 0, 0};
@@ -1126,6 +1458,20 @@ static bool zs_states(zs_code *c)
         }
     }
     return true;
+}
+/* Again, as long as what a call through a register may have taken for an argument is read after it. */
+static bool zs_states(zs_code *c)
+{
+    for (unsigned round = 0;; round++) {
+        c->shorter = false;
+        if (zs_states_once(c)) return true;
+        if (!c->shorter || round == 64) return false;
+        c->problem = NULL;
+        c->inputs = c->written = 0;
+        c->stack_in = 0;
+        c->returns = c->pop_known = false;
+        memset(c->states, 0, c->count * sizeof(*c->states));
+    }
 }
 /* The registers an instruction reads and writes, for what is read later. */
 static void zs_rw(zs_code *c, size_t i, uint16_t *reads, uint16_t *writes)
@@ -1180,8 +1526,8 @@ static void zs_rw(zs_code *c, size_t i, uint16_t *reads, uint16_t *writes)
             w = PAIR_BITS(P_IX) | PAIR_BITS(P_HL);
             break;
         case Z_SWITCH:
-            r = PAIR_BITS(P_DE);
-            w = PAIR_BITS(P_HL) | BIT(R_E);
+            r = PAIR_BITS(x->s);
+            w = PAIR_BITS(P_HL) | BIT(pair_lo[x->s]);
             break;
         case Z_CALL:
         case Z_TAIL:
@@ -1249,8 +1595,9 @@ static void zs_liveness(zs_code *c)
  *   Both can, one of them fresh: the fresh one; the other is what was worked
  *   with.
  *   Both fresh: the one the function put there itself, when the other was
- *   left by a routine it called; else refused.
- *   Both used: refused.
+ *   left by a routine it called.
+ * Else the function returns both, and the line before it says that nothing
+ * tells which is the result: DE (or HL:DE) below, A from bit 32 up.
  * HL is the high half when some return leaves there what the body computed
  * and has not used, and every other what came in HL: a register that only
  * came in and was moved there is no half of a result. What came in and is
@@ -1302,13 +1649,14 @@ static bool zs_result(zs_code *c)
         if (!pass && any) {
             /* What the function put there itself counts before what a routine it called left. */
             const bool in_de = de && de_made, in_a = a;
-            bool take_de = in_de;
+            bool take_de = in_de, both = false;
             if (in_de && in_a) {
                 if (de_new != a_new) take_de = de_new;
                 else if (de_new && de_own != a_own) take_de = de_own;
-                else if (c->strict) return zs_problem(c, de_new ? "the body leaves a value in A and one in DE, and nothing says which is its result" : "the body works with A and with DE to its end, and nothing says which holds its result", c->start);
+                else both = c->strict;
             }
             c->result = take_de ? (hl && hl_new ? 32 : 16) : in_a ? 8 : 0;
+            if (both) c->result += 8;
         }
     }
     return true;
@@ -1323,7 +1671,26 @@ static bool zs_open(zs_code *c, const xdc_zs_image *program, uint32_t start, uin
     c->strict = strict;
     c->chain = chain;
     c->budget = budget;
-    if (!zs_walk(c, limit) || !zs_states(c) || !zs_result(c)) return false;
+    c->settled = c->lowest = 0;
+    c->highest = INT32_MIN;
+    if (!zs_walk(c, limit) || !zs_states(c)) return false;
+    if (strict && c->escapes) {
+        /* A number carries an address of the frame: whoever has it may write what is there, from the lowest byte that is room of
+         * the function's own up. What is pushed below that and taken off again has no address; if one of those is named, all is memory. */
+        if (c->highest >= 0) return zs_problem(c, "the address of an argument is used as a number", c->start);
+        int32_t bottom = 0;
+        for (size_t i = 0; i < c->count; i++)
+            if (c->states[i].reached && c->states[i].sp < bottom) bottom = c->states[i].sp;
+        c->bottom = c->lowest < c->settled ? bottom - 2 : c->settled;
+        c->memory = true;
+        c->inputs = c->written = 0;
+        c->stack_in = 0;
+        c->returns = c->pop_known = false;
+        memset(c->states, 0, c->count * sizeof(*c->states));
+        if (!zs_states(c)) return false;
+        if (c->highest >= 0) return zs_problem(c, "the address of an argument is used as a number", c->start);
+    }
+    if (!zs_result(c)) return false;
     zs_liveness(c);
     /* A read whose value nothing uses asks for no argument. */
     if (c->count) c->inputs &= c->live[0];
@@ -1425,7 +1792,7 @@ bool xdc_zs_own_scan(const xdc_zs_image *program, const xdc_zs_image *body, xdc_
         for (unsigned j = 0; j < own->stack_slots; j++) own->stack_bits[j] = 16;
         own->integer_slots = (1u << own->stack_slots) - 1;
         own->returns = c.returns;
-        own->result_bits = !mine.result ? 0 : mine.result == 32 ? 64 : 32;
+        own->result_bits = !mine.result ? 0 : mine.result > 16 ? 64 : 32;
         own->stack_pop_known = true;
         own->gpr_written = 0x4f;
         if (signature) *signature = mine;
@@ -1443,13 +1810,15 @@ static bool zs_collect(zs_code *c, xdc_zs_call *calls, size_t capacity, size_t *
         const zs_summary *s = c->sums + i;
         const uint64_t target = (uint64_t)XDC_ZS_MEMORY + x->target;
         const uint16_t taken = (uint16_t)((x->op == Z_TAILCC ? result_set(c->result) : c->after[i]) & s->written);
-        /* What a callee leaves anywhere else is no result C has a place for. */
-        if ((taken & ~(BIT(R_A) | PAIR_BITS(P_DE) | PAIR_BITS(P_HL))) || ((taken & BIT(R_A)) && (taken & ~BIT(R_A)))) {
+        /* What a callee leaves anywhere else is no result C has a place for. (IY may be pushed to make room for a pair: the
+         * lifter has nothing in it, and who computes with that is refused there.) */
+        const bool indirect = x->target >= XDC_ZS_INDIRECT;
+        if (taken & ~(PAIR_BITS(P_IY) | BIT(R_A) | PAIR_BITS(P_DE) | PAIR_BITS(P_HL))) {
             *problem = "a value is taken from a register a called routine leaves it in";
             return false;
         }
-        const unsigned bits = taken & PAIR_BITS(P_HL) ? 32 : taken & PAIR_BITS(P_DE) ? 16 : taken ? 8 : 0;
-        if ((s->written & result_set(bits)) != result_set(bits)) {
+        const unsigned bits = (taken & BIT(R_A)) && (taken & (PAIR_BITS(P_DE) | PAIR_BITS(P_HL))) ? 64 : taken & PAIR_BITS(P_HL) ? 32 : taken & PAIR_BITS(P_DE) ? 16 : taken & BIT(R_A) ? 8 : 0;
+        if ((s->written & result_set(bits == 64 ? 40 : bits)) != result_set(bits == 64 ? 40 : bits)) {
             *problem = "a value is taken from a register a called routine leaves it in";
             return false;
         }
@@ -1459,8 +1828,11 @@ static bool zs_collect(zs_code *c, xdc_zs_call *calls, size_t capacity, size_t *
         if (call) {
             /* One callee, one result: A and DE are different ones. */
             if (bits && call->result_bits && (bits == 8) != (call->result_bits == 8)) {
-                *problem = "a called routine's result is taken from A here and from DE there";
-                return false;
+                if ((s->written & result_set(40)) != result_set(40)) {
+                    *problem = "a called routine's result is taken from A here and from DE there";
+                    return false;
+                }
+                call->result_bits = 64;
             }
             if (bits > call->result_bits) call->result_bits = bits;
             continue;
@@ -1482,10 +1854,12 @@ static bool zs_collect(zs_code *c, xdc_zs_call *calls, size_t capacity, size_t *
         call->pop = s->pop;
         call->returns = s->returns;
         call->result_bits = bits;
+        call->indirect = indirect;
+        if (indirect) call->where[call->count] = x->d == P_IY ? XDC_ZS_IN_IY : XDC_ZS_IN_HL, call->bits[call->count++] = 16;
         if (s->inputs & BIT(R_A)) call->where[call->count] = XDC_ZS_IN_A, call->bits[call->count++] = 8;
         for (unsigned j = 0; j < sizeof(pairs); j++) {
             const unsigned in = s->inputs & PAIR_BITS(pairs[j]);
-            if (!in) continue;
+            if (!in || (indirect && pairs[j] == x->d)) continue;
             call->where[call->count] = places[j];
             call->bits[call->count++] = in == BIT(pair_lo[pairs[j]]) ? 8 : 16;
         }
@@ -1672,10 +2046,6 @@ static xdc_ir_id join(zs_lifter *l, xdc_ir_id lo, xdc_ir_id hi)
     l->splits[k].hi = hi;
     return whole;
 }
-static unsigned pair_of(unsigned r)
-{
-    return r / 2;
-}
 static xdc_ir_id pair_read(zs_lifter *l, unsigned p)
 {
     const xdc_ir_id variable = vread(l, pair_variable[p]);
@@ -1731,9 +2101,11 @@ static bool wr8(zs_lifter *l, unsigned r, xdc_ir_id value)
     const bool high = r == pair_hi[p];
     const zs_value *v = l->current < l->c.count ? &state(l)->r[other] : NULL;
     xdc_ir_id whole;
-    if (v && !(l->written_now >> other & 1) && v->kind == V_ENTRY && v->q == other && !(l->c.inputs >> other & 1) && p != P_IX) {
-        /* The other half holds nothing yet: what the caller left in a register
-         * that is no argument, which the walk has seen nobody read. */
+    /* Nothing reads the other half before it is written again. */
+    const bool dead = v && l->c.after && p != P_IX && !(l->c.after[l->current] >> other & 1);
+    if (v && !(l->written_now >> other & 1) && (dead || v->kind == V_POISON || (v->kind == V_ENTRY && v->q == other && !(l->c.inputs >> other & 1) && p != P_IX))) {
+        /* The other half holds nothing, or nothing yet: what the caller left in a register
+         * that is no argument. The walk has seen nobody read it as a number (it refuses that). */
         whole = high ? bin(l, XDC_IR_SHL, 16, resize(l, value, 8, 16), cst(l, 8, 8)) : resize(l, value, 8, 16);
     } else if ((l->written_now >> other & 1) && l->half_at == l->current && l->half_register == other) {
         whole = high ? join(l, l->half_value, value) : join(l, value, l->half_value);
@@ -1767,17 +2139,30 @@ static bool lose_pair(zs_lifter *l, unsigned p)
 {
     return pair_write(l, p, undefined(l, 16, pair_lo[p]));
 }
+static bool undefine_pair(zs_lifter *l, unsigned p)
+{
+    return pair_write(l, p, cst(l, 16, 0));
+}
 /* What the walk made of the register after this instruction, where that is no number. */
 static bool settle(zs_lifter *l, const zs_state *after, unsigned r)
 {
     const zs_value *v = after->r + r;
     if (v->kind == V_POISON) return lose(l, r);
+    if (l->c.memory && framed(v)) return true;
     if (special(v)) return undefine(l, r);
     return true;
 }
-static bool is_number(const zs_value *v)
+/* In a frame that is memory a half of an address is a byte like any other, and its register or cell has it. */
+static bool is_number(const zs_lifter *l, const zs_value *v)
 {
-    return !special(v);
+    return !special(v) || (l->c.memory && framed(v));
+}
+/* A pair's variable holds all 32 bits of an address of the frame, whose low 16 are the pair's number. */
+static bool address_write(zs_lifter *l, unsigned p, xdc_ir_id address)
+{
+    l->written_now |= (uint16_t)PAIR_BITS(p);
+    if (l->half_at != SIZE_MAX && pair_of(l->half_register) == p) l->half_at = SIZE_MAX;
+    return address != XDC_IR_NONE && vwrite(l, pair_variable[p], address);
 }
 static xdc_ir_id at_stack(zs_lifter *l, int32_t at)
 {
@@ -1789,14 +2174,22 @@ static bool frame_variable(zs_lifter *l, int32_t at, unsigned *variable)
     *variable = (unsigned)(XDC_ZS_FRAME0 + at - l->low);
     return true;
 }
+static xdc_ir_id load(zs_lifter *l, xdc_ir_id address, unsigned bits);
+static bool store(zs_lifter *l, xdc_ir_id address, xdc_ir_id value);
+static bool in_memory(const zs_lifter *l, int32_t at)
+{
+    return l->c.memory && at >= l->c.bottom && at < 0;
+}
 static xdc_ir_id frame_get(zs_lifter *l, int32_t at)
 {
     unsigned variable;
+    if (in_memory(l, at)) return load(l, at_stack(l, at), 8);
     return frame_variable(l, at, &variable) ? vread(l, variable) : XDC_IR_NONE;
 }
 static bool frame_put(zs_lifter *l, int32_t at, xdc_ir_id value)
 {
     unsigned variable;
+    if (in_memory(l, at)) return store(l, at_stack(l, at), value);
     return value != XDC_IR_NONE && frame_variable(l, at, &variable) && vwrite(l, variable, value);
 }
 static xdc_ir_id memory_address(zs_lifter *l, xdc_ir_id address16)
@@ -1819,10 +2212,20 @@ static bool store(zs_lifter *l, xdc_ir_id address, xdc_ir_id value)
     l->g->nodes[id].effects = XDC_IR_EFFECT_WRITE;
     return vwrite(l, XDC_X64_MEMORY, id);
 }
-/* The program's address a memory operand names: not one of the frame. */
+/* The variable that has the address whose halves a PUSH put at `at`. */
+static xdc_ir_id held_get(zs_lifter *l, int32_t at)
+{
+    unsigned variable;
+    return frame_variable(l, at, &variable) ? vread(l, variable + (unsigned)(l->high - l->low)) : XDC_IR_NONE;
+}
+/* The program's address a memory operand names: not a known one of the frame. */
 static xdc_ir_id operand_address(zs_lifter *l, const zs_insn *x, unsigned operand)
 {
     if (operand == OP_MNN) return cst(l, 32, XDC_ZS_MEMORY + x->imm);
+    if (moving_pair(state(l), operand_pair(operand))) {
+        const xdc_ir_id address = vread(l, pair_variable[operand_pair(operand)]);
+        return (operand == OP_MIX || operand == OP_MIY) && x->disp ? bin(l, XDC_IR_ADD, 32, address, cst(l, 32, (uint32_t)(int32_t)x->disp)) : address;
+    }
     xdc_ir_id base = pair_read(l, operand_pair(operand));
     if ((operand == OP_MIX || operand == OP_MIY) && x->disp) base = bin(l, XDC_IR_ADD, 16, base, cst(l, 16, (uint16_t)(int16_t)x->disp));
     return memory_address(l, base);
@@ -1896,11 +2299,24 @@ static xdc_ir_id stack_byte(zs_lifter *l, int32_t at, bool *number)
             const unsigned p = pair_of(v->q);
             return half(l, resize(l, l->entry[pair_variable[p]], 32, 16), v->q == pair_hi[p]);
         }
+        if (l->c.memory && framed(v)) return frame_get(l, at);
         *number = false;
         return v->kind == V_POISON ? undefined(l, 8, 0) : cst(l, 8, 0);
     }
     if (at >= 2 + 2 * (int32_t)((l->c.stack_in + 1) / 2)) return undefined(l, 8, 0);
     return frame_get(l, at);
+}
+/* The address of the frame a PUSH put at `at`, whole. */
+static bool held_address(zs_lifter *l, int32_t at, xdc_ir_id *address)
+{
+    const zs_state *s = state(l);
+    const int lo = find_cell(s, at), hi = find_cell(s, at + 1);
+    if (!l->c.memory || lo < 0 || hi < 0) return false;
+    const zs_value *a = &s->cell[lo].v, *b = &s->cell[hi].v;
+    if (a->kind == V_FLO && b->kind == V_FHI && a->at == b->at) *address = at_stack(l, a->at);
+    else if (a->kind == V_DLO && b->kind == V_DHI && a->tag == b->tag && a->at == at && b->at == at) *address = held_get(l, at);
+    else return false;
+    return *address != XDC_IR_NONE;
 }
 /* The value the function returns, from the registers as they are now. */
 static bool lift_return(zs_lifter *l)
@@ -1910,9 +2326,13 @@ static bool lift_return(zs_lifter *l)
     /* The shared code looks for a result where DE is: a result in A is put there, DE being nothing the caller reads. */
     if (l->c.result == 8 && !vwrite(l, 0, resize(l, rd8(l, R_A), 8, 32))) return false;
     if (type.bits) {
-        if (type.kind == XDC_IR_FLOAT || (type.bits != 32 && type.bits != 64) || !l->c.result || (l->c.result == 32) != (type.bits == 64))
+        if (type.kind == XDC_IR_FLOAT || (type.bits != 32 && type.bits != 64) || !l->c.result || (l->c.result > 16) != (type.bits == 64))
             return i_error(l, XXDECOMPILER_UNSUPPORTED, "signature", "the result is not what the body leaves in A, DE or HL:DE", l->c.where[l->current]);
-        if (l->c.result == 32) {
+        if (l->c.result == 24 || l->c.result == 40) {
+            value = resize(l, pair_read(l, P_DE), 16, 64);
+            if (l->c.result == 40) value = bin(l, XDC_IR_OR, 64, value, bin(l, XDC_IR_SHL, 64, resize(l, pair_read(l, P_HL), 16, 64), cst(l, 8, 16)));
+            value = bin(l, XDC_IR_OR, 64, value, bin(l, XDC_IR_SHL, 64, resize(l, rd8(l, R_A), 8, 64), cst(l, 8, 32)));
+        } else if (l->c.result == 32) {
             const xdc_ir_id high = bin(l, XDC_IR_SHL, 32, resize(l, pair_read(l, P_HL), 16, 32), cst(l, 8, 16));
             value = resize(l, bin(l, XDC_IR_OR, 32, high, resize(l, pair_read(l, P_DE), 16, 32)), 32, 64);
         } else if (l->c.result == 16) value = resize(l, pair_read(l, P_DE), 16, 32);
@@ -1955,6 +2375,11 @@ static bool lift_call(zs_lifter *l, const zs_insn *x)
             case XDC_ZS_IN_BC: value = bits == 8 ? rd8(l, R_C) : pair_read(l, P_BC); break;
             case XDC_ZS_IN_IY: value = pair_read(l, P_IY); break;
             default:
+                if (bits == 16 && held_address(l, arguments + (int32_t)taken, &value)) {
+                    value = resize(l, value, 32, 16);
+                    taken += 2;
+                    break;
+                }
                 value = stack_byte(l, arguments + (int32_t)taken, &number);
                 if (bits == 16) value = join(l, value, stack_byte(l, arguments + (int32_t)taken + 1, &second));
                 taken += 2;
@@ -1978,17 +2403,17 @@ static bool lift_call(zs_lifter *l, const zs_insn *x)
     if (!flags_unknown(l)) return false;
     /* Its arguments on the stack are its own to change. */
     for (unsigned k = 0; k < call->stack_bytes; k++)
-        if (arguments + (int32_t)k < l->high && !frame_put(l, arguments + (int32_t)k, undefined(l, 8, k))) return false;
+        if (arguments + (int32_t)k < l->high && !in_memory(l, arguments + (int32_t)k) && !frame_put(l, arguments + (int32_t)k, undefined(l, 8, k))) return false;
     const unsigned bits = call->result_bits;
     for (unsigned p = 0; p < 6; p++) {
         const unsigned written = call->written & PAIR_BITS(p) & ~BIT(R_F);
         if (!written) continue;
         if (p == P_AF) {
-            if (!vwrite(l, 3, bits == 8 ? resize(l, node, 8, 32) : undefined(l, 32, R_A))) return false;
+            if (!vwrite(l, 3, bits == 64 ? resize(l, resize(l, bin(l, XDC_IR_LSHR, 64, node, cst(l, 8, 32)), 64, 8), 8, 32) : bits == 8 ? resize(l, node, 8, 32) : undefined(l, 32, R_A))) return false;
         } else if (p == P_DE && bits >= 16) {
             if (!pair_write(l, p, resize(l, node, bits, 16))) return false;
-        } else if (p == P_HL && bits == 32) {
-            if (!pair_write(l, p, resize(l, bin(l, XDC_IR_LSHR, 32, node, cst(l, 8, 16)), 32, 16))) return false;
+        } else if (p == P_HL && bits >= 32) {
+            if (!pair_write(l, p, resize(l, bin(l, XDC_IR_LSHR, bits, node, cst(l, 8, 16)), bits, 16))) return false;
         } else if (written == PAIR_BITS(p)) {
             l->written_now |= (uint16_t)PAIR_BITS(p);
             if (l->half_at != SIZE_MAX && pair_of(l->half_register) == p) l->half_at = SIZE_MAX;
@@ -2000,9 +2425,9 @@ static bool lift_call(zs_lifter *l, const zs_insn *x)
 }
 static bool lift_switch(zs_lifter *l, const zs_insn *x)
 {
-    const xdc_ir_id value = pair_read(l, P_DE);
+    const xdc_ir_id value = pair_read(l, x->s);
     const uint32_t parent = l->blocks[l->current];
-    if (!flags_unknown(l) || !lose_pair(l, P_HL) || !lose(l, R_E)) return false;
+    if (!flags_unknown(l) || !lose_pair(l, P_HL) || !lose(l, pair_lo[x->s])) return false;
     for (unsigned k = 0; k + 1 < x->k; k++) {
         const uint32_t yes = block_at(l, case_target(&l->c, x, k));
         const uint32_t no = xdc_ir_add_control_block(l->g, parent);
@@ -2014,6 +2439,37 @@ static bool lift_switch(zs_lifter *l, const zs_insn *x)
     const uint32_t last = block_at(l, case_target(&l->c, x, x->k - 1u));
     return last != XDC_IR_NONE && xdc_ir_jump(l->g, last);
 }
+/* One end of a block copy at its byte k: a cell of the frame, or an address. */
+static xdc_ir_id copy_address(zs_lifter *l, unsigned p, xdc_ir_id base, int32_t k)
+{
+    if (moving_pair(state(l), p)) return k ? bin(l, XDC_IR_ADD, 32, base, cst(l, 32, (uint32_t)k)) : base;
+    return memory_address(l, k ? bin(l, XDC_IR_ADD, 16, base, cst(l, 16, (uint16_t)k)) : base);
+}
+/* LDI, LDD, LDIR, LDDR with a known count: its bytes one after the other, as the processor copies them. */
+static bool lift_copy(zs_lifter *l, const zs_insn *x, const zs_state *after)
+{
+    const zs_state *s = state(l);
+    const unsigned n = block_count(s, x);
+    const int32_t step = x->n & 1 ? -1 : 1;
+    int32_t from = 0, to = 0;
+    if (!n || n > 256) return i_refuse(l, "a block copy (LDIR, LDDR) of a length not known, or a long one");
+    const bool in = frame_pair(s, P_HL, &from), out = frame_pair(s, P_DE, &to);
+    const xdc_ir_id hl = in ? XDC_IR_NONE : moving_pair(s, P_HL) ? vread(l, 2) : pair_read(l, P_HL), de = out ? XDC_IR_NONE : moving_pair(s, P_DE) ? vread(l, 0) : pair_read(l, P_DE);
+    for (unsigned k = 0; k < n; k++) {
+        const int32_t at = step * (int32_t)k;
+        bool number = true;
+        /* A byte the copy has written is read back as that: the cells are taken as they are by now. */
+        const bool again = in && out && k && from + at - to >= (step > 0 ? 0 : at + 1) && from + at - to <= (step > 0 ? at - 1 : 0);
+        const xdc_ir_id value = !in ? load(l, copy_address(l, P_HL, hl, at), 8) : again ? frame_get(l, from + at) : stack_byte(l, from + at, &number);
+        if (!number) return i_refuse(l, "a block copy of what is no number");
+        if (value == XDC_IR_NONE || (out ? !frame_put(l, to + at, value) : !store(l, copy_address(l, P_DE, de, at), value))) return false;
+    }
+    if (!in && (moving_pair(after, P_HL) ? !address_write(l, P_HL, copy_address(l, P_HL, hl, step * (int32_t)n)) : !pair_write(l, P_HL, bin(l, XDC_IR_ADD, 16, hl, cst(l, 16, (uint16_t)(step * (int32_t)n)))))) return false;
+    if (!out && (moving_pair(after, P_DE) ? !address_write(l, P_DE, copy_address(l, P_DE, de, step * (int32_t)n)) : !pair_write(l, P_DE, bin(l, XDC_IR_ADD, 16, de, cst(l, 16, (uint16_t)(step * (int32_t)n)))))) return false;
+    if (in && !l->c.memory && !undefine_pair(l, P_HL)) return false;
+    if (out && !l->c.memory && !undefine_pair(l, P_DE)) return false;
+    return pair_write(l, P_BC, x->n >= 2 ? cst(l, 16, 0) : bin(l, XDC_IR_SUB, 16, pair_read(l, P_BC), cst(l, 16, 1))) && parity(l);
+}
 static bool lift(zs_lifter *l, const zs_state *after)
 {
     const zs_insn *x = l->c.insns + l->current;
@@ -2024,7 +2480,10 @@ static bool lift(zs_lifter *l, const zs_state *after)
         case Z_NOP: return true;
         case Z_LD8:
             if (reg8(x->d)) {
-                if (!is_number(after->r + x->d)) return settle(l, after, x->d);
+                if (!is_number(l, after->r + x->d)) return settle(l, after, x->d);
+                /* The second half of a moving address: all of it, from where the halves came. */
+                if (x->d != R_A && l->c.memory && moving_pair(after, pair_of(x->d)) && !(moving_pair(s, pair_of(x->d)) && s->r[x->d].tag == after->r[x->d].tag))
+                    return address_write(l, pair_of(x->d), vread(l, pair_variable[pair_of(x->s)]));
                 return wr8(l, x->d, operand_read(l, x, x->s));
             }
             return operand_write(l, x, x->d, operand_read(l, x, x->s));
@@ -2034,7 +2493,13 @@ static bool lift(zs_lifter *l, const zs_state *after)
         case Z_LDSP: return true;
         case Z_PUSH: {
             const zs_value *lo = s->r + pair_lo[x->d], *hi = s->r + pair_hi[x->d];
-            const bool low = x->d != P_AF && is_number(lo), high = is_number(hi);
+            /* Room first, then what is put in it. */
+            if (in_memory(l, s->sp - 2) && !vwrite(l, XDC_X64_SP, at_stack(l, s->sp - 2))) return false;
+            /* A register the function only keeps, and what is no argument in one: the cell is known by what it holds. */
+            const bool kept = l->c.memory && s->sp - 2 < 0 && in_memory(l, s->sp - 2);
+            const bool low = x->d != P_AF && is_number(l, lo) && !(kept && lo->kind == V_ENTRY && !(BIT(lo->q) & ARG_REGS)), high = is_number(l, hi) && !(kept && hi->kind == V_ENTRY && !(BIT(hi->q) & ARG_REGS));
+            unsigned variable;
+            if (l->c.memory && moving_pair(s, x->d) && (!frame_variable(l, s->sp - 2, &variable) || !vwrite(l, variable + (unsigned)(l->high - l->low), vread(l, pair_variable[x->d])))) return false;
             if (low && high) {
                 const xdc_ir_id whole = pair_read(l, x->d);
                 return frame_put(l, s->sp - 2, half(l, whole, false)) && frame_put(l, s->sp - 1, half(l, whole, true));
@@ -2043,9 +2508,11 @@ static bool lift(zs_lifter *l, const zs_state *after)
         }
         case Z_POP: {
             bool low, high;
+            xdc_ir_id address;
+            if (x->d != P_AF && held_address(l, s->sp, &address)) return address_write(l, x->d, address);
             const xdc_ir_id lo = stack_byte(l, s->sp, &low), hi = stack_byte(l, s->sp + 1, &high);
             if (lo == XDC_IR_NONE || hi == XDC_IR_NONE) return false;
-            if (x->d == P_AF) return flags_unknown(l) && wr8(l, R_A, hi);
+            if (x->d == P_AF) return (flags_kept(&l->c, l->current) || flags_unknown(l)) && wr8(l, R_A, hi);
             /* A register the caller left, whole again. */
             const int kl = find_cell(s, s->sp), kh = find_cell(s, s->sp + 1);
             if (kl >= 0 && kh >= 0 && s->cell[kl].v.kind == V_ENTRY && s->cell[kh].v.kind == V_ENTRY && s->cell[kl].v.q != R_F && s->cell[kl].v.q != R_A) {
@@ -2071,9 +2538,14 @@ static bool lift(zs_lifter *l, const zs_state *after)
             bool low, high;
             const xdc_ir_id lo = stack_byte(l, s->sp, &low), hi = stack_byte(l, s->sp + 1, &high), whole = pair_read(l, x->d);
             const zs_value *vlo = s->r + pair_lo[x->d], *vhi = s->r + pair_hi[x->d];
+            xdc_ir_id address = XDC_IR_NONE;
+            const bool held = held_address(l, s->sp, &address);
+            unsigned variable;
             if (lo == XDC_IR_NONE || hi == XDC_IR_NONE) return false;
-            if (is_number(vlo) && !frame_put(l, s->sp, half(l, whole, false))) return false;
-            if (is_number(vhi) && !frame_put(l, s->sp + 1, half(l, whole, true))) return false;
+            if (l->c.memory && moving_pair(s, x->d) && (!frame_variable(l, s->sp, &variable) || !vwrite(l, variable + (unsigned)(l->high - l->low), vread(l, pair_variable[x->d])))) return false;
+            if (is_number(l, vlo) && !frame_put(l, s->sp, half(l, whole, false))) return false;
+            if (is_number(l, vhi) && !frame_put(l, s->sp + 1, half(l, whole, true))) return false;
+            if (held) return address_write(l, x->d, address);
             return pair_write(l, x->d, join(l, lo, hi));
         }
         case Z_ALU: {
@@ -2091,7 +2563,7 @@ static bool lift(zs_lifter *l, const zs_state *after)
                     /* LD A,L; OR A,H: Z says whether the pair is 0. */
                     const size_t j = previous(l);
                     if (x->n == A_OR && reg8(x->s) && !same && j != SIZE_MAX && l->c.insns[j].op == Z_LD8 && l->c.insns[j].d == R_A && reg8(l->c.insns[j].s) && l->c.insns[j].s != R_A &&
-                        pair_of(l->c.insns[j].s) == pair_of(x->s) && l->c.insns[j].s != x->s && is_number(s->r + pair_lo[pair_of(x->s)]) && is_number(s->r + pair_hi[pair_of(x->s)])) {
+                        pair_of(l->c.insns[j].s) == pair_of(x->s) && l->c.insns[j].s != x->s && is_number(l, s->r + pair_lo[pair_of(x->s)]) && is_number(l, s->r + pair_hi[pair_of(x->s)])) {
                         if (!vwrite(l, XDC_X64_ZF, bin(l, XDC_IR_EQ, 1, pair_read(l, pair_of(x->s)), cst(l, 16, 0)))) return false;
                     }
                     return same && x->n != A_XOR ? true : wr8(l, R_A, r);
@@ -2100,20 +2572,36 @@ static bool lift(zs_lifter *l, const zs_state *after)
         }
         case Z_INC8:
         case Z_DEC8:
-            if (reg8(x->d) && !is_number(s->r + x->d)) return flags_unknown(l) && settle(l, after, x->d);
+            if (reg8(x->d) && !is_number(l, s->r + x->d)) return flags_unknown(l) && settle(l, after, x->d);
             a = operand_read(l, x, x->d);
             r = bin(l, x->op == Z_INC8 ? XDC_IR_ADD : XDC_IR_SUB, 8, a, cst(l, 8, 1));
             return flags_zs(l, r, 8) && vwrite(l, XDC_X64_OF, bin(l, XDC_IR_EQ, 1, r, cst(l, 8, x->op == Z_INC8 ? 0x80 : 0x7f))) && operand_write(l, x, x->d, r);
         case Z_INC16:
         case Z_DEC16:
             if (x->d == P_SP) return true;
-            if (!is_number(after->r + pair_lo[x->d]) || !is_number(after->r + pair_hi[x->d])) return settle(l, after, pair_lo[x->d]) && settle(l, after, pair_hi[x->d]);
+            if (!is_number(l, after->r + pair_lo[x->d]) || !is_number(l, after->r + pair_hi[x->d])) return settle(l, after, pair_lo[x->d]) && settle(l, after, pair_hi[x->d]);
+            if (l->c.memory && moving_pair(after, x->d)) return address_write(l, x->d, bin(l, x->op == Z_INC16 ? XDC_IR_ADD : XDC_IR_SUB, 32, vread(l, pair_variable[x->d]), cst(l, 32, 1)));
+            int32_t place;
+            if (l->c.memory && frame_pair(after, x->d, &place)) return true; /* Written after the instruction, as every known address is. */
             return pair_write(l, x->d, bin(l, x->op == Z_INC16 ? XDC_IR_ADD : XDC_IR_SUB, 16, pair_read(l, x->d), cst(l, 16, 1)));
-        case Z_ADD16:
-            if (!is_number(after->r + pair_lo[x->d]) || !is_number(after->r + pair_hi[x->d]))
-                return vwrite(l, XDC_X64_CF, undefined(l, 1, XDC_X64_CF)) && settle(l, after, pair_lo[x->d]) && settle(l, after, pair_hi[x->d]);
+        case Z_ADD16: {
+            const bool kept = flags_kept(&l->c, l->current);
+            if (l->c.memory && (moving_pair(after, x->d) || (framed_pair(after, x->d) && !special(s->r + pair_lo[x->d]) && x->s == P_SP) || frame_pair(after, x->d, &(int32_t){0}))) {
+                /* An address and a number, whichever is which: the number is a distance inside the object. */
+                if (!kept && !vwrite(l, XDC_X64_CF, undefined(l, 1, XDC_X64_CF))) return false;
+                if (!moving_pair(after, x->d)) return true;
+                int32_t at;
+                const bool left = x->s != P_SP && (frame_pair(s, x->d, &at) || moving_pair(s, x->d));
+                const unsigned from = left ? x->d : x->s, number = left ? x->s : x->d;
+                a = x->s == P_SP ? at_stack(l, s->sp) : frame_pair(s, from, &at) ? at_stack(l, at) : vread(l, pair_variable[from]);
+                b = pair_read(l, number);
+                return address_write(l, x->d, bin(l, XDC_IR_ADD, 32, a, mk(l, XDC_IR_SEXT, 32, &b, 1, 0)));
+            }
+            if (!is_number(l, after->r + pair_lo[x->d]) || !is_number(l, after->r + pair_hi[x->d]))
+                return (kept || vwrite(l, XDC_X64_CF, undefined(l, 1, XDC_X64_CF))) && settle(l, after, pair_lo[x->d]) && settle(l, after, pair_hi[x->d]);
             a = pair_read(l, x->d), b = pair_read(l, x->s);
-            return vwrite(l, XDC_X64_CF, bin(l, XDC_IR_ADD_CARRY, 1, a, b)) && pair_write(l, x->d, bin(l, XDC_IR_ADD, 16, a, b));
+            return (kept || vwrite(l, XDC_X64_CF, bin(l, XDC_IR_ADD_CARRY, 1, a, b))) && pair_write(l, x->d, bin(l, XDC_IR_ADD, 16, a, b));
+        }
         case Z_ADC16:
         case Z_SBC16:
             a = pair_read(l, P_HL), b = pair_read(l, x->s);
@@ -2155,14 +2643,12 @@ static bool lift(zs_lifter *l, const zs_state *after)
         case Z_SCF: return vwrite(l, XDC_X64_CF, xdc_ir_constant(l->g, 1, 1));
         case Z_CCF: return vwrite(l, XDC_X64_CF, inv(l, vread(l, XDC_X64_CF)));
         case Z_BLOCK: {
-            if (x->n >= 2) return i_refuse(l, x->n >= 4 ? "a block search (CPI, CPIR)" : "a block copy (LDIR, LDDR)");
-            const xdc_ir_id hl = pair_read(l, P_HL), de = pair_read(l, P_DE), bc = pair_read(l, P_BC), step = cst(l, 16, x->n ? 0xffff : 1);
-            return store(l, memory_address(l, de), load(l, memory_address(l, hl), 8)) && pair_write(l, P_HL, bin(l, XDC_IR_ADD, 16, hl, step)) && pair_write(l, P_DE, bin(l, XDC_IR_ADD, 16, de, step)) &&
-                   pair_write(l, P_BC, bin(l, XDC_IR_SUB, 16, bc, cst(l, 16, 1))) && parity(l);
+            if (x->n >= 4) return i_refuse(l, "a block search (CPI, CPIR)");
+            return lift_copy(l, x, after);
         }
         case Z_ENTER: {
             const xdc_ir_id ix = pair_read(l, P_IX);
-            return frame_put(l, s->sp - 2, half(l, ix, false)) && frame_put(l, s->sp - 1, half(l, ix, true)) && pair_write(l, P_IX, cst(l, 16, 0)) && lose_pair(l, P_HL);
+            return (l->c.memory || (frame_put(l, s->sp - 2, half(l, ix, false)) && frame_put(l, s->sp - 1, half(l, ix, true)))) && pair_write(l, P_IX, cst(l, 16, 0)) && lose_pair(l, P_HL);
         }
         case Z_SWITCH: return lift_switch(l, x);
         case Z_JP: {
@@ -2304,7 +2790,7 @@ bool xdc_zs_lift(const xdc_zs_input *input, const xxdecompiler_options *options,
             i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "a frame larger than this follows", start);
             ok = false;
         }
-        variables += (size_t)(l->high - l->low);
+        variables += (size_t)(l->high - l->low) * (l->c.memory ? 2 : 1);
     }
     unsigned *widths = calloc(variables, sizeof(*widths));
     l->shadow = malloc(variables * sizeof(*l->shadow));
@@ -2316,7 +2802,7 @@ bool xdc_zs_lift(const xdc_zs_input *input, const xxdecompiler_options *options,
     }
     if (ok) {
         for (unsigned i = 0; i < variables; i++)
-            widths[i] = i < 16 ? 32 : i >= XDC_X64_VARIABLES ? 8 : ((i >= XDC_X64_XMM0 && i < XDC_X64_FP_STATE) || i >= XDC_X64_XMM_HIGH0) ? 64 : i < 21 ? 1 : 0;
+            widths[i] = i < 16 || (ok && i >= XDC_X64_VARIABLES + (size_t)(l->high - l->low)) ? 32 : i >= XDC_X64_VARIABLES ? 8 : ((i >= XDC_X64_XMM0 && i < XDC_X64_FP_STATE) || i >= XDC_X64_XMM_HIGH0) ? 64 : i < 21 ? 1 : 0;
         l->blocks = malloc((l->c.count + 1) * sizeof(*l->blocks));
         ok = l->blocks && xdc_ir_graph_init(g, widths, variables, limit * 128 + 128 + l->c.count * variables, block_limit);
         if (!ok) i_error(l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "graph allocation", start);
@@ -2324,6 +2810,7 @@ bool xdc_zs_lift(const xdc_zs_input *input, const xxdecompiler_options *options,
     free(widths);
     if (ok) {
         g->external_objects = in->c_object_model;
+        g->window16 = l->c.memory;
         xdc_ir_type pointer = i_type(32);
         pointer.kind = XDC_IR_POINTER;
         const xdc_ir_id stack = xdc_ir_make(g, XDC_IR_STACK_ADDRESS, pointer, NULL, 0, 0, i_origin(l, 0));
@@ -2377,6 +2864,11 @@ bool xdc_zs_lift(const xdc_zs_input *input, const xxdecompiler_options *options,
         zs_state after = l->c.states[i];
         bool leaves = false;
         ok = ok && zs_step(&l->c, i, &after, &leaves) && lift(l, &after);
+        /* A pair that has come to be a known address of the frame. */
+        for (unsigned p = 0; ok && l->c.memory && p <= P_IY && g->blocks[g->current_block].terminator == XDC_IR_OPEN; p++) {
+            int32_t is, was;
+            if (frame_pair(&after, p, &is) && !(frame_pair(l->c.states + i, p, &was) && was == is && !(l->written_now & PAIR_BITS(p)))) ok = address_write(l, p, at_stack(l, is));
+        }
         if (ok && g->blocks[g->current_block].terminator == XDC_IR_OPEN) {
             /* The stack pointer the instruction leaves. */
             ok = after.sp == l->c.states[i].sp || after.sp > 0 || vwrite(l, XDC_X64_SP, at_stack(l, after.sp));

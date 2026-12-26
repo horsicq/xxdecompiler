@@ -20,7 +20,10 @@ enum {
     /* Upper 64 bits of XMM0..15: exact after 128-bit moves and zeroing
      * writes, opaque (UNDEFINED) after any other low-half write. */
     XDC_X64_XMM_HIGH0 = 39,
-    XDC_X64_VARIABLES = 55
+    XDC_X64_VARIABLES = 55,
+    /* x87 stack slots, counted from the bottom, where values meet at a join
+     * (only a graph that has such a join; C of x86-32). */
+    XDC_X64_X87_SLOT0 = 55
 };
 typedef struct xdc_x64_parameter {
     unsigned reg; /* GPRs 0..15 as RAX,RCX,RDX,RBX,RSP,RBP,RSI,RDI,R8..R15.
@@ -61,6 +64,8 @@ typedef struct xdc_x64_callee {
     uint32_t preserved_xmm; /* Bit n: the callee never writes XMMn. */
     unsigned runtime_helper; /* x86-32 runtime shift of EDX:EAX by CL: 1 left, 2 logical, 3 arithmetic right. */
     bool xmm_result; /* x86-32 __vectorcall: a floating result is in XMM0, not ST0. */
+    bool by_format; /* With variadic: a call passes what xdc_x64_input.call_sites
+                     * states for it, else the fixed parameters alone. */
 } xdc_x64_callee;
 /* Ghidra `override dest`: the destination of the call, or of the other
  * operation (SYSCALL), at address becomes target. CALL_CALL replaces a
@@ -129,6 +134,8 @@ typedef struct xdc_x64_input {
      * are linear; segment_base is the linear address of the code segment. */
     bool x86_16;
     uint64_t segment_base;
+    bool has_data_segment; /* The data segment is at data_segment in the image. */
+    uint64_t data_segment;
     /* The image around the function, or NULL: a compiler that shares equal
      * ends between functions branches into another one's. */
     const uint8_t *image_code, *image_valid;
@@ -162,10 +169,27 @@ typedef struct xdc_x64_input {
     size_t room_count;
     uint64_t *cookie_store; /* Out, may be NULL: the instruction that stores the cookie in the frame. */
     uint32_t undefined_registers; /* GPRs that carry nothing at entry, by the ABI and the body. */
+    /* Those among the first 16 that are proved to come back as they were and
+     * to be read for nothing else (xdc_x86_callee_contract.saved): any value
+     * does, and they hold 0. Only once the signature is known. */
+    uint32_t saved_registers;
     /* The compiler's stack cookie: its variable, and the function that checks
      * it. A value loaded from the variable is never used for anything but the
      * check, so both are lifted as nothing. */
     uint64_t cookie_address, cookie_check;
+    struct xxdecompiler_code_cache *cache; /* Or NULL (xxdecompiler_pseudoc_x86_cache.h). */
+    /* Out, may be NULL: the edges of the jump tables proven. The caller frees them. */
+    struct xdc_x86_jump_edge **jump_edges;
+    size_t *jump_edge_count;
+    /* Direct calls of variadic callees with every argument they pass, by the
+     * address of the instruction: each a copy of its callee's record. */
+    const xdc_x64_callee *call_sites;
+    size_t call_site_count;
+    /* Import slots by address. A jump through a register that holds what one
+     * of them has is a tail call: refused, its address and target in tail. */
+    const struct xxdecompiler_source_import_slot *import_slots;
+    size_t import_slot_count;
+    uint64_t *tail;
 } xdc_x64_input;
 
 /* XMM variables represent only their low 64 raw bits. Supported scalar SSE

@@ -148,6 +148,10 @@ typedef enum xxdecompiler_mode {
 #define XDM_FLAT32(id, name, system, compiler, optimization, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_flat32.def"
 #undef XDM_FLAT32
+    /* C compiled for PowerPC and SPARC: XXDECOMPILER_MODE_PPC32_LINUX_CLANG_C_O2_2110. */
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_ppcsparc.def"
+#undef XDM_LINUX
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 

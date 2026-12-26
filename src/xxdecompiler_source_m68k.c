@@ -174,7 +174,7 @@ bool xdc_source_machine_lift(const xxdecompiler_source_function *f, const xdc_x6
     const xdc_source_machine *m = f->machine;
     if (m->kind == XDC_SOURCE_MACHINE_SMALL8) return xdc_small8_lift(f, base, options, g, r);
     if (m->kind == XDC_SOURCE_MACHINE_I8080) {
-        xdc_i80_input i80 = {*base, m->abi, m->program};
+        xdc_i80_input i80 = {*base, m->abi, m->program, m->frame_memory};
         i80.base.undefined_registers |= xdc_i80_volatile();
         return xdc_i80_lift(&i80, options, g, r);
     }

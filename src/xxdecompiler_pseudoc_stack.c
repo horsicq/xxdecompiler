@@ -145,9 +145,29 @@ static int stack_indexed(const stack_analysis *a, xdc_ir_id id, uint64_t *offset
                 continue;
             }
             const xdc_ir_node *step = g->nodes + in;
+            /* An 8-bit processor's loop that starts at an element: the same object at an index. */
+            const bool stepped = (step->op == XDC_IR_ADD || step->op == XDC_IR_SUB) && step->input_count == 2 &&
+                                 (xdc_ir_resolve(g, step->inputs[0]) == id || (step->op == XDC_IR_ADD && xdc_ir_resolve(g, step->inputs[1]) == id));
+            uint64_t start = 0;
+            if (g->window16 && !stepped && depth < 8) {
+                if (stack_indexed(a, in, &start, depth + 1) != 1 || (anchored && anchor != start)) return -1;
+                anchored = true;
+                anchor = start;
+                continue;
+            }
             if ((step->op != XDC_IR_ADD && step->op != XDC_IR_SUB) || step->input_count != 2) return -1;
             unsigned self = xdc_ir_resolve(g, step->inputs[0]) == id ? 0 : (step->op == XDC_IR_ADD && xdc_ir_resolve(g, step->inputs[1]) == id) ? 1 : 2;
-            if (self == 2 || a->values[xdc_ir_resolve(g, step->inputs[self ^ 1])].based) return -1;
+            if (self == 2) {
+                /* The start is itself one frame address plus an index (LEA
+                 * EAX,[ESP+ESI+11]): by the same rule an address into the
+                 * object at that frame address. */
+                uint64_t start = 0;
+                if (step->op != XDC_IR_ADD || step->block == n->block || stack_indexed(a, in, &start, depth + 1) != 1 || (anchored && anchor != start)) return -1;
+                anchored = true;
+                anchor = start;
+                continue;
+            }
+            if (a->values[xdc_ir_resolve(g, step->inputs[self ^ 1])].based) return -1;
         }
         if (!anchored) return -1;
         *offset = anchor;
@@ -202,7 +222,7 @@ static bool stack_blocks(stack_analysis *a)
             if (block->terminator == XDC_IR_RETURN && p->exit_bytes[b] && !a->contract.unbalanced_returns)
                 return stack_error(a, "returning path does not restore incoming SP");
         }
-    uint64_t common = UINT64_MAX;
+    uint64_t common = UINT64_MAX, below = 0;
     bool home_used = false;
     for (size_t i = 0; i < g->node_count; i++) {
         const xdc_ir_node *n = g->nodes + i;
@@ -236,7 +256,7 @@ static bool stack_blocks(stack_analysis *a)
                 p->accesses[i] = (xdc_stack_access){false, 0, 0, 0, true, base, 0};
                 indexed = true;
             }
-            if (address.based && !indexed) return stack_error(a, "stack access has an unbounded or mixed incoming-SP address");
+            if (address.based && !indexed && !xdc_ir_window_pointer(g, n->inputs[1])) return stack_error(a, "stack access has an unbounded or mixed incoming-SP address");
             continue;
         }
         unsigned bits = n->op == XDC_IR_LOAD ? n->type.bits : g->nodes[n->inputs[2]].type.bits;
@@ -268,8 +288,10 @@ static bool stack_blocks(stack_analysis *a)
             (depth > active && depth - active > a->contract.redzone_bytes))
             return stack_error(a, "stack access lies outside currently allocated frame storage");
         if (depth > active) p->uses_redzone = true;
+        if (depth > active && depth > below) below = depth;
         p->accesses[i] = (xdc_stack_access){true, address.offset, bits / 8, active};
     }
+    if (p->uses_redzone && p->call_count && a->contract.redzone_calls && below <= common) p->uses_redzone = false; /* All of it is in the frame at every call. */
     if (p->uses_redzone && p->call_count) return stack_error(a, "red-zone storage requires a function without reachable calls");
     if (!p->call_count) {
         common = p->peak_bytes;
@@ -495,7 +517,7 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
         p->error = "stack frame bound crosses the signed address range";
         return false;
     }
-    if (contract.redzone_bytes && (contract.address_bits != 64 || contract.redzone_bytes > 128)) {
+    if (contract.redzone_bytes && (contract.address_bits != 64 || contract.redzone_bytes > (contract.redzone_calls ? 512u : 128u))) {
         p->error = "red-zone contract requires 64-bit addresses and at most 128 bytes";
         return false;
     }
@@ -536,6 +558,10 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
         for (size_t i = 0; i < g->node_count; i++)
             if (g->nodes[i].op == XDC_IR_CALL && g->nodes[i].block != XDC_IR_NONE && g->blocks[g->nodes[i].block].reachable && p->entry_bytes[g->nodes[i].block] > deepest)
                 deepest = p->entry_bytes[g->nodes[i].block];
+        /* One object of all the frame's bytes has those pushed below every call too. */
+        const uint64_t mask = xdc_pc_width_mask(a.contract.address_bits), sign = UINT64_C(1) << (a.contract.address_bits - 1);
+        for (size_t i = 0; g->window16 && i < g->node_count; i++)
+            if (p->accesses[i].allocated && (p->accesses[i].offset & sign) && ((0 - p->accesses[i].offset) & mask) > deepest) deepest = (0 - p->accesses[i].offset) & mask;
         if (deepest > p->frame.size && stack_reuse(&a, true)) p->frame = (xdc_memory_frame){p->root, (0 - deepest) & xdc_pc_width_mask(a.contract.address_bits), deepest};
         a.error = NULL;
     }

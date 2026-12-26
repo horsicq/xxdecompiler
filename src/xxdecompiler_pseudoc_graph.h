@@ -181,6 +181,10 @@ typedef struct xdc_ir_graph {
      * the lifter; elsewhere an address is 32 or 64 bits wide. */
     size_t stack_joins; /* Real mode: stack-pointer joins xdc_stack_fold_phis could not fold. */
     bool address16;
+    /* An 8-bit processor whose 64 KB of data are held at a multiple of 65536,
+     * this frame among them: a frame address (32 bits) and its low 16 bits
+     * name the same byte, so a number of 16 bits, or its bytes, carries one. */
+    bool window16;
     /* Explicit C object model: an address not derived from this activation's
      * STACK_ADDRESS root designates storage that existed before entry. It
      * therefore never names this frame or the return continuation. */
@@ -205,6 +209,32 @@ static inline bool xdc_ir_address_bits(const xdc_ir_graph *g, unsigned bits)
     return bits == 32 || bits == 64 || (bits == 16 && g->address16);
 }
 
+/* The frame address a 16-bit number names in such a graph, or the value itself. */
+static inline xdc_ir_id xdc_ir_window_address(const xdc_ir_graph *g, xdc_ir_id id)
+{
+    for (unsigned i = 0; id < g->node_count && g->nodes[id].replacement != XDC_IR_NONE && i < 64; i++) id = g->nodes[id].replacement;
+    const xdc_ir_node *n = id < g->node_count ? g->nodes + id : NULL;
+    return n && g->window16 && n->op == XDC_IR_TRUNC && n->type.bits == 16 && n->input_count == 1 && g->nodes[n->inputs[0]].type.bits == 32 ? n->inputs[0] : id;
+}
+
+/* An address that is such a number in the program's 64 KB: the 64 KB's start and 16 bits, whatever those were made of. It is
+ * no arithmetic on a frame address but a pointer of the program, which may lead to any object there, this frame's too. */
+static inline bool xdc_ir_window_pointer(const xdc_ir_graph *g, xdc_ir_id id)
+{
+    if (!g->window16) return false;
+    for (unsigned i = 0; id < g->node_count && g->nodes[id].replacement != XDC_IR_NONE && i < 64; i++) id = g->nodes[id].replacement;
+    const xdc_ir_node *n = id < g->node_count ? g->nodes + id : NULL;
+    if (!n || n->op != XDC_IR_ADD || n->type.bits != 32 || n->input_count != 2) return false;
+    for (unsigned k = 0; k < 2; k++) {
+        xdc_ir_id in[2] = {n->inputs[k], n->inputs[k ^ 1]};
+        for (unsigned j = 0; j < 2; j++)
+            for (unsigned i = 0; in[j] < g->node_count && g->nodes[in[j]].replacement != XDC_IR_NONE && i < 64; i++) in[j] = g->nodes[in[j]].replacement;
+        if (in[0] >= g->node_count || in[1] >= g->node_count) return false;
+        const xdc_ir_node *base = g->nodes + in[0], *number = g->nodes + in[1];
+        if (base->op == XDC_IR_CONSTANT && !(base->immediate & 0xffff) && number->op == XDC_IR_ZEXT && number->input_count == 1 && g->nodes[number->inputs[0]].type.bits == 16) return true;
+    }
+    return false;
+}
 /* width 0 is an opaque version variable; scalar storage uses 1..64 bits.
  * Replace a dedicated FP variable's default entry with FP_STATE_ENTRY.
  * FP_I_TO_F: [state,signed integer32/64] -> FLOAT32/64.
@@ -281,6 +311,17 @@ bool xdc_ir_refresh(xdc_ir_graph *);
  * the earlier one dominating. No write can intervene between them. Refreshes
  * facts when anything changed; merged may be NULL. */
 bool xdc_ir_merge_loads(xdc_ir_graph *, size_t *merged);
-xdc_ir_id xdc_ir_resolve(const xdc_ir_graph *, xdc_ir_id);
+/* The value that stands for this one; here because it is asked for everywhere. */
+static inline xdc_ir_id xdc_ir_resolve(const xdc_ir_graph *g, xdc_ir_id id)
+{
+    if (!g || id >= g->node_count) return XDC_IR_NONE;
+    for (size_t limit = 0; limit < g->node_count; limit++) {
+        xdc_ir_id next = g->nodes[id].replacement;
+        if (next == XDC_IR_NONE) return id;
+        if (next >= g->node_count) return XDC_IR_NONE;
+        id = next;
+    }
+    return XDC_IR_NONE;
+}
 
 #endif

@@ -138,7 +138,7 @@ bool xdc_return_links_validate_with_frames(const xdc_ir_graph *g, unsigned reg, 
     xdc_ir_id *last_call = malloc(g->block_count * sizeof(*last_call));
     bool valid = p.state && p.call_links && last_call;
     if (!valid) p.error = "return-link proof allocation failed";
-    if (valid && !xdc_memory_init_with_frames(&p.memory, g, bindings, binding_count, frames, frame_count, 1000000)) {
+    if (valid && !xdc_memory_init_with_frames(&p.memory, g, bindings, binding_count, frames, frame_count, 4000000)) {
         valid = false;
         p.error = p.memory.error;
     }
@@ -204,7 +204,7 @@ bool xdc_registers_preserved_validate_with_frames(const xdc_ir_graph *g, uint64_
     p.state = calloc(g->node_count, 1);
     bool valid = p.state != NULL;
     if (!valid) p.error = "preserved-register proof allocation failed";
-    if (valid && !xdc_memory_init_with_frames(&p.memory, g, bindings, binding_count, frames, frame_count, 1000000)) {
+    if (valid && !xdc_memory_init_with_frames(&p.memory, g, bindings, binding_count, frames, frame_count, 4000000)) {
         valid = false;
         p.error = p.memory.error;
     }

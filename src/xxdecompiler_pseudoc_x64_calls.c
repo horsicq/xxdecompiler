@@ -14,7 +14,6 @@ typedef struct call_scan {
     const uint8_t *code, *valid;
     size_t size;
     uint64_t address;
-    cdisasm_x86_decode_flags flags;
     cdisasm_instruction *instructions; /* Indexed by byte offset; opcode_size 0 when absent. */
     unsigned char *target;             /* A branch other than fallthrough enters here. */
     const uint64_t *call_returns;      /* Override addresses: a direct CALL/JMP that then returns. */
@@ -29,6 +28,7 @@ typedef struct call_scan {
     size_t dest_override_count;     /* Pairs. */
     unsigned mode;                  /* 64, 32 for x86-32, or 16 for real mode. */
     uint64_t segment;               /* Real mode: the code segment's linear address. */
+    xdc_x86_cache *cache;           /* Or NULL. */
 } call_scan;
 static bool call_return_site(const call_scan *s, uint64_t address)
 {
@@ -140,8 +140,7 @@ static bool decode_all(call_scan *s, const char **error)
                 }
         cdisasm_instruction *d = s->instructions + off;
         uint32_t length = !available ? 0
-                          : s->mode == 16 ? xdc_x86_decode_real(s->code + off, available, s->address + off, s->segment, &s->flags, d)
-                                          : xdc_x86_decode(s->mode ? s->mode : 64, s->code + off, available, s->address + off, &s->flags, d);
+                                             : xdc_x86_cached_decode(s->cache, s->mode ? s->mode : 64, s->segment, s->code + off, available, s->address + off, d);
         /* Bytes after a noreturn call may be data: that path simply ends. */
         if (!length || d->last_error_id || length != d->opcode_size || length > available) {
             memset(d, 0, sizeof(*d));
@@ -167,6 +166,57 @@ static bool decode_all(call_scan *s, const char **error)
     free(queue);
     free(queued);
     return ok;
+}
+static void *copy_of(const void *data, size_t size)
+{
+    void *copy = malloc(size ? size : 1);
+    if (copy && size) memcpy(copy, data, size);
+    return copy;
+}
+/* The instructions of the scan's code: from the cache when it holds this very
+ * body, else decoded, and kept there if it is of a usual size. */
+static bool open_scan(call_scan *s, const char *allocation, const char **error)
+{
+    xdc_x86_body *kept = s->size <= 1024u * 1024u ? xdc_x86_cached_bodies(s->cache) : NULL;
+    const unsigned mode = s->mode ? s->mode : 64;
+    for (unsigned i = 0; kept && i < 2; i++) {
+        const xdc_x86_body b = kept[i];
+        if (!b.instructions || b.size != s->size || b.address != s->address || b.mode != mode || b.segment != s->segment || b.call_return_count != s->call_return_count ||
+            !b.valid != !s->valid || memcmp(b.code, s->code, s->size) || (b.valid && memcmp(b.valid, s->valid, s->size)) ||
+            (b.call_return_count && memcmp(b.call_returns, s->call_returns, b.call_return_count * sizeof(*b.call_returns))))
+            continue;
+        kept[i] = kept[0];
+        kept[0] = b;
+        s->instructions = b.instructions;
+        s->target = b.target;
+        return true;
+    }
+    s->instructions = calloc(s->size, sizeof(*s->instructions));
+    s->target = calloc(s->size, 1);
+    if (!s->instructions || !s->target) {
+        *error = allocation;
+        return false;
+    }
+    if (!decode_all(s, error)) return false;
+    if (kept) {
+        xdc_x86_body b = {copy_of(s->code, s->size), s->valid ? copy_of(s->valid, s->size) : NULL, copy_of(s->call_returns, s->call_return_count * sizeof(*s->call_returns)),
+                          s->size, s->call_return_count, s->address, s->segment, mode, NULL, NULL};
+        if (b.code && b.call_returns && (b.valid || !s->valid)) {
+            b.instructions = s->instructions;
+            b.target = s->target;
+            xdc_x86_body_clear(kept + 1);
+            kept[1] = kept[0];
+            kept[0] = b;
+        } else xdc_x86_body_clear(&b);
+    }
+    return true;
+}
+static void close_scan(call_scan *s)
+{
+    const xdc_x86_body *kept = xdc_x86_cached_bodies(s->cache);
+    if (s->instructions && kept && kept[0].instructions == s->instructions) return; /* The cache's. */
+    free(s->instructions);
+    free(s->target);
 }
 /* Whether GPR reg holds a 64-bit LEA address at instruction offset end,
  * following full-width register copies backwards within one basic block.
@@ -357,19 +407,19 @@ static void result_uses(const call_scan *s, size_t start, unsigned caller_bits, 
     }
 }
 static bool direct_call_targets_in(unsigned mode, uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                   size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error);
+                                   size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache);
 static bool direct_call_targets(unsigned mode, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error)
+                                size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache)
 {
-    return direct_call_targets_in(mode, 0, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error);
+    return direct_call_targets_in(mode, 0, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error, cache);
 }
 bool xdc_x86_real_direct_call_targets(uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                      size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error)
+                                      size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache)
 {
-    return direct_call_targets_in(16, segment, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error);
+    return direct_call_targets_in(16, segment, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error, cache);
 }
 static bool direct_call_targets_in(unsigned mode, uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                   size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error)
+                                   size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache)
 {
     const char *ignored;
     if (!error) error = &ignored;
@@ -389,15 +439,8 @@ static bool direct_call_targets_in(unsigned mode, uint64_t segment, const uint8_
     s.call_return_count = call_return_count;
     s.mode = mode;
     s.segment = segment;
-    if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, mode, &s.flags) != CDISASM_STATUS_OK) {
-        *error = "x64 decoder flags unavailable";
-        return false;
-    }
-    s.instructions = calloc(code_size, sizeof(*s.instructions));
-    s.target = calloc(code_size, 1);
-    bool ok = s.instructions && s.target;
-    if (!ok) *error = "call target scan allocation failed";
-    if (ok) ok = decode_all(&s, error);
+    s.cache = cache;
+    bool ok = open_scan(&s, "call target scan allocation failed", error);
     for (size_t off = 0; ok && off < code_size; off++) {
         const cdisasm_instruction *d = at(&s, off);
         uint64_t callee;
@@ -413,23 +456,22 @@ static bool direct_call_targets_in(unsigned mode, uint64_t segment, const uint8_
         }
         targets[(*count)++] = callee;
     }
-    free(s.instructions);
-    free(s.target);
+    close_scan(&s);
     if (!ok) *count = 0;
     return ok;
 }
 bool xdc_x64_direct_call_targets(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error)
+                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache)
 {
-    return direct_call_targets(64, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error);
+    return direct_call_targets(64, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error, cache);
 }
 bool xdc_x86_direct_call_targets(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error)
+                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache)
 {
-    return direct_call_targets(32, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error);
+    return direct_call_targets(32, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error, cache);
 }
 bool xdc_x64_call_site_registers(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                 size_t call_return_count, uint64_t site_address, unsigned gpr_bits[16], unsigned xmm_bits[16], const char **error)
+                                 size_t call_return_count, uint64_t site_address, unsigned gpr_bits[16], unsigned xmm_bits[16], const char **error, xdc_x86_cache *cache)
 {
     const char *ignored;
     if (!error) error = &ignored;
@@ -448,15 +490,8 @@ bool xdc_x64_call_site_registers(const uint8_t *code, const uint8_t *code_valid,
     s.address = address;
     s.call_returns = call_returns;
     s.call_return_count = call_return_count;
-    if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, 64, &s.flags) != CDISASM_STATUS_OK) {
-        *error = "x64 decoder flags unavailable";
-        return false;
-    }
-    s.instructions = calloc(code_size, sizeof(*s.instructions));
-    s.target = calloc(code_size, 1);
-    bool ok = s.instructions && s.target;
-    if (!ok) *error = "call site scan allocation failed";
-    if (ok) ok = decode_all(&s, error);
+    s.cache = cache;
+    bool ok = open_scan(&s, "call site scan allocation failed", error);
     size_t site = (size_t)(site_address - address);
     bool pointers[16] = {0};
     if (ok && !at(&s, site)) {
@@ -464,14 +499,13 @@ bool xdc_x64_call_site_registers(const uint8_t *code, const uint8_t *code_valid,
         ok = false;
     }
     if (ok) arguments(&s, site, gpr_bits, xmm_bits, pointers);
-    free(s.instructions);
-    free(s.target);
+    close_scan(&s);
     return ok;
 }
 bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                   size_t call_return_count, uint64_t target, unsigned caller_return_bits, bool caller_return_float,
                                   const unsigned caller_parameter_bits[16], bool microsoft, const uint64_t *dest_overrides, size_t dest_override_count,
-                                  xdc_x64_call_prototype *out, const char **error)
+                                  xdc_x64_call_prototype *out, const char **error, xdc_x86_cache *cache)
 {
     const char *ignored;
     if (!error) error = &ignored;
@@ -495,16 +529,11 @@ bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid
     s.call_return_count = call_return_count;
     s.dest_overrides = dest_overrides;
     s.dest_override_count = dest_overrides ? dest_override_count : 0;
-    if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, 64, &s.flags) != CDISASM_STATUS_OK) {
-        *error = "x64 decoder flags unavailable";
-        return false;
-    }
-    s.instructions = calloc(code_size, sizeof(*s.instructions));
-    s.target = calloc(code_size, 1);
+    s.cache = cache;
     unsigned char *seen = calloc(code_size, 1);
-    bool ok = s.instructions && s.target && seen;
+    bool ok = seen != NULL;
     if (!ok) *error = "call prototype scan allocation failed";
-    if (ok) ok = decode_all(&s, error);
+    if (ok) ok = open_scan(&s, "call prototype scan allocation failed", error);
     for (size_t off = 0; ok && off < code_size; off++) {
         const cdisasm_instruction *d = at(&s, off);
         uint64_t callee;
@@ -584,8 +613,7 @@ bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid
         unsigned b = out->return_bits;
         out->return_bits = out->return_float ? (b <= 32 ? 32 : 64) : b <= 8 ? 8 : b <= 16 ? 16 : b <= 32 ? 32 : 64;
     }
-    free(s.instructions);
-    free(s.target);
+    close_scan(&s);
     free(seen);
     if (!ok) memset(out, 0, sizeof(*out));
     return ok;
@@ -596,21 +624,21 @@ bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid
  * or by MOV to [ESP + 4k]. Slots must be contiguous from 0. The result is the
  * widest EAX read after the call before an overwrite, as for x64. */
 static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                     size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error);
+                                     size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache);
 bool xdc_x86_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                  size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error)
+                                  size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache)
 {
-    return x86_infer_call_prototype(32, 0, code, code_valid, code_size, address, call_returns, call_return_count, target, caller_return_bits, out, error);
+    return x86_infer_call_prototype(32, 0, code, code_valid, code_size, address, call_returns, call_return_count, target, caller_return_bits, out, error, cache);
 }
 /* Real mode: the slots are words, written by PUSH alone (nothing is addressed
  * through SP); PUSH CS before a near call is the call's own. */
 bool xdc_x86_real_infer_call_prototype(uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                       size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error)
+                                       size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache)
 {
-    return x86_infer_call_prototype(16, segment, code, code_valid, code_size, address, call_returns, call_return_count, target, caller_return_bits, out, error);
+    return x86_infer_call_prototype(16, segment, code, code_valid, code_size, address, call_returns, call_return_count, target, caller_return_bits, out, error, cache);
 }
 static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                     size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error)
+                                     size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache)
 {
     const char *ignored;
     if (!error) error = &ignored;
@@ -634,21 +662,30 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
     s.call_return_count = call_return_count;
     s.mode = mode;
     s.segment = segment;
-    if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, mode, &s.flags) != CDISASM_STATUS_OK) {
-        *error = "x86 decoder flags unavailable";
-        return false;
-    }
-    s.instructions = calloc(code_size, sizeof(*s.instructions));
-    s.target = calloc(code_size, 1);
+    s.cache = cache;
     unsigned char *seen = calloc(code_size, 1);
-    bool ok = s.instructions && s.target && seen;
+    bool ok = seen != NULL;
     if (!ok) *error = "call prototype scan allocation failed";
-    if (ok) ok = decode_all(&s, error);
+    if (ok) ok = open_scan(&s, "call prototype scan allocation failed", error);
     for (size_t off = 0; ok && off < code_size; off++) {
         const cdisasm_instruction *d = at(&s, off);
         uint64_t callee;
         bool tail = d && d->name_id == CDISASM_X86_NAME_JMP && call_return_site(&s, address + off);
         if (!d || (d->name_id != CDISASM_X86_NAME_CALL && !tail) || !direct(d, &callee) || callee != target) continue;
+        /* The bytes the caller takes off the stack after the call. */
+        size_t after = off + d->opcode_size;
+        uint64_t removed = 0;
+        for (const cdisasm_instruction *p; mode == 32 && after < code_size && (p = at(&s, after)) != NULL; after += p->opcode_size) {
+            unsigned bits, shift;
+            const bool on_esp = p->operand_count >= 1 && p->opcode[0].type == CDISASM_OPERAND_REGISTER && gpr(p->opcode[0].reg, &bits, &shift) == 4;
+            if (p->name_id == CDISASM_X86_NAME_ADD && on_esp && p->operand_count == 2 && p->opcode[1].type == CDISASM_OPERAND_IMMEDIATE) {
+                removed += p->opcode[1].imm;
+                break;
+            }
+            if (p->name_id == CDISASM_X86_NAME_NOP) continue;
+            if (p->name_id != CDISASM_X86_NAME_POP) break;
+            removed += 4;
+        }
         /* Walk back through this segment: the instructions starting at each
          * earlier offset whose fallthrough reaches here without a branch target. */
         uint32_t slots = 0;
@@ -672,6 +709,15 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
                 here = prev;
                 continue;
             }
+            /* SUB ESP makes room for a double: words of this call while the
+             * caller removes more than was counted and each was written. */
+            if (mode == 32 && p->name_id == CDISASM_X86_NAME_SUB && p->operand_count == 2 && p->opcode[0].type == CDISASM_OPERAND_REGISTER && p->opcode[0].reg == CDISASM_X86_REG_ESP &&
+                p->opcode[1].type == CDISASM_OPERAND_IMMEDIATE && (p->opcode[1].imm == 4 || p->opcode[1].imm == 8) && pushes + p->opcode[1].imm / 4 <= 16 && pushes * UINT64_C(4) < removed &&
+                (slots >> pushes & (p->opcode[1].imm == 8 ? 3u : 1u)) == (p->opcode[1].imm == 8 ? 3u : 1u)) {
+                pushes += (unsigned)(p->opcode[1].imm / 4);
+                here = prev;
+                continue;
+            }
             if (p->name_id == CDISASM_X86_NAME_PUSH) {
                 if (p->operand_count != 1 || (p->opcode[0].type != CDISASM_OPERAND_IMMEDIATE && p->opcode[0].size != mode / 8) || pushes >= 16) {
                     stop = true;
@@ -686,6 +732,10 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
                     if (mode == 32 && o->type == CDISASM_OPERAND_MEMORY && (o->access & CDISASM_OPERAND_ACCESS_WRITE) && gpr(o->base_reg, &bits, &shift) == 4 && !o->index_reg &&
                         o->size == 4 && !(o->imm & 3) && o->imm / 4 + pushes < 16)
                         slots |= UINT32_C(1) << (o->imm / 4 + pushes);
+                    /* A double is two words. */
+                    if (mode == 32 && o->type == CDISASM_OPERAND_MEMORY && (o->access & CDISASM_OPERAND_ACCESS_WRITE) && gpr(o->base_reg, &bits, &shift) == 4 && !o->index_reg &&
+                        o->size == 8 && !(o->imm & 3) && o->imm / 4 + pushes < 15)
+                        slots |= UINT32_C(3) << (o->imm / 4 + pushes);
                 }
             }
             here = prev;
@@ -694,6 +744,7 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
         while (count < 16 && ((slots >> count) & 1)) count++;
         if (slots >> count) out->gap = true;
         if (count > out->integer_count) out->integer_count = count;
+        if (removed != count * UINT64_C(4)) out->uncounted = true;
         use_state use = {0, false};
         memset(seen, 0, code_size);
         if (call_return_site(&s, address + off)) use.bits = caller_return_bits;
@@ -705,8 +756,7 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
         unsigned b = out->return_bits;
         out->return_bits = b <= 8 ? 8 : b <= 16 ? 16 : b <= 32 ? 32 : 64;
     }
-    free(s.instructions);
-    free(s.target);
+    close_scan(&s);
     free(seen);
     if (!ok) memset(out, 0, sizeof(*out));
     return ok;

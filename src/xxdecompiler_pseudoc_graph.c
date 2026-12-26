@@ -188,8 +188,8 @@ bool xdc_ir_graph_init(xdc_ir_graph *g, const unsigned *widths, size_t variables
     memcpy(g->variable_bits, widths, variables * sizeof(*widths));
     g->variable_count = variables;
     for (size_t i = 0; i < variables; i++) {
-        if (widths[i] > 64) return ir_error(g, "unsupported SSA storage width");
-        xdc_ir_type type = {widths[i], widths[i] ? XDC_IR_INTEGER : XDC_IR_MEMORY, false, 0, false};
+        if (widths[i] > 64 && widths[i] != 80) return ir_error(g, "unsupported SSA storage width");
+        xdc_ir_type type = {widths[i], widths[i] == 80 ? XDC_IR_FLOAT : widths[i] ? XDC_IR_INTEGER : XDC_IR_MEMORY, false, 0, false};
         g->initial[i] = xdc_ir_make(g, widths[i] ? XDC_IR_UNDEFINED : XDC_IR_MEMORY_ENTRY, type, NULL, 0, 0, (xdc_ir_origin){0});
         if (g->initial[i] == XDC_IR_NONE) return false;
     }
@@ -267,7 +267,7 @@ bool xdc_ir_begin_block(xdc_ir_graph *g, uint32_t block)
     g->blocks[block].started = true;
     for (size_t i = 0; i < g->variable_count; i++) {
         unsigned bits = g->variable_bits[i];
-        xdc_ir_type type = {bits, bits ? XDC_IR_INTEGER : XDC_IR_MEMORY, false, 0, false};
+        xdc_ir_type type = {bits, bits == 80 ? XDC_IR_FLOAT : bits ? XDC_IR_INTEGER : XDC_IR_MEMORY, false, 0, false};
         xdc_ir_id id = xdc_ir_make(g, XDC_IR_PHI, type, NULL, 0, i, (xdc_ir_origin){g->blocks[block].address, 0, 0});
         if (id == XDC_IR_NONE) return false;
         g->blocks[block].entry[i] = g->blocks[block].output[i] = id;
@@ -555,17 +555,6 @@ bool xdc_ir_finalize(xdc_ir_graph *g)
     g->current_block = XDC_IR_NONE;
     return true;
 }
-xdc_ir_id xdc_ir_resolve(const xdc_ir_graph *g, xdc_ir_id id)
-{
-    if (!g || id >= g->node_count) return XDC_IR_NONE;
-    for (size_t limit = 0; limit < g->node_count; limit++) {
-        xdc_ir_id next = g->nodes[id].replacement;
-        if (next == XDC_IR_NONE) return id;
-        if (next >= g->node_count) return XDC_IR_NONE;
-        id = next;
-    }
-    return XDC_IR_NONE;
-}
 static bool ir_full(xdc_pc_bitvector a)
 {
     return a.width && a.defined == xdc_pc_width_mask(a.width);
@@ -634,6 +623,11 @@ static xdc_pc_bitvector ir_eval(const xdc_ir_node *n, const xdc_pc_bitvector *a)
             if (ir_constant(x) && ir_constant(y)) {
                 known = mask;
                 value = n->op == XDC_IR_ADD ? x.value + y.value : n->op == XDC_IR_SUB ? x.value - y.value : x.value * y.value;
+            }
+            else if (n->op == XDC_IR_SUB && ir_constant(x) && ir_full(y) && !((y.value | ~y.known) & mask & ~x.value)) {
+                /* Every bit y may have is one of x: nothing is borrowed. */
+                known = y.known & mask;
+                value = (x.value ^ y.value) & known;
             }
             if (n->op == XDC_IR_MUL && ((ir_constant(x) && !x.value) || (ir_constant(y) && !y.value))) defined = known = mask;
             break;
@@ -772,7 +766,7 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_PARAMETER:
         case XDC_IR_CONSTANT:
         case XDC_IR_STACK_ADDRESS: return count == 0 && w > 0;
-        case XDC_IR_SEGMENT_BASE: return count == 0 && w == 64 && n->immediate < 2;
+        case XDC_IR_SEGMENT_BASE: return count == 0 && ((w == 64 && n->immediate < 2) || ((w == 64 || w == 32) && n->immediate < 6));
         case XDC_IR_MEMORY_ENTRY:
         case XDC_IR_FP_STATE_ENTRY: return count == 0 && n->type.kind == XDC_IR_MEMORY;
         case XDC_IR_PHI:
@@ -994,13 +988,27 @@ bool xdc_ir_analyze(xdc_ir_graph *g, size_t limit)
         if (!ir_shape(g, g->nodes + i)) return ir_error(g, "invalid SSA operation shape");
     if (!ir_token_domains(g)) return false;
     if (!limit) limit = g->node_count * 2 + 64;
+    /* A node whose inputs have not changed since it was evaluated gives what it
+     * gave then: only its turn is skipped, so the order and the number of
+     * iterations are those of evaluating every node. */
+    uint64_t *changed_at = calloc(g->node_count * 2, sizeof(*changed_at)), *evaluated_at = changed_at + g->node_count, now = 0;
+    if (!changed_at) return ir_error(g, "cannot allocate SSA propagation");
     bool changed = true;
     for (size_t iteration = 0; changed; iteration++) {
-        if (iteration >= limit) return ir_error(g, "SSA propagation iteration limit exceeded");
+        if (iteration >= limit) {
+            free(changed_at);
+            return ir_error(g, "SSA propagation iteration limit exceeded");
+        }
         changed = false;
         for (size_t i = 0; i < g->node_count; i++) {
             xdc_ir_node *n = g->nodes + i;
             if (n->block != XDC_IR_NONE && !g->blocks[n->block].reachable) continue;
+            if (evaluated_at[i]) {
+                bool due = n->op == XDC_IR_CALL; /* Its summary names more values. */
+                for (size_t p = 0; !due && p < n->input_count; p++) due = changed_at[n->inputs[p]] >= evaluated_at[i];
+                if (!due) continue;
+            }
+            evaluated_at[i] = ++now;
             bool reached = false;
             xdc_pc_bitvector facts = {0};
             if (n->op == XDC_IR_PHI) {
@@ -1031,10 +1039,12 @@ bool xdc_ir_analyze(xdc_ir_graph *g, size_t limit)
             if (reached && (!n->facts_reached || !ir_same_facts(n->facts, facts))) {
                 n->facts = facts;
                 n->facts_reached = true;
+                changed_at[i] = now;
                 changed = true;
             }
         }
     }
+    free(changed_at);
     /* Remove only identity nodes. Algebraic/condition rewrites are separately
      * checked by the AST layer; no textual rendering drives this analysis. */
     changed = true;

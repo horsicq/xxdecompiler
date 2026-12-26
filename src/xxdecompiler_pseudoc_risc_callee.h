@@ -52,6 +52,7 @@ typedef struct xdc_risc_effect {
     bool carries;  /* 32-bit ARM: adds or subtracts with the carry. */
     uint16_t homes;
     bool restores;
+    bool variable; /* The mark of a function of variable arguments (xxdecompiler_source.h). */
     bool adds;  /* The register written is the sum of the two read. */
     bool below; /* Asks whether the first register read is below the second: a carry, after a sum. */
 } xdc_risc_effect;
@@ -80,6 +81,11 @@ typedef struct xdc_risc_machine {
     bool argument_result; /* The first argument arrives where the result goes, and a path may hand it back. */
     unsigned home;        /* Bytes of the argument area that belong to the argument registers. */
     bool second_low;      /* `pair` holds the low half: big endian. */
+    unsigned link;        /* Bytes at the entry's stack pointer before the arguments. */
+    bool doubles;         /* A floating register holds a single as a double: an argument one instruction reads as a single is one. */
+    bool flags;           /* Sums carry in a flag: the low half of a wide result is not read again. */
+    unsigned results;     /* SPARC: registers after the result's that a structure result may fill. */
+    unsigned window;      /* SPARC: a call takes its arguments from the registers this many after the argument ones, where its result comes too; the callee keeps the argument ones. 0 for none. */
 } xdc_risc_machine;
 /* False only on allocation failure. */
 /* What the argument registers hold at a call instruction. */
@@ -87,12 +93,15 @@ typedef struct xdc_risc_site {
     bool reached;
     uint32_t lost;       /* Of these, those some path finds destroyed by a call: no argument. */
     uint32_t left;       /* General registers holding only an earlier call's leftovers. */
+    uint32_t cycle;      /* Those that every path from the site's own return back to the site leaves as the call left them. */
     uint32_t spoiled;    /* The same on some path only. */
     uint32_t frame;      /* General registers holding an address in the body's frame. */
     uint32_t floats;     /* Floating argument registers holding an unused computed value. */
+    uint32_t own_floats; /* Those still holding the caller's own value. */
     uint8_t bits[16];    /* Width of what the body put there; 0 for the caller's own value. */
 } xdc_risc_site;
 bool xdc_risc_callee_scan(const xdc_risc_machine *, const void *context, uint64_t entry, xdc_x86_callee_contract *);
+/* `site`: a call instruction, or a callee for all the direct calls of it. */
 bool xdc_risc_site_scan(const xdc_risc_machine *, const void *context, uint64_t entry, uint64_t site, xdc_risc_site *);
 
 struct xdc_arm64_code;
@@ -102,6 +111,13 @@ typedef struct xdc_arm64_code {
     uint64_t address;
     const xxdecompiler_pseudoc_readonly *readonly;
     size_t readonly_count;
+    /* Calls through pointers whose prototype is stated. */
+    const struct xxdecompiler_source_indirect_call *sites;
+    size_t site_count;
+    /* Functions whose prototype is stated: those of variable arguments are
+     * not walked into. */
+    const struct xxdecompiler_source_callee *callees;
+    size_t callee_count;
 } xdc_arm64_code;
 /* A switch: BR through a table of offsets, guarded by an unsigned comparison
  * in the same straight line. */

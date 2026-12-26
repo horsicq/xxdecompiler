@@ -825,6 +825,8 @@ static bool c32_call(c32 *l, const xdc_arm32c_callee *callee, uint32_t target, x
         l->why = "a call without a prototype";
         return false;
     }
+    for (size_t i = 0; indirect == XDC_IR_NONE && i < l->input->call_site_count; i++)
+        if (l->input->call_sites[i].address == c32_origin(l).address) callee = l->input->call_sites + i;
     const xdc_ir_id memory = xdc_ir_read(l->g, XDC_A32_MEMORY);
     xdc_ir_id in[34] = {memory};
     size_t count = 1;

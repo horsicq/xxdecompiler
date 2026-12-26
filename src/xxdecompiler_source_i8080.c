@@ -32,7 +32,7 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
     if (!f->code || !f->code_size || f->address < XDC_I80_MEMORY || f->address - XDC_I80_MEMORY > 0xffff || f->callee_count || f->parameter_count ||
         f->indirect_call_count || f->dest_override_count || f->flow_override_count || f->table_count || f->register_lock_count || f->raw_pcode)
         return i8080_error(r, XXDECOMPILER_INVALID_ARGUMENT, "validation", "metadata", "invalid 8080 function metadata");
-    xdc_source_machine machine = {XDC_SOURCE_MACHINE_I8080, XDC_I80_ABI_AZTEC, false, false, 0, {f->image_code, f->image_valid, f->image_size, f->image_address, XDC_I80_ABI_AZTEC}};
+    xdc_source_machine machine = {.kind = XDC_SOURCE_MACHINE_I8080, .abi = XDC_I80_ABI_AZTEC, .program = {f->image_code, f->image_valid, f->image_size, f->image_address, XDC_I80_ABI_AZTEC}};
     if (!f->image_code || !f->image_size) machine.program = (xdc_i80_image){f->code, f->code_valid, f->code_size, f->address, XDC_I80_ABI_AZTEC};
     const xdc_i80_image body = {f->code, f->code_valid, f->code_size, f->address, XDC_I80_ABI_AZTEC};
     i8080_callees *bound = calloc(1, sizeof(*bound));
@@ -95,7 +95,18 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
     x.infer_unknown_callees = false;
     x.redzone_bytes = 0;
     x.machine = &machine;
-    const xxdecompiler_status status = xdc_decompile_source_function(&x, options, r);
+    xxdecompiler_status status = xdc_decompile_source_function(&x, options, r);
+    if (status == XXDECOMPILER_UNSUPPORTED && !strcmp(r->detail.phase, "memory-recovery")) {
+        /* The cells of the frame do not come apart into variables (one is used whole and in halves, ...): once more, with
+         * the frame as the bytes it is. */
+        xxdecompiler_result again;
+        machine.frame_memory = true;
+        if (xdc_decompile_source_function(&x, options, &again) == XXDECOMPILER_OK) {
+            xxdecompiler_result_free(r);
+            *r = again;
+            status = XXDECOMPILER_OK;
+        } else xxdecompiler_result_free(&again);
+    }
     if (status == XXDECOMPILER_OK) r->source_callee_used_mask = 0;
     free(bound);
     return status;

@@ -23,9 +23,9 @@ typedef struct ms_callees {
 } ms_callees;
 /* A register says nothing of a type, and a prototype nothing of a register:
  * the line before the function says where each of its parameters is. */
-static bool ms_comment(xxdecompiler_result *r, const xdc_m65_signature *signature)
+static bool ms_comment(xxdecompiler_result *r, const xdc_m65_signature *signature, bool indirect)
 {
-    char line[900];
+    char line[1100];
     int length = snprintf(line, sizeof(line), "/* cc65:");
     unsigned cell = 0;
     for (unsigned j = 0; j < signature->count; j++) {
@@ -36,6 +36,7 @@ static bool ms_comment(xxdecompiler_result *r, const xdc_m65_signature *signatur
     }
     length += snprintf(line + length, sizeof(line) - (size_t)length, " removes %u, %s%s */\n", signature->stack_bytes, signature->result ? "result in " : "no result",
                        signature->result == 16 ? "A/X" : signature->result == 32 ? "sreg:A/X" : "");
+    if (indirect) length += snprintf(line + length, sizeof(line) - (size_t)length, "/* call_ADDRESS: the call there of the function whose address is the first argument, with all that may be one of its own */\n");
     char *text = malloc((size_t)length + r->source_size + 1);
     if (!text) return false;
     memcpy(text, line, (size_t)length);
@@ -82,6 +83,7 @@ xxdecompiler_status xdc_source_m65cc_decompile(const xxdecompiler_source_functio
         return ms_error(r, XXDECOMPILER_OUT_OF_MEMORY, "validation", "resource-limit", "callee allocation");
     }
     size_t count = 0;
+    bool indirect = false;
     const char *problem = NULL;
     if (!xdc_m65_calls(&small8.m65, &body, bound->calls, 64, &count, &problem)) {
         free(bound);
@@ -92,7 +94,8 @@ xxdecompiler_status xdc_source_m65cc_decompile(const xxdecompiler_source_functio
         const xdc_m65_call *call = bound->calls + t;
         xxdecompiler_source_callee *c = bound->callees + t;
         /* The name says where the arguments go: _sN for N bytes of the C stack, _ax, _sreg. */
-        int length = snprintf(bound->names[t], sizeof(bound->names[t]), "func_0x%08" PRIx64, call->target);
+        int length = snprintf(bound->names[t], sizeof(bound->names[t]), "%s_0x%08" PRIx64, call->indirect ? "call" : "func", call->indirect ? call->target - XDC_M65_INDIRECT : call->target);
+        indirect = indirect || call->indirect;
         if (call->stack_bytes) length += snprintf(bound->names[t] + length, sizeof(bound->names[t]) - (size_t)length, "_s%u", call->stack_bytes);
         if (call->ax) length += snprintf(bound->names[t] + length, sizeof(bound->names[t]) - (size_t)length, "_ax");
         if (call->sreg) snprintf(bound->names[t] + length, sizeof(bound->names[t]) - (size_t)length, "_sreg");
@@ -135,7 +138,7 @@ xxdecompiler_status xdc_source_m65cc_decompile(const xxdecompiler_source_functio
     xxdecompiler_status status = xdc_decompile_source_function(&x, options, r);
     if (status == XXDECOMPILER_OK) {
         r->source_callee_used_mask = 0;
-        if (!signature.complete || !r->source || !ms_comment(r, &signature)) {
+        if (!signature.complete || !r->source || !ms_comment(r, &signature, indirect)) {
             xxdecompiler_result_free(r);
             memset(r, 0, sizeof(*r));
             status = ms_error(r, XXDECOMPILER_OUT_OF_MEMORY, "rendering", "resource-limit", "signature comment allocation");

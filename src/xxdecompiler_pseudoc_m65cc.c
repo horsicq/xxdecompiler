@@ -44,6 +44,8 @@ static const uint8_t branch_flag[4] = {F_N, F_V, F_C, F_Z};
 enum { K_NUM, K_CONST, K_ENTRY, K_LO, K_HI, K_POISON, K_FLAGS };
 /* What a K_ENTRY came in: A, X, sreg (arguments, maybe) and regbank (the caller's, to be given back). */
 enum { Q_A, Q_X, Q_SREG0, Q_SREG1, Q_BANK0 };
+/* In q of a K_NUM, beside a bit for each argument it may be: on some way it is a byte of an address of the frame, or of the arguments. */
+enum { Q_NEAR = 0x10, Q_ABOVE = 0x20 };
 typedef struct ms_value {
     uint8_t kind, q;
     int16_t k;
@@ -55,6 +57,7 @@ typedef struct ms_set {
 /* FL_NUM: the flag variable has it. FL_CONST: so it has, and the value is known. FL_T: set where the low
  * byte of the stack pointer on entry is in `on` (the graph has nothing). */
 enum { FL_NUM, FL_CONST, FL_T, FL_POISON };
+enum { NOWHERE = INT16_MIN };
 typedef struct ms_flag {
     uint8_t kind, value;
     ms_set on;
@@ -66,7 +69,9 @@ typedef struct ms_state {
     ms_flag f[4];
     ms_set t;
     int16_t hw, last_lo;
-    uint8_t held, fresh, wrote; /* fresh: sreg bytes written and not read since. wrote: the body has put something in A (1) or X (2). */
+    int16_t a_from, vec_from[2]; /* The byte of the C stack A was read from; two bytes of memory written with such, where and from where. */
+    uint16_t vec_at[2];
+    uint8_t held, fresh, wrote; /* fresh: sreg bytes written and not read since; 4: by a function nobody knows. wrote: the body has put something in A (1) or X (2). */
     struct {
         int16_t at;
         ms_value v;
@@ -79,6 +84,8 @@ typedef struct ms_inst {
     uint32_t next, other;
     uint32_t variant; /* The same instruction followed once more, for another number in Y. */
     bool copy;        /* It is such a one. */
+    bool vector, vector_sreg; /* A call through the runtime's jump, as the last pass found it. */
+    uint8_t vector_bytes;
 } ms_inst;
 typedef struct ms_ctx {
     uint16_t parent, ret_pc, root; /* root: the function's own instruction this all began at. */
@@ -97,8 +104,18 @@ typedef struct ms_link {
     bool cyclic;
     const struct ms_link *up;
 } ms_link;
+/* A function that uses an address of its C stack as a number: the bytes from `room` up to `top` (its own, above what is only
+ * pushed for a call, below where it keeps the caller's register variables) are then memory, which a number may lead to. The
+ * others stay variables: nothing has their address. */
+typedef struct ms_room {
+    bool memory;
+    int room, top;
+} ms_room;
 typedef struct ms_code {
     const xdc_m65_program *program;
+    ms_room space;
+    bool escapes; /* An address of the C stack is used as a number: the lowest such, the highest. */
+    int lowest, highest, mixed, saves;
     uint32_t start, end;
     bool strict, final;
     ms_inst *insts;
@@ -114,7 +131,7 @@ typedef struct ms_code {
     const char *problem;
     uint32_t problem_inst;
     /* What the returns say. */
-    bool returns, ax_numbers, ax_made, sreg_numbers, sreg_fresh, keeps;
+    bool returns, ax_numbers, ax_made, sreg_numbers, sreg_fresh, sreg_maybe, keeps;
     int stack_bytes, top_read, low;
     uint8_t inputs, entry_left; /* entry_left: what some return leaves as it came in. */
     unsigned result;
@@ -158,6 +175,18 @@ static bool ms_problem(ms_code *c, const char *text, uint32_t inst)
 {
     if (!c->problem) c->problem = text, c->problem_inst = inst;
     return false;
+}
+/* An address of the C stack is used as a number, or an index leads somewhere from it. */
+static void escape(ms_code *c, int k)
+{
+    c->escapes = true;
+    if (k < c->lowest) c->lowest = k;
+    if (k > c->highest) c->highest = k;
+}
+/* A byte of the function's own C stack that is memory, not a variable. */
+static bool in_memory(const ms_code *c, int at)
+{
+    return c->space.memory && at >= c->space.room && at < c->space.top;
 }
 /* The high byte of (entry + k), counted from the high byte of entry, where the low byte of entry is t. */
 static int hi_of(int t, int k)
@@ -296,6 +325,7 @@ static bool number(ms_code *c, const ms_value *v, uint32_t inst)
     switch (v->kind) {
         case K_NUM:
             c->inputs |= v->q & 15; /* On some way it is what came in. */
+            if (c->strict && (v->q & (Q_NEAR | Q_ABOVE))) escape(c, v->q & Q_ABOVE ? 0 : c->mixed);
             return true;
         case K_CONST: return true;
         case K_ENTRY:
@@ -305,7 +335,9 @@ static bool number(ms_code *c, const ms_value *v, uint32_t inst)
             }
             return c->strict ? ms_problem(c, "a register variable of the caller is read as a number", inst) : true;
         case K_LO:
-        case K_HI: return c->strict ? ms_problem(c, "the address of a local is used as a number", inst) : true;
+        case K_HI:
+            if (c->strict) escape(c, v->k);
+            return true;
         case K_FLAGS: return c->strict ? ms_problem(c, "the flags are used as a number", inst) : true;
         default: return c->strict ? ms_problem(c, "a value that holds nothing is read", inst) : true;
     }
@@ -386,7 +418,7 @@ static unsigned length_of(const ms_inst *x)
 enum { L_IMM, L_ACC, L_SPCELL, L_ZCELL, L_FRAME, L_MEM };
 /* Where an operand is. L_MEM: the address is base, or the pointer's value, with the index register added. */
 typedef struct ms_place {
-    uint8_t where, index /* 0, 1 X, 2 Y */, pointer /* 0, 1 the runtime's cells z[at], z[at + 1], 2 the bytes at base */;
+    uint8_t where, index /* 0, 1 X, 2 Y; of L_FRAME too, where the value is not known */, pointer /* 0, 1 the runtime's cells z[at], z[at + 1], 2 the bytes at base */;
     int32_t at; /* L_IMM the value, L_SPCELL 0 or 1, L_ZCELL the cell, L_FRAME the distance from the entry stack pointer. */
     uint16_t base;
 } ms_place;
@@ -415,7 +447,14 @@ static bool place_through(ms_code *c, const ms_state *s, unsigned at, const ms_v
             for (unsigned t = 0; t < 256 && by != -2; t++)
                 if (set_has(&s->t, t)) by = by >= 0 && by != (int)((t + (unsigned)index->k) & 255) ? -2 : (int)((t + (unsigned)index->k) & 255);
         }
-        if (by < 0) return ms_problem(c, "the C stack is indexed with a value", inst);
+        if (by < 0 && (!c->strict || k >= 0)) return ms_problem(c, "the C stack is indexed with a value", inst);
+        if (by < 0) {
+            /* An index into an object of the frame that starts there, or below: C goes nowhere else from an address. */
+            if (!number(c, index, inst)) return false;
+            escape(c, k);
+            *p = (ms_place){L_FRAME, (uint8_t)index_register, 0, k, 0};
+            return true;
+        }
         *p = (ms_place){L_FRAME, 0, 0, k + by, 0};
         return true;
     }
@@ -473,6 +512,10 @@ static bool ms_read(ms_code *c, ms_state *s, const ms_place *p, ms_value *v, uin
             if (!pointer_of(s, s->sp, s->sp + 1, &sp)) return ms_problem(c, "the C stack pointer cannot be followed", inst);
             if (p->at < sp) return ms_problem(c, "a read below the C stack pointer", inst);
             if (p->at >= 64) return ms_problem(c, "a read far above the C stack pointer", inst);
+            if (p->index) {
+                *v = (ms_value){K_NUM, 0, 0};
+                return true;
+            }
             if (p->at > c->top_read) c->top_read = p->at;
             *v = k >= 0 ? s->cell[k].v : (ms_value){K_NUM, 0, 0};
             return true;
@@ -483,6 +526,23 @@ static bool ms_read(ms_code *c, ms_state *s, const ms_place *p, ms_value *v, uin
             return true;
     }
 }
+/* Something is written where a number led: what the frame's memory holds is not known any more. What was an address or
+ * an argument there is a number now, if it is read again; what is nothing stays nothing. */
+static void clobber(ms_code *c, ms_state *s)
+{
+    for (unsigned k = 0; c->space.memory && k < s->held;) {
+        const ms_value v = s->cell[k].v;
+        if (!in_memory(c, s->cell[k].at) || v.kind == K_POISON || v.kind == K_FLAGS || (v.kind == K_ENTRY && v.q >= Q_BANK0)) {
+            k++;
+            continue;
+        }
+        if (v.kind == K_LO || v.kind == K_HI) escape(c, v.k);
+        if (v.kind == K_ENTRY) c->inputs |= (uint8_t)(1u << v.q);
+        if (v.kind == K_NUM) c->inputs |= v.q & 15;
+        if (v.kind == K_NUM && (v.q & (Q_NEAR | Q_ABOVE))) escape(c, v.q & Q_ABOVE ? 0 : c->mixed);
+        s->cell[k] = s->cell[--s->held];
+    }
+}
 static bool ms_write(ms_code *c, ms_state *s, const ms_place *p, ms_value v, uint32_t inst)
 {
     int sp;
@@ -491,17 +551,24 @@ static bool ms_write(ms_code *c, ms_state *s, const ms_place *p, ms_value v, uin
         case L_SPCELL: s->sp[p->at] = v; return true;
         case L_ZCELL:
             s->z[p->at] = v;
-            if (p->at < 2) s->fresh = (uint8_t)(is_number(&v) ? s->fresh | 1u << p->at : s->fresh & ~(1u << p->at));
+            if (p->at < 2) s->fresh = (uint8_t)((is_number(&v) ? s->fresh | 1u << p->at : s->fresh & ~(1u << p->at)) & 3);
             return true;
         case L_FRAME:
             if (!pointer_of(s, s->sp, s->sp + 1, &sp)) return ms_problem(c, "the C stack pointer cannot be followed", inst);
             if (p->at < sp) return ms_problem(c, "a write below the C stack pointer", inst);
             if (p->at >= 64) return ms_problem(c, "a write far above the C stack pointer", inst);
+            if (p->index) {
+                clobber(c, s);
+                return number(c, &v, inst);
+            }
             if (p->at > c->top_read) c->top_read = p->at;
-            if (c->strict && (v.kind == K_LO || v.kind == K_HI) && p->at >= 0) return ms_problem(c, "the address of a local is stored", inst);
+            if (c->strict && (v.kind == K_LO || v.kind == K_HI) && p->at >= 0 && !number(c, &v, inst)) return false;
+            if (v.kind == K_ENTRY && v.q >= Q_BANK0 && p->at < c->saves) c->saves = p->at;
             return put_cell(c, s, p->at, v, inst);
         case L_MEM:
-            if (c->strict && (v.kind == K_LO || v.kind == K_HI)) return ms_problem(c, "the address of a local is stored", inst);
+            for (unsigned k = 0; k < 2; k++)
+                if (p->pointer || p->index || s->vec_at[k] == p->base) s->vec_from[k] = NOWHERE;
+            if (p->pointer) clobber(c, s);
             if (p->pointer == 1 && p->at < 2) s->fresh &= (uint8_t)~3u;
             return number(c, &v, inst);
         default: return ms_problem(c, "a write to a constant", inst);
@@ -548,6 +615,40 @@ static ms_value stepped(const ms_state *s, const ms_value *v, int by, ms_state *
     }
 }
 static const ms_summary *ms_called(ms_code *c, uint32_t target);
+/* The runtime's jmpvec is a JMP in memory whose address the program writes: what the image has there leads out of the
+ * program. A call of it is a call of the function whose address is in the two bytes after the first. */
+static bool through_vector(const ms_code *c, const ms_inst *x)
+{
+    bool ok = true, leads = true;
+    if (!c->strict || x->op != O_JSR || x->mode == M_IND || x->ctx || (x->operand >= c->start && x->operand < c->end) || is_function(c, x->operand)) return false;
+    if (byte_at(c, x->operand, &ok) != 0x4c || !ok) return false;
+    const unsigned lo = byte_at(c, x->operand + 1u, &ok), hi = byte_at(c, x->operand + 2u, &ok);
+    byte_at(c, lo | hi << 8, &leads);
+    return ok && !leads;
+}
+static unsigned entry_bits(const ms_value *v)
+{
+    return v->kind == K_ENTRY && v->q < Q_BANK0 ? 1u << v->q : v->kind == K_NUM ? v->q & 15u : 0;
+}
+/* Nobody knows what that function takes. cc65 pushes its address, then all arguments but the last, and loads the address from
+ * under them: where it was read from says how many bytes they are, and the callee removes them. The last is in A/X, with sreg
+ * where it is long: that is passed where it holds a number (the caller's own only where the body has read it as its argument:
+ * cc65 saves its last parameter first). */
+static bool vector_call(ms_code *c, uint32_t i, const ms_state *in, ms_summary *sum)
+{
+    ms_inst *x = c->insts + i;
+    int sp, from[2] = {NOWHERE, NOWHERE};
+    *sum = (ms_summary){true, true, true, 0, 32, 3, NULL};
+    if (!pointer_of(in, in->sp, in->sp + 1, &sp)) return ms_problem(c, "the C stack pointer cannot be followed", i);
+    for (unsigned k = 0; k < 4; k++)
+        if (in->vec_from[k & 1] != NOWHERE && in->vec_at[k & 1] == (uint16_t)(x->operand + 1u + k / 2)) from[k / 2] = in->vec_from[k & 1];
+    if (from[0] == NOWHERE || from[1] != from[0] + 1 || from[0] < sp || from[0] - sp > 20) return ms_problem(c, "a call through a pointer that is not under its arguments", i);
+    sum->stack_bytes = (unsigned)(from[0] - sp);
+    if (is_number(in->z) && is_number(in->z + 1) && !((entry_bits(in->z) | entry_bits(in->z + 1)) & ~(unsigned)c->inputs)) sum->inputs = 15;
+    if (x->vector) sum->inputs = x->vector_sreg ? 15 : 3;
+    else if (c->final) x->vector = true, x->vector_sreg = sum->inputs == 15, x->vector_bytes = (uint8_t)sum->stack_bytes;
+    return true;
+}
 /* The state after instruction i on its way on (*next) and where it goes
  * otherwise (*other); *edges says which there are. False with a problem. */
 static bool ms_step(ms_code *c, uint32_t i, const ms_state *in, ms_state *next, ms_state *other, unsigned *edges)
@@ -728,14 +829,16 @@ static bool ms_step(ms_code *c, uint32_t i, const ms_state *in, ms_state *next, 
         case O_JMP:
         case O_JSR: {
             if (x->mode == M_IND) return ms_problem(c, "a jump through memory", i);
-            const bool inside = x->ctx == 0 && x->operand >= c->start && x->operand < c->end && x->operand != c->start;
-            if (inside || !is_function(c, x->operand)) {
+            const bool inside = x->ctx == 0 && x->operand >= c->start && x->operand < c->end && x->operand != c->start, vector = through_vector(c, x);
+            if (!vector && (inside || !is_function(c, x->operand))) {
                 /* Its own code, or a routine of the runtime that is followed here. */
                 *edges = x->op == O_JMP ? 2 : 1;
                 if (x->op == O_JMP) *other = *in;
                 break;
             }
-            const ms_summary *sum = ms_called(c, x->operand);
+            ms_summary unknown;
+            if (vector && !vector_call(c, i, in, &unknown)) return false;
+            const ms_summary *sum = vector ? &unknown : ms_called(c, x->operand);
             int sp;
             if (!sum) return false;
             if (!sum->complete) return ms_problem(c, sum->problem ? sum->problem : "a called function that cannot be followed", i);
@@ -743,16 +846,15 @@ static bool ms_step(ms_code *c, uint32_t i, const ms_state *in, ms_state *next, 
             for (unsigned k = 0; k < sum->stack_bytes; k++) {
                 const int cell = find_cell(in, sp + (int)k);
                 if (cell < 0) continue;
-                if (c->strict && (in->cell[cell].v.kind == K_LO || in->cell[cell].v.kind == K_HI)) return ms_problem(c, "the address of a local is passed to a function", i);
                 if (!number(c, &in->cell[cell].v, i)) return false;
             }
             for (unsigned q = 0; q < 4; q++) {
                 const ms_value *reg = q == Q_A ? &in->a : q == Q_X ? &in->x : in->z + Z_SREG + (q - Q_SREG0);
                 if (!(sum->inputs >> q & 1)) continue;
-                if (c->strict && (reg->kind == K_LO || reg->kind == K_HI)) return ms_problem(c, "the address of a local is passed to a function", i);
                 if (!number(c, reg, i)) return false;
             }
             const ms_value nothing = {K_POISON, 0, 0}, made = {K_NUM, 0, 0};
+            clobber(c, s);
             s->sp[0] = (ms_value){K_LO, 0, (int16_t)(sp + (int)sum->stack_bytes)};
             s->sp[1] = (ms_value){K_HI, 0, (int16_t)(sp + (int)sum->stack_bytes)};
             s->a = s->x = sum->result ? made : nothing;
@@ -761,7 +863,8 @@ static bool ms_step(ms_code *c, uint32_t i, const ms_state *in, ms_state *next, 
             for (unsigned k = 0; k < MS_ZP; k++)
                 if (k < 2) s->z[k] = sum->result == 32 ? made : nothing;
                 else if (k < Z_REGBANK || !sum->keeps) s->z[k] = nothing;
-            s->fresh = sum->result == 32 ? 3 : 0;
+            s->fresh = sum->result == 32 ? vector ? 7 : 3 : 0;
+            s->vec_from[0] = s->vec_from[1] = s->a_from = NOWHERE;
             for (unsigned f = 0; f < 4; f++) s->f[f] = flag_poison();
             /* A jump to a function is its call and the return: of the function (4), or of the routine that jumps. */
             if (x->op == O_JMP && in->hw != c->ctxs[x->ctx].hw) return ms_problem(c, "a routine returns with its own bytes on the hardware stack", i);
@@ -779,6 +882,11 @@ static bool ms_step(ms_code *c, uint32_t i, const ms_state *in, ms_state *next, 
             break;
         default: return ms_problem(c, "an instruction this decompiler does not describe", i);
     }
+    if (x->op == O_LDA) s->a_from = p.where == L_FRAME && !p.index ? (int16_t)p.at : NOWHERE;
+    if (x->op == O_STA && p.where == L_MEM && !p.index && !p.pointer && s->a_from != NOWHERE) {
+        s->vec_at[0] = s->vec_at[1], s->vec_from[0] = s->vec_from[1];
+        s->vec_at[1] = p.base, s->vec_from[1] = s->a_from;
+    }
     switch (x->op) {
         case O_LDA:
         case O_TXA:
@@ -788,12 +896,15 @@ static bool ms_step(ms_code *c, uint32_t i, const ms_state *in, ms_state *next, 
         case O_SBC:
         case O_AND:
         case O_ORA:
-        case O_EOR: next->wrote |= 1; break;
+        case O_EOR:
+            next->wrote |= 1;
+            if (x->op != O_LDA) next->a_from = NOWHERE;
+            break;
         case O_ASL:
         case O_LSR:
         case O_ROL:
         case O_ROR:
-            if (x->mode == M_ACC) next->wrote |= 1;
+            if (x->mode == M_ACC) next->wrote |= 1, next->a_from = NOWHERE;
             break;
         case O_LDX:
         case O_TAX:
@@ -815,7 +926,6 @@ static bool merge_value(ms_code *c, ms_value *t, const ms_value *s, const ms_set
         /* A number, which on some way is what came in: a parameter once it is read (q says which). */
         const uint8_t may = (uint8_t)((t->kind == K_ENTRY ? 1u << t->q : t->kind == K_NUM ? t->q : 0) | (s->kind == K_ENTRY ? 1u << s->q : s->kind == K_NUM ? s->q : 0));
         const bool changed = t->kind != K_NUM || t->q != may;
-        (void)c;
         *t = (ms_value){K_NUM, may, 0};
         return changed;
     }
@@ -846,6 +956,23 @@ static bool merge_value(ms_code *c, ms_value *t, const ms_value *s, const ms_set
                 t->k = (int16_t)both[n];
                 return changed;
             }
+    }
+    const bool address_t = t->kind == K_LO || t->kind == K_HI, address_s = s->kind == K_LO || s->kind == K_HI;
+    if (c->space.memory && (plain_t || address_t) && (plain_s || address_s)) {
+        /* An address and a number, or two addresses: a number, if it is read. */
+        uint8_t may = 0;
+        for (unsigned n = 0; n < 2; n++) {
+            const ms_value *v = n ? s : t;
+            if (v->kind == K_ENTRY) may |= (uint8_t)(1u << v->q);
+            else if (v->kind == K_NUM) may |= v->q;
+            else if (v->kind == K_LO || v->kind == K_HI) {
+                may |= v->k >= 0 ? Q_ABOVE : Q_NEAR;
+                if (v->k < c->mixed) c->mixed = v->k;
+            }
+        }
+        const bool changed = t->kind != K_NUM || t->q != may;
+        *t = (ms_value){K_NUM, may, 0};
+        return changed;
     }
     *t = (ms_value){K_POISON, 0, 0};
     return true;
@@ -910,6 +1037,9 @@ static bool ms_merge(ms_code *c, ms_state *t, const ms_state *s, uint32_t inst)
                 return false;
             }
         }
+    if (t->a_from != s->a_from && t->a_from != NOWHERE) t->a_from = NOWHERE, changed = true;
+    for (unsigned k = 0; k < 2; k++)
+        if ((t->vec_from[k] != s->vec_from[k] || t->vec_at[k] != s->vec_at[k]) && t->vec_from[k] != NOWHERE) t->vec_from[k] = NOWHERE, changed = true;
     if ((t->fresh & s->fresh) != t->fresh) t->fresh &= s->fresh, changed = true;
     if (s->wrote & ~t->wrote) t->wrote |= s->wrote, changed = true;
     for (unsigned i = 0; i < 4; i++)
@@ -954,6 +1084,7 @@ static void ms_enqueue(ms_code *c, uint32_t i)
 static bool is_call(const ms_code *c, const ms_inst *x)
 {
     if ((x->op != O_JMP && x->op != O_JSR) || x->mode == M_IND) return false;
+    if (through_vector(c, x)) return true;
     const bool inside = x->ctx == 0 && x->operand >= c->start && x->operand < c->end && x->operand != c->start;
     return !inside && is_function(c, x->operand);
 }
@@ -1000,7 +1131,7 @@ static bool ms_return(ms_code *c, uint32_t i, const ms_state *s)
         if (left[k]->kind == K_ENTRY && left[k]->q < Q_BANK0) c->entry_left |= (uint8_t)(1u << left[k]->q);
         if (left[k]->kind == K_NUM) c->entry_left |= left[k]->q & 15;
     }
-    if ((s->fresh & 3) == 3) c->sreg_fresh = true;
+    if ((s->fresh & 3) == 3) *(s->fresh & 4 ? &c->sreg_maybe : &c->sreg_fresh) = true;
     for (unsigned q = 0; q < 6; q++)
         if (s->z[Z_REGBANK + q].kind != K_ENTRY || s->z[Z_REGBANK + q].q != Q_BANK0 + q) {
             c->keeps = false;
@@ -1020,9 +1151,12 @@ static void ms_free(ms_code *c)
     memset(c, 0, sizeof(*c));
 }
 /* Follows the code from start. False with c->problem set, or with none when memory ran out. */
-static bool ms_open(ms_code *c, const xdc_m65_program *program, uint32_t start, uint32_t end, bool strict, size_t capacity, const ms_link *chain, unsigned *budget)
+static bool ms_open(ms_code *c, const xdc_m65_program *program, uint32_t start, uint32_t end, bool strict, size_t capacity, const ms_link *chain, unsigned *budget, ms_room space)
 {
     memset(c, 0, sizeof(*c));
+    c->space = space;
+    c->highest = INT16_MIN;
+    c->lowest = c->mixed = c->saves = 0;
     c->program = program;
     c->start = start;
     c->end = end;
@@ -1057,6 +1191,7 @@ static bool ms_open(ms_code *c, const xdc_m65_program *program, uint32_t start, 
     first->sp[1] = (ms_value){K_HI, 0, 0};
     for (unsigned k = 0; k < MS_ZP; k++) first->z[k] = k < 2 ? (ms_value){K_ENTRY, (uint8_t)(Q_SREG0 + k), 0} : k >= Z_REGBANK ? (ms_value){K_ENTRY, (uint8_t)(Q_BANK0 + k - Z_REGBANK), 0} : nothing;
     for (unsigned k = 0; k < 4; k++) first->f[k] = flag_poison();
+    first->a_from = first->vec_from[0] = first->vec_from[1] = NOWHERE;
     first->t = ALL_SET;
     const uint32_t entry = ms_instance(c, 0, start, UINT32_MAX);
     bool ok = entry != UINT32_MAX;
@@ -1093,7 +1228,9 @@ static bool ms_open(ms_code *c, const xdc_m65_program *program, uint32_t start, 
     }
     /* The last pass: every instruction that is reached once more, with what came to it. */
     c->final = true;
-    c->low = 0;
+    c->low = c->lowest = c->saves = 0;
+    c->highest = INT16_MIN;
+    c->escapes = false;
     c->queue_count = 0;
     memset(c->queued, 0, c->capacity);
     if (ok) c->queued[entry] = 1, c->queue[c->queue_count++] = entry;
@@ -1132,7 +1269,8 @@ static bool ms_open(ms_code *c, const xdc_m65_program *program, uint32_t start, 
     free(first);
     if (ok && !c->problem) {
         /* A result is what the body made: in A/X, or in sreg above A/X as they came (a value widened). */
-        const bool wide = c->sreg_numbers && c->sreg_fresh;
+        /* What a function nobody knows left in sreg is a result where the other returns have made one there too. */
+        const bool wide = c->sreg_numbers && (c->sreg_fresh || (c->sreg_maybe && !(c->entry_left & 12 & ~c->inputs)));
         c->result = c->returns && c->ax_numbers && (c->ax_made || wide) ? (wide ? 32 : 16) : 0;
         if (c->result) c->inputs |= c->entry_left & 3;
         if (c->result == 32) c->inputs |= c->entry_left & 12;
@@ -1154,11 +1292,11 @@ static bool same_summary(const ms_summary *a, const ms_summary *b)
 }
 /* Follows a function until what it says of itself no longer changes (it may call itself). The code is
  * left open in *c for the caller to read and to free. False without a problem: no memory. */
-static bool ms_function(ms_code *c, const xdc_m65_program *program, uint32_t start, uint32_t end, bool strict, size_t capacity, const ms_link *up, unsigned *budget, ms_summary *out)
+static bool ms_settle(ms_code *c, const xdc_m65_program *program, uint32_t start, uint32_t end, bool strict, size_t capacity, const ms_link *up, unsigned *budget, ms_room space, ms_summary *out)
 {
     ms_link link = {start, {true, false, true, 0, 0, 0, NULL}, false, up};
     for (unsigned round = 0;; round++) {
-        const bool ok = ms_open(c, program, start, end, strict, capacity, &link, budget);
+        const bool ok = ms_open(c, program, start, end, strict, capacity, &link, budget, space);
         if (!ok && !c->problem) return false;
         const ms_summary now = summary_of(c, ok);
         const bool same = same_summary(&now, &link.provisional);
@@ -1176,6 +1314,36 @@ static bool ms_function(ms_code *c, const xdc_m65_program *program, uint32_t sta
     c->self = link;
     c->self.up = NULL;
     c->chain = &c->self;
+    return true;
+}
+static bool ms_function(ms_code *c, const xdc_m65_program *program, uint32_t start, uint32_t end, bool strict, size_t capacity, const ms_link *up, unsigned *budget, ms_summary *out)
+{
+    ms_room space = {false, 0, 0};
+    if (!ms_settle(c, program, start, end, strict, capacity, up, budget, space, out)) return false;
+    if (!strict || (out->complete && !c->escapes)) return true;
+    /* Once more with the function's own C stack as memory, until what is named of it is in that. */
+    const char *first = c->problem;
+    const uint32_t first_inst = c->problem_inst;
+    space = (ms_room){true, c->lowest, c->saves};
+    for (unsigned round = 0; round < 8; round++) {
+        ms_free(c);
+        if (!ms_settle(c, program, start, end, strict, capacity, up, budget, space, out)) return false;
+        const char *problem = c->problem;
+        if (out->complete && c->lowest >= space.room && c->saves >= space.top) {
+            if (c->escapes && c->highest < space.top) return true;
+            problem = c->highest >= 0 ? "the address of an argument is used as a number" : "the address of a local is used as a number";
+        } else if (out->complete || c->lowest < space.room || c->saves < space.top) {
+            if (c->lowest < space.room) space.room = c->lowest;
+            if (c->saves < space.top) space.top = c->saves;
+            if (round < 7) continue;
+            problem = "the address of a local is used as a number";
+        }
+        c->problem = first ? first : problem;
+        if (first) c->problem_inst = first_inst;
+        break;
+    }
+    out->complete = false;
+    out->problem = c->problem;
     return true;
 }
 static const ms_summary *ms_called(ms_code *c, uint32_t target)
@@ -1287,6 +1455,11 @@ static void call_of(uint32_t target, const ms_summary *sum, xdc_m65_call *call)
     if (call->ax) call->where[call->count] = XDC_M65_IN_AX, call->bits[call->count++] = 16;
     if (call->sreg) call->where[call->count] = XDC_M65_IN_SREG, call->bits[call->count++] = 16;
 }
+/* What the call is known by: its function, or through a pointer the place of the call, beyond all memory. */
+static uint32_t call_key(const ms_code *c, uint32_t i)
+{
+    return c->insts[i].vector ? XDC_M65_INDIRECT + c->insts[i].pc : c->insts[i].operand;
+}
 /* The C functions the walk has called, each once. */
 static bool ms_collect(const ms_code *c, xdc_m65_call *calls, size_t capacity, size_t *count, const char **problem)
 {
@@ -1296,12 +1469,21 @@ static bool ms_collect(const ms_code *c, xdc_m65_call *calls, size_t capacity, s
         const ms_summary *sum = NULL;
         bool seen = false;
         if (!c->states[i].reached || !is_call(c, x)) continue;
-        for (size_t k = 0; k < *count; k++) seen = seen || calls[k].target == (uint64_t)XDC_M65_MEMORY + x->operand;
+        for (size_t k = 0; k < *count; k++) {
+            if (calls[k].target != (uint64_t)XDC_M65_MEMORY + call_key(c, i)) continue;
+            seen = true;
+            if (x->vector && (calls[k].stack_bytes != x->vector_bytes || calls[k].sreg != x->vector_sreg)) {
+                *problem = "a call through a pointer with different arguments on different ways";
+                return false;
+            }
+        }
         if (seen) continue;
         for (const ms_link *link = c->chain; link && !sum; link = link->up)
             if (link->start == x->operand) sum = &link->provisional;
         for (size_t k = 0; k < c->called_count && !sum; k++)
             if (c->called[k].target == x->operand) sum = &c->called[k].sum;
+        const ms_summary unknown = {true, true, true, x->vector_bytes, 32, x->vector_sreg ? 15 : 3, NULL};
+        if (x->vector) sum = &unknown;
         if (!sum || !sum->complete || (sum->stack_bytes + 1) / 2 + 2 > 16) {
             *problem = !sum || sum->complete ? "a called function with more arguments than this follows" : sum->problem ? sum->problem : "a called function that cannot be followed";
             return false;
@@ -1310,7 +1492,16 @@ static bool ms_collect(const ms_code *c, xdc_m65_call *calls, size_t capacity, s
             *problem = "more called functions than this follows";
             return false;
         }
-        call_of(x->operand, sum, calls + (*count)++);
+        call_of(call_key(c, i), sum, calls + *count);
+        if (x->vector) {
+            /* Its first argument is the address of the function. */
+            xdc_m65_call *call = calls + *count;
+            memmove(call->where + 1, call->where, call->count);
+            memmove(call->bits + 1, call->bits, call->count++);
+            call->where[0] = XDC_M65_IN_VECTOR, call->bits[0] = 16;
+            call->indirect = true, call->vector = (uint16_t)(x->operand + 1u);
+        }
+        ++*count;
     }
     return true;
 }
@@ -1441,6 +1632,21 @@ static xdc_ir_id undefined(ms_lifter *l, unsigned bits, unsigned operand)
 {
     return xdc_ir_make(l->g, XDC_IR_UNDEFINED, i_type(bits), NULL, 0, 0, i_origin(l, operand));
 }
+/* So far from the incoming stack pointer: the program's C stack is this function's frame. */
+static xdc_ir_id at_stack(ms_lifter *l, int32_t k)
+{
+    return k ? bin(l, XDC_IR_ADD, 32, l->stack, cst(l, 32, (uint32_t)k)) : l->stack;
+}
+/* A byte of an address of the C stack, as a number: the walk knows which address. */
+static bool is_address(const ms_lifter *l, const ms_value *v)
+{
+    return l->c.space.memory && (v->kind == K_LO || v->kind == K_HI);
+}
+static xdc_ir_id address_byte(ms_lifter *l, const ms_value *v)
+{
+    const xdc_ir_id whole = resize(l, at_stack(l, v->k), 32, 16);
+    return resize(l, v->kind == K_HI ? bin(l, XDC_IR_LSHR, 16, whole, cst(l, 8, 8)) : whole, 16, 8);
+}
 static xdc_ir_id join16(ms_lifter *l, xdc_ir_id lo, xdc_ir_id hi)
 {
     return bin(l, XDC_IR_OR, 16, bin(l, XDC_IR_SHL, 16, resize(l, hi, 8, 16), cst(l, 8, 8)), resize(l, lo, 8, 16));
@@ -1455,6 +1661,7 @@ static xdc_ir_id reg(ms_lifter *l, unsigned variable)
 {
     const ms_value *is = variable == V_A ? &l->before.a : variable == V_X ? &l->before.x : &l->before.y;
     if (is->kind == K_CONST) return cst(l, 8, (uint64_t)(is->k & 255));
+    if (is_address(l, is)) return address_byte(l, is);
     return resize(l, vread(l, variable), 32, 8);
 }
 static bool set_reg(ms_lifter *l, unsigned variable, xdc_ir_id value, const ms_value *kind)
@@ -1495,6 +1702,7 @@ static xdc_ir_id place_address(ms_lifter *l, const ms_place *p)
     if (p->pointer == 1) base = join16(l, vread(l, XDC_M65_ZP0 + (unsigned)p->at), vread(l, XDC_M65_ZP0 + (unsigned)p->at + 1));
     else if (p->pointer == 2) base = join16(l, load(l, memory_address(l, cst(l, 16, p->base)), 8), load(l, memory_address(l, cst(l, 16, (p->base + 1u) & 0xff)), 8));
     else base = cst(l, 16, p->base);
+    if (p->where == L_FRAME) return p->index ? bin(l, XDC_IR_ADD, 32, at_stack(l, p->at), resize(l, reg(l, p->index == 1 ? V_X : V_Y), 8, 32)) : at_stack(l, p->at);
     if (p->index) base = bin(l, XDC_IR_ADD, 16, base, resize(l, reg(l, p->index == 1 ? V_X : V_Y), 8, 16));
     return memory_address(l, base);
 }
@@ -1502,7 +1710,9 @@ static xdc_ir_id place_address(ms_lifter *l, const ms_place *p)
 static xdc_ir_id rd(ms_lifter *l, const ms_place *p, const ms_value *kind)
 {
     unsigned variable;
+    if (is_address(l, kind)) return address_byte(l, kind);
     if (!is_number(kind)) return undefined(l, 8, 0);
+    if (p->where == L_FRAME && (p->index || in_memory(&l->c, p->at))) return load(l, place_address(l, p), 8);
     switch (p->where) {
         case L_IMM: return cst(l, 8, (uint64_t)p->at);
         case L_ACC: return reg(l, V_A);
@@ -1516,13 +1726,14 @@ static bool wr(ms_lifter *l, const ms_place *p, xdc_ir_id value, const ms_value 
 {
     unsigned variable;
     if (value == XDC_IR_NONE) return false;
-    if (!is_number(kind)) value = undefined(l, 8, 1);
+    if (p->where == L_FRAME && (p->index || in_memory(&l->c, p->at))) return is_number(kind) || is_address(l, kind) ? store(l, place_address(l, p), value) : true; /* What is nothing is not read there. */
+    if (!is_number(kind) && !is_address(l, kind)) value = undefined(l, 8, 1);
     switch (p->where) {
         case L_ACC: return vwrite(l, V_A, resize(l, value, 8, 32));
         case L_SPCELL: return true;
         case L_ZCELL: return vwrite(l, XDC_M65_ZP0 + (unsigned)p->at, value);
         case L_FRAME: return frame_variable(l, p->at, &variable) && vwrite(l, variable, value);
-        case L_MEM: return is_number(kind) && store(l, place_address(l, p), value);
+        case L_MEM: return (is_number(kind) || is_address(l, kind)) && store(l, place_address(l, p), value);
         default: return false;
     }
 }
@@ -1571,17 +1782,24 @@ static bool lift_return(ms_lifter *l)
     if (!vwrite(l, XDC_X64_SP, l->stack)) return false;
     return xdc_ir_return(l->g, value);
 }
+/* Two bytes that are those of one address: the address. */
+static bool whole_address(const ms_lifter *l, const ms_value *lo, const ms_value *hi, int *k)
+{
+    return l->c.space.memory && pointer_of(&l->before, lo, hi, k);
+}
 /* A byte of the C stack as a call takes it. */
 static xdc_ir_id stack_byte(ms_lifter *l, int32_t at, bool *number_)
 {
     const int k = find_cell(&l->before, at);
     unsigned variable;
+    if (k >= 0 && is_address(l, &l->before.cell[k].v)) return address_byte(l, &l->before.cell[k].v);
     if (k >= 0 && !is_number(&l->before.cell[k].v)) *number_ = false;
+    if (in_memory(&l->c, at)) return load(l, at_stack(l, at), 8);
     return frame_variable(l, at, &variable) ? vread(l, variable) : XDC_IR_NONE;
 }
 static bool lift_call(ms_lifter *l, const ms_inst *x)
 {
-    const uint64_t target = (uint64_t)XDC_M65_MEMORY + x->operand;
+    const uint64_t target = (uint64_t)XDC_M65_MEMORY + call_key(&l->c, (uint32_t)(x - l->c.insts));
     const uint32_t where = where_of(&l->c, l->current);
     const xdc_x64_callee *callee = NULL;
     const xdc_m65_call *call = NULL;
@@ -1602,10 +1820,16 @@ static bool lift_call(ms_lifter *l, const ms_inst *x)
         const unsigned bits = call->bits[i];
         xdc_ir_id value;
         bool numbers = true;
+        int k = 0;
         if (p->reg != 64 + i || p->type.kind == XDC_IR_FLOAT || p->type.bits != bits) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "a 6502 argument is A/X, sreg or a cell of the C stack", where);
         switch (call->where[i]) {
+            case XDC_M65_IN_VECTOR: value = load(l, memory_address(l, cst(l, 16, call->vector)), 16); break;
             case XDC_M65_IN_AX:
-                numbers = is_number(&l->before.a) && is_number(&l->before.x);
+                if (whole_address(l, &l->before.a, &l->before.x, &k)) {
+                    value = resize(l, at_stack(l, k), 32, 16);
+                    break;
+                }
+                numbers = (is_number(&l->before.a) || is_address(l, &l->before.a)) && (is_number(&l->before.x) || is_address(l, &l->before.x));
                 value = join16(l, reg(l, V_A), reg(l, V_X));
                 break;
             case XDC_M65_IN_SREG:
@@ -1615,6 +1839,12 @@ static bool lift_call(ms_lifter *l, const ms_inst *x)
             default: {
                 /* The first argument is the highest. */
                 const int32_t at = bits == 16 ? sp + (int32_t)call->stack_bytes - 2 - 2 * (int32_t)cell : sp;
+                const int lower = find_cell(&l->before, at), upper = bits == 16 ? find_cell(&l->before, at + 1) : -1;
+                if (lower >= 0 && upper >= 0 && whole_address(l, &l->before.cell[lower].v, &l->before.cell[upper].v, &k)) {
+                    value = resize(l, at_stack(l, k), 32, 16);
+                    cell++;
+                    break;
+                }
                 value = stack_byte(l, at, &numbers);
                 if (bits == 16) value = join16(l, value, stack_byte(l, at + 1, &numbers));
                 cell++;
@@ -1639,6 +1869,7 @@ static bool lift_call(ms_lifter *l, const ms_inst *x)
     /* Its arguments on the C stack are gone, and so is all it may have worked with. */
     for (unsigned k = 0; k < call->stack_bytes; k++) {
         unsigned variable;
+        if (in_memory(&l->c, sp + (int32_t)k)) continue; /* Below the stack pointer now: nothing reads it. */
         if (!frame_variable(l, sp + (int32_t)k, &variable) || !vwrite(l, variable, undefined(l, 8, k))) return false;
     }
     for (unsigned f = 0; f < 4; f++)
@@ -1670,6 +1901,7 @@ static xdc_ir_id arithmetic(ms_lifter *l, xdc_ir_id a, xdc_ir_id b, bool subtrac
     if (!put_flag(l, F_C, subtract ? inv(l, out) : out) || !put_flag(l, F_V, over) || !put_zn(l, result)) return XDC_IR_NONE;
     return result;
 }
+static bool numbers_at(ms_lifter *l, uint32_t to, const ms_state *now);
 /* One instruction: l->before is the state it finds, l->next and l->other those it leaves. */
 static bool lift(ms_lifter *l, unsigned edges)
 {
@@ -1777,6 +2009,7 @@ static bool lift(ms_lifter *l, unsigned edges)
         case O_CLV: return put_flag(l, F_V, cst(l, 1, 0));
         case O_NOP: return true;
         case O_BR: {
+            if (!numbers_at(l, edges & 1 ? x->next : UINT32_MAX, &l->before) || !numbers_at(l, edges & 2 ? x->other : UINT32_MAX, &l->before)) return false;
             const unsigned f = x->cc & 3;
             const uint32_t yes = block_of(l, x->other), no = block_of(l, x->next);
             if (edges == 3 && l->before.f[f].kind == FL_NUM) {
@@ -1791,15 +2024,48 @@ static bool lift(ms_lifter *l, unsigned edges)
             if (!is_call(&l->c, x)) return true;
             if (!lift_call(l, x)) return false;
             if (l->g->blocks[l->g->current_block].terminator != XDC_IR_OPEN) return true;
+            if (edges == 4 && l->c.space.memory) {
+                /* The return is an instruction of its own: the frame ends there. */
+                const uint32_t after = xdc_ir_add_block(l->g, (uint64_t)XDC_M65_MEMORY + 0x80000 + l->current);
+                if (after == XDC_IR_NONE || !xdc_ir_jump(l->g, after) || !xdc_ir_begin_block(l->g, after)) return false;
+                l->sequence = 0;
+                l->address = (uint64_t)XDC_M65_MEMORY + 0x80000 + l->current;
+                for (size_t v = 0; v < l->g->variable_count; v++) l->shadow[v] = XDC_IR_NONE;
+            }
             if (edges == 4) return lift_return(l);
             return edges != 0 || xdc_ir_trap(l->g);
         case O_RTS: return edges != 4 || lift_return(l);
         default: return i_refuse(l, "an instruction this decompiler does not describe");
     }
 }
+/* A register, a cell of the zero page or a byte of the C stack is a byte of an address here, which has no variable of its own (the walk
+ * knows it), and a number where the code goes on, which has: the variable is given it. */
+static bool numbers_at(ms_lifter *l, uint32_t to, const ms_state *now)
+{
+    if (!l->c.space.memory || to == UINT32_MAX) return true;
+    const ms_state *then = l->c.states + to;
+#define TURNS(field) (is_address(l, &now->field) && then->field.kind == K_NUM)
+    if (TURNS(a) && !vwrite(l, V_A, resize(l, address_byte(l, &now->a), 8, 32))) return false;
+    if (TURNS(x) && !vwrite(l, V_X, resize(l, address_byte(l, &now->x), 8, 32))) return false;
+    if (TURNS(y) && !vwrite(l, V_Y, resize(l, address_byte(l, &now->y), 8, 32))) return false;
+    for (unsigned k = 0; k < MS_ZP; k++)
+        if (TURNS(z[k]) && !vwrite(l, XDC_M65_ZP0 + k, address_byte(l, now->z + k))) return false;
+    for (int k = 0; k < now->hw; k++)
+        if (TURNS(hwc[k]) && !vwrite(l, XDC_M65_HW0 + (unsigned)k, address_byte(l, now->hwc + k))) return false;
+#undef TURNS
+    for (unsigned k = 0; k < now->held; k++) {
+        unsigned variable;
+        const int m = find_cell(then, now->cell[k].at);
+        if (!is_address(l, &now->cell[k].v) || in_memory(&l->c, now->cell[k].at) || (m >= 0 && then->cell[m].v.kind != K_NUM)) continue;
+        if (now->cell[k].at < l->low || now->cell[k].at >= l->high) continue;
+        if (!frame_variable(l, now->cell[k].at, &variable) || !vwrite(l, variable, address_byte(l, &now->cell[k].v))) return false;
+    }
+    return true;
+}
 static bool lift_entry(ms_lifter *l)
 {
     unsigned cell = 0, variable;
+    if (l->c.space.memory && !vwrite(l, XDC_X64_SP, at_stack(l, l->c.space.room))) return false;
     for (unsigned j = 0; j < l->signature.count; j++) {
         const xdc_ir_id value = load(l, bin(l, XDC_IR_ADD, 32, l->stack, cst(l, 32, 4 + 4 * j)), 16);
         const xdc_ir_id lo = resize(l, value, 16, 8), hi = high8(l, value, 16, 8);
@@ -2103,7 +2369,7 @@ bool xdc_m65_lift(const xdc_m65_input *input, const xxdecompiler_options *option
             const uint32_t i = l->order[k];
             const ms_inst *before = k ? l->c.insts + l->order[k - 1] : NULL;
             const unsigned ways = before ? (before->pick ? 2u : (unsigned)before->edges & 3u) : 0;
-            const bool follows = before && l->preds[i] == 1 && ((ways == 1 && before->next == i) || (ways == 2 && before->other == i));
+            const bool follows = before && !(l->c.space.memory && (l->c.insts[i].op == O_RTS || is_call(&l->c, l->c.insts + i) || is_call(&l->c, before))) && l->preds[i] == 1 && ((ways == 1 && before->next == i) || (ways == 2 && before->other == i));
             l->blocks[i] = follows ? XDC_IR_NONE : 0;
             block_count += !follows;
         }
@@ -2117,12 +2383,13 @@ bool xdc_m65_lift(const xdc_m65_input *input, const xxdecompiler_options *option
         ok = widths != NULL;
         for (unsigned i = 0; ok && i < variables; i++)
             widths[i] = i < 16 ? 32 : i >= XDC_X64_VARIABLES ? 8 : ((i >= XDC_X64_XMM0 && i < XDC_X64_FP_STATE) || i >= XDC_X64_XMM_HIGH0) ? 64 : i < 21 ? 1 : 0;
-        ok = ok && xdc_ir_graph_init(g, widths, variables, l->order_count * 96 + 4096 + block_count * variables, block_count + 16);
+        ok = ok && xdc_ir_graph_init(g, widths, variables, l->order_count * 96 + 4096 + block_count * variables, block_count * (l->c.space.memory ? 2 : 1) + 16);
         free(widths);
         if (!ok) i_error(l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "graph allocation", start);
     }
     if (ok) {
         g->external_objects = in->c_object_model;
+        g->window16 = l->c.space.memory;
         xdc_ir_type pointer = i_type(32);
         pointer.kind = XDC_IR_POINTER;
         const xdc_ir_id stack = xdc_ir_make(g, XDC_IR_STACK_ADDRESS, pointer, NULL, 0, 0, i_origin(l, 0));
@@ -2138,7 +2405,7 @@ bool xdc_m65_lift(const xdc_m65_input *input, const xxdecompiler_options *option
     }
     /* A jump back to the first instruction: what the function has on entry
      * then needs a block before it, at an address no instruction has. */
-    const bool looped = ok && l->preds[0] > 0;
+    const bool looped = ok && (l->preds[0] > 0 || l->c.space.memory); /* Or its frame is made there. */
     uint32_t first = XDC_IR_NONE;
     if (looped) {
         first = xdc_ir_add_block(g, in->address + 0x20000);
@@ -2175,6 +2442,7 @@ bool xdc_m65_lift(const xdc_m65_input *input, const xxdecompiler_options *option
         /* A way that is taken leaves the state of that way. */
         if (ok && ways == 2) l->next = l->other;
         ok = ok && lift(l, ways);
+        if (ok && x->op != O_BR && g->blocks[g->current_block].terminator == XDC_IR_OPEN) ok = numbers_at(l, ways == 1 ? x->next : ways == 2 ? x->other : UINT32_MAX, &l->next);
         if (ok && g->blocks[g->current_block].terminator == XDC_IR_OPEN) {
             /* Goes on: in this block where the next instruction only follows, else with a jump. */
             const uint32_t to = ways == 1 ? x->next : ways == 2 ? x->other : UINT32_MAX;

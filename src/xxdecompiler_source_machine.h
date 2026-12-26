@@ -21,6 +21,7 @@ typedef struct xdc_source_machine {
     bool a5_known;
     uint32_t a5;
     xdc_i80_image program; /* I8080: the whole program. */
+    bool frame_memory;     /* I8080: xdc_i80_input.frame_memory. */
     xdc_m68k_image image;  /* M68K: the image, when there is one. */
     const void *small8;    /* SMALL8: its xdc_small8_machine. */
 } xdc_source_machine;

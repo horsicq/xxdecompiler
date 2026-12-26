@@ -130,6 +130,7 @@ static inline void xdc_x86_plain_sse(cdisasm_instruction *d)
  *   - CALL FAR seg:off becomes a direct CALL of the linear address seg * 16 +
  *     off: the relocated segment word is the segment's value for load segment
  *     0, which is how the image is mapped.
+ *   - CALL FAR through memory becomes a CALL whose operand is 4 bytes.
  *   - RETF becomes RET.
  * A far call or return keeps a mark (xdc_x86_far), for the two bytes more
  * that its return address takes. */
@@ -152,6 +153,10 @@ static inline uint32_t xdc_x86_decode_real(const uint8_t *code, size_t size, uin
         d->opcode[0].flags |= CDISASM_OPERAND_FLAG_PC_RELATIVE;
         d->branch_target = d->opcode[0].imm;
         d->operand_count = 1;
+        memset(d->opcode + 1, 0, sizeof(d->opcode[1]));
+        d->opcode[1].segment_reg = CDISASM_X86_REG_CS;
+    } else if (d->name_id == CDISASM_X86_NAME_CALL_FAR && d->operand_count == 1 && d->opcode[0].type == CDISASM_OPERAND_MEMORY && d->opcode[0].size == 4) {
+        d->name_id = CDISASM_X86_NAME_CALL;
         memset(d->opcode + 1, 0, sizeof(d->opcode[1]));
         d->opcode[1].segment_reg = CDISASM_X86_REG_CS;
     } else if (d->name_id == CDISASM_X86_NAME_RETF && d->operand_count <= 1) {

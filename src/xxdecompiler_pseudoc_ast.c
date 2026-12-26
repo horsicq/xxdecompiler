@@ -39,6 +39,9 @@ void xdc_ast_free(xdc_ast *a)
         free(a->expressions);
         free(a->values);
         free(a->materialized_dependencies);
+        for (size_t i = 0; i < a->map_free; i++) free(a->maps[i]);
+        free(a->maps);
+        free(a->mapped);
         memset(a, 0, sizeof(*a));
     }
 }
@@ -101,6 +104,17 @@ static xdc_ast_id binary(xdc_ast *a, unsigned op, xdc_ir_type t, xdc_ast_id x, x
  * unsigned widening may be peeled, in the AST and through a leaf's own
  * definition; (x - c) is x displaced by c. Modular arithmetic makes the peel
  * exact, so `compared == k` is `observed == k + displacement`. */
+/* A place of this frame, in a graph whose 16-bit numbers name such places: the object there is what is truncated, as a whole. */
+static bool window_frame_address(const xdc_ast *a, xdc_ast_id id)
+{
+    for (unsigned depth = 0; a->graph->window16 && id < a->count && depth < 64; depth++) {
+        const xdc_ast_expression *e = a->expressions + id;
+        if (e->op == XDC_AST_LEAF) return e->source < a->graph->node_count && a->graph->nodes[e->source].op == XDC_IR_STACK_ADDRESS;
+        if ((e->op != XDC_IR_ADD && e->op != XDC_IR_SUB) || e->input_count != 2 || a->expressions[e->inputs[1]].op != XDC_IR_CONSTANT) return false;
+        id = e->inputs[0];
+    }
+    return false;
+}
 static xdc_ir_id compare_root_value(const xdc_ir_graph *g, xdc_ir_id id, unsigned depth)
 {
     if (!g || depth > 8 || id == XDC_IR_NONE) return XDC_IR_NONE;
@@ -935,7 +949,7 @@ static xdc_ast_id make(xdc_ast *a, unsigned op, xdc_ir_type type, const xdc_ast_
     /* These operations commute with low-bit projection in the bitvector
      * ring. Recover the demanded expression without demanding irrelevant
      * upper carrier bits or changing any flags in the analyzed graph. */
-    if (op == XDC_IR_TRUNC && type.bits < x.type.bits && x.input_count == 2 &&
+    if (op == XDC_IR_TRUNC && type.bits < x.type.bits && x.input_count == 2 && !window_frame_address(a, inputs[0]) &&
         (x.op == XDC_IR_ADD || x.op == XDC_IR_SUB || x.op == XDC_IR_MUL || x.op == XDC_IR_AND || x.op == XDC_IR_OR || x.op == XDC_IR_XOR)) {
         xdc_ast_id args[2];
         args[0] = make(a, XDC_IR_TRUNC, type, x.inputs, 1, 0, source, depth + 1);
@@ -1135,15 +1149,39 @@ static xdc_ast_id identical_phi(xdc_ast *a, xdc_ir_id id, unsigned depth)
     if (common != XDC_IR_NONE && identity_available(a, common, node->block, 0)) a->values[id] = common;
     return a->values[id];
 }
+static bool map_take(xdc_ast *a, ast_context *context)
+{
+    if (a->map_free) {
+        context->values = a->maps[--a->map_free];
+        return true;
+    }
+    if (a->map_count == a->map_room) {
+        const size_t room = a->map_room ? a->map_room * 2 : 8;
+        void *maps = realloc(a->maps, room * sizeof(*a->maps));
+        if (!maps) return false;
+        a->maps = maps;
+        a->map_room = room;
+    }
+    context->values = malloc(a->graph->node_count * sizeof(*context->values));
+    if (!context->values) return false;
+    for (size_t i = 0; i < a->graph->node_count; i++) context->values[i] = XDC_IR_NONE;
+    a->map_count++;
+    return true;
+}
+/* Undo the entries set since `mapped` and keep the map for the next user. */
+static void map_give(xdc_ast *a, ast_context *context, size_t mapped)
+{
+    while (a->mapped_count > mapped) context->values[a->mapped[--a->mapped_count]] = XDC_IR_NONE;
+    a->maps[a->map_free++] = context->values;
+}
 static xdc_ast_id contextual(xdc_ast *a, xdc_flow *f, uint32_t block, uint32_t from, uint32_t to, xdc_ir_id id, unsigned depth)
 {
     if (!f || f->graph != a->graph || f->error) return ast_error(a, "invalid AST flow context");
     ast_context context = {f, block, from, to, NULL, XDC_IR_NONE};
-    context.values = malloc(a->graph->node_count * sizeof(*context.values));
-    if (!context.values) return ast_error(a, "cannot allocate contextual AST value map");
-    for (size_t i = 0; i < a->graph->node_count; i++) context.values[i] = XDC_IR_NONE;
+    const size_t mapped = a->mapped_count;
+    if (!map_take(a, &context)) return ast_error(a, "cannot allocate contextual AST value map");
     xdc_ast_id result = value_context(a, id, depth, &context);
-    free(context.values);
+    map_give(a, &context, mapped);
     return result;
 }
 /* SSA replacements can flatten COPY(named) past the marked node. Retain the
@@ -1265,6 +1303,20 @@ static xdc_ir_id byte_swap_source(const xdc_ast *a, const xdc_ir_node *node)
     const xdc_ir_node *source = a->graph->nodes + xdc_ir_resolve(a->graph, node->inputs[0]);
     return source->type.kind == XDC_IR_INTEGER && source->type.bits == node->type.bits ? node->inputs[0] : XDC_IR_NONE;
 }
+static xdc_ast_id value_keep(xdc_ast *a, ast_context *context, xdc_ir_id id, xdc_ast_id value)
+{
+    if (!context) return a->values[id] = value;
+    if (value == XDC_IR_NONE) return value;
+    if (a->mapped_count == a->mapped_room) {
+        const size_t room = a->mapped_room ? a->mapped_room * 2 : 256;
+        void *mapped = realloc(a->mapped, room * sizeof(*a->mapped));
+        if (!mapped) return ast_error(a, "cannot allocate contextual AST value map");
+        a->mapped = mapped;
+        a->mapped_room = room;
+    }
+    a->mapped[a->mapped_count++] = id;
+    return context->values[id] = value;
+}
 static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_context *context)
 {
     if (a->error) return XDC_IR_NONE;
@@ -1342,7 +1394,7 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
     if (!defining && a->materialized && a->materialized[id]) return ast_raw(a, XDC_AST_LEAF, a->graph->nodes[id].type, NULL, 0, 0, id);
     if (!defining && a->phi_rereads && a->phi_rereads[id] != XDC_IR_NONE && a->graph->nodes[id].op == XDC_IR_PHI)
         return value_context(a, a->phi_rereads[id], depth + 1, context);
-    xdc_ast_id *cache = context ? context->values : a->values;
+    const xdc_ast_id *cache = context ? context->values : a->values;
     if (cache[id] != XDC_IR_NONE) return cache[id];
     const xdc_ir_node *node = a->graph->nodes + id;
     xdc_pc_bitvector facts = node->facts;
@@ -1351,16 +1403,16 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
                                                : xdc_flow_edge_facts(context->flow, context->from, context->to, id, &facts);
         if (!ok) return ast_error(a, context->flow->error ? context->flow->error : "AST flow facts unavailable");
     }
-    if (!preserve && node->facts_reached && xdc_pc_bits_constant(facts)) return cache[id] = literal(a, node->type, facts.value);
+    if (!preserve && node->facts_reached && xdc_pc_bits_constant(facts)) return value_keep(a, context, id, literal(a, node->type, facts.value));
     if (node->op == XDC_IR_PHI && node->type.kind != XDC_IR_MEMORY) {
         xdc_ast_id identity = identical_phi(a, id, depth);
         if (identity == XDC_IR_NONE) return identity;
         const xdc_ast_expression *e = a->expressions + identity;
-        if (e->op != XDC_AST_LEAF || e->source != id) return cache[id] = identity;
+        if (e->op != XDC_AST_LEAF || e->source != id) return value_keep(a, context, id, identity);
     }
     if (context && context->from == XDC_IR_NONE && node->op == XDC_IR_PHI && node->type.kind != XDC_IR_MEMORY && !preserve && node->block != context->block) {
         xdc_ir_id chosen = correlated_phi_input(a, context->block, id);
-        if (chosen != XDC_IR_NONE) return cache[id] = value_context(a, chosen, depth + 1, context);
+        if (chosen != XDC_IR_NONE) return value_keep(a, context, id, value_context(a, chosen, depth + 1, context));
     }
     if (context && node->op == XDC_IR_PHI && (node->block == context->block || xdc_ir_dominates(a->graph, node->block, context->block))) {
         xdc_flow_select select;
@@ -1369,17 +1421,17 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
                                  contextual(a, context->flow, select.true_predecessor, select.true_predecessor, select.join, select.when_true, depth + 1),
                                  contextual(a, context->flow, select.false_predecessor, select.false_predecessor, select.join, select.when_false, depth + 1)};
             xdc_ast_id selected = make(a, XDC_IR_SELECT, node->type, args, 3, 0, id, depth + 1);
-            if (selected == XDC_IR_NONE || args[1] == args[2] || !a->preserve_scalar_phis || boolean_encoding(a, selected, 0)) return cache[id] = selected;
+            if (selected == XDC_IR_NONE || args[1] == args[2] || !a->preserve_scalar_phis || boolean_encoding(a, selected, 0)) return value_keep(a, context, id, selected);
         }
         if (context->flow->error) return ast_error(a, context->flow->error);
     }
     if (node->op == XDC_IR_UNDEFINED || node->op == XDC_IR_PARAMETER || node->op == XDC_IR_PHI || node->op == XDC_IR_STACK_ADDRESS || node->op == XDC_IR_SEGMENT_BASE ||
         node->op == XDC_IR_CALL || xdc_ir_is_fp_operation(node->op) || node->type.kind == XDC_IR_MEMORY)
-        return cache[id] = ast_raw(a, XDC_AST_LEAF, node->type, NULL, 0, 0, id);
+        return value_keep(a, context, id, ast_raw(a, XDC_AST_LEAF, node->type, NULL, 0, 0, id));
     if (node->op == XDC_IR_BYTE_JOIN && byte_swap_source(a, node) != XDC_IR_NONE) {
         xdc_ast_id source = value_context(a, byte_swap_source(a, node), depth + 1, context);
-        if (source == XDC_IR_NONE) return cache[id] = source;
-        return cache[id] = ast_raw(a, XDC_AST_BYTESWAP, projection_type(node->type.bits), &source, 1, 0, id);
+        if (source == XDC_IR_NONE) return value_keep(a, context, id, source);
+        return value_keep(a, context, id, ast_raw(a, XDC_AST_BYTESWAP, projection_type(node->type.bits), &source, 1, 0, id));
     }
     if (node->op == XDC_IR_BYTE_JOIN) {
         xdc_ast_id result = literal(a, projection_type(node->type.bits), 0);
@@ -1392,7 +1444,7 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
             result = projection_binary(a, XDC_IR_OR, node->type.bits, result, part, depth + 1);
             at += count;
         }
-        return cache[id] = result;
+        return value_keep(a, context, id, result);
     }
     unsigned count = (unsigned)node->input_count;
     xdc_ast_id args[3];
@@ -1405,7 +1457,7 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
     }
     xdc_ir_type node_type = node->type;
     if (node->op == XDC_IR_LOAD && a->load_types && a->load_types[id].bits == node_type.bits && a->load_types[id].kind == node_type.kind) node_type = a->load_types[id];
-    return cache[id] = make(a, node->op, node_type, args, count, node->immediate, id, depth + 1);
+    return value_keep(a, context, id, make(a, node->op, node_type, args, count, node->immediate, id, depth + 1));
 }
 xdc_ast_id xdc_ast_value(xdc_ast *a, xdc_ir_id id)
 {
@@ -1419,11 +1471,10 @@ xdc_ast_id xdc_ast_definition_at(xdc_ast *a, xdc_flow *f, uint32_t block, xdc_ir
 {
     if (!a || !f || f->graph != a->graph || f->error || id >= a->graph->node_count) return a ? ast_error(a, "invalid AST definition context") : XDC_IR_NONE;
     ast_context context = {f, block, XDC_IR_NONE, XDC_IR_NONE, NULL, id};
-    context.values = malloc(a->graph->node_count * sizeof(*context.values));
-    if (!context.values) return ast_error(a, "cannot allocate AST definition map");
-    for (size_t i = 0; i < a->graph->node_count; i++) context.values[i] = XDC_IR_NONE;
+    const size_t mapped = a->mapped_count;
+    if (!map_take(a, &context)) return ast_error(a, "cannot allocate AST definition map");
     xdc_ast_id result = value_context(a, id, 0, &context);
-    free(context.values);
+    map_give(a, &context, mapped);
     return result;
 }
 xdc_ast_id xdc_ast_value_on_edge(xdc_ast *a, xdc_flow *f, uint32_t from, uint32_t to, xdc_ir_id id)

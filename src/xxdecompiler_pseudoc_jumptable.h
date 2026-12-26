@@ -10,6 +10,7 @@ typedef struct xdc_jumptable_proof {
     uint32_t guard, default_block; /* Both NONE for a proven global intrinsic bound. */
     uint64_t table_base, target_base;
     unsigned element_bits, count;
+    uint64_t first;     /* Index of element 0, in the selector's width: 0, or where a guard on both ends begins. */
     unsigned entries;   /* Elements of the target table; count unless an index table selects them. */
     bool keep_load;     /* values[] are not the elements at table_base + k: the load stays a load. */
     uint64_t values[XDC_JUMPTABLE_MAX_CASES], targets[XDC_JUMPTABLE_MAX_CASES];

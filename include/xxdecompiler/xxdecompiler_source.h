@@ -43,8 +43,8 @@ typedef struct xxdecompiler_source_inferred_parameter {
 typedef struct xxdecompiler_source_inferred_signature {
     xxdecompiler_source_inference_model model;
     xxdecompiler_source_type return_type;
-    size_t parameter_count; /* At most eight; unused entries are zero. */
-    xxdecompiler_source_inferred_parameter parameters[8];
+    size_t parameter_count; /* At most eight, sixteen cells for an 8-bit processor; unused entries are zero. */
+    xxdecompiler_source_inferred_parameter parameters[16];
 } xxdecompiler_source_inferred_signature;
 enum {
     XXDECOMPILER_SOURCE_X64_XMM0 = 32,
@@ -133,6 +133,12 @@ typedef struct xxdecompiler_source_callee {
                                    * 3 __aeabi_ldivmod, 4 __aeabi_uldivmod, 5 __aeabi_lasr,
                                    * 6 __aeabi_llsr, 7 __aeabi_llsl. */
     uint32_t preserved_xmm;       /* X64/x86: bit n promises that the callee leaves XMMn untouched. */
+    uint32_t format;              /* With variadic, a xxdecompiler_format_kind: the parameter format_parameter
+                                   * (counted from 1) is a text that says which arguments follow. A call
+                                   * of it is accepted where that text is a constant, or where the
+                                   * function's call_arguments state them. */
+    uint32_t format_parameter;
+    bool format_wide;
 } xxdecompiler_source_callee;
 typedef enum xxdecompiler_source_flow_kind {
     XXDECOMPILER_SOURCE_CALL_RETURN = 1
@@ -202,6 +208,7 @@ typedef struct xxdecompiler_source_indirect_call {
     const xxdecompiler_source_parameter *parameters;
     size_t parameter_count;
     xxdecompiler_source_type return_type;
+    uint32_t stack_pop; /* x86-32: bytes of stack arguments the callee removes. */
 } xxdecompiler_source_indirect_call;
 /* A Ghidra varnode symbol (`type varnode %REG(pc) TYPE NAME`): the value the
  * instruction at address writes to register_index (x64/x86 GPR order) is a
@@ -295,6 +302,32 @@ typedef struct xxdecompiler_source_label {
     uint64_t address;
     const char *name;
 } xxdecompiler_source_label;
+/* A body in the image that only stands for a function of variable arguments
+ * (an import) begins with this instruction, which does nothing: a function
+ * that jumps there may hand on more arguments than its own code reads.
+ * RISC-V: ADDI x0, x0, 0x56. */
+#define XXDECOMPILER_SOURCE_VARIADIC_X86 {0x0f, 0x1f, 0x80, 0x56, 0x41, 0x52, 0x49} /* NOP dword [rax + 0x49524156] */
+#define XXDECOMPILER_SOURCE_VARIADIC_A64 0xd5032fdfu                                /* HINT #126 */
+/* Every argument a direct call of a variadic callee passes, the fixed ones
+ * first and placed as the callee's descriptor places them. */
+typedef struct xxdecompiler_source_call_arguments {
+    uint64_t address, target; /* The CALL instruction, and what it calls. */
+    const xxdecompiler_source_parameter *parameters;
+    size_t parameter_count;
+} xxdecompiler_source_call_arguments;
+/* A pointer the loader sets to a function before any code runs, and the
+ * address that stands for the function. */
+typedef struct xxdecompiler_source_import_slot {
+    uint64_t slot, target;
+} xxdecompiler_source_import_slot;
+/* The system the code runs on, where that decides what a type or a variable
+ * argument is. */
+typedef enum xxdecompiler_source_system {
+    XXDECOMPILER_SOURCE_SYSTEM_UNKNOWN = 0,
+    XXDECOMPILER_SOURCE_SYSTEM_WINDOWS = 1,
+    XXDECOMPILER_SOURCE_SYSTEM_LINUX = 2,
+    XXDECOMPILER_SOURCE_SYSTEM_DARWIN = 3
+} xxdecompiler_source_system;
 typedef struct xxdecompiler_source_function {
     xxdecompiler_family family; /* ARM or X86. No family inference. */
     uint32_t mode;              /* Explicit ARM_32/ARM_THUMB/ARM_64 or X86_64; little endian. */
@@ -416,12 +449,14 @@ typedef struct xxdecompiler_source_function {
     bool m68k_a5_known;
     uint32_t m68k_a5;
     const void *machine; /* The library's own; leave NULL. */
+    bool regparm;        /* The library's own; leave false. */
     /* XXDECOMPILER_X86_16 only. Code addresses are linear from the program's
      * load segment (segment * 16 + offset); this is the linear address of the
      * code segment the function runs in, so address - segment_base is its IP.
      * Data addresses are offsets in the data segment (near data): SS = DS. */
     uint64_t segment_base;
-    /* RISC-V and MIPS: the value gp holds throughout the program. */
+    /* RISC-V and MIPS: the value gp holds throughout the program. X86_16: the
+     * linear address of the data segment, where the startup code fixes it. */
     bool has_global_pointer;
     uint64_t global_pointer;
     /* 6502 (XXDECOMPILER_SOURCE_ABI_MOS6502_CC65): where the program's C
@@ -430,7 +465,34 @@ typedef struct xxdecompiler_source_function {
      * where the runtime's zero page starts (the C stack pointer). */
     const uint64_t *function_starts;
     size_t function_start_count;
+    /* Optional, for speed only: results are the same without it. Keeps what
+     * was worked out about the code from one call to the next. */
+    struct xxdecompiler_code_cache *code_cache;
+    /* With msvc_c: calls of variadic callees whose arguments are stated (at
+     * most 64). Those of the others come from their constant formats. */
+    const xxdecompiler_source_call_arguments *call_arguments;
+    size_t call_argument_count;
+    xxdecompiler_source_system system;
+    /* With msvc_c: import slots, by address. A call through a pointer loaded
+     * from one is a call of the callee described at its target, if one is. */
+    const xxdecompiler_source_import_slot *import_slots;
+    size_t import_slot_count;
+    /* indirect_calls states only some of the sites: the others are read from
+     * the code as if it stated none. */
+    bool indirect_calls_partial;
+    /* With msvc_c: the function itself takes "..." after its parameters, and
+     * its variable arguments start this far from the incoming stack pointer.
+     * Signature inference sets both; -1 where the code shows it takes none. */
+    bool variadic;
+    int32_t variadic_area;
 } xxdecompiler_source_function;
+
+/* The cache belongs to the caller, who may use it for any images, but in one
+ * thread at a time: a thread that decompiles has its own. Creation returns
+ * NULL when there is no memory (which code_cache takes); NULL may be freed. */
+typedef struct xxdecompiler_code_cache xxdecompiler_code_cache;
+xxdecompiler_code_cache *xxdecompiler_code_cache_create(void);
+void xxdecompiler_code_cache_free(xxdecompiler_code_cache *cache);
 
 /* All inputs are borrowed for this call. Initialize result to zero and free it
  * with xxdecompiler_result_free before reuse. The three resource limits in

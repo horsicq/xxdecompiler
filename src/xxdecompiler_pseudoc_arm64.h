@@ -17,7 +17,8 @@ enum {
     XDC_A64_HIGH0 = 69,    /* Bits 64..127. */
     XDC_A64_FP_STATE = 101,
     XDC_A64_SELECTOR = 102, /* What a switch's guard compared. */
-    XDC_A64_VARIABLES = 103
+    XDC_A64_VARIABLES = 103,
+    XDC_A64_STACK = 128 /* No variable: a callee's argument in the 8 bytes at SP + 8n. */
 };
 typedef struct xdc_arm64_parameter {
     unsigned reg; /* X0..X30, or XDC_A64_V0 + n for a floating value. Narrow scalar parameters define only their low bits. */
@@ -69,6 +70,13 @@ typedef struct xdc_arm64_input {
     bool c_division;
     /* The whole image and its constants, for switch tables; may be absent. */
     const struct xdc_arm64_code *image;
+    /* Direct calls of variadic callees with every argument they pass, by the
+     * address of the instruction: each a copy of its callee's record. */
+    const xdc_arm64_callee *call_sites;
+    size_t call_site_count;
+    /* BLR and BR instructions whose destination is known: address, target. */
+    const uint64_t (*direct_sites)[2];
+    size_t direct_site_count;
 } xdc_arm64_input;
 
 /* Decode reachable instructions, validate targets and overrides, then lift to

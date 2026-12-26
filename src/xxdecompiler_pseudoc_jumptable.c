@@ -138,11 +138,14 @@ static xdc_ast_id forwarded(table_query *q, xdc_ast_id id)
     }
     return id;
 }
-/* An earlier branch lets only selector >= 0 come to the block: beside it a
- * signed upper bound is an unsigned one (LCC tests both ends in turn). */
-static bool not_negative(table_query *q, xdc_ast_id selector, uint32_t block)
+/* An earlier branch lets only a selector of at least a constant come to the
+ * block (LCC tests both ends in turn). The greatest such constant is the first
+ * index; one below zero counts down to -XDC_JUMPTABLE_MAX_CASES. */
+static bool lower_bound(table_query *q, xdc_ast_id selector, uint32_t block, uint64_t *first)
 {
     const xdc_ir_graph *g = q->g;
+    bool found = false;
+    int64_t best = 0;
     for (size_t b = 0; b < g->block_count; b++) {
         if (!spend(q, 1)) return false;
         const xdc_ir_block *guard = g->blocks + b;
@@ -156,29 +159,96 @@ static bool not_negative(table_query *q, xdc_ast_id selector, uint32_t block)
             uint64_t low;
             if ((e.op != XDC_IR_SLT && e.op != XDC_IR_SLE) || !constant(&q->ast, e.inputs[0], &low)) continue;
             const uint64_t minus_one = xdc_pc_width_mask(q->ast.expressions[e.inputs[0]].type.bits);
-            if (!(low <= minus_one >> 1 || (e.op == XDC_IR_SLT && low == minus_one))) continue;
+            if (e.op == XDC_IR_SLT) {
+                if (low == minus_one >> 1) continue;
+                low = (low + 1) & minus_one;
+            }
+            if (low > minus_one >> 1 && minus_one - low >= XDC_JUMPTABLE_MAX_CASES) continue;
+            const int64_t least = low > minus_one >> 1 ? (int64_t)(low | ~minus_one) : (int64_t)low;
+            if (found && least <= best) continue;
             if (!same_value(q, e.inputs[1], selector, 0) && !same_value(q, forwarded(q, e.inputs[1]), forwarded(q, selector), 0)) continue;
-            if (edge_dominates(q, (uint32_t)b, guard->successors[arm], block)) return true;
+            if (edge_dominates(q, (uint32_t)b, guard->successors[arm], block)) best = least, found = true, *first = low;
             if (q->error) return false;
         }
     }
-    return false;
+    return found;
 }
-/* `narrow` is the low part of `wide`, bit for bit. */
-static bool low_part(table_query *q, xdc_ast_id narrow, xdc_ast_id wide, unsigned depth)
+static bool never_negative(table_query *q, xdc_ast_id id)
 {
-    if (narrow >= q->ast.count || wide >= q->ast.count || depth > 8 || !spend(q, 1)) return false;
-    const xdc_ast_expression n = q->ast.expressions[narrow], w = q->ast.expressions[wide];
-    uint64_t a, b;
-    if (n.type.kind != XDC_IR_INTEGER || w.type.kind != XDC_IR_INTEGER || n.type.bits > w.type.bits) return false;
-    if (n.type.bits == w.type.bits) return same_value(q, narrow, wide, 0);
-    if (constant(&q->ast, narrow, &a) && constant(&q->ast, wide, &b)) return ((a ^ b) & xdc_pc_width_mask(n.type.bits)) == 0;
-    if (n.op == XDC_IR_TRUNC && same_value(q, n.inputs[0], wide, 0)) return true;
-    if ((w.op == XDC_IR_ZEXT || w.op == XDC_IR_SEXT) && q->ast.expressions[w.inputs[0]].type.bits >= n.type.bits) return low_part(q, narrow, w.inputs[0], depth + 1);
-    if (n.op == XDC_IR_AND && w.op == XDC_IR_AND)
-        return (low_part(q, n.inputs[0], w.inputs[0], depth + 1) && low_part(q, n.inputs[1], w.inputs[1], depth + 1)) ||
-               (low_part(q, n.inputs[0], w.inputs[1], depth + 1) && low_part(q, n.inputs[1], w.inputs[0], depth + 1));
-    return false;
+    uint64_t minimum = 0, maximum = 0;
+    const size_t work = q->work < 4096 ? q->work : 4096;
+    return id < q->ast.count && work && spend(q, work) && xdc_ast_unsigned_range(&q->ast, id, &minimum, &maximum, work) && maximum <= xdc_pc_width_mask(q->ast.expressions[id].type.bits) >> 1;
+}
+/* id = base + offset in its own width. */
+static xdc_ast_id linear(const table_query *q, xdc_ast_id id, uint64_t *offset)
+{
+    *offset = 0;
+    for (unsigned depth = 0; depth < 4 && id < q->ast.count; depth++) {
+        const xdc_ast_expression *e = q->ast.expressions + id;
+        uint64_t c;
+        xdc_ast_id other;
+        if (split_constant(&q->ast, id, XDC_IR_ADD, &c, &other)) *offset += c;
+        else if (e->op == XDC_IR_SUB && e->input_count == 2 && constant(&q->ast, e->inputs[1], &c)) *offset -= c, other = e->inputs[0];
+        else break;
+        id = other;
+    }
+    return id;
+}
+/* The guard bounds x + c, the selector is x + d: then it lies as far above
+ * d - c as x + c lies above zero (lea eax, [ecx - 1]; cmp eax, 5; the table
+ * read by ecx). */
+static bool shifted_guard(table_query *q, xdc_ast_id tested, xdc_ast_id selector, uint64_t *first)
+{
+    if (tested >= q->ast.count || selector >= q->ast.count || q->ast.expressions[tested].type.bits != q->ast.expressions[selector].type.bits) return false;
+    uint64_t c, d;
+    const xdc_ast_id x = linear(q, tested, &c), y = linear(q, selector, &d);
+    if (c == d || q->ast.expressions[x].type.kind != XDC_IR_INTEGER || !same_value(q, x, y, 0)) return false;
+    *first = (d - c) & xdc_pc_width_mask(q->ast.expressions[selector].type.bits);
+    return true;
+}
+/* Past what leaves the low `bits` bits of a value alone. */
+static xdc_ast_id low_view(const table_query *q, xdc_ast_id id, unsigned bits)
+{
+    const uint64_t low = xdc_pc_width_mask(bits);
+    for (unsigned depth = 0; depth < 16 && id < q->ast.count; depth++) {
+        const xdc_ast_expression *e = q->ast.expressions + id;
+        uint64_t c;
+        if (e->type.kind != XDC_IR_INTEGER) break;
+        if ((e->op == XDC_IR_TRUNC || e->op == XDC_IR_ZEXT || e->op == XDC_IR_SEXT) && q->ast.expressions[e->inputs[0]].type.bits >= bits) id = e->inputs[0];
+        else if (e->op == XDC_IR_INSERT && e->immediate >= bits) id = e->inputs[0];
+        else if (e->op == XDC_IR_INSERT && !e->immediate && q->ast.expressions[e->inputs[1]].type.bits >= bits) id = e->inputs[1];
+        else if (e->op == XDC_IR_AND || e->op == XDC_IR_OR) {
+            xdc_ast_id next = XDC_IR_NONE;
+            for (unsigned side = 0; side < 2 && next == XDC_IR_NONE; side++) {
+                const xdc_ast_expression *o = q->ast.expressions + e->inputs[side];
+                uint64_t by;
+                const bool known = constant(&q->ast, e->inputs[side], &c);
+                const bool above = o->op == XDC_IR_SHL && o->input_count == 2 && constant(&q->ast, o->inputs[1], &by) && by >= bits && by < o->type.bits;
+                if (e->op == XDC_IR_AND ? known && (c & low) == low : above || (known && !(c & low))) next = e->inputs[side ^ 1];
+            }
+            if (next == XDC_IR_NONE) break;
+            id = next;
+        } else break;
+    }
+    return id;
+}
+/* The low `bits` bits of two values are the same: sums, products and bitwise
+ * operations have low bits made of nothing but their operands' low bits. */
+static bool same_low(table_query *q, xdc_ast_id a, xdc_ast_id b, unsigned bits, unsigned depth)
+{
+    a = low_view(q, a, bits);
+    b = low_view(q, b, bits);
+    if (a >= q->ast.count || b >= q->ast.count || depth > 8 || !spend(q, 1)) return false;
+    const xdc_ast_expression x = q->ast.expressions[a], y = q->ast.expressions[b];
+    uint64_t c, d;
+    if (x.type.kind != XDC_IR_INTEGER || y.type.kind != XDC_IR_INTEGER || x.type.bits < bits || y.type.bits < bits) return false;
+    if (constant(&q->ast, a, &c) && constant(&q->ast, b, &d)) return ((c ^ d) & xdc_pc_width_mask(bits)) == 0;
+    if (same_value(q, a, b, 0)) return true;
+    if (x.op != y.op || x.input_count != 2 || y.input_count != 2) return false;
+    const bool either = x.op == XDC_IR_ADD || x.op == XDC_IR_MUL || x.op == XDC_IR_AND || x.op == XDC_IR_OR || x.op == XDC_IR_XOR;
+    if (!either && x.op != XDC_IR_SUB) return false;
+    return (same_low(q, x.inputs[0], y.inputs[0], bits, depth + 1) && same_low(q, x.inputs[1], y.inputs[1], bits, depth + 1)) ||
+           (either && same_low(q, x.inputs[0], y.inputs[1], bits, depth + 1) && same_low(q, x.inputs[1], y.inputs[0], bits, depth + 1));
 }
 /* The guard tests a byte of a selector that is never larger than that byte
  * holds (and eax, 7; cmp al, 6). */
@@ -187,11 +257,185 @@ static bool narrow_guard(table_query *q, xdc_ast_id tested, xdc_ast_id selector)
     uint64_t minimum = 0, maximum = 0;
     if (tested >= q->ast.count || selector >= q->ast.count || q->ast.expressions[tested].type.bits >= q->ast.expressions[selector].type.bits) return false;
     const size_t work = q->work < 4096 ? q->work : 4096;
-    return low_part(q, tested, selector, 0) && work && spend(q, work) && xdc_ast_unsigned_range(&q->ast, selector, &minimum, &maximum, work) &&
+    return same_low(q, tested, selector, q->ast.expressions[tested].type.bits, 0) && work && spend(q, work) && xdc_ast_unsigned_range(&q->ast, selector, &minimum, &maximum, work) &&
            maximum <= xdc_pc_width_mask(q->ast.expressions[tested].type.bits);
 }
-static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uint32_t *guard, uint32_t *fallback)
+/* The value `id` extends, when it is one: SEXT(y), ZEXT(y), or the low part of
+ * an extension that still holds all of y. */
+static xdc_ast_id extended(const table_query *q, xdc_ast_id id)
 {
+    if (id >= q->ast.count) return id;
+    const xdc_ast_expression *e = q->ast.expressions + id;
+    if (e->op == XDC_IR_TRUNC && e->inputs[0] < q->ast.count) {
+        const xdc_ast_expression *w = q->ast.expressions + e->inputs[0];
+        if ((w->op == XDC_IR_SEXT || w->op == XDC_IR_ZEXT) && q->ast.expressions[w->inputs[0]].type.bits <= e->type.bits) e = w;
+    }
+    return (e->op == XDC_IR_SEXT || e->op == XDC_IR_ZEXT) && q->ast.expressions[e->inputs[0]].type.kind == XDC_IR_INTEGER ? e->inputs[0] : id;
+}
+/* A guard on an extension of the selector, below the selector's sign bit: a
+ * negative selector extends to a value past the bound under either sign, so
+ * the selector itself is under it, and equals its extensions there. */
+static bool extended_guard(table_query *q, xdc_ast_id tested, xdc_ast_id selector, uint64_t bound)
+{
+    const xdc_ast_id core = extended(q, tested);
+    return core != tested && core < q->ast.count && q->ast.expressions[core].type.bits >= 8 && bound <= UINT64_C(1) << (q->ast.expressions[core].type.bits - 1) &&
+           same_value(q, core, selector, 0);
+}
+/* The value of `id` as a function of the one narrow value `core`; false when
+ * it reads anything else. */
+static bool evaluate(table_query *q, unsigned char *cores, xdc_ast_id id, xdc_ast_id core, uint64_t value, uint64_t *out, unsigned depth)
+{
+    if (id >= q->ast.count || depth > 24) return false;
+    if (!cores[id]) {
+        const bool same = same_value(q, id, core, 0) || (q->ast.expressions[id].op == XDC_IR_LOAD && q->ast.expressions[id].type.bits == q->ast.expressions[core].type.bits &&
+                                                         same_value(q, forwarded(q, id), forwarded(q, core), 0));
+        if (q->error || id >= q->ast.count) return false;
+        cores[id] = same ? 1 : 2;
+    }
+    if (cores[id] == 1) {
+        *out = value;
+        return true;
+    }
+    if (constant(&q->ast, id, out)) return true;
+    const xdc_ast_expression e = q->ast.expressions[id];
+    const unsigned bits = e.type.bits;
+    if (!e.input_count || e.input_count > 2 || !bits || bits > 64 || (e.type.kind != XDC_IR_INTEGER && e.type.kind != XDC_IR_POINTER)) return false;
+    const unsigned in = q->ast.expressions[e.inputs[0]].type.bits;
+    uint64_t a, b = 0;
+    if (!in || in > 64 || !evaluate(q, cores, e.inputs[0], core, value, &a, depth + 1) || (e.input_count == 2 && !evaluate(q, cores, e.inputs[1], core, value, &b, depth + 1))) return false;
+    const int64_t x = (int64_t)(a << (64 - in)) >> (64 - in), y = (int64_t)(b << (64 - in)) >> (64 - in);
+    switch (e.op) {
+        case XDC_IR_COPY:
+        case XDC_IR_TRUNC:
+        case XDC_IR_ZEXT: *out = a; break;
+        case XDC_IR_SEXT: *out = (uint64_t)x; break;
+        case XDC_IR_ADD: *out = a + b; break;
+        case XDC_IR_SUB: *out = a - b; break;
+        case XDC_IR_AND: *out = a & b; break;
+        case XDC_IR_OR: *out = a | b; break;
+        case XDC_IR_XOR: *out = a ^ b; break;
+        case XDC_IR_EQ: *out = a == b; break;
+        case XDC_IR_NE: *out = a != b; break;
+        case XDC_IR_ULT: *out = a < b; break;
+        case XDC_IR_ULE: *out = a <= b; break;
+        case XDC_IR_SLT: *out = x < y; break;
+        case XDC_IR_SLE: *out = x <= y; break;
+        default: return false;
+    }
+    *out &= xdc_pc_width_mask(bits);
+    return true;
+}
+/* The one value of at most 16 bits an index is computed from. */
+static xdc_ast_id narrow_core(const table_query *q, xdc_ast_id id, bool masked)
+{
+    for (unsigned depth = 0; depth < 16 && id < q->ast.count; depth++) {
+        const xdc_ast_expression *e = q->ast.expressions + id;
+        uint64_t unused;
+        if (e->op == XDC_IR_SEXT || e->op == XDC_IR_ZEXT || (e->op == XDC_IR_TRUNC && q->ast.expressions[e->inputs[0]].type.bits <= 16)) id = e->inputs[0];
+        else if ((e->op == XDC_IR_ADD || e->op == XDC_IR_SUB) && constant(&q->ast, e->inputs[1], &unused)) id = e->inputs[0];
+        else if ((e->op == XDC_IR_ADD || e->op == XDC_IR_SUB) && constant(&q->ast, e->inputs[0], &unused)) id = e->inputs[1];
+        else if (masked && (e->op == XDC_IR_AND || e->op == XDC_IR_OR || e->op == XDC_IR_XOR) && constant(&q->ast, e->inputs[1], &unused)) id = e->inputs[0];
+        else return (e->type.bits == 8 || e->type.bits == 16) && e->type.kind == XDC_IR_INTEGER ? id : XDC_IR_NONE;
+    }
+    return XDC_IR_NONE;
+}
+/* (low | x << n) & ((1 << n) - 1) is low where low has no bits from n up:
+ * what mov dl, v; xor dh, dh; leaves of DX. */
+static xdc_ast_id masked_low(table_query *q, xdc_ast_id id)
+{
+    uint64_t mask, other;
+    if (id >= q->ast.count || q->ast.expressions[id].input_count != 2 || !constant(&q->ast, q->ast.expressions[id].inputs[1], &mask)) return id;
+    const xdc_ast_id joined = q->ast.expressions[id].inputs[0];
+    if (q->ast.expressions[id].op == XDC_IR_INSERT && !mask && q->ast.expressions[id].type.bits == 16 && q->ast.expressions[id].immediate == 8 &&
+        q->ast.expressions[q->ast.expressions[id].inputs[1]].type.bits == 8) mask = 0xff;
+    else if (q->ast.expressions[id].op != XDC_IR_AND || !mask || (mask & (mask + 1))) return id;
+    if (joined >= q->ast.count || q->ast.expressions[joined].op != XDC_IR_OR) return id;
+    for (unsigned i = 0; i < 2; i++) {
+        const xdc_ast_id low = q->ast.expressions[joined].inputs[i], high = q->ast.expressions[joined].inputs[i ^ 1];
+        if (low >= q->ast.count || high >= q->ast.count) return id;
+        const xdc_ast_expression *l = q->ast.expressions + low, *h = q->ast.expressions + high;
+        if (h->op != XDC_IR_SHL || !constant(&q->ast, h->inputs[1], &other) || other >= 64 || mask >> other) continue;
+        if ((l->op == XDC_IR_ZEXT && !(xdc_pc_width_mask(q->ast.expressions[l->inputs[0]].type.bits) & ~mask)) ||
+            (l->op == XDC_IR_AND && constant(&q->ast, l->inputs[1], &other) && !(other & ~mask))) {
+            /* The AND of the byte itself is the value the program computed. */
+            const xdc_ast_id wide = l->inputs[0];
+            const xdc_ast_id byte = l->op == XDC_IR_AND && other < 256 && wide < q->ast.count && q->ast.expressions[wide].op == XDC_IR_ZEXT ? q->ast.expressions[wide].inputs[0] : XDC_IR_NONE;
+            for (size_t k = 0; byte < q->ast.count && q->ast.expressions[byte].type.bits == 8 && k < q->g->node_count; k++) {
+                const xdc_ir_node *n = q->g->nodes + k;
+                uint64_t kept;
+                if (n->op != XDC_IR_AND || n->type.bits != 8 || n->replacement != XDC_IR_NONE || n->block == XDC_IR_NONE || !spend(q, 1)) continue;
+                const xdc_ast_id value = xdc_ast_value(&q->ast, (xdc_ir_id)k);
+                if (value < q->ast.count && q->ast.expressions[value].op == XDC_IR_AND && q->ast.expressions[value].inputs[0] == byte && constant(&q->ast, q->ast.expressions[value].inputs[1], &kept) && kept == other)
+                    return value;
+            }
+            return low;
+        }
+    }
+    return id;
+}
+/* Every branch that lets control come to the dispatch only one way, and whose
+ * condition reads nothing but the narrow value the index is made of: try all
+ * its values. Those that pass all of them give the index its range. */
+static bool every_value(table_query *q, xdc_ast_id index, bool is_signed, bool masked, unsigned *count, uint64_t *first)
+{
+    const xdc_ir_graph *g = q->g;
+    const xdc_ast_id core = narrow_core(q, index, masked);
+    if (core == XDC_IR_NONE) return false;
+    xdc_ast_id tests[8];
+    unsigned test_count = 0;
+    /* Conditions are built first: they may add expressions. */
+    for (size_t b = 0; b < g->block_count && test_count < 8; b++) {
+        if (!spend(q, 1)) return false;
+        const xdc_ir_block *block = g->blocks + b;
+        if (!block->reachable || block->terminator != XDC_IR_BRANCH || block->successor_count != 2 || block->successors[0] == block->successors[1] ||
+            !xdc_ir_dominates(g, (uint32_t)b, q->dispatch) || !xdc_ir_dominates(g, (uint32_t)b, q->load_block))
+            continue;
+        for (unsigned arm = 0; arm < 2; arm++) {
+            if (!edge_dominates(q, (uint32_t)b, block->successors[arm], q->dispatch) || !edge_dominates(q, (uint32_t)b, block->successors[arm], q->load_block)) {
+                if (q->error) return false;
+                continue;
+            }
+            const xdc_ast_id condition = xdc_ast_condition(&q->ast, block->condition, arm != 0);
+            if (condition < q->ast.count) tests[test_count++] = condition;
+            break;
+        }
+    }
+    const size_t room = q->ast.count + 4096;
+    unsigned char *cores = calloc(room, 1);
+    if (!cores) return fail(q, "jump-table proof allocation");
+    uint64_t v;
+    unsigned kept = 0;
+    bool ok = evaluate(q, cores, index, core, 0, &v, 0);
+    for (unsigned k = 0; ok && k < test_count; k++)
+        if (evaluate(q, cores, tests[k], core, 0, &v, 0)) tests[kept++] = tests[k];
+        else if (q->error) ok = false;
+    ok = ok && kept && q->ast.count <= room;
+    const unsigned bits = ok ? q->ast.expressions[core].type.bits : 0;
+    const uint64_t mask = ok ? xdc_pc_width_mask(q->ast.expressions[index].type.bits) : 0;
+    ok = ok && spend(q, (size_t)1 << bits);
+    /* The index reads as its extension to the address does. */
+    int64_t low = INT64_MAX, high = INT64_MIN;
+    for (uint64_t value = 0; ok && value < UINT64_C(1) << bits; value++) {
+        bool passes = true;
+        for (unsigned k = 0; ok && passes && k < kept; k++) {
+            ok = evaluate(q, cores, tests[k], core, value, &v, 0);
+            passes = v != 0;
+        }
+        if (!ok || !passes) continue;
+        ok = evaluate(q, cores, index, core, value, &v, 0);
+        const int64_t s = is_signed && (v & (mask ^ mask >> 1)) ? (int64_t)(v | ~mask) : (int64_t)v;
+        if (s < low) low = s;
+        if (s > high) high = s;
+    }
+    free(cores);
+    if (!ok || low > high || (uint64_t)high - (uint64_t)low >= XDC_JUMPTABLE_MAX_CASES) return false;
+    *first = (uint64_t)low & mask;
+    *count = (unsigned)(high - low) + 1;
+    return true;
+}
+static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uint64_t *first, uint32_t *guard, uint32_t *fallback)
+{
+    *first = 0;
     const xdc_ir_graph *g = q->g;
     for (size_t b = 0; b < g->block_count; b++) {
         if (!spend(q, 1)) return false;
@@ -203,21 +447,26 @@ static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uin
             xdc_ast_id condition = xdc_ast_condition(&q->ast, block->condition, arm != 0);
             if (condition >= q->ast.count) return false;
             const xdc_ast_expression e = q->ast.expressions[condition];
-            uint64_t bound;
-            bool from_zero = false;
-            if ((e.op == XDC_IR_SLT || e.op == XDC_IR_SLE) && constant(&q->ast, e.inputs[1], &bound) && bound <= XDC_JUMPTABLE_MAX_CASES &&
-                bound <= xdc_pc_width_mask(q->ast.expressions[e.inputs[1]].type.bits) >> 1)
-                from_zero = not_negative(q, selector, (uint32_t)b);
-            if (q->error) return false;
-            if ((e.op != XDC_IR_ULT && e.op != XDC_IR_ULE && !from_zero) || (!same_value(q, e.inputs[0], selector, 0) && !same_value(q, forwarded(q, e.inputs[0]), forwarded(q, selector), 0) &&
-                 (from_zero || !narrow_guard(q, e.inputs[0], selector))) || !constant(&q->ast, e.inputs[1], &bound)) continue;
-            if (e.op == XDC_IR_ULE || e.op == XDC_IR_SLE) {
-                if (bound == UINT64_MAX) continue;
-                bound++;
+            uint64_t bound, low = 0, shift = 0;
+            const xdc_ast_id tested = e.input_count == 2 ? e.inputs[0] : XDC_IR_NONE;
+            const bool is_signed = e.op == XDC_IR_SLT || e.op == XDC_IR_SLE, inclusive = e.op == XDC_IR_ULE || e.op == XDC_IR_SLE;
+            if ((!is_signed && e.op != XDC_IR_ULT && e.op != XDC_IR_ULE) || !constant(&q->ast, e.inputs[1], &bound)) continue;
+            const uint64_t mask = xdc_pc_width_mask(q->ast.expressions[tested].type.bits);
+            /* A signed upper bound is one beside a lower one: a branch's, or
+             * zero where the tested value never has its sign bit set. */
+            if (is_signed && (bound > mask >> 1 || (!never_negative(q, tested) && !lower_bound(q, tested, (uint32_t)b, &low)) || (low <= mask >> 1 && bound < low))) {
+                if (q->error) return false;
+                continue;
             }
+            if (inclusive && bound == UINT64_MAX) continue;
+            bound = (bound + inclusive - low) & (low ? mask : UINT64_MAX);
             if (!bound || bound > XDC_JUMPTABLE_MAX_CASES) continue;
+            if (!same_value(q, tested, selector, 0) && !same_value(q, forwarded(q, tested), forwarded(q, selector), 0) && !shifted_guard(q, tested, selector, &shift) &&
+                (is_signed || (!narrow_guard(q, tested, selector) && !extended_guard(q, tested, selector, bound))))
+                continue;
             if (edge_dominates(q, (uint32_t)b, block->successors[arm], q->dispatch) && edge_dominates(q, (uint32_t)b, block->successors[arm], q->load_block)) {
                 *count = (unsigned)bound;
+                *first = (low + shift) & xdc_pc_width_mask(q->ast.expressions[selector].type.bits);
                 *guard = (uint32_t)b;
                 *fallback = block->successors[arm ^ 1];
                 return true;
@@ -374,7 +623,29 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
         q.error = "jump-table stride differs from element size";
         goto done;
     }
-    if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_ZEXT) index = q.ast.expressions[index].inputs[0];
+    bool extended_index = false;
+    for (; index < q.ast.count && q.ast.expressions[index].op == XDC_IR_ZEXT; extended_index = true) index = q.ast.expressions[index].inputs[0];
+    {
+        /* A bound on the whole index is tighter than what its low byte can hold. */
+        const xdc_ast_id low = masked_low(&q, index);
+        unsigned count;
+        uint64_t first;
+        uint32_t guard;
+        uint32_t other;
+        if (low != index && !find_guard(&q, index, &count, &first, &guard, &other)) {
+            if (q.error) goto done;
+            index = low;
+        }
+    }
+    for (; index < q.ast.count && q.ast.expressions[index].op == XDC_IR_ZEXT; extended_index = true) index = q.ast.expressions[index].inputs[0];
+    /* Borland reads the byte table into the low byte of the index it guarded
+     * (mov al, [eax + map]): what stays above it is zero below a bound of 256. */
+    xdc_ast_id above = XDC_IR_NONE;
+    bool whole_index = false;
+    if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_INSERT && !q.ast.expressions[index].immediate) {
+        above = q.ast.expressions[index].inputs[0];
+        index = q.ast.expressions[index].inputs[1];
+    }
     /* A byte table maps the guarded index to an element of the target table. */
     bool mapped = false;
     xdc_ir_id slice = g->nodes[load.source].inputs[1];
@@ -389,12 +660,18 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
             index = inner_index;
             slice = g->nodes[inner.source].inputs[1];
             q.load_block = g->nodes[inner.source].block;
-            if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_ZEXT) index = q.ast.expressions[index].inputs[0];
+            if (above != XDC_IR_NONE && same_value(&q, above, index, 0)) above = XDC_IR_NONE, whole_index = true;
+            extended_index = false;
+            for (; index < q.ast.count && q.ast.expressions[index].op == XDC_IR_ZEXT; extended_index = true) index = q.ast.expressions[index].inputs[0];
         } else q.error = NULL;
+    }
+    if (above != XDC_IR_NONE) {
+        q.error = "jump-table index keeps bits of another value";
+        goto done;
     }
     /* Below a guard far under its sign bit, a sign-extended index is itself. */
     bool sign_extended = false;
-    if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_SEXT && q.ast.expressions[q.ast.expressions[index].inputs[0]].type.bits >= 16) {
+    if (index < q.ast.count && q.ast.expressions[index].op == XDC_IR_SEXT && q.ast.expressions[q.ast.expressions[index].inputs[0]].type.bits >= 8) {
         index = q.ast.expressions[index].inputs[0];
         sign_extended = true;
     }
@@ -403,7 +680,9 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
      * than a global mask/range and need fewer mapped elements. Otherwise a
      * global unsigned interval can replace the missing guard. Definedness is
      * checked separately, including after a non-emitting signature probe. */
-    if (!find_guard(&q, index, &out->count, &out->guard, &out->default_block)) {
+    const uint64_t index_mask = xdc_pc_width_mask(q.ast.expressions[index].type.bits);
+    if (!find_guard(&q, index, &out->count, &out->first, &out->guard, &out->default_block) && !every_value(&q, index, !extended_index, false, &out->count, &out->first) &&
+        (q.error || !every_value(&q, index, !extended_index, true, &out->count, &out->first))) {
         if (q.error) goto done;
         if (sign_extended) {
             q.error = "sign-extended table index has no dominating unsigned bound";
@@ -419,6 +698,25 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
         }
         out->count = (unsigned)maximum + 1;
     }
+    /* The indices are out->first and the count - 1 after it. Extended to the
+     * address they still follow each other only when none of them passes the
+     * width's end (for a sign extension, its greatest signed value). */
+    uint64_t before = out->first;
+    if (sign_extended) {
+        const uint64_t top = index_mask >> 1;
+        if (out->count - 1 > ((top - out->first) & index_mask)) {
+            q.error = "sign-extended table index has no dominating unsigned bound";
+            goto done;
+        }
+        if (out->first > top) before |= ~index_mask;
+    } else if (q.ast.expressions[index].type.bits != address_bits && out->count - 1 > index_mask - out->first) {
+        q.error = "table index wraps below its bound";
+        goto done;
+    }
+    if (whole_index && (out->first > 256 || out->first + out->count > 256)) {
+        q.error = "jump-table index keeps bits of another value";
+        goto done;
+    }
     out->selector = selector_source(&q, slice, index);
     if (out->selector == XDC_IR_NONE || (!signature_probe && g->nodes[out->selector].facts.defined != xdc_pc_width_mask(g->nodes[out->selector].type.bits))) {
         q.error = "table selector is not a fully defined dominating SSA value";
@@ -426,6 +724,11 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
     }
     uint64_t selected[XDC_JUMPTABLE_MAX_CASES];
     out->entries = out->count;
+    if (out->first) {
+        /* The table begins at the first index, and does not wrap from there on. */
+        uint64_t *start = mapped ? &index_base : &base;
+        *start = (*start + before * (mapped ? 1 : stride)) & xdc_pc_width_mask(address_bits);
+    }
     if (mapped) {
         if (index_base > xdc_pc_width_mask(address_bits) - out->count) {
             q.error = "jump-table address range wraps";

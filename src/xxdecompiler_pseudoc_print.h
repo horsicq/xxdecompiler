@@ -48,6 +48,7 @@ typedef struct xdc_source_callee_binding {
     bool indirect_result;
     bool variadic; /* Further arguments after parameter_count keep their IR types. */
     const char *convention;
+    bool esi_first; /* The first argument is passed in ESI, whatever the convention says. */
 } xdc_source_callee_binding;
 /* Validated named SSA definitions, materialized at their original node. */
 typedef struct xdc_source_value_binding {
@@ -117,8 +118,17 @@ typedef struct xdc_source_print_options {
     size_t stack_parameter_count;
     /* A Microsoft C calling convention keyword before the name, or NULL. */
     const char *convention;
+    uint64_t register_sites[64]; /* Indirect calls of functions of this convention. */
+    const char *register_site_convention;
+    size_t register_site_count;
+    bool esi_first; /* As in xdc_source_callee_binding, of the function itself. */
     bool terminate_labels; /* A label that ends a block gets the statement C requires. */
     bool exact_negation; /* !(a < b) stays so: b <= a differs for a NaN. */
+    /* "..." ends the parameters. variadic_offset is what lies between where
+     * va_start points and SEGMENT_BASE 2 (xxdecompiler_variadic_body.h). */
+    bool variadic;
+    int64_t variadic_offset;
+    const char *variadic_member; /* The va_list member that points there, or NULL: va_list is that pointer. */
     bool arguments_at_stack; /* No return address lies between SP and the stack arguments. */
 } xdc_source_print_options;
 

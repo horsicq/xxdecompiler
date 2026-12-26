@@ -58,6 +58,8 @@ typedef enum xxdecompiler_family {
      * the source API only (xxdecompiler_decompile_source_function). */
     XXDECOMPILER_FAMILY_M68K = 20, /* Motorola 68000 */
     XXDECOMPILER_FAMILY_Z80 = 21,  /* Zilog Z80 and its Intel 8080 subset */
+    XXDECOMPILER_FAMILY_PPC = 22,  /* PowerPC. C modes only. */
+    XXDECOMPILER_FAMILY_SPARC = 23, /* SPARC V8 and V9. C modes only. */
     /* 8-bit processors, through the source API only as well. */
     XXDECOMPILER_FAMILY_AVR = 26,     /* Atmel AVR */
     XXDECOMPILER_FAMILY_MOS65XX = 27, /* MOS 6502 */
@@ -86,7 +88,12 @@ enum {
     XXDECOMPILER_MIPS_32 = 32,
     XXDECOMPILER_MIPS_32_BIG = 33,
     XXDECOMPILER_MIPS_64 = 64,
-    XXDECOMPILER_MIPS_64_BIG = 65
+    XXDECOMPILER_MIPS_64_BIG = 65,
+    XXDECOMPILER_PPC_32_BIG = 33,
+    XXDECOMPILER_PPC_64 = 64,
+    XXDECOMPILER_PPC_64_BIG = 65,
+    XXDECOMPILER_SPARC_32 = 33, /* SPARC is big-endian. */
+    XXDECOMPILER_SPARC_64 = 65
 };
 typedef enum xxdecompiler_type_kind {
     XXDECOMPILER_TYPE_VOID,
@@ -254,6 +261,14 @@ typedef struct xxdecompiler_options {
      * result.diagnostic and result.source_is_assembly is set. Off by default.
      * Other machines, damaged input and exhausted memory are still refused. */
     bool assembly_fallback;
+    /* Native source output: prototypes a person states, C declarations each on
+     * a line of its own or ended by ';' (borrowed; NULL: none), after # or //
+     * a comment. "int name(int, double)" is the function of that name,
+     * "int name(int, double)@0x401000" the one there, and
+     * "double (*)(double)@0x401234" what the call through a pointer at that
+     * address calls. They are believed: what the code says otherwise is not
+     * asked for. Text that is not understood is refused. */
+    const char *prototypes;
 } xxdecompiler_options;
 /* Additive, best-effort diagnostics for source pseudo-C and signature recovery.
  * Empty strings/false presence flags mean unavailable, never a guessed cause.

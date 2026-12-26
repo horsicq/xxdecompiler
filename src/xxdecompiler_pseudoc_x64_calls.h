@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "xxdecompiler_pseudoc_x86_cache.h"
 
 /* Caller-side System V AMD64 prototype recovery for a direct callee whose
  * declaration is unavailable. This is an explicit opt-in presentation model:
@@ -46,12 +47,12 @@ typedef struct xdc_x64_call_prototype {
 /* call_returns: addresses whose direct CALL/JMP is a call that then returns
  * (flow override); such a JMP is a call site whose result is returned. */
 bool xdc_x64_direct_call_targets(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error);
+                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache);
 /* Argument registers written in the basic block of the CALL at site_address:
  * gpr_bits[r] is the write width of GPR r (0 if unwritten), xmm_bits[i] the
  * scalar SSE width of XMMi (0 unwritten, UINT_MAX non-scalar). */
 bool xdc_x64_call_site_registers(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                 size_t call_return_count, uint64_t site_address, unsigned gpr_bits[16], unsigned xmm_bits[16], const char **error);
+                                 size_t call_return_count, uint64_t site_address, unsigned gpr_bits[16], unsigned xmm_bits[16], const char **error, xdc_x86_cache *cache);
 /* caller_return_bits/caller_return_float describe the caller's own result.
  * caller_parameter_bits[r] gives a declared incoming GPR width (0 if none),
  * indexed by xxdecompiler_pseudoc_register order. Allocation and decoder
@@ -64,22 +65,23 @@ bool xdc_x64_call_site_registers(const uint8_t *code, const uint8_t *code_valid,
 bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                   size_t call_return_count, uint64_t target, unsigned caller_return_bits, bool caller_return_float,
                                   const unsigned caller_parameter_bits[16], bool microsoft, const uint64_t *dest_overrides, size_t dest_override_count,
-                                  xdc_x64_call_prototype *out, const char **error);
+                                  xdc_x64_call_prototype *out, const char **error, xdc_x86_cache *cache);
 /* x86-32 (cdecl) counterparts: 32-bit decoding; stack-slot arguments. */
 typedef struct xdc_x86_call_prototype {
     unsigned integer_count; /* 4-byte argument slots from the call's ESP, at most 16. */
     unsigned return_bits;   /* 0 for no observed EAX result. */
     unsigned sites;
+    bool uncounted; /* At some call the caller does not remove exactly these words afterwards. */
     bool gap; /* Some words written at a call do not follow the others: the callee must tell the count. */
 } xdc_x86_call_prototype;
 bool xdc_x86_direct_call_targets(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error);
+                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache);
 bool xdc_x86_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                  size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error);
+                                  size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache);
 /* Real mode (x86-16) counterparts: 2-byte slots; `segment` is the linear
  * address of the code segment (xdc_x86_decode_real). */
 bool xdc_x86_real_direct_call_targets(uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                      size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error);
+                                      size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache);
 bool xdc_x86_real_infer_call_prototype(uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                       size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error);
+                                       size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache);
 #endif

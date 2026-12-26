@@ -19,16 +19,20 @@
 #include "xxdecompiler_pseudoc_risc_callee.h"
 #include "xxdecompiler_pseudoc_arm64.h"
 #include "xxdecompiler_pseudoc_x64.h"
+#include "xxdecompiler_call_arguments.h"
+#include "xxdecompiler_variadic_body.h"
 #include "xxdecompiler_pseudoc_x64_calls.h"
 #include "xxdecompiler_pseudoc_x86_callee.h"
 #include "xxdecompiler_pseudoc_arm64_calls.h"
 #include "xxdecompiler_pseudoc_risc.h"
 #include "xxdecompiler_pseudoc_arm32_calls.h"
+#include "xxdecompiler_pseudoc_demand.h"
 #include "xxdecompiler_pseudoc_print.h"
 #include "xxdecompiler_pseudoc_rawprint.h"
 #include "xxdecompiler_pseudoc_returns.h"
 #include "xxdecompiler_pseudoc_readonly.h"
 #include "xxdecompiler_pseudoc_signature.h"
+#include "xxdecompiler_pseudoc_narrow.h"
 #include "xxdecompiler_pseudoc_fp_return.h"
 #include "xxdecompiler_pseudoc_fp_unsigned.h"
 #include "xxdecompiler_types_internal.h"
@@ -202,27 +206,37 @@ typedef union source_bindings {
         xdc_x64_parameter parameters[31], call_parameters[64][31];
         xdc_x64_callee callees[64];
         xdc_x64_parameter indirect_parameters[64][31];
-        xdc_x64_callee indirect[64];
+        xdc_x64_callee indirect[64], call_sites[64];
+        xdc_x64_parameter site_parameters[64][31];
         xdc_x64_dest_override dest[64];
     } x64;
     struct {
         xdc_arm32_parameter parameters[31], call_parameters[64][31];
         xdc_arm32_callee callees[64];
         xdc_arm32c_callee c_callees[64], indirect[64]; /* Code a C compiler made. */
-        xdc_arm32_parameter indirect_parameters[64][8];
+        xdc_arm32_parameter indirect_parameters[64][8], site_parameters[64][31];
+        xdc_arm32c_callee call_sites[64];
     } a32;
     struct {
         xdc_arm64_parameter parameters[31], call_parameters[64][31];
         xdc_arm64_callee callees[64];
         xdc_arm64_flow_override overrides[128];
-        xdc_arm64_callee indirect[64];
-        xdc_arm64_parameter indirect_parameters[64][8];
+        xdc_arm64_callee indirect[64], call_sites[64];
+        uint64_t direct_sites[64][2];
+        xdc_arm64_parameter indirect_parameters[64][31], site_parameters[64][31];
     } a64;
 } source_bindings;
 /* Real mode: a long, which is returned in DX:AX. */
 static bool source_four_bytes(xxdecompiler_source_type t)
 {
     return !t.type_ref && !t.is_pointer && (t.kind == XXDECOMPILER_TYPE_I4 || t.kind == XXDECOMPILER_TYPE_U4);
+}
+static const char source_assumed_text[] = "prototype assumed: an unused argument of this function may be missing in this call";
+static bool source_wider_type(xxdecompiler_source_type *t)
+{
+    if (t->is_pointer || t->type_ref || (t->kind != XXDECOMPILER_TYPE_I4 && t->kind != XXDECOMPILER_TYPE_U4)) return false;
+    t->kind = t->kind == XXDECOMPILER_TYPE_I4 ? XXDECOMPILER_TYPE_I8 : XXDECOMPILER_TYPE_U8;
+    return true;
 }
 static bool source_eight_bytes(xxdecompiler_source_type t)
 {
@@ -244,6 +258,16 @@ static uint64_t source_watcom_preserved(const xdc_x86_callee_contract *own, bool
         if (own->gpr_bits[i] || (i == 2 && own->result_bits == (real ? 32u : 64u))) mask &= ~(UINT64_C(1) << i);
     return mask;
 }
+/* 32-bit Watcom hands the address of a structure result over in ESI, beside
+ * the convention's own arguments, and gets it back in EAX. A body whose every
+ * path is read and that takes the incoming ESI has that argument, whatever it
+ * is: it is the first one here, and the text says where it is passed. */
+enum { SOURCE_X86_ESI = 6 };
+static bool source_x86_takes_esi(xxdecompiler_source_abi abi, const xdc_x86_callee_contract *contract)
+{
+    return contract->complete && contract->gpr_bits[SOURCE_X86_ESI] == 32 &&
+           (abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM || abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC || abi == XXDECOMPILER_SOURCE_ABI_X86_CDECL);
+}
 static bool source_x86_is_argument(xxdecompiler_source_abi abi, unsigned reg)
 {
     unsigned count;
@@ -251,6 +275,13 @@ static bool source_x86_is_argument(xxdecompiler_source_abi abi, unsigned reg)
     for (unsigned i = 0; i < count; i++)
         if (order[i] == reg) return true;
     return false;
+}
+/* GCC gives a function only its file calls the arguments in EAX, EDX and ECX,
+ * whatever convention the program is compiled with. */
+static bool source_x86_regparm(xxdecompiler_source_abi abi, const xdc_x86_callee_contract *body)
+{
+    if (abi != XXDECOMPILER_SOURCE_ABI_X86_MSVC && abi != XXDECOMPILER_SOURCE_ABI_X86_STDCALL && abi != XXDECOMPILER_SOURCE_ABI_X86_CDECL) return false;
+    return body->gpr_bits[0] && !body->gpr_bits[3] && !body->stack_pop;
 }
 /* How many of them the function takes: all up to the last one read, and all
  * there are when an integer argument went to the stack instead. Doubles go
@@ -264,6 +295,49 @@ static unsigned source_x86_register_count(xxdecompiler_source_abi abi, const uns
         if (bits[order[i]]) used = i + 1;
     return used && stacked ? count : used;
 }
+#if XXDECOMPILER_ENABLE_X86
+/* What the body itself says about its registers, for the lifter. */
+static void source_own_inputs(const xxdecompiler_source_function *f, xdc_x86_callee_contract *own, bool x86_32, bool x86_16, xdc_x64_input *input)
+{
+    input->room = NULL;
+    input->room_count = 0;
+    input->undefined_registers = 0;
+    input->saved_registers = 0;
+    /* A byte argument whose register the body fills in further is the whole
+     * register: the bytes in between stay what the caller had there. */
+    for (unsigned i = 0; f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !x86_16 && f->msvc_c && i < 4; i++)
+        if ((own->patched >> i & 1) && own->gpr_bits[i]) own->gpr_bits[i] = 32;
+    /* A register the body reads somewhere as an argument is one at the
+     * push too: only an ABI-undefined register's push is mere room. */
+    if (x86_32 && !own->gpr_bits[0] && !own->gpr_bits[1] && !own->gpr_bits[2]) {
+        input->room = own->room;
+        input->room_count = own->room_count;
+    } else if (own->room_eax) {
+        /* (R)AX carries no argument whatever the others do. */
+        size_t kept = 0;
+        for (unsigned i = 0; i < own->room_count; i++)
+            if (own->room_eax >> i & 1) own->room[kept++] = own->room[i];
+        input->room = own->room;
+        input->room_count = kept;
+    }
+    if (x86_32)
+        for (unsigned i = 0; i < 3; i++) {
+            /* What an unused argument leaves in the result is its value. */
+            bool parameter = false;
+            for (size_t k = 0; f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !f->infer_signature && k < f->parameter_count; k++) parameter = parameter || f->parameters[k].register_index == i;
+            if (!own->gpr_bits[i] && !parameter && (!i || f->abi != XXDECOMPILER_SOURCE_ABI_X86_WATCOM)) input->undefined_registers |= 1u << i;
+        }
+    if (x86_16 && !own->gpr_bits[3] && f->abi != XXDECOMPILER_SOURCE_ABI_X86_WATCOM) input->undefined_registers |= 1u << 3;
+    /* The inference above this pass proved that no result, store or call
+     * depends on what such a register held. */
+    if (x86_32 && !x86_16 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !f->infer_signature && !f->machine)
+        for (unsigned i = 0; i < 4; i++) {
+            bool parameter = own->gpr_bits[i] != 0;
+            for (size_t k = 0; k < f->parameter_count; k++) parameter = parameter || f->parameters[k].register_index == i;
+            if (!parameter && (own->saved >> i & 1)) input->saved_registers |= 1u << i;
+        }
+}
+#endif
 static bool source_parameters(const xxdecompiler_source_parameter *parameters, size_t count, const xdc_type_graph *types, unsigned width, bool callee,
                               bool integer8_arguments, bool microsoft, xdc_arm32_parameter *a32, xdc_arm64_parameter *a64, xdc_x64_parameter *x64, xxdecompiler_result *r)
 {
@@ -287,12 +361,12 @@ static bool source_parameters(const xxdecompiler_source_parameter *parameters, s
         bool xmm = p->register_index >= XXDECOMPILER_SOURCE_X64_XMM0 && (x64 || a32 ? p->register_index <= XXDECOMPILER_SOURCE_X64_XMM15 : a64 && p->register_index < XXDECOMPILER_SOURCE_X64_XMM0 + 8);
         /* Callee stack argument slot at the call's SP + 8k: Microsoft positions
          * 5.., SysV any slot (memory-class values, integers after six registers). */
-        bool slot = (x64 || a32) && callee && p->register_index >= XXDECOMPILER_SOURCE_X64_STACK0 + (microsoft ? 4 : 0) && p->register_index <= XXDECOMPILER_SOURCE_X64_STACK15;
+        bool slot = (x64 || a32 || a64) && callee && p->register_index >= XXDECOMPILER_SOURCE_X64_STACK0 + (microsoft ? 4 : 0) && p->register_index <= XXDECOMPILER_SOURCE_X64_STACK15;
         if ((!xmm && !slot &&
              p->register_index >= (x64           ? 16u
                                    : a64         ? 31u
                                                  : 15u)) ||
-            (x64 && p->register_index == 4) || (a32 && p->register_index == 13) || (x64 && width == 32 && !slot && !(xmm ? p->register_index < XXDECOMPILER_SOURCE_X64_XMM0 + 6 : p->register_index <= 3)) ||
+            (x64 && p->register_index == 4) || (a32 && p->register_index == 13) || (x64 && width == 32 && !slot && !(xmm ? p->register_index < XXDECOMPILER_SOURCE_X64_XMM0 + 6 : p->register_index <= 3 || p->register_index == 6)) ||
             (!slot && (bound & (UINT64_C(1) << p->register_index))) || (!callee && !source_name(p->name))) {
             source_error(r, XXDECOMPILER_INVALID_ARGUMENT, "validation", "metadata", "invalid physical parameter binding");
             return false;
@@ -305,6 +379,8 @@ static bool source_parameters(const xxdecompiler_source_parameter *parameters, s
                 return false;
             }
             type = (xdc_ir_type){64, XDC_IR_INTEGER, false, 0, false};
+        } else if (x64 && callee && slot && width == 32 && source_eight_bytes(p->type)) {
+            type = (xdc_ir_type){64, XDC_IR_INTEGER, p->type.kind == XXDECOMPILER_TYPE_I8, 0, false}; /* Two words of the stack. */
         } else if (!source_type(p->type, types, width, false, &type, r)) return false;
         if (sysv_aggregate && !slot) {
             bool floating = type.kind == XDC_IR_FLOAT;
@@ -324,7 +400,10 @@ static bool source_parameters(const xxdecompiler_source_parameter *parameters, s
         }
         /* An x87 extended value is a memory-class stack argument, never XMM. */
         bool x87 = type.kind == XDC_IR_FLOAT && type.bits == 80;
-        if (x87 ? !slot : (type.kind == XDC_IR_FLOAT) != xmm) {
+        /* A callee's floating argument may also be a word of the stack or, for
+         * the variable ones of ARM64 and RISC-V, a general register. */
+        const bool elsewhere = callee && type.kind == XDC_IR_FLOAT && !xmm && (slot || a64);
+        if (x87 ? !slot : !elsewhere && (type.kind == XDC_IR_FLOAT) != xmm) {
             source_error(r, XXDECOMPILER_UNSUPPORTED, "validation", "unsupported-type", "floating-point parameter ABI placement");
             return false;
         }
@@ -333,7 +412,7 @@ static bool source_parameters(const xxdecompiler_source_parameter *parameters, s
             return false;
         }
         if (x64) x64[i] = (xdc_x64_parameter){xmm ? XDC_X64_XMM0 + p->register_index - XXDECOMPILER_SOURCE_X64_XMM0 : p->register_index, type, p->name};
-        else if (a64) a64[i] = (xdc_arm64_parameter){xmm ? XDC_A64_V0 + p->register_index - XXDECOMPILER_SOURCE_X64_XMM0 : p->register_index, type, p->name};
+        else if (a64) a64[i] = (xdc_arm64_parameter){xmm ? XDC_A64_V0 + p->register_index - XXDECOMPILER_SOURCE_X64_XMM0 : slot ? XDC_A64_STACK + p->register_index - XXDECOMPILER_SOURCE_X64_STACK0 : p->register_index, type, p->name};
         else a32[i] = (xdc_arm32_parameter){xmm    ? XDC_A32C_S0 + p->register_index - XXDECOMPILER_SOURCE_X64_XMM0
                                             : slot ? XDC_A32C_STACK + p->register_index - XXDECOMPILER_SOURCE_X64_STACK0
                                                    : p->register_index,
@@ -777,21 +856,31 @@ static bool source_objects_init(source_objects *objects, xdc_ir_graph *g, const 
  * source called its parts. Its extent is taken up to the next thing that is
  * certainly not part of it: a register save, the stack cookie or the return
  * address. The object keeps the exact frame layout, so an access that lands on
- * a neighbouring variable still reaches the same bytes. */
+ * a neighbouring variable still reaches the same bytes.
+ *
+ * origin: how far above the incoming stack pointer the body has variables of
+ * its own (Windows x64: 0x28, the end of the room for the register arguments;
+ * the return address, at 0, is part of no object). Depths count from there. */
 static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g, const xdc_type_graph *types, const xdc_stack_proof *stack, unsigned width,
-                                       uint64_t cookie_store, uint64_t saves, bool whole, unsigned home)
+                                       uint64_t cookie_store, uint64_t saves, bool whole, unsigned home, uint64_t origin)
 {
     typedef struct frame_base {
-        uint64_t depth; /* Bytes below the incoming SP. */
+        uint64_t depth; /* Bytes below the origin. */
         unsigned element;
         bool indexed;
         uint64_t reach; /* The largest constant passed with it: it may be the size. */
+        bool kept;      /* Only written where a callee may find it. */
     } frame_base;
     frame_base bases[64];
     uint64_t barriers[64];
+    struct {
+        uint64_t at, value;
+    } stored_at[64]; /* Frame addresses written into the frame, and where. */
+    size_t stored_count = 0;
     size_t saved_at[64]; /* The barrier of each preserved register, plus one. */
     size_t base_count = 0, barrier_count = 0;
     const uint64_t mask = xdc_pc_width_mask(width), sign = UINT64_C(1) << (width - 1);
+#define SOURCE_OWN(at) (((at) & sign) || (origin && (at) >= width / 8 && (at) < origin))
     xdc_memory probe = {0};
     memset(saved_at, 0, sizeof(saved_at));
     if (!xdc_memory_init_with_frames(&probe, g, objects->memory, objects->memory_count, &stack->frame, 1, 0)) return probe.error;
@@ -800,18 +889,18 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
         const xdc_ir_node *n = g->nodes + i;
         if (n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
         const xdc_stack_access *access = stack->accesses + i;
-        if ((n->op == XDC_IR_LOAD || n->op == XDC_IR_STORE) && access->indexed && !access->object_size && (access->object_offset & sign)) {
+        if ((n->op == XDC_IR_LOAD || n->op == XDC_IR_STORE) && access->indexed && !access->object_size && SOURCE_OWN(access->object_offset)) {
             unsigned bits = n->op == XDC_IR_LOAD ? n->type.bits : g->nodes[n->inputs[2]].type.bits;
             if (base_count == 64) error = "indexed frame access limit";
-            else bases[base_count++] = (frame_base){(0 - access->object_offset) & mask, bits / 8, true, 0};
-        } else if (n->op == XDC_IR_STORE && access->allocated && (access->offset & sign)) {
+            else bases[base_count++] = (frame_base){(origin - access->object_offset) & mask, bits / 8, true, 0, false};
+        } else if (n->op == XDC_IR_STORE && access->allocated && SOURCE_OWN(access->offset)) {
             xdc_ir_id stored = xdc_ir_resolve(g, n->inputs[2]);
             bool save = n->origin.address == cookie_store && cookie_store;
             size_t reg = 64;
             for (size_t v = 0; !save && v < g->variable_count; v++)
                 /* The registers a callee preserves; not a spilled argument. */
                 if (v < 64 && saves >> v & 1 && g->variable_bits[v] == width && xdc_ir_resolve(g, g->initial[v]) == stored) save = true, reg = v;
-            const uint64_t depth = (0 - access->offset) & mask;
+            const uint64_t depth = (origin - access->offset) & mask;
             if (save && reg < 64 && saved_at[reg]) {
                 /* GCC pushes a register again only to make room: the save is the first. */
                 if (depth < barriers[saved_at[reg] - 1]) barriers[saved_at[reg] - 1] = depth;
@@ -819,9 +908,16 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
                 barriers[barrier_count++] = depth;
                 if (reg < 64) saved_at[reg] = barrier_count;
             }
+            xdc_memory_address value;
+            if (save || g->nodes[stored].type.bits != width) continue;
+            if (!xdc_memory_resolve_address(&probe, stored, &value)) error = probe.error;
+            else if (value.kind == XDC_MEMORY_STACK_RELATIVE && value.base == stack->root && SOURCE_OWN(value.offset)) {
+                if (stored_count == 64) error = "stored frame address limit";
+                else stored_at[stored_count].at = depth, stored_at[stored_count++].value = (origin - value.offset) & mask;
+            }
         } else if (n->op == XDC_IR_CALL)
             for (size_t j = 1; !error && j < n->input_count; j++) {
-                xdc_ir_id argument = xdc_ir_resolve(g, n->inputs[j]);
+                xdc_ir_id argument = xdc_ir_resolve(g, xdc_ir_window_address(g, n->inputs[j]));
                 if (g->nodes[argument].type.bits != width) continue;
                 xdc_memory_address address;
                 if (g->nodes[argument].op == XDC_IR_LOAD) {
@@ -837,11 +933,11 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
                     error = probe.error;
                     break;
                 }
-                if (address.kind != XDC_MEMORY_STACK_RELATIVE || address.base != stack->root || !(address.offset & sign)) continue;
+                if (address.kind != XDC_MEMORY_STACK_RELATIVE || address.base != stack->root || !SOURCE_OWN(address.offset)) continue;
                 if (base_count == 64) error = "frame address argument limit";
                 else {
                     frame_base *given = bases + base_count++;
-                    *given = (frame_base){(0 - address.offset) & mask, 0, false, 0};
+                    *given = (frame_base){(origin - address.offset) & mask, 0, false, 0, false};
                     for (size_t k = 1; whole && k < n->input_count; k++) {
                         const xdc_ir_node *size = g->nodes + xdc_ir_resolve(g, n->inputs[k]);
                         if (size->op == XDC_IR_CONSTANT && size->immediate <= given->depth && size->immediate > given->reach) given->reach = size->immediate;
@@ -849,7 +945,57 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
                 }
             }
     }
+    /* An address written where others may read it: what lies above it is
+     * reached from there as well. It may point into the middle of an object. */
+    for (size_t i = 0; !error && i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        if (n->op != XDC_IR_STORE || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable || g->nodes[n->inputs[2]].type.bits != width) continue;
+        xdc_memory_address address, target;
+        if (!xdc_memory_resolve_address(&probe, n->inputs[2], &address) || !xdc_memory_resolve_address(&probe, n->inputs[1], &target)) {
+            error = probe.error;
+            break;
+        }
+        if (address.kind != XDC_MEMORY_STACK_RELATIVE || address.base != stack->root || !SOURCE_OWN(address.offset)) continue;
+        if (target.kind == XDC_MEMORY_STACK_RELATIVE && !probe.stack_escaped && !xdc_memory_exposed(&probe, target, width / 8)) continue;
+        bool known = false;
+        for (size_t j = 0; j < base_count; j++) known = known || (!bases[j].indexed && bases[j].depth == ((origin - address.offset) & mask));
+        if (known) continue;
+        if (base_count == 64) error = "frame address argument limit";
+        else bases[base_count++] = (frame_base){(origin - address.offset) & mask, 0, false, 0, true};
+    }
     xdc_memory_free(&probe);
+    if (!error && g->window16) {
+        /* A number of the program carries an address of this frame (that is what the flag says), and what is reached through a
+         * number is not known: all that is no register save is one object, from the lowest byte of the frame up. */
+        frame_base all = {(0 - stack->frame.offset) & mask, 0, true, 0};
+        for (size_t i = 0; i < g->node_count; i++) {
+            const xdc_ir_node *n = g->nodes + i;
+            const bool store = n->op == XDC_IR_STORE;
+            if ((n->op != XDC_IR_LOAD && !store) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable || !(stack->accesses[i].allocated || stack->accesses[i].indexed)) continue;
+            const uint64_t at = stack->accesses[i].indexed ? stack->accesses[i].object_offset : stack->accesses[i].offset;
+            unsigned bytes = (store ? g->nodes[n->inputs[2]].type.bits : n->type.bits) / 8;
+            if (!(at & sign)) continue;
+            if (bytes != 1 && ((at - stack->frame.offset) & 1)) bytes = 1;
+            if (!all.element || bytes < all.element) all.element = bytes;
+        }
+        if (all.element != 2 && all.element != 4) all.element = 1;
+        bases[0] = all;
+        base_count = 1;
+    }
+    /* An address stored in what a callee gets is handed out as well. */
+    for (bool more = true; more && !error;) {
+        more = false;
+        for (size_t i = 0; !error && i < stored_count; i++) {
+            bool given = false, known = false;
+            for (size_t j = 0; j < base_count; j++) {
+                given = given || (!bases[j].indexed && bases[j].depth >= stored_at[i].at);
+                known = known || (!bases[j].indexed && bases[j].depth == stored_at[i].value);
+            }
+            if (!given || known) continue;
+            if (base_count == 64) error = "frame address argument limit";
+            else bases[base_count++] = (frame_base){stored_at[i].value, 0, false, 0}, more = true;
+        }
+    }
     /* Deepest base first; an object absorbs every base inside it. */
     uint64_t top = UINT64_MAX;
     while (!error) {
@@ -862,7 +1008,7 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
         /* No object starts at a register save: the index reaches below it. */
         for (size_t i = 0; base.indexed && i < barrier_count; i++)
             if (barriers[i] == base.depth) return "indexed frame access starts at a saved register";
-        uint64_t end = 0; /* Depth of the first byte past the object. */
+        uint64_t end = base.depth > origin ? origin : 0; /* Depth of the first byte past the object. */
         for (size_t i = 0; i < barrier_count; i++)
             if (barriers[i] < base.depth && barriers[i] > end) end = barriers[i];
         bool indexed = false;
@@ -870,7 +1016,7 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
         unsigned element = base.element, least = 2;
         /* No variable lives in the home area of the calls made here: such an
          * address stands for the whole frame (the /RTC1 guard check). */
-        const bool frame = !base.indexed && home && ((0 - base.depth - stack->frame.offset) & mask) < home;
+        const bool frame = !base.indexed && home && ((origin - base.depth - stack->frame.offset) & mask) < home;
         if (frame) element = 4;
         if (!base.indexed && !frame) {
             /* Only an address handed out: reads above it that no other handed
@@ -878,30 +1024,33 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
              * the callee may read them. */
             uint64_t next = end;
             for (size_t i = 0; i < base_count; i++)
-                if (bases[i].depth < base.depth && bases[i].depth > next) next = bases[i].depth;
+                if (!bases[i].kept && bases[i].depth < base.depth && bases[i].depth > next) next = bases[i].depth;
             for (size_t i = 0; i < base_count; i++)
                 if (bases[i].depth == base.depth && base.depth - bases[i].reach < next) next = base.depth - bases[i].reach > end ? base.depth - bases[i].reach : end;
             bool beyond = false;
+            unsigned filled = 0; /* What the body itself has of it. */
             for (size_t i = 0; i < g->node_count; i++) {
                 const xdc_ir_node *n = g->nodes + i;
                 const bool store = n->op == XDC_IR_STORE;
                 if ((n->op != XDC_IR_LOAD && !store) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable || !stack->accesses[i].allocated ||
-                    !(stack->accesses[i].offset & sign))
+                    !SOURCE_OWN(stack->accesses[i].offset))
                     continue;
                 const unsigned bytes = (store ? g->nodes[n->inputs[2]].type.bits : n->type.bits) / 8;
-                uint64_t depth = (0 - stack->accesses[i].offset) & mask;
+                uint64_t depth = (origin - stack->accesses[i].offset) & mask;
                 if (depth > base.depth || depth <= next) continue;
                 if (depth < base.depth) beyond = true;
+                else if (bytes > filled) filled = bytes;
                 if (!element || bytes < element) element = bytes;
             }
-            /* 32-bit ARM: all of it is an object the callee may fill. */
-            if (!beyond && !whole) continue;
+            /* All of it is an object the callee may fill, whatever little the
+             * body reads of it. */
+            if (!beyond && !whole && (!filled || base.depth - next <= filled)) continue;
             if (!element) element = base.depth & 3 ? 1 : 4, least = 1;
             if (!indexed) end = next;
         }
         if (whole && element == 8) element = 4; /* 64-bit integers are pairs of words there. */
         if (element != 1 && element != 2 && element != 4 && element != 8) continue;
-        uint64_t offset = (0 - base.depth) & mask, size = (base.depth - end) / element * element;
+        uint64_t offset = (origin - base.depth) & mask, size = (base.depth - end) / element * element;
         if (size < least * element || ((offset - stack->frame.offset) & mask) >= stack->frame.size) continue;
         bool overlap = false;
         for (size_t q = 0; q < objects->local_count; q++) {
@@ -917,10 +1066,54 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
         if (objects->local_count == 64 || objects->exposable_count == 64) return "local object count limit";
         xdc_source_local_object *local = objects->locals + objects->local_count++;
         *local = (xdc_source_local_object){stack->root, offset, size, type, {0}, {0}, size / element};
-        snprintf(local->name, sizeof(local->name), "a%cStack_%llx", element == 1 ? 'u' : element == 2 ? 's' : element == 4 ? 'i' : 'l', (unsigned long long)base.depth);
+        snprintf(local->name, sizeof(local->name), base.depth > origin ? "a%cStack_%llx" : "a%cHome_%llx", element == 1 ? 'u' : element == 2 ? 's' : element == 4 ? 'i' : 'l', (unsigned long long)(base.depth > origin ? base.depth - origin : offset));
         objects->exposable[objects->exposable_count++] = (xdc_ir_object){stack->root, offset, size};
         top = end + 1;
     }
+    /* The one object has everything a number may reach, or the function is refused. */
+    for (size_t i = 0; !error && g->window16 && i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        const xdc_stack_access *access = stack->accesses + i;
+        if ((n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable || !(access->allocated || access->indexed)) continue;
+        const uint64_t at = access->indexed ? access->object_offset : access->offset, depth = (0 - at) & mask;
+        bool inside = !(at & sign);
+        for (size_t k = 0; k < barrier_count; k++) inside = inside || barriers[k] == depth;
+        for (size_t k = 0; k < objects->local_count; k++) inside = inside || (objects->locals[k].count && ((at - objects->locals[k].offset) & mask) < objects->locals[k].size);
+        if (!inside) error = "a frame whose address is a number is not one object";
+    }
+    return error;
+}
+/* The unsigned integer type of that many bytes. */
+static xdc_type_id source_integer_of(const xdc_type_graph *types, uint64_t size)
+{
+    for (size_t t = 0; types && t < types->count; t++)
+        if (types->nodes[t].kind == XDC_TYPE_INTEGER && types->nodes[t].sized && types->nodes[t].size == size && !types->nodes[t].is_signed && types->nodes[t].name) return (xdc_type_id)t;
+    return XDC_TYPE_NONE;
+}
+/* C modes: a frame variable that is also read in part (its low byte, one half
+ * of a double) is an integer object: C reads the part out of it, or through
+ * its address, and either way gets the bytes the machine reads. */
+static const char *source_mixed_slots(source_objects *objects, xdc_ir_graph *g, const xdc_type_graph *types, unsigned width)
+{
+    xdc_memory memory = {0};
+    if (!xdc_memory_init_with_frames(&memory, g, objects->memory, objects->memory_count, NULL, 0, 0)) return memory.error;
+    const char *error = NULL;
+    for (size_t i = 0; !error && i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        xdc_memory_address address;
+        if (n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE) continue;
+        const xdc_ir_type type = n->op == XDC_IR_LOAD ? n->type : g->nodes[n->inputs[2]].type;
+        if (!xdc_memory_resolve_address(&memory, n->inputs[1], &address)) error = memory.error;
+        for (size_t j = 0; !error && address.kind == XDC_MEMORY_STACK_RELATIVE && j < objects->local_count; j++) {
+            xdc_source_local_object *local = objects->locals + j;
+            const uint64_t offset = (address.offset - local->offset) & xdc_pc_width_mask(width);
+            if (local->type != XDC_TYPE_NONE || address.base != local->base || offset >= local->size || type.bits / 8 > local->size - offset) continue;
+            /* A store at either end of the slot is written as it is. */
+            if (n->op == XDC_IR_LOAD ? (offset || type.bits != local->size * 8) && type.kind == XDC_IR_INTEGER : offset && offset + type.bits / 8 != local->size) local->type = source_integer_of(types, local->size);
+        }
+    }
+    xdc_memory_free(&memory);
+#undef SOURCE_OWN
     return error;
 }
 static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const xxdecompiler_source_function *f, const xdc_type_graph *types,
@@ -1158,7 +1351,7 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
         const xdc_risc_target *risc = xdc_risc_target_of(f->family, f->mode);
         if (risc) saves = risc->preserved_general | UINT64_C(0x40000000) | (uint64_t)risc->preserved_float << XDC_A64_V0;
 #endif
-        error = source_frame_arrays(objects, g, types, stack, width, cookie_store, saves, a32, f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? 32 : 0);
+        error = source_frame_arrays(objects, g, types, stack, width, cookie_store, saves, a32, f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? 32 : 0, f->variadic_area < 0 ? 0x28 : 0);
     }
     if (!error && objects->exposable_count) {
         g->objects = objects->exposable;
@@ -1175,6 +1368,7 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
         objects->locals[objects->local_count].base = stack->root;
         objects->local_count++;
     }
+    if (!error && hint_count && f->msvc_c && types) error = source_mixed_slots(objects, g, types, width);
     xdc_memory memory = {0};
     if (!error && !xdc_memory_init_with_frames(&memory, g, objects->memory, objects->memory_count, stack->has_frame ? &stack->frame : NULL, stack->has_frame ? 1 : 0, 0))
         error = memory.error;
@@ -1266,6 +1460,15 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
                 uint64_t offset = (address.offset - local->offset) & xdc_pc_width_mask(width);
                 if (address.base != local->base || offset >= local->size || n->type.bits / 8 > local->size - offset) continue;
                 if (local->type == XDC_TYPE_NONE) {
+                    /* C: fewer bytes of an integer slot than it has are read
+                     * from the variable's own memory (the printer writes
+                     * *(T *)((uint8_t *)&v + k)), which is what the code does. */
+                    if (f->msvc_c && local->scalar.kind == XDC_IR_INTEGER && n->type.kind == XDC_IR_INTEGER && n->type.bits && n->type.bits % 8 == 0 &&
+                        n->type.bits < local->size * 8 && offset + n->type.bits / 8 <= local->size) {
+                        recovered_types[i] = n->type;
+                        objects->retain_loads[i] = 2;
+                        continue;
+                    }
                     if (offset || n->type.bits != local->size * 8) {
                         error = "implicit frame slot access changed extent";
                         break;
@@ -1325,12 +1528,27 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
                         if (!found || found * 8 == n->type.bits) covered = false;
                         at += found;
                     }
+                    /* C: other bytes of an array made of integers than one of
+                     * its elements (a member of a structure in an array of
+                     * them) are read from the array's own memory. */
+                    if (!covered && f->msvc_c && local->count && element_node && element_node->kind == XDC_TYPE_INTEGER && n->type.kind == XDC_IR_INTEGER &&
+                        n->type.bits && n->type.bits % 8 == 0 && offset + n->type.bits / 8 <= local->size) {
+                        objects->retain_loads[i] = 2;
+                        recovered_types[i] = n->type;
+                        continue;
+                    }
                     if (!covered) {
                         error = "local aggregate load needs an exact scalar member";
                         break;
                     }
                     objects->retain_loads[i] = 1;
                     recovered_types[i] = n->type;
+                    continue;
+                }
+                if (f->msvc_c && width < 64 && !local->count && !offset && n->type.kind == XDC_IR_INTEGER && n->type.bits == 64 && local->size == 8 && field->kind == XDC_TYPE_INTEGER && field->size == 8) {
+                    /* A double kept as its bits (source_mixed_slots), read whole. */
+                    recovered_types[i] = n->type;
+                    objects->retain_loads[i] = 1;
                     continue;
                 }
                 xdc_ir_type recovered = {0};
@@ -1391,6 +1609,32 @@ static bool member_array_address(const xdc_ir_graph *g, const xxdecompiler_sourc
  * loop-carried slot that is unwritten on a zero-trip path) remain memory. In
  * DISPLAY they become implicit scalar objects, provided every remaining access
  * to an overlapping range uses exactly the same offset and width. */
+/* For every value the nodes that read it, in their order: list[first[v]] up to
+ * list[first[v + 1]]. One block to free, or NULL without memory. */
+static uint32_t *source_value_readers(const xdc_ir_graph *g, uint32_t **list)
+{
+    size_t count = 0;
+    for (size_t i = 0; i < g->node_count; i++) count += g->nodes[i].input_count;
+    uint32_t *first = (uint32_t *)calloc(g->node_count + 2 + count, sizeof(*first));
+    if (!first) return NULL;
+    *list = first + g->node_count + 2;
+    for (int fill = 0; fill < 2; fill++) {
+        for (size_t i = 0; i < g->node_count; i++) {
+            const xdc_ir_node *n = g->nodes + i;
+            for (size_t a = 0; a < n->input_count; a++) {
+                const xdc_ir_id v = xdc_ir_resolve(g, n->inputs[a]);
+                bool again = v >= g->node_count;
+                for (size_t b = 0; !again && b < a; b++) again = xdc_ir_resolve(g, n->inputs[b]) == v;
+                if (again) continue;
+                if (fill) (*list)[first[v + 1]++] = (uint32_t)i;
+                else first[v + 2]++;
+            }
+        }
+        if (!fill)
+            for (size_t i = 2; i < g->node_count + 2; i++) first[i] += first[i - 1];
+    }
+    return first;
+}
 static bool source_implicit_slots(source_objects *objects, xdc_ir_graph *g, const xdc_stack_proof *stack, const xdc_private_lowering *lowering, unsigned width,
                                   const xxdecompiler_source_function *f, const xdc_type_graph *types, xxdecompiler_result *r)
 {
@@ -1430,6 +1674,37 @@ static bool source_implicit_slots(source_objects *objects, xdc_ir_graph *g, cons
             xdc_source_local_object *o = objects->locals + k;
             bool overlap = ((address.offset - o->offset) & mask) < o->size || ((o->offset - address.offset) & mask) < bits / 8;
             if (!overlap) continue;
+            if (found != SIZE_MAX && f->msvc_c && ((o->offset - objects->locals[found].offset) & mask) < objects->locals[found].size &&
+                o->size <= objects->locals[found].size - ((o->offset - objects->locals[found].offset) & mask)) {
+                /* The slot this access widened covers it: a part of that one. */
+                memmove(objects->locals + k, objects->locals + k + 1, (objects->local_count - k - 1) * sizeof(*objects->locals));
+                objects->local_count--;
+                k--;
+                continue;
+            }
+            if (o->offset != address.offset && f->msvc_c) {
+                /* A part of the other, or two parts of what is read whole. */
+                const bool below = ((o->offset - address.offset) & mask) < 8;
+                const uint64_t from = below ? address.offset : o->offset, to = (address.offset - from + bits / 8) & mask, end = (o->offset - from + o->size) & mask;
+                const uint64_t size = to > end ? to : end;
+                if ((size == 2 || size == 4 || size == 8) && (found == SIZE_MAX || found == k)) {
+                    o->offset = from;
+                    o->size = size;
+                    o->scalar = (xdc_ir_type){(unsigned)size * 8, XDC_IR_INTEGER, false, 0, false};
+                    found = k;
+                    /* What it now covers belongs to it as well. */
+                    for (size_t q = first; q < objects->local_count;) {
+                        const xdc_source_local_object *other = objects->locals + q;
+                        const uint64_t delta_in = (other->offset - from) & mask;
+                        if (q != found && delta_in < size && other->size <= size - delta_in) {
+                            memmove(objects->locals + q, objects->locals + q + 1, (objects->local_count - q - 1) * sizeof(*objects->locals));
+                            objects->local_count--;
+                            if (found > q) found--;
+                        } else q++;
+                    }
+                    break; /* Any other overlap is found below. */
+                }
+            }
             if (o->offset != address.offset) {
                 error = "implicit frame slots overlap at different offsets";
                 break;
@@ -1471,6 +1746,10 @@ static bool source_implicit_slots(source_objects *objects, xdc_ir_graph *g, cons
             if (objects->locals[found].scalar.kind == XDC_IR_INTEGER && member_array_address(g, f, types, stored, &element)) objects->locals[found].scalar = element;
         }
     }
+    for (size_t k = first; !error && f->msvc_c && k < objects->local_count; k++)
+        for (size_t q = first; q < k; q++)
+            if (((objects->locals[k].offset - objects->locals[q].offset) & mask) < objects->locals[q].size || ((objects->locals[q].offset - objects->locals[k].offset) & mask) < objects->locals[k].size)
+                error = "implicit frame slots overlap at different offsets";
     /* A slot whose address is passed where the callee declares a pointer to
      * a same-size integer takes that integer's signedness (Ghidra types it
      * from the prototype). */
@@ -1498,9 +1777,11 @@ static bool source_implicit_slots(source_objects *objects, xdc_ir_graph *g, cons
     }
     /* DISPLAY: a 32/64-bit slot carrying IEEE values (stored from a float
      * reinterpretation, or loaded into one) is a floating variable. */
+    uint32_t *readers = NULL, *first_reader = error ? NULL : source_value_readers(g, &readers);
+    if (!error && !first_reader) error = "local object allocation failed";
     for (size_t i = 0; !error && i < g->node_count; i++) {
         const xdc_ir_node *n = g->nodes + i;
-        if ((n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
+        if (!first_reader || (n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE) || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
         bool floating = false;
         if (n->op == XDC_IR_STORE) {
             /* Through register views (XMM low-lane truncation/insertion). */
@@ -1522,12 +1803,9 @@ static bool source_implicit_slots(source_objects *objects, xdc_ir_graph *g, cons
             size_t count = 0;
             frontier[count++] = (xdc_ir_id)i;
             for (size_t head = 0; head < count && !floating; head++)
-                for (size_t u = 0; u < g->node_count && !floating; u++) {
+                for (uint32_t at = first_reader[frontier[head]]; at < first_reader[frontier[head] + 1] && !floating; at++) {
+                    const uint32_t u = readers[at];
                     const xdc_ir_node *m = g->nodes + u;
-                    bool uses = false;
-                    for (size_t a2 = 0; a2 < m->input_count; a2++)
-                        if (xdc_ir_resolve(g, m->inputs[a2]) == frontier[head]) uses = true;
-                    if (!uses) continue;
                     if ((m->op == XDC_IR_BITCAST && m->type.kind == XDC_IR_FLOAT) || xdc_ir_is_fp_operation(m->op)) floating = true;
                     else if ((m->op == XDC_IR_TRUNC || m->op == XDC_IR_COPY || m->op == XDC_IR_ZEXT || m->op == XDC_IR_INSERT || m->op == XDC_IR_PHI) && count < 16)
                         frontier[count++] = (xdc_ir_id)u;
@@ -1545,6 +1823,7 @@ static bool source_implicit_slots(source_objects *objects, xdc_ir_graph *g, cons
                 o->scalar = (xdc_ir_type){(unsigned)o->size * 8, XDC_IR_FLOAT, false, 0, false};
         }
     }
+    free(first_reader);
     /* A loaded value consumed by a signed operation prefers a signed view. */
     for (size_t i = 0; !error && i < g->node_count; i++) {
         const xdc_ir_node *n = g->nodes + i;
@@ -1582,7 +1861,8 @@ static bool source_implicit_slots(source_objects *objects, xdc_ir_graph *g, cons
                                                                                 : "pl")
                                               : "pu";
         uint64_t magnitude = (0 - o->offset) & mask;
-        snprintf(o->name, sizeof(o->name), "%sStack_%llx", prefix, (unsigned long long)magnitude);
+        if (f->variadic_area < 0 && o->offset < 0x28) snprintf(o->name, sizeof(o->name), "%sHome_%llx", prefix, (unsigned long long)o->offset);
+        else snprintf(o->name, sizeof(o->name), "%sStack_%llx", prefix, (unsigned long long)magnitude);
     }
     if (error) return source_error(r, XXDECOMPILER_UNSUPPORTED, "memory-recovery", "local-object", error), false;
     return true;
@@ -1732,6 +2012,125 @@ static bool source_unset_read(xdc_memory *memory, const xdc_ir_graph *g, xdc_ir_
     free(pending);
     return unset;
 }
+/* Which bits of the frame slot at `at` the memory state may still have from
+ * before the function: what the stores that reach it leave of them. unset
+ * holds the same for values. false where a store cannot be told from the slot. */
+static bool source_slot_unset(xdc_memory *memory, const xdc_ir_graph *g, xdc_ir_id state, const xdc_memory_address *slot, unsigned bytes, const uint64_t *unset,
+                              unsigned char *seen, xdc_ir_id *pending, uint64_t *left)
+{
+    const uint64_t mask = xdc_pc_width_mask(slot->bits);
+    size_t count = 0;
+    memset(seen, 0, g->node_count);
+    pending[count++] = state;
+    seen[state] = 1;
+    while (count) {
+        const xdc_ir_node *n = g->nodes + pending[--count];
+        if (n->op == XDC_IR_MEMORY_ENTRY) *left |= xdc_pc_width_mask(bytes * 8);
+        if (n->op == XDC_IR_STORE) {
+            xdc_memory_address at;
+            const unsigned stored = g->nodes[n->inputs[2]].type.bits / 8;
+            if (!xdc_memory_resolve_address(memory, n->inputs[1], &at)) return false;
+            /* Nobody has the slot's address, and another write would only set more. */
+            if (at.kind == XDC_MEMORY_STACK_RELATIVE) {
+                if (at.base != slot->base) return false;
+                if (at.offset == slot->offset && stored == bytes) {
+                    *left |= unset[xdc_ir_resolve(g, n->inputs[2])];
+                    continue;
+                }
+                if (((at.offset - slot->offset) & mask) < bytes || ((slot->offset - at.offset) & mask) < stored) return false;
+            }
+        }
+        size_t from = 0;
+        for (size_t i = 0; i < n->input_count; i++) {
+            const xdc_ir_id input = n->inputs[i];
+            if (g->nodes[input].type.kind != XDC_IR_MEMORY) continue;
+            from++;
+            if (!seen[input]) seen[input] = 1, pending[count++] = input;
+        }
+        if (!from && n->op != XDC_IR_MEMORY_ENTRY) return false;
+    }
+    return true;
+}
+/* A slot written in parts is read whole, changed in one part and written back:
+ * whether nothing but such writes ever sees the bits nothing had set. The slot
+ * is not exposed (source_unset_read), so no pointer reads it. */
+static bool source_unset_overwritten(xdc_memory *memory, const xdc_ir_graph *g, xdc_ir_id load, const xdc_memory_proof *proof)
+{
+    const unsigned bytes = g->nodes[load].type.bits / 8;
+    if (!bytes || bytes > 8) return false;
+    const uint64_t mask = xdc_pc_width_mask(proof->address.bits);
+    uint64_t *unset = calloc(g->node_count, sizeof(*unset));
+    unsigned char *seen = calloc(g->node_count, 1);
+    xdc_ir_id *pending = calloc(g->node_count, sizeof(*pending));
+    bool ok = unset && seen && pending, changed = true;
+    /* A bit once in stays in: 64 rounds a node at most, few in practice. */
+    for (unsigned round = 0; ok && changed; round++) {
+        changed = false;
+        if (round == 64) ok = false;
+        for (size_t i = 0; ok && i < g->node_count; i++) {
+            const xdc_ir_node *n = g->nodes + i;
+            uint64_t in[2] = {0, 0}, all = 0, now = 0, c = 0;
+            bool any = false;
+            if (xdc_ir_resolve(g, (xdc_ir_id)i) != i || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
+            if (n->op == XDC_IR_LOAD) {
+                xdc_memory_address at;
+                if (!xdc_memory_resolve_address(memory, n->inputs[1], &at)) ok = false;
+                else if (at.kind == XDC_MEMORY_STACK_RELATIVE) {
+                    const uint64_t inside = (at.offset - proof->address.offset) & mask;
+                    const unsigned width = n->type.bits / 8;
+                    if (at.base != proof->address.base) ok = false;
+                    else if (inside < bytes || ((proof->address.offset - at.offset) & mask) < width) {
+                        ok = inside < bytes && inside + width <= bytes && source_slot_unset(memory, g, n->inputs[0], &proof->address, bytes, unset, seen, pending, &now);
+                        if (ok) now = now >> 8 * inside & xdc_pc_width_mask(n->type.bits);
+                    }
+                }
+                if (unset[xdc_ir_resolve(g, n->inputs[1])]) ok = false;
+            } else {
+                for (size_t k = 0; k < n->input_count; k++) {
+                    const uint64_t bits = unset[xdc_ir_resolve(g, n->inputs[k])];
+                    any = any || bits;
+                    all |= bits;
+                    if (k < 2) in[k] = bits;
+                }
+                if (!any) continue;
+                const uint64_t width = n->type.bits && n->type.bits <= 64 ? xdc_pc_width_mask(n->type.bits) : 0;
+                const xdc_ir_node *second = n->input_count == 2 ? g->nodes + xdc_ir_resolve(g, n->inputs[1]) : NULL;
+                const xdc_ir_node *first = n->input_count == 2 ? g->nodes + xdc_ir_resolve(g, n->inputs[0]) : NULL;
+                if (second && second->op == XDC_IR_CONSTANT) c = second->immediate;
+                if (n->op == XDC_IR_STORE) {
+                    /* Into the slot itself, whose loads carry it on. */
+                    xdc_memory_address at;
+                    ok = !unset[xdc_ir_resolve(g, n->inputs[1])] && g->nodes[n->inputs[2]].type.bits / 8 == bytes && xdc_memory_resolve_address(memory, n->inputs[1], &at) &&
+                         at.kind == XDC_MEMORY_STACK_RELATIVE && at.base == proof->address.base && at.offset == proof->address.offset;
+                    continue;
+                }
+                if (!width) ok = false;
+                else if (n->op == XDC_IR_PHI || n->op == XDC_IR_COPY || n->op == XDC_IR_BITCAST || n->op == XDC_IR_TRUNC || n->op == XDC_IR_ZEXT) now = all & width;
+                else if (n->op == XDC_IR_INSERT && second && n->immediate < 64 && second->type.bits <= 64) now = (in[0] & ~(xdc_pc_width_mask(second->type.bits) << n->immediate)) | in[1] << n->immediate;
+                else if (n->op == XDC_IR_EXTRACT && n->immediate < 64) now = in[0] >> n->immediate & width;
+                else if (n->op == XDC_IR_AND && second && second->op == XDC_IR_CONSTANT) now = in[0] & c;
+                else if (n->op == XDC_IR_AND && first && first->op == XDC_IR_CONSTANT) now = in[1] & first->immediate;
+                else if (n->op == XDC_IR_OR || n->op == XDC_IR_XOR) now = all;
+                else if (n->op == XDC_IR_SHL && second && second->op == XDC_IR_CONSTANT && c < 64) now = in[0] << c & width;
+                else if (n->op == XDC_IR_LSHR && second && second->op == XDC_IR_CONSTANT && c < 64) now = in[0] >> c;
+                else ok = false;
+            }
+            if (ok && (now & ~unset[i])) unset[i] |= now, changed = true;
+        }
+    }
+    for (uint32_t b = 0; ok && b < g->block_count; b++)
+        if (g->blocks[b].reachable && ((g->blocks[b].result != XDC_IR_NONE && unset[xdc_ir_resolve(g, g->blocks[b].result)]) || (g->blocks[b].condition != XDC_IR_NONE && unset[xdc_ir_resolve(g, g->blocks[b].condition)]))) ok = false;
+    free(unset);
+    free(seen);
+    free(pending);
+    return ok;
+}
+/* Argument slots of an inferred signature. The cells of an 8-bit processor are
+ * bytes and pairs: a few 64-bit arguments fill sixteen. */
+static size_t source_most_slots(const xxdecompiler_source_function *f)
+{
+    return f->machine && ((const xdc_source_machine *)f->machine)->kind != XDC_SOURCE_MACHINE_M68K ? 16 : 8;
+}
 static bool source_local_storage(const source_objects *objects, const xdc_ir_graph *g, const xdc_stack_proof *stack, bool display, bool c_mode, xxdecompiler_result *r)
 {
     if (!objects->local_count) return true;
@@ -1762,7 +2161,8 @@ static bool source_local_storage(const source_objects *objects, const xdc_ir_gra
             (!stack->accesses[i].allocated || !proof.private_frame || (!proof.initialized && !implicit)))
             if (!display || source_value_used(g, (xdc_ir_id)i)) error = "remaining local storage read is not proven initialized";
         if (!error && c_mode && implicit && !caller_area && proof.address.kind == XDC_MEMORY_STACK_RELATIVE && source_unset_read(&memory, g, (xdc_ir_id)i, &proof) &&
-            source_value_used(g, (xdc_ir_id)i) && !source_only_argument(g, (xdc_ir_id)i) && !source_only_stored_back(&memory, g, (xdc_ir_id)i, &proof))
+            source_value_used(g, (xdc_ir_id)i) && !source_only_argument(g, (xdc_ir_id)i) && !source_only_stored_back(&memory, g, (xdc_ir_id)i, &proof) &&
+            !source_unset_overwritten(&memory, g, (xdc_ir_id)i, &proof))
             error = "read of a stack variable that nothing has set";
     }
     xdc_memory_free(&memory);
@@ -2452,6 +2852,7 @@ static xxdecompiler_type_kind source_unsigned_kind(unsigned bits)
 {
     return bits == 8 ? XXDECOMPILER_TYPE_U1 : bits == 16 ? XXDECOMPILER_TYPE_U2 : bits == 32 ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U8;
 }
+static const char passes_variable[] = "callee ends in a function of variable arguments, which may take more of the caller's";
 #if XXDECOMPILER_ENABLE_X86
 /* The argument slots of a Microsoft x64 callee, from its own code: what the
  * body reads decides, and a register the caller handed on untouched is an
@@ -2459,6 +2860,31 @@ static xxdecompiler_type_kind source_unsigned_kind(unsigned bits)
 static bool source_eax_free(const xxdecompiler_source_function *f)
 {
     return f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS || (f->abi >= XXDECOMPILER_SOURCE_ABI_X86_CDECL && f->abi <= XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL);
+}
+/* Whether the function stores to [RSP+32], where a fifth argument goes. */
+static bool source_win64_fifth(const xxdecompiler_source_function *f)
+{
+    const xdc_x86_image body = {f->code, f->code_valid, f->code_size, f->address, 64u, false, false, false, 0};
+    uint32_t copies = 0; /* Of RSP (Clang -O0: MOV RAX, RSP; MOV [RAX + 32], ECX), in the order of the code. */
+    for (size_t at = 0; at < f->code_size;) {
+        cdisasm_instruction d;
+        const uint32_t length = xdc_x86_decode_at(&body, f->address + at, &d);
+        if (length && d.operand_count >= 2 && d.opcode[0].type == CDISASM_OPERAND_MEMORY && 
+            (d.opcode[0].base_reg == CDISASM_X86_REG_RSP || (d.opcode[0].base_reg >= CDISASM_X86_REG_RAX && d.opcode[0].base_reg <= CDISASM_X86_REG_R15 && (copies >> (d.opcode[0].base_reg - CDISASM_X86_REG_RAX) & 1))) &&
+            !d.opcode[0].index_reg && d.opcode[0].imm == 32 &&
+            d.name_id != CDISASM_X86_NAME_CMP && d.name_id != CDISASM_X86_NAME_TEST)
+            return true;
+        if (length && d.operand_count && d.opcode[0].type == CDISASM_OPERAND_REGISTER && (d.opcode[0].access & CDISASM_OPERAND_ACCESS_WRITE)) {
+            unsigned to = d.opcode[0].reg;
+            if (to >= CDISASM_X86_REG_EAX && to <= CDISASM_X86_REG_R15D) to += CDISASM_X86_REG_RAX - CDISASM_X86_REG_EAX;
+            if (to >= CDISASM_X86_REG_RAX && to <= CDISASM_X86_REG_R15) {
+                copies &= ~(UINT32_C(1) << (to - CDISASM_X86_REG_RAX));
+                if (d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && d.opcode[1].type == CDISASM_OPERAND_REGISTER && d.opcode[1].reg == CDISASM_X86_REG_RSP) copies |= UINT32_C(1) << (to - CDISASM_X86_REG_RAX);
+            }
+        }
+        at += length ? length : 1;
+    }
+    return false;
 }
 static bool source_win64_contract(const xdc_x86_image *image, uint64_t caller, uint64_t callee, const xdc_x86_callee_contract *contract, xdc_x64_call_prototype *proto,
                                   const char **problem)
@@ -2532,7 +2958,7 @@ static bool source_sysv_contract(const xdc_x86_callee_contract *contract, xdc_x6
     for (unsigned j = 0; j < 8; j++)
         if (contract->xmm_bits[j]) floats = j + 1;
     if (contract->stack_slots) integers = 6;
-    if (contract->path_lost && integers < 6 && !contract->gpr_written && !contract->xmm_written) {
+    if (contract->path_lost && ((integers < 6 && !contract->gpr_written && !contract->xmm_written) || (!contract->stack_slots && (integers == 6 || proto->integer_count == 6)))) {
         *problem = "callee jumps to code outside the image, which may take the caller's own arguments";
         return false;
     }
@@ -2566,10 +2992,198 @@ static bool source_sysv_contract(const xdc_x86_callee_contract *contract, xdc_x6
  * rewritten descriptor. Records are presentation evidence for this caller,
  * never a summary of the callee's behavior. */
 #if XXDECOMPILER_ENABLE_X86
+static uint32_t source_x86_decode(const xxdecompiler_source_function *f, size_t at, cdisasm_instruction *d);
+/* Real mode: the words pushed below the frame base (MOV BP, SP) at each
+ * instruction, over every path: 255 unknown, or 1 more than their number. */
+static bool source_real_depths(const xxdecompiler_source_function *f, unsigned char *depth)
+{
+    enum { UNKNOWN = 255 };
+    size_t *work = malloc((2 * f->code_size + 2) * sizeof(size_t)), count = 0;
+    if (!work) return false;
+    memset(depth, 0, f->code_size);
+    depth[0] = UNKNOWN;
+    work[count++] = 0;
+    while (count) {
+        const size_t at = work[--count];
+        unsigned state = depth[at];
+        cdisasm_instruction d;
+        const uint32_t length = source_x86_decode(f, at, &d);
+        if (!length) continue;
+        const cdisasm_opcode *p = d.opcode;
+        const bool first = d.operand_count && p[0].type == CDISASM_OPERAND_REGISTER, sp = first && p[0].reg == CDISASM_X86_REG_SP, bp = first && p[0].reg == CDISASM_X86_REG_BP;
+        const bool second = d.operand_count == 2 && p[1].type == CDISASM_OPERAND_REGISTER;
+        if (d.name_id == CDISASM_X86_NAME_MOV && bp && second && p[1].reg == CDISASM_X86_REG_SP) state = 1;
+        else if (d.name_id == CDISASM_X86_NAME_MOV && sp && second && p[1].reg == CDISASM_X86_REG_BP) state = depth[at] ? 1 : 0;
+        else if (d.name_id == CDISASM_X86_NAME_PUSH) state = state >= 64 ? UNKNOWN : state + 1;
+        else if (d.name_id == CDISASM_X86_NAME_POP && !bp && !sp) state = state >= 64 || state < 2 ? UNKNOWN : state - 1;
+        else if (sp || bp || d.name_id == CDISASM_X86_NAME_POP || d.name_id == CDISASM_X86_NAME_LEAVE || d.name_id == CDISASM_X86_NAME_ENTER || d.name_id == CDISASM_X86_NAME_CALL ||
+                 d.name_id == CDISASM_X86_NAME_PUSHF || d.name_id == CDISASM_X86_NAME_POPF || d.name_id == CDISASM_X86_NAME_PUSHA || d.name_id == CDISASM_X86_NAME_POPA ||
+                 d.name_id == CDISASM_X86_NAME_INT || (second && (p[1].reg == CDISASM_X86_REG_SP || p[1].reg == CDISASM_X86_REG_BP) && d.name_id == CDISASM_X86_NAME_XCHG))
+            state = UNKNOWN;
+        size_t next[2] = {at + length, SIZE_MAX};
+        if (d.name_id == CDISASM_X86_NAME_RET) next[0] = SIZE_MAX;
+        else if (d.name_id != CDISASM_X86_NAME_CALL && (d.opcode_groups & CDISASM_GROUP_JUMP)) {
+            if (d.operand_count != 1 || p[0].type != CDISASM_OPERAND_IMMEDIATE) { /* Goes anywhere. */
+                memset(depth, UNKNOWN, f->code_size);
+                break;
+            }
+            next[1] = (size_t)(p[0].imm - f->address);
+            if (d.name_id == CDISASM_X86_NAME_JMP) next[0] = SIZE_MAX;
+        }
+        for (unsigned k = 0; k < 2; k++) {
+            if (next[k] >= f->code_size) continue;
+            unsigned char *known = depth + next[k];
+            const unsigned merged = !*known || *known == state ? state : UNKNOWN;
+            if (merged == *known) continue;
+            *known = (unsigned char)merged; /* At most twice per place. */
+            work[count++] = next[k];
+        }
+    }
+    free(work);
+    return true;
+}
 static uint32_t source_x86_decode(const xxdecompiler_source_function *f, size_t at, cdisasm_instruction *d)
 {
-    const xdc_x86_image body = {f->code, f->code_valid, f->code_size, f->address, f->mode == XXDECOMPILER_X86_16 ? 16u : f->mode == XXDECOMPILER_X86_32 ? 32u : 64u, false, false, false, f->segment_base};
+    const xdc_x86_image body = {f->code, f->code_valid, f->code_size, f->address, f->mode == XXDECOMPILER_X86_16 ? 16u : f->mode == XXDECOMPILER_X86_32 ? 32u : 64u, false, false, false, f->segment_base, .cache = f->code_cache};
     return xdc_x86_decode_at(&body, f->address + at, d);
+}
+/* The instruction changes the stack pointer (a call's own push is not seen after it). */
+static bool source_x86_moves_sp(const cdisasm_instruction *d, unsigned sp_register)
+{
+    if (d->name_id == CDISASM_X86_NAME_PUSH || d->name_id == CDISASM_X86_NAME_POP || d->name_id == CDISASM_X86_NAME_LEAVE || d->name_id == CDISASM_X86_NAME_ENTER ||
+        (d->opcode_groups & (CDISASM_GROUP_CALL | CDISASM_GROUP_RETURN | CDISASM_GROUP_INTERRUPT | CDISASM_GROUP_INTERRUPT_RETURN)))
+        return true;
+    for (unsigned i = 0; i < d->operand_count; i++)
+        if (d->opcode[i].type == CDISASM_OPERAND_REGISTER && d->opcode[i].reg == sp_register && (i == 0 || (d->opcode[i].access & CDISASM_OPERAND_ACCESS_WRITE))) return true;
+    return false;
+}
+/* x86-32: ECX (bit 0) and EDX (bit 1) after this instruction hold a value
+ * that the body wrote and has not read since (bit 2 is the function's own). At a call through a pointer such
+ * a value can only be an argument (__fastcall, regparm), whatever the stack
+ * says. A read that is missed here only refuses the site. */
+static unsigned source_x86_unread(const cdisasm_instruction *d, unsigned fresh)
+{
+    /* Bit 2: straight behind a call. POP there takes an argument off the
+     * stack (the __cdecl caller's cleanup) and leaves no value of the body's. */
+    const bool behind_call = fresh & 4;
+    fresh &= 3;
+    if (d->opcode_groups & CDISASM_GROUP_CALL) return 4;
+    if (d->opcode_groups & (CDISASM_GROUP_RETURN | CDISASM_GROUP_INTERRUPT | CDISASM_GROUP_INTERRUPT_RETURN)) return 0;
+    if (behind_call && d->name_id == CDISASM_X86_NAME_POP && d->operand_count == 1 && d->opcode[0].type == CDISASM_OPERAND_REGISTER) {
+        if (d->opcode[0].reg == CDISASM_X86_REG_ECX) fresh &= ~1u;
+        if (d->opcode[0].reg == CDISASM_X86_REG_EDX) fresh &= ~2u;
+        return fresh | 4;
+    }
+    if (d->opcode_groups & CDISASM_GROUP_JUMP) {
+        /* Past a jump the next instruction is reached from elsewhere. */
+        if (!(d->opcode_groups & CDISASM_GROUP_CONDITIONAL)) return 0;
+        if (d->name_id == CDISASM_X86_NAME_JECXZ || d->name_id == CDISASM_X86_NAME_JCXZ || d->name_id == CDISASM_X86_NAME_LOOP || d->name_id == CDISASM_X86_NAME_LOOPE ||
+            d->name_id == CDISASM_X86_NAME_LOOPNE)
+            fresh &= ~1u;
+        return fresh;
+    }
+    unsigned written = 0;
+    for (unsigned i = 0; i < d->operand_count; i++) {
+        const cdisasm_opcode *o = d->opcode + i;
+        const unsigned regs[3] = {o->type == CDISASM_OPERAND_REGISTER ? o->reg : 0u, o->type == CDISASM_OPERAND_MEMORY ? o->base_reg : 0u, o->type == CDISASM_OPERAND_MEMORY ? o->index_reg : 0u};
+        for (unsigned k = 0; k < 3; k++) {
+            const unsigned r = regs[k];
+            const unsigned bit = r == CDISASM_X86_REG_ECX || r == CDISASM_X86_REG_CX || r == CDISASM_X86_REG_CL || r == CDISASM_X86_REG_CH   ? 1u
+                                 : r == CDISASM_X86_REG_EDX || r == CDISASM_X86_REG_DX || r == CDISASM_X86_REG_DL || r == CDISASM_X86_REG_DH ? 2u
+                                                                                                                                             : 0u;
+            if (!bit) continue;
+            /* The destination holds a new value after it, also where the old one went into it (ADD ECX, 4). */
+            if (k == 0 && i == 0 && d->name_id != CDISASM_X86_NAME_CMP && d->name_id != CDISASM_X86_NAME_TEST && d->name_id != CDISASM_X86_NAME_PUSH &&
+                d->name_id != CDISASM_X86_NAME_DIV && d->name_id != CDISASM_X86_NAME_IDIV && d->name_id != CDISASM_X86_NAME_MUL &&
+                !(d->name_id == CDISASM_X86_NAME_IMUL && d->operand_count == 1))
+                written |= bit;
+            else fresh &= ~bit;
+        }
+    }
+    /* Readers that do not name the register. */
+    if (d->name_id == CDISASM_X86_NAME_DIV || d->name_id == CDISASM_X86_NAME_IDIV) fresh &= ~2u;
+    if (d->opcode_flags & (CDISASM_PREFIX_REP | CDISASM_PREFIX_REPNE)) fresh &= ~1u;
+    return fresh | written;
+}
+/* Behind an indirect jump at a table that lies in the body itself: where the
+ * instructions go on. Read as instructions the table would invent some, and
+ * swallow the first real ones. Its entries end where the lowest place it leads
+ * to behind it begins. Otherwise `at`. */
+static size_t source_x86_past_table(const xxdecompiler_source_function *f, size_t at, const cdisasm_instruction *d, bool real)
+{
+    const cdisasm_opcode *o = d->opcode;
+    const size_t entry = real ? 2 : 4;
+    if (d->name_id != CDISASM_X86_NAME_JMP || d->operand_count != 1 || o->type != CDISASM_OPERAND_MEMORY || !(o->base_reg || o->index_reg)) return at;
+    const uint64_t table = real ? f->segment_base + (o->imm & 0xffff) : (o->imm & UINT32_MAX);
+    if (table < f->address + at || table - f->address > at + 16 || table - f->address >= f->code_size) return at;
+    const size_t first = (size_t)(table - f->address);
+    size_t end = f->code_size, place = first;
+    while (place + entry <= end) {
+        uint64_t target = 0;
+        for (size_t i = 0; i < entry; i++) {
+            if (f->code_valid && !f->code_valid[place + i]) return at;
+            target |= (uint64_t)f->code[place + i] << (8 * i);
+        }
+        if (real) target += f->segment_base;
+        if (target < f->address || target - f->address >= f->code_size) break;
+        const size_t to = (size_t)(target - f->address);
+        if (to >= first && to < place + entry) return at;
+        if (to >= first && to < end) end = to;
+        place += entry;
+    }
+    return place > first && end < f->code_size ? end : at;
+}
+/* x86-32: how many POP ECX or POP EDX stand in a row at `at`: MSVC removes
+ * two arguments with two of them where it optimizes for size. */
+static size_t source_x86_pops(const xxdecompiler_source_function *f, size_t at)
+{
+    size_t count = 0;
+    for (; count < 8 && at < f->code_size; count++) {
+        cdisasm_instruction d;
+        const uint32_t length = source_x86_decode(f, at, &d);
+        if (!length || d.name_id != CDISASM_X86_NAME_POP || d.opcode[0].type != CDISASM_OPERAND_REGISTER ||
+            (d.opcode[0].reg != CDISASM_X86_REG_ECX && d.opcode[0].reg != CDISASM_X86_REG_EDX))
+            break;
+        at += length;
+    }
+    return count;
+}
+/* x86-32: the caller's removal of a call's arguments where the compiler put a
+ * few instructions between (MSVC: INC ESI / ADD ESP, 4; Digital Mars: POP EDX
+ * into a register it has no value in). Slots removed; 0 when the straight line
+ * after the call ends without one, -1 when ESP changes in another way first. */
+static int source_x86_later_cleanup(const xxdecompiler_source_function *f, size_t at, unsigned sp_register)
+{
+    for (unsigned step = 0; step < 6 && at < f->code_size; step++) {
+        cdisasm_instruction d;
+        const uint32_t length = source_x86_decode(f, at, &d);
+        if (!length) return -1;
+        at += length;
+        if (d.name_id == CDISASM_X86_NAME_ADD && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == sp_register &&
+            d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE)
+            return d.opcode[1].imm && d.opcode[1].imm <= 32 && !(d.opcode[1].imm & 3) ? (int)(d.opcode[1].imm / 4) : -1;
+        if (d.name_id == CDISASM_X86_NAME_POP && d.opcode[0].type == CDISASM_OPERAND_REGISTER && (d.opcode[0].reg == CDISASM_X86_REG_ECX || d.opcode[0].reg == CDISASM_X86_REG_EDX))
+            return step ? 1 + (int)source_x86_pops(f, at) : -1; /* Directly after the call it is the caller's own rule. */
+        if (d.opcode_groups & (CDISASM_GROUP_JUMP | CDISASM_GROUP_CONDITIONAL | CDISASM_GROUP_RELATIVE_BRANCH | CDISASM_GROUP_RETURN)) return 0;
+        if (source_x86_moves_sp(&d, sp_register)) return d.name_id == CDISASM_X86_NAME_LEAVE ? 0 : -1;
+    }
+    return 0;
+}
+#endif
+#if XXDECOMPILER_ENABLE_X86
+/* The instruction names the register, in an address or outside one. */
+static bool source_x86_uses(const cdisasm_instruction *d, unsigned reg)
+{
+    for (unsigned i = 0; i < d->operand_count; i++)
+        if ((d->opcode[i].type == CDISASM_OPERAND_REGISTER && d->opcode[i].reg == reg) || (d->opcode[i].type == CDISASM_OPERAND_MEMORY && (d->opcode[i].base_reg == reg || d->opcode[i].index_reg == reg)))
+            return true;
+    return false;
+}
+/* ADD SP, n */
+static bool source_x86_releases(const cdisasm_instruction *d, unsigned sp)
+{
+    return d->name_id == CDISASM_X86_NAME_ADD && d->operand_count == 2 && d->opcode[0].type == CDISASM_OPERAND_REGISTER && d->opcode[0].reg == sp && d->opcode[1].type == CDISASM_OPERAND_IMMEDIATE &&
+           d->opcode[1].imm && !(d->opcode[1].imm & 3);
 }
 #endif
 #if XXDECOMPILER_ENABLE_ARM
@@ -2583,7 +3197,8 @@ static const char *source_a64_contract(const xdc_x86_callee_contract *contract, 
     for (unsigned j = 9; j < 16; j++)
         if (contract->complete && contract->gpr_bits[j]) return "callee takes an argument in a register no C calling convention uses";
     if (contract->stack_slots) return "callee takes arguments on the stack";
-    if (contract->path_lost && !(contract->gpr_written & ~UINT32_C(0x30000)) && !contract->xmm_written)
+    if (contract->path_lost && ((!(contract->gpr_written & ~UINT32_C(0x30000)) && !contract->xmm_written) || contract->gpr_bits[7] || contract->xmm_bits[7] || proto->integer_count == 8)) return "callee jumps to code outside the image, which may take the caller's own arguments";
+    if (contract->jumps_on && proto->integer_count == 8)
         return "callee jumps to code outside the image, which may take the caller's own arguments";
     for (unsigned j = 0; j < 8; j++) {
         if (contract->gpr_bits[j]) integers = j + 1;
@@ -2653,6 +3268,10 @@ static bool source_a32_callee(const xxdecompiler_source_function *f, const xdc_a
     unsigned integers = 0, words = 0;
     if (!xdc_arm32_callee_scan(code, (uint32_t)c->address, &contract)) {
         *problem = "callee body scan allocation";
+        return false;
+    }
+    if (contract.passes_variable) {
+        *problem = passes_variable;
         return false;
     }
     if (contract.frame_address) {
@@ -2787,6 +3406,58 @@ static bool source_risc_prototype(const xxdecompiler_source_function *f, uint64_
     return ok;
 }
 #endif
+/* A callee that jumps on through a pointer takes along what its body does not
+ * name. A floating argument register this function put a value in, and nothing
+ * used, was meant for it. */
+static const char lost_arguments[] = "callee jumps to code outside the image, which may take the caller's own arguments";
+static const char lost_floats[] = "a floating value is left in an argument register for a callee that jumps to unknown code";
+/* The direct calls of `callee` in the function, and the jumps to it, for the comment that says an
+ * argument may be missing. */
+static size_t source_direct_sites(const xxdecompiler_source_function *f, uint64_t callee, uint64_t *sites, size_t count, size_t limit)
+{
+    if (f->family == XXDECOMPILER_FAMILY_ARM) {
+        for (size_t at = 0; at + 4 <= f->code_size && count < limit; at += 4) {
+            const uint32_t word = f->code[at] | (uint32_t)f->code[at + 1] << 8 | (uint32_t)f->code[at + 2] << 16 | (uint32_t)f->code[at + 3] << 24;
+            const int64_t distance = (int64_t)((uint64_t)(word & 0x3ffffffu) << 38) >> 36;
+            if ((word >> 26 == 0x25 || word >> 26 == 5) && f->address + at + (uint64_t)distance == callee) sites[count++] = f->address + at; /* BL, B */
+        }
+        return count;
+    }
+#if XXDECOMPILER_ENABLE_X86
+    for (size_t at = 0; at < f->code_size && count < limit;) {
+        cdisasm_instruction d;
+        const uint32_t length = source_x86_decode(f, at, &d);
+        if (length == 5 && (f->code[at] == 0xe8 || f->code[at] == 0xe9) &&
+            f->address + at + 5 + (uint64_t)(int64_t)(int32_t)(f->code[at + 1] | (uint32_t)f->code[at + 2] << 8 | (uint32_t)f->code[at + 3] << 16 | (uint32_t)f->code[at + 4] << 24) == callee)
+            sites[count++] = f->address + at;
+        at += length ? length : 1;
+    }
+#endif
+    return count;
+}
+bool xxdecompiler_prototype_body_is_variadic(const xxdecompiler_source_function *f, uint64_t address)
+{
+    xdc_x86_callee_contract contract = {0};
+    bool ok = false;
+    if (!f || !f->image_code) return false;
+#if XXDECOMPILER_ENABLE_X86
+    if (f->family == XXDECOMPILER_FAMILY_X86 && (f->mode == XXDECOMPILER_X86_32 || f->mode == XXDECOMPILER_X86_64)) {
+        const bool sysv = f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV;
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, f->mode == XXDECOMPILER_X86_32 ? 32u : 64u, false, source_eax_free(f) || sysv, sysv};
+        ok = xdc_x86_callee_scan(&image, address, &contract);
+    }
+#endif
+#if XXDECOMPILER_ENABLE_ARM
+    if (f->family == XXDECOMPILER_FAMILY_ARM && f->mode == XXDECOMPILER_ARM_64) {
+        const xdc_arm64_code image = {f->image_code, f->image_valid, f->image_size, f->image_address, f->readonly_regions, f->readonly_count};
+        ok = xdc_arm64_callee_scan(&image, address, &contract);
+    } else if (f->family == XXDECOMPILER_FAMILY_ARM) {
+        const xdc_arm32_code code = source_a32_code(f);
+        ok = address <= UINT32_MAX && xdc_arm32_callee_scan(&code, (uint32_t)address, &contract);
+    }
+#endif
+    return ok && contract.frame_address;
+}
 static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r)
 {
     if (f->callee_count > 64 || (f->callee_count && !f->callees))
@@ -2810,6 +3481,8 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
     uint64_t targets[64];
     size_t target_count = 0;
     const char *problem = NULL;
+    uint64_t passed_on[64]; /* Direct calls whose callee may take more than its body shows. */
+    size_t passed_on_count = 0;
     uint64_t call_returns[64];
     size_t call_return_count = f->flow_override_count <= 64 ? f->flow_override_count : 0;
     for (size_t i = 0; i < call_return_count; i++) call_returns[i] = f->flow_overrides[i].address;
@@ -2843,10 +3516,16 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
           : a64 ? xdc_a64_direct_call_targets(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem)
           : a32 ? xdc_a32_direct_call_targets(f->code, f->code_valid, f->code_size, (uint32_t)f->address, f->mode, call_returns, call_return_count, targets, 64,
                                               &target_count, &problem)
-          : real ? xdc_x86_real_direct_call_targets(f->segment_base, f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem)
-          : x86 ? xdc_x86_direct_call_targets(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem)
-                : xdc_x64_direct_call_targets(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem)))
+          : real ? xdc_x86_real_direct_call_targets(f->segment_base, f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem, f->code_cache)
+          : x86 ? xdc_x86_direct_call_targets(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem, f->code_cache)
+                : xdc_x64_direct_call_targets(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem, f->code_cache)))
         return source_error(r, XXDECOMPILER_UNSUPPORTED, "calls", "missing-prototype", problem ? problem : "direct call target scan");
+    if (f->infer_unknown_callees && x86 && !real && f->msvc_c && f->image_code) {
+        /* Code this function jumps into in another calls functions as well. */
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, 32, false, false, false, 0, false};
+        if (!xdc_x86_shared_end_calls(&image, f->address, f->code_size, targets, 64, &target_count))
+            return source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "validation", "resource-limit", "shared code scan allocation");
+    }
     if (f->excluded_callee_count > 64 || (f->excluded_callee_count && !f->excluded_callees))
         return source_error(r, XXDECOMPILER_INVALID_ARGUMENT, "validation", "metadata", "invalid excluded callee list");
     size_t total = f->callee_count;
@@ -2922,9 +3601,30 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                     problem = "callee body scan allocation";
                     break;
                 }
+                if (contract.passes_variable) {
+                    problem = passes_variable;
+                    break;
+                }
                 problem = risc && risc->pairs ? source_o32_contract(&contract, &proto, vectors, &vector_count, &float_result)
                                               : source_a64_contract(&contract, &proto, vectors, &vector_count, &float_result);
                 if (problem) break;
+                if ((contract.jumps_on || contract.path_lost) && callees[i].address != f->address) {
+                    xdc_risc_site left = {0};
+                    xdc_risc_image own;
+                    bool ok = true;
+                    if (risc) {
+                        ok = source_risc_image(f, &own) && xdc_risc_site_at(&own, f->address, callees[i].address, &left);
+                        xdc_risc_image_free(&own);
+                    } else ok = xdc_arm64_site_scan(&image, f->address, callees[i].address, &left);
+                    if (!ok) problem = "call site scan allocation";
+                    else if (left.reached && left.floats >> vector_count) problem = lost_floats;
+                    bool prepared = false;
+                    for (unsigned j = 0; j < 8; j++) prepared = prepared || left.bits[j] || contract.gpr_bits[j];
+                    /* No integer argument either: nothing says that it takes none at all. */
+                    if (!problem && left.reached && !vector_count && left.own_floats & 1 && !prepared) problem = lost_arguments;
+                    if (problem) break;
+                    if (!risc && left.reached && !vector_count && left.own_floats & 1) passed_on_count = source_direct_sites(f, callees[i].address, passed_on, passed_on_count, 64);
+                }
                 if (contract.complete) {
                     for (unsigned j = 0; j < (risc ? 30u : 19u); j++)
                         if (!(contract.gpr_written >> j & 1)) callees[i].clobbered_registers &= ~(UINT64_C(1) << j);
@@ -3045,10 +3745,24 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         /* The callee's own code, when the image has it. */
         xdc_x86_callee_contract contract = {0};
         bool body = f->image_code && callees[i].address >= f->image_address && callees[i].address - f->image_address < f->image_size;
-        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : x86 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base};
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : x86 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL, .cache = f->code_cache};
         if (body && !xdc_x86_callee_scan(&image, callees[i].address, &contract)) {
             problem = "callee body scan allocation";
             break;
+        }
+        if (contract.passes_variable) {
+            problem = passes_variable;
+            break;
+        }
+        if (body && f->msvc_c && contract.frame_address && !real) {
+            /* The check of the stack cookie takes ECX only; what reports a
+             * failure, and never returns, looks at the whole frame. */
+            uint64_t variable = 0, check = 0;
+            if (!xdc_x86_cookie(&image, f->address, &variable, &check)) {
+                problem = "callee body scan allocation";
+                break;
+            }
+            if (check == callees[i].address) contract.frame_address = false;
         }
         /* The compiler keeps values in volatile registers across a call of a
          * function it has seen not to write them. */
@@ -3060,9 +3774,9 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         if (x86) {
             xdc_x86_call_prototype proto;
             if (!(real ? xdc_x86_real_infer_call_prototype(f->segment_base, f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address,
-                                                           return_bits, &proto, &problem)
+                                                           return_bits, &proto, &problem, f->code_cache)
                        : xdc_x86_infer_call_prototype(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address, return_bits, &proto,
-                                                      &problem)))
+                                                      &problem, f->code_cache)))
                 break;
             /* The result is AX, or DX:AX where the callee's body leaves both. */
             if (real && proto.return_bits > 16) proto.return_bits = 16;
@@ -3074,14 +3788,35 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 problem = "x86-32 call arguments are not contiguous stack slots";
                 break;
             }
+            /* What a body that keeps the address of its arguments takes, only
+             * the call sites say: all of them have to say it. */
+            if (body && !real && f->msvc_c && contract.frame_address && !(contract.stack_pop_known && contract.stack_pop) && proto.uncounted) {
+                problem = "variadic callee";
+                break;
+            }
             unsigned registers[4] = {0}, register_total = 0, register_limit;
             /* GCC gives a function only this file calls its arguments in EAX,
              * EDX and ECX, whatever convention the program is compiled with. */
-            const bool regparm = !real && body && f->msvc_c && contract.complete && contract.gpr_bits[0] && !contract.gpr_bits[3] && !contract.stack_pop &&
-                                 (f->abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC || f->abi == XXDECOMPILER_SOURCE_ABI_X86_STDCALL || f->abi == XXDECOMPILER_SOURCE_ABI_X86_CDECL);
-            const xxdecompiler_source_abi callee_abi = regparm ? XXDECOMPILER_SOURCE_ABI_X86_BORLAND : f->abi;
+            const bool regparm = !real && body && f->msvc_c &&
+                                 (((contract.complete || (!contract.path_lost && !contract.stack_open) || (contract.fresh_gpr & 1)) && source_x86_regparm(f->abi, &contract)) ||
+                                  (contract.complete && f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL && contract.gpr_bits[0] && !contract.gpr_bits[3] && !contract.stack_pop));
+            /* Watcom's library keeps its own convention in a program compiled
+             * with another: a body that takes EAX and EBX is of no other. */
+            bool watcall = false;
+            if (!real && body && f->msvc_c && contract.gpr_bits[0] && contract.gpr_bits[3] &&
+                (f->abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC || f->abi == XXDECOMPILER_SOURCE_ABI_X86_STDCALL || f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL)) {
+                xdc_x86_image own_convention = image;
+                xdc_x86_callee_contract read = {0};
+                own_convention.saves = true;
+                if (!xdc_x86_callee_scan(&own_convention, callees[i].address, &read)) {
+                    problem = "callee body scan allocation";
+                    break;
+                }
+                if (read.complete && read.gpr_bits[0] && read.gpr_bits[3]) watcall = true, contract = read;
+            }
+            const xxdecompiler_source_abi callee_abi = watcall ? XXDECOMPILER_SOURCE_ABI_X86_WATCOM : regparm ? XXDECOMPILER_SOURCE_ABI_X86_BORLAND : f->abi;
             const unsigned *const register_order = source_x86_registers(callee_abi, &register_limit);
-            bool float_result = false;
+            bool float_result = false, in_esi = false;
             unsigned vectors = 0;
             if (body) {
                 const bool vectorcall = f->abi == XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL;
@@ -3101,25 +3836,57 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 static const uint8_t tcc_prologue[5] = {0x55, 0x89, 0xe5, 0x81, 0xec};
                 const uint64_t callee_at = callees[i].address - f->image_address;
                 const bool tcc_callee = f->image_size - callee_at >= sizeof(tcc_prologue) && !memcmp(f->image_code + callee_at, tcc_prologue, sizeof(tcc_prologue));
+                in_esi = !real && f->msvc_c && source_x86_takes_esi(callee_abi, &contract);
+                if (in_esi && (contract.gpr_written >> SOURCE_X86_ESI & 1)) callees[i].clobbered_registers |= UINT64_C(1) << SOURCE_X86_ESI;
                 for (unsigned j = 0; j < 8; j++)
-                    if ((contract.complete || tcc_callee) && contract.gpr_bits[j] && !source_x86_is_argument(callee_abi, j)) problem = "callee takes an argument in a register no C calling convention uses";
+                    if ((contract.complete || tcc_callee) && contract.gpr_bits[j] && !source_x86_is_argument(callee_abi, j) && !(j == SOURCE_X86_ESI && in_esi)) problem = "callee takes an argument in a register no C calling convention uses";
+                /* Read whole or not, it takes something in EAX. */
+                if (f->msvc_c && !real && !tcc_callee && !contract.complete && contract.gpr_bits[0] && !callees[i].runtime_helper && !source_x86_is_argument(callee_abi, 0)) {
+                    /* The check of the stack cookie is no call of the C; what
+                     * reports a mismatch (Visual C++ 2008) saves every register. */
+                    uint64_t variable = 0, check = 0;
+                    if (!xdc_x86_cookie(&image, f->address, &variable, &check) || check != callees[i].address) problem = "callee takes an argument in a register no C calling convention uses";
+                }
                 if (problem) break;
                 for (unsigned j = 0; j < register_limit; j++) registers[j] = contract.gpr_bits[register_order[j]];
                 /* What the walk could not see may read ECX or EDX -- but not in
                  * a callee that leaves its stack arguments to the caller: only
                  * __cdecl does, and it takes no register. */
-                const bool leaves_arguments = contract.returns && contract.stack_pop_known && !contract.stack_pop && contract.stack_slots;
+                const bool leaves_arguments = contract.returns && contract.stack_pop_known && !contract.stack_pop &&
+                                              (contract.stack_slots || (contract.frame_address && !real && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM));
                 if (f->msvc_c && !contract.complete && !leaves_arguments && !callees[i].runtime_helper && register_limit > 2) {
                     unsigned held[16], held_xmm[16];
                     if (!xdc_x86_written_before(&image, f->address, callees[i].address, held, held_xmm)) problem = "callee body scan allocation";
-                    for (unsigned j = 0; !problem && j < register_limit; j++)
-                        if (held[register_order[j]] && !registers[j]) problem = "callee may take a register argument its readable code does not show";
+                    /* What the site wrote and the callee may read unseen goes
+                     * with the call: what one passes beyond what is read
+                     * changes nothing. A register nothing unseen reads is no
+                     * argument. */
+                    for (unsigned j = 0; !problem && j < register_limit; j++) {
+                        const unsigned at = register_order[j];
+                        if (!held[at] || registers[j] || !(contract.open_gpr >> at & 1)) continue;
+                        if (held[at] < slot_bytes * 8) problem = "callee may take a register argument its readable code does not show";
+                        registers[j] = contract.gpr_bits[at] = slot_bytes * 8;
+                    }
                     if (problem) break;
                 } else if (f->msvc_c && !contract.complete && !leaves_arguments && !callees[i].runtime_helper && (!registers[0] || !registers[1])) {
                     unsigned held[16], held_xmm[16];
                     if (!xdc_x86_written_before(&image, f->address, callees[i].address, held, held_xmm)) problem = "callee body scan allocation";
-                    else if (f->abi != XXDECOMPILER_SOURCE_ABI_X86_MSVC && f->abi != XXDECOMPILER_SOURCE_ABI_X86_STDCALL && ((held[1] && !registers[0]) || (held[2] && !registers[1])))
-                        problem = "callee may take a register argument its readable code does not show";
+                    else {
+                        /* A callee that takes one register: the site's other
+                         * one goes with it, as above. */
+                        /* No result comes in ECX: what an earlier call left there on every path is nothing to pass, and
+                         * without it neither is EDX, which only takes what comes after ECX. */
+                        xdc_x86_leftovers left = {0};
+                        if (!registers[0] && (held[1] || held[2]) && !xdc_x86_leftovers_at(&image, f->address, callees[i].address, &left)) problem = "callee body scan allocation";
+                        if (left.complete && (left.gpr >> 1 & 1)) held[1] = 0;
+                        if (left.complete && !held[1] && !registers[0] && (left.gpr >> 2 & 1)) held[2] = 0;
+                        const bool open_first = held[1] && !registers[0] && (contract.open_gpr >> 1 & 1), open_second = held[2] && !registers[1] && (contract.open_gpr >> 2 & 1);
+                        const bool declared = f->abi != XXDECOMPILER_SOURCE_ABI_X86_MSVC && f->abi != XXDECOMPILER_SOURCE_ABI_X86_STDCALL;
+                        if (problem) break;
+                        if (registers[0] && open_second) registers[1] = 32, contract.gpr_bits[2] = 32;
+                        else if ((open_first || open_second) && (declared || (contract.path_lost && !registers[0] && !registers[1] && !contract.stack_slots && !contract.stack_pop)))
+                            problem = "callee may take a register argument its readable code does not show";
+                    }
                     if (problem) break;
                 }
                 /* A skipped register argument keeps its register. */
@@ -3132,7 +3899,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                     problem = "callee takes an argument in a register no C calling convention uses";
                     break;
                 }
-                if (f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && contract.complete) {
+                if (callee_abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && contract.complete) {
                     /* What Watcom's callee takes no argument in it preserves:
                      * the registers its prologue saves come back. */
                     uint64_t at = callees[i].address - f->image_address + xdc_x86_stack_check(&image, callees[i].address);
@@ -3144,6 +3911,16 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                         if (contract.gpr_written >> register_order[j] & 1 && contract.gpr_bits[register_order[j]]) callees[i].clobbered_registers |= UINT64_C(1) << register_order[j];
                     /* EDX read after the call is then the caller's own. */
                     if (!real && !(callees[i].clobbered_registers >> 2 & 1) && contract.result_bits < 64 && proto.return_bits > 32) proto.return_bits = 32;
+                }
+                /* Of a body not read whole only that is known to come back
+                 * which is no argument and nothing unseen may take for one. */
+                if (f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !real) {
+                    for (unsigned j = 1; j < 4; j++) {
+                        if (!(contract.gpr_changed >> j & 1)) callees[i].clobbered_registers &= ~(UINT64_C(1) << j);
+                        else if (!contract.complete && (contract.gpr_bits[j] || contract.open_gpr >> j & 1)) callees[i].clobbered_registers |= UINT64_C(1) << j;
+                    }
+                    /* EDX read after the call is then the caller's own, as above. */
+                    if (!(callees[i].clobbered_registers >> 2 & 1) && contract.result_bits < 64 && proto.return_bits > 32) proto.return_bits = 32;
                 }
                 /* Real mode: a body that removes fewer words than it reads
                  * works on its caller's stack (the long helpers of a stack
@@ -3159,7 +3936,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 if (contract.stack_pop_known && contract.stack_pop) {
                     proto.integer_count = contract.stack_pop / slot_bytes;
                     callees[i].stack_pop = contract.stack_pop;
-                } else if (contract.complete) proto.integer_count = contract.stack_slots;
+                } else if (contract.complete || (f->msvc_c && !real && contract.stack_pop_known && !contract.stack_open && !contract.frame_address)) proto.integer_count = contract.stack_slots;
                 else if (contract.stack_slots > proto.integer_count) proto.integer_count = contract.stack_slots;
                 float_result = contract.returns && (contract.x87_result == 1 || callees[i].xmm_result);
                 /* EDX the body never changes is, after the call, the caller's own. */
@@ -3174,12 +3951,16 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 problem = "callee returns a structure in memory";
                 break;
             }
-            if (register_limit > 2 && register_total < register_limit && proto.integer_count) {
-                /* Its __fastcall text would put these words in registers. */
+            /* Its arguments all on the stack and left there: __cdecl in a program of a register convention. */
+            const bool plain = !real && body && f->msvc_c && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !register_total && contract.returns && contract.stack_pop_known && !contract.stack_pop &&
+                               (contract.stack_slots || contract.frame_address);
+            if (register_limit > 2 && register_total && register_total < register_limit && proto.integer_count && !plain && !callees[i].runtime_helper) {
+                /* Its __fastcall text would put these words in registers (that
+                 * of a function that takes nothing in one is __stdcall). */
                 problem = "callee takes a stack argument with argument registers to spare";
                 break;
             }
-            if (proto.integer_count + register_total + vectors > 8) {
+            if (proto.integer_count + register_total + vectors + in_esi > 8) {
                 problem = "inferred callee prototype exceeds eight arguments";
                 break;
             }
@@ -3188,6 +3969,10 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
             record->address = callees[i].address;
             record->descriptor_index = synthesized ? SIZE_MAX : i;
             record->signature.model = XXDECOMPILER_SOURCE_INFERENCE_X86_CDECL_V1;
+            if (in_esi) {
+                parameters[i][n].register_index = SOURCE_X86_ESI;
+                parameters[i][n++].type.kind = XXDECOMPILER_TYPE_U4;
+            }
             for (unsigned j = 0; j < vectors; j++) {
                 parameters[i][n].register_index = XXDECOMPILER_SOURCE_X64_XMM0 + j;
                 parameters[i][n++].type.kind = contract.xmm_bits[j] == 32 ? XXDECOMPILER_TYPE_F4 : XXDECOMPILER_TYPE_F8;
@@ -3217,12 +4002,45 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         xdc_x64_call_prototype proto;
         bool microsoft = f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
         if (!xdc_x64_infer_call_prototype(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address, return_bits, floating,
-                                          parameter_bits, microsoft, stated, stated_count, &proto, &problem))
+                                          parameter_bits, microsoft, stated, stated_count, &proto, &problem, f->code_cache))
             break;
+        if (body && microsoft && f->msvc_c && contract.frame_address && source_win64_fifth(f)) {
+            /* How many of the words on the stack are its arguments does not show. */
+            problem = "variadic callee";
+            break;
+        }
+        if (body && microsoft && f->msvc_c && contract.path_lost && !contract.stack_slots && proto.slot_count == 4 && source_win64_fifth(f)) {
+            /* A jump hands the words on the stack on as well. */
+            problem = "callee jumps to code outside the image, which may take the caller's own arguments";
+            break;
+        }
         if (body && microsoft && !source_win64_contract(&image, f->address, callees[i].address, &contract, &proto, &problem)) break;
         const bool contracted = body && f->msvc_c && !microsoft;
         unsigned sysv_slots = 0;
         if (contracted && !source_sysv_contract(&contract, &proto, &sysv_slots, &problem)) break;
+        if (body && f->msvc_c && contract.path_lost && callees[i].address != f->address) {
+            unsigned gpr[16], xmm[16];
+            xdc_x86_leftovers left = {0};
+            if (!xdc_x86_written_before(&image, f->address, callees[i].address, gpr, xmm) || !xdc_x86_leftovers_at(&image, f->address, callees[i].address, &left)) {
+                problem = "call site scan allocation";
+                break;
+            }
+            static const unsigned general[6] = {7, 6, 2, 1, 8, 9}, slots[4] = {1, 2, 8, 9};
+            bool own = false, prepared = false;
+            for (unsigned j = 0; j < (microsoft ? 4u : 6u); j++) {
+                const unsigned reg = microsoft ? slots[j] : general[j];
+                prepared = prepared || contract.gpr_bits[reg] || (gpr[reg] && !(left.gpr >> reg & 1));
+            }
+            for (unsigned j = 0; !problem && j < (microsoft ? 4u : 8u); j++) {
+                if (microsoft ? j < proto.slot_count && (proto.slot_float[j] || gpr[slots[j]]) : j < proto.float_count) continue;
+                if (xmm[j] && !(left.xmm >> j & 1)) problem = lost_floats;
+                own = own || ((microsoft || !j) && left.own_xmm >> j & 1);
+            }
+            /* No integer argument either: nothing says that it takes none at all. */
+            if (!problem && own && !prepared) problem = lost_arguments;
+            if (problem) break;
+            if (own) passed_on_count = source_direct_sites(f, callees[i].address, passed_on, passed_on_count, 64);
+        }
         /* RAX read after the call is the caller's own. */
         if (body && f->msvc_c && contract.complete && !(contract.gpr_written & 1) && !contract.result_bits && !proto.return_float) proto.return_bits = 0;
         /* So is XMM0 where the callee never writes it. */
@@ -3249,6 +4067,10 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 if (proto.slot_pointer[j]) parameters[i][n].type = (xxdecompiler_source_type){XXDECOMPILER_TYPE_VOID, true, XXDECOMPILER_TYPE_VOID, 0};
                 else parameters[i][n].type.kind = source_unsigned_kind(proto.slot_bits[j]);
             }
+        }
+        if (body && microsoft && f->msvc_c && proto.slot_count == 4 && contract.stack_slots > 4) {
+            problem = "inferred callee prototype exceeds eight arguments";
+            break;
         }
         for (unsigned j = 0; body && microsoft && proto.slot_count == 4 && j < contract.stack_slots && n < 8; j++, n++) {
             parameters[i][n].register_index = XXDECOMPILER_SOURCE_X64_STACK0 + 4 + j;
@@ -3298,8 +4120,12 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
     xxdecompiler_source_indirect_call sites[64];
     xxdecompiler_source_parameter site_parameters[64][8];
     size_t site_count = 0;
+    /* The sites where a floating argument register still holds what this
+     * function was given: machine code alone does not say whether the call
+     * passes it on, so the output does. */
+    uint64_t assumed = 0;
 #if XXDECOMPILER_ENABLE_ARM
-    if (!problem && risc && !f->indirect_call_count) {
+    if (!problem && risc && (!f->indirect_call_count || f->indirect_calls_partial)) {
         /* As for ARM64 below: every position the site does not show to be a
          * leftover is passed. */
         xdc_risc_image image;
@@ -3314,6 +4140,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 break;
             }
             if (!left.reached || left.floats) continue;
+            if (left.own_floats & 1) assumed |= UINT64_C(1) << site_count;
             size_t n = 0;
             for (; n < risc->arguments && n < 8 && n != found[i].slot; n++) {
                 site_parameters[site_count][n].register_index = (unsigned)n;
@@ -3321,12 +4148,12 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 if (left.frame >> n & 1) site_parameters[site_count][n].type = (xxdecompiler_source_type){XXDECOMPILER_TYPE_VOID, true, XXDECOMPILER_TYPE_VOID, 0};
                 site_parameters[site_count][n].name = NULL;
             }
-            while (n && (left.left | left.spoiled) >> (n - 1) & 1) n--;
+            while (n && (left.left | left.spoiled | left.cycle) >> (n - 1) & 1) n--;
             sites[site_count] = (xxdecompiler_source_indirect_call){found[i].address, n ? site_parameters[site_count] : NULL, n, {image.bits == 32 ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U8, false, XXDECOMPILER_TYPE_VOID, 0}};
             site_count++;
         }
         xdc_risc_image_free(&image);
-    } else if (!problem && a32c && !f->indirect_call_count) {
+    } else if (!problem && a32c && (!f->indirect_call_count || f->indirect_calls_partial)) {
         /* The same for 32 bits; the words the site leaves at its stack
          * pointer are arguments too. */
         for (size_t k = 0; !problem && k < a32_calls.indirect_count; k++) {
@@ -3337,6 +4164,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 break;
             }
             if (!left.reached || left.floats || call->words > 4) continue; /* No single reading. */
+            if (left.own_floats & 1) assumed |= UINT64_C(1) << site_count;
             size_t n = 0;
             /* Behind a register that holds the target come no others. */
             for (; n < 4u + call->words && n != call->target; n++)
@@ -3346,7 +4174,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 if (left.lost >> j & 1) n = j;
             sites[site_count++] = (xxdecompiler_source_indirect_call){call->address, n ? site_parameters[site_count] : NULL, n, {XXDECOMPILER_TYPE_U4, false, XXDECOMPILER_TYPE_VOID, 0}};
         }
-    } else if (!problem && a64 && f->msvc_c && f->image_code && !f->indirect_call_count) {
+    } else if (!problem && a64 && f->msvc_c && f->image_code && (!f->indirect_call_count || f->indirect_calls_partial)) {
         /* A register the caller passes straight through leaves no trace at
          * the site, so every position is passed; one the callee does not
          * take is ignored by it. The register holding the target is none. */
@@ -3368,19 +4196,20 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 break;
             }
             if (!left.reached || left.floats) continue; /* Another body's, or no single reading. */
+            if (left.own_floats & 1) assumed |= UINT64_C(1) << site_count;
             size_t n = 0;
             for (; n < 8 && n != target; n++) {
                 site_parameters[site_count][n].register_index = (unsigned)n;
                 site_parameters[site_count][n].type = (xxdecompiler_source_type){left.bits[n] && left.bits[n] <= 32 ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U8, false, XXDECOMPILER_TYPE_VOID, 0};
                 site_parameters[site_count][n].name = NULL;
             }
-            while (n && left.left >> (n - 1) & 1) n--;
+            while (n && (left.left | left.cycle) >> (n - 1) & 1) n--;
             sites[site_count] = (xxdecompiler_source_indirect_call){f->address + at, n ? site_parameters[site_count] : NULL, n, {XXDECOMPILER_TYPE_U8, false, XXDECOMPILER_TYPE_VOID, 0}};
             site_count++;
         }
     } else
 #endif
-    if (!problem && a64 && f->dialect == XXDECOMPILER_SOURCE_DISPLAY && !f->indirect_call_count) {
+    if (!problem && a64 && f->dialect == XXDECOMPILER_SOURCE_DISPLAY && (!f->indirect_call_count || f->indirect_calls_partial)) {
         uint64_t found[64];
         size_t found_count = 0;
         if (!xdc_a64_indirect_call_sites(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, found, 64, &found_count, &problem))
@@ -3412,9 +4241,37 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
      * passed: one the callee does not take is ignored by it. */
     size_t pushed = 0; /* Since the last call, in address order. */
     uint64_t filled = 0; /* Slots above ESP written since then: not mere room. */
-    bool room = false;
+    /* 32-bit Watcom: pushes in a row, registers pushed so far, and whether
+     * something since the last call was pushed that is no register's save. */
+    const bool watcom = x86 && !real && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && f->image_code;
+    const xdc_x86_image watcom_image = {f->image_code, f->image_valid, f->image_size, f->image_address, 32, true, false, false, 0};
+    xdc_x86_callee_contract watcom_own = {0};
+    size_t push_run = 0; /* None of them read again by the body. */
+    uint32_t pushed_registers = 0;
+    bool pushed_value = false;
+    /* __fastcall: ECX and EDX, read off the site the same way. */
+    const bool fastcall = x86 && !real && f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL && f->image_code && f->msvc_c;
+    if (!problem && fastcall) {
+        xdc_x86_image image = watcom_image;
+        image.saves = false;
+        if (!xdc_x86_callee_scan(&image, f->address, &watcom_own)) problem = "call site scan allocation";
+    }
+    if (!problem && watcom && !xdc_x86_callee_scan(&watcom_image, f->address, &watcom_own)) problem = "call site scan allocation";
+    uint64_t moved = 0;  /* The same, by MOV alone and with ESP unchanged since. */
+    bool room = false, area = false; /* area: SUB ESP made the frame and nothing was pushed or removed since. */
+    unsigned unread = 0; /* ECX, EDX: see source_x86_unread. */
+    /* x86-32: the words pushed and not yet removed, in address order; 1 for
+     * PUSH ECX before anything wrote ECX, 2 once the body reaches that word as
+     * memory through ESP or EBP: then it is room for a local (MSVC's frame of
+     * one word, released by POP ECX) and no argument, which the caller does
+     * not address. Left at 1 it is the body's own ECX argument passed on. */
+    unsigned char words[64];
+    size_t word_count = 0, bp_words = SIZE_MAX; /* bp_words: the count at MOV EBP,ESP. */
+    bool words_known = true, cx_written = false, hidden = false;
+    uint64_t hidden_at = 0;
+    size_t hidden_mark = 0;
     const unsigned sp_register = real ? CDISASM_X86_REG_SP : CDISASM_X86_REG_ESP, cx_register = real ? CDISASM_X86_REG_CX : CDISASM_X86_REG_ECX;
-    if (!problem && !a64 && !a32 && f->msvc_c && f->dialect == XXDECOMPILER_SOURCE_DISPLAY && !f->indirect_call_count)
+    if (!problem && !a64 && !a32 && f->msvc_c && f->dialect == XXDECOMPILER_SOURCE_DISPLAY && (!f->indirect_call_count || f->indirect_calls_partial))
         for (size_t at = 0; !problem && at < f->code_size && site_count < 64;) {
             cdisasm_instruction d;
             uint32_t length = source_x86_decode(f, at, &d);
@@ -3424,12 +4281,84 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
             }
             const uint64_t address = f->address + at;
             at += length;
+            if (x86) at = source_x86_past_table(f, at, &d, real);
             const size_t pushed_before = pushed;
             const uint64_t filled_before = filled;
-            const bool room_before = room;
+            const bool room_before = room, value_before = pushed_value;
+            const size_t run_before = push_run;
+            if (d.name_id == CDISASM_X86_NAME_PUSH) {
+                const unsigned r = d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg >= CDISASM_X86_REG_EAX && d.opcode[0].reg <= CDISASM_X86_REG_EDI ? d.opcode[0].reg - CDISASM_X86_REG_EAX : 8;
+                push_run++;
+                if (r == 8 || pushed_registers >> r & 1 || r == 4 || (watcom ? r < 4 && !(watcom_own.saved >> r & 1) : r < 3)) pushed_value = true;
+                else pushed_registers |= UINT32_C(1) << r;
+            } else if (d.name_id == CDISASM_X86_NAME_CALL) push_run = 0, pushed_value = false;
+            else if ((d.opcode_groups & CDISASM_GROUP_JUMP) || source_x86_uses(&d, sp_register)) push_run = 0;
+            const uint64_t moved_before = moved;
+            const bool area_before = area;
+            /* x86-32: a register took ESP's value or an address above it since
+             * the last call (Clang without optimization: MOV ECX,ESP; MOV
+             * [ECX],EDX), so words may be written there that the scan of
+             * [ESP+k] does not see. */
+            /* hidden_at: how far above the top of the stack at the call the
+             * lowest such address is; pushes after it move it up. */
+            const bool hidden_before = hidden;
+            const uint64_t hidden_distance = hidden_at + (pushed >= hidden_mark ? pushed - hidden_mark : 0);
+            if (x86 && !real && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg != CDISASM_X86_REG_EBP && d.opcode[0].reg != CDISASM_X86_REG_ESP &&
+                ((d.name_id == CDISASM_X86_NAME_MOV && d.opcode[1].type == CDISASM_OPERAND_REGISTER && d.opcode[1].reg == CDISASM_X86_REG_ESP) ||
+                 (d.name_id == CDISASM_X86_NAME_LEA && d.opcode[1].type == CDISASM_OPERAND_MEMORY && d.opcode[1].base_reg == CDISASM_X86_REG_ESP))) {
+                const uint64_t above = d.name_id == CDISASM_X86_NAME_MOV || d.opcode[1].index_reg ? 0 : (uint64_t)d.opcode[1].imm & UINT32_MAX;
+                if (!hidden || above < hidden_distance) hidden_at = above, hidden_mark = pushed;
+                hidden = true;
+            }
+            if (d.name_id == CDISASM_X86_NAME_CALL) hidden = false;
+            /* The call's own operand is a read (CALL ECX, CALL [EDX + 4]). */
+            cdisasm_instruction no_call = d;
+            if (d.name_id == CDISASM_X86_NAME_CALL) no_call.opcode_groups &= ~(uint32_t)CDISASM_GROUP_CALL, no_call.name_id = CDISASM_X86_NAME_CMP;
+            const unsigned unread_before = x86 && !real ? source_x86_unread(&no_call, unread) & 3 : 0;
+            const size_t word_count_before = word_count;
+            if (x86 && !real) {
+                size_t add = 0, drop = 0;
+                for (unsigned o = 0; o < d.operand_count && o < 3; o++) {
+                    if (d.opcode[o].type != CDISASM_OPERAND_MEMORY) continue;
+                    const int32_t disp = (int32_t)(uint32_t)d.opcode[o].imm;
+                    size_t word = SIZE_MAX;
+                    if (d.opcode[o].base_reg == CDISASM_X86_REG_ESP && disp >= 0 && (size_t)disp / 4 < word_count) word = word_count - 1 - (size_t)disp / 4;
+                    else if (d.opcode[o].base_reg == CDISASM_X86_REG_EBP && bp_words != SIZE_MAX && disp < 0 && bp_words + (size_t)(-(int64_t)disp + 3) / 4 - 1 < word_count)
+                        word = bp_words + (size_t)(-(int64_t)disp + 3) / 4 - 1;
+                    if (d.opcode[o].index_reg && (d.opcode[o].base_reg == CDISASM_X86_REG_ESP || d.opcode[o].base_reg == CDISASM_X86_REG_EBP)) {
+                        for (size_t j = 0; j < word_count; j++) /* An indexed local: any of them. */
+                            if (words[j] == 1) words[j] = 2;
+                    } else if (word != SIZE_MAX && (words[word] == 1 || (words[word] == 3 && d.opcode[o].base_reg == CDISASM_X86_REG_EBP))) words[word] = 2;
+                }
+                if (d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == CDISASM_X86_REG_EBP)
+                    bp_words = d.opcode[1].type == CDISASM_OPERAND_REGISTER && d.opcode[1].reg == CDISASM_X86_REG_ESP ? word_count : SIZE_MAX;
+                if (d.name_id == CDISASM_X86_NAME_PUSH) add = 1;
+                else if (d.name_id == CDISASM_X86_NAME_POP) drop = 1;
+                else if ((d.name_id == CDISASM_X86_NAME_SUB || d.name_id == CDISASM_X86_NAME_ADD) && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER &&
+                         d.opcode[0].reg == sp_register && d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE && !(d.opcode[1].imm & 3) && (int32_t)(uint32_t)d.opcode[1].imm > -256 && (int32_t)(uint32_t)d.opcode[1].imm < 256) {
+                    /* Borland makes its room with ADD ESP, -8. */
+                    const int32_t by = (int32_t)(uint32_t)d.opcode[1].imm;
+                    *((d.name_id == CDISASM_X86_NAME_SUB) == (by >= 0) ? &add : &drop) = (size_t)(by < 0 ? -by : by) / 4;
+                }
+                else if (d.name_id != CDISASM_X86_NAME_CALL && source_x86_moves_sp(&d, sp_register)) words_known = false;
+                if (word_count + add > 64) words_known = false;
+                for (size_t j = 0; words_known && j < add; j++)
+                    words[word_count++] = d.name_id != CDISASM_X86_NAME_PUSH ? 3 : !cx_written && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == CDISASM_X86_REG_ECX;
+                word_count = drop < word_count ? word_count - drop : 0;
+                if (d.name_id == CDISASM_X86_NAME_CALL || (source_x86_unread(&d, 0) & 1)) cx_written = true;
+            }
+            unread = x86 && !real ? source_x86_unread(&d, unread) : 0;
+            if (source_x86_moves_sp(&d, sp_register)) {
+                moved = 0;
+                if (d.name_id != CDISASM_X86_NAME_CALL) area = d.name_id == CDISASM_X86_NAME_SUB && d.operand_count == 2 && d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE;
+            }
             if (x86 && !real && d.name_id == CDISASM_X86_NAME_MOV && d.opcode[0].type == CDISASM_OPERAND_MEMORY && d.opcode[0].base_reg == CDISASM_X86_REG_ESP && !d.opcode[0].index_reg &&
                 d.opcode[0].imm < 256)
-                filled |= UINT64_C(1) << (d.opcode[0].imm / 4);
+                filled |= UINT64_C(1) << (d.opcode[0].imm / 4), moved |= UINT64_C(1) << (d.opcode[0].imm / 4);
+            else if (x86 && !real && (d.name_id == CDISASM_X86_NAME_MOVSD || d.name_id == CDISASM_X86_NAME_MOVSS || d.name_id == CDISASM_X86_NAME_MOVQ ||
+                                 d.name_id == CDISASM_X86_NAME_FSTP || d.name_id == CDISASM_X86_NAME_FST) &&
+                d.opcode[0].type == CDISASM_OPERAND_MEMORY && d.opcode[0].base_reg == CDISASM_X86_REG_ESP && !d.opcode[0].index_reg && d.opcode[0].imm < 252)
+                filled |= (d.opcode[0].size == 8 ? UINT64_C(3) : UINT64_C(1)) << (d.opcode[0].imm / 4); /* A double takes two. */
             if (d.name_id == CDISASM_X86_NAME_PUSH) pushed += slot_bytes, filled = filled << 1 | 1;
             else if (d.name_id == CDISASM_X86_NAME_SUB && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == sp_register &&
                      d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE)
@@ -3441,33 +4370,176 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
             } else if (d.name_id == CDISASM_X86_NAME_CALL) pushed = 0, filled = 0, room = false;
             if (d.name_id != CDISASM_X86_NAME_CALL || d.operand_count != 1 || d.opcode[0].type == CDISASM_OPERAND_IMMEDIATE) continue;
             size_t n = 0;
+            bool kept_area = false, popped = false, delayed = false; /* popped: POPs in a row of x86-32 state n; delayed: found some instructions on. */
             if (x86) {
                 cdisasm_instruction after;
                 if (!source_x86_decode(f, at, &after)) continue;
+                if (!real && !source_x86_releases(&after, sp_register) && after.name_id != CDISASM_X86_NAME_POP) {
+                    /* The compiler may move the release behind instructions
+                     * that leave the stack alone. The words it removes are the
+                     * arguments when they are the last ones pushed, in a row,
+                     * and the body itself reads none of them, the call's own
+                     * operand included. */
+                    cdisasm_instruction later = after;
+                    uint32_t size = after.opcode_size;
+                    size_t from = at;
+                    for (unsigned k = 0; k < 8 && size && !source_x86_releases(&later, sp_register); k++) {
+                        if ((later.opcode_groups & CDISASM_GROUP_JUMP) || source_x86_uses(&later, sp_register) || later.name_id == CDISASM_X86_NAME_PUSH || later.name_id == CDISASM_X86_NAME_POP ||
+                            later.name_id == CDISASM_X86_NAME_CALL || later.name_id == CDISASM_X86_NAME_RET || later.name_id == CDISASM_X86_NAME_LEAVE || later.name_id == CDISASM_X86_NAME_ENTER) {
+                            size = 0;
+                            break;
+                        }
+                        from += size;
+                        size = source_x86_decode(f, from, &later);
+                    }
+                    if (size && source_x86_releases(&later, sp_register) && later.opcode[1].imm / 4 <= run_before &&
+                        !(d.opcode[0].type == CDISASM_OPERAND_MEMORY && d.opcode[0].base_reg == sp_register && (d.opcode[0].index_reg || d.opcode[0].imm < later.opcode[1].imm)))
+                        after = later;
+                }
+                const bool removes = after.name_id == CDISASM_X86_NAME_ADD && after.operand_count == 2 && after.opcode[0].type == CDISASM_OPERAND_REGISTER && after.opcode[0].reg == sp_register &&
+                                     after.opcode[1].type == CDISASM_OPERAND_IMMEDIATE && after.opcode[1].imm && after.opcode[1].imm / 4 <= run_before && value_before &&
+                                     !(d.opcode[0].type == CDISASM_OPERAND_MEMORY && d.opcode[0].base_reg == sp_register && (d.opcode[0].index_reg || d.opcode[0].imm < after.opcode[1].imm));
+                if (watcom && !removes) {
+                    /* Arguments in registers alone: every position is passed
+                     * that may hold one, as on x64. The one that holds the
+                     * target does not, nor any behind it; nor EBX or ECX as an
+                     * earlier call left it (EAX and EDX are its result), nor a
+                     * register saved here and not written since, nor one read
+                     * again after the call, for a callee is free to change its
+                     * arguments. */
+                    static const unsigned order[4] = {0, 2, 3, 1};
+                    xdc_x86_leftovers left = {0};
+                    unsigned held[16], held_xmm[16];
+                    if (!xdc_x86_leftovers_at(&watcom_image, f->address, address, &left) || !xdc_x86_written_before(&watcom_image, f->address, address, held, held_xmm)) {
+                        problem = "call site scan allocation";
+                        break;
+                    }
+                    if (!left.complete) continue; /* Another body's, or behind a jump that is not followed. */
+                    const uint32_t live = xdc_x86_watcom_live(&watcom_image, f->address + at);
+                    /* A pushed argument its callee removes, or a second half of the result: not decidable here. */
+                    if (value_before || (live >> 2 & 1)) {
+                        problem = "an indirect call's register arguments are not proven";
+                        break;
+                    }
+                    const unsigned target = d.opcode[0].type == CDISASM_OPERAND_REGISTER ? d.opcode[0].reg - CDISASM_X86_REG_EAX : 8;
+                    while (n < 4 && order[n] != target && (!n || !(live >> order[n] & 1)) && !(n > 1 && (left.gpr >> order[n] & 1)) && (held[order[n]] || watcom_own.gpr_bits[order[n]] || !(watcom_own.saved >> order[n] & 1))) n++;
+                    for (size_t j = 0; j < n; j++) {
+                        site_parameters[site_count][j].register_index = order[j];
+                        site_parameters[site_count][j].type = (xxdecompiler_source_type){XXDECOMPILER_TYPE_U4, false, XXDECOMPILER_TYPE_VOID, 0};
+                        site_parameters[site_count][j].name = NULL;
+                    }
+                    sites[site_count] = (xxdecompiler_source_indirect_call){address, n ? site_parameters[site_count] : NULL, n, {XXDECOMPILER_TYPE_U4, false, XXDECOMPILER_TYPE_VOID, 0}};
+                    site_count++;
+                    continue;
+                }
+                /* POP ECX behind a pushed value is the caller removing it, too. */
+                const bool taken_off = value_before && !room_before && after.name_id == CDISASM_X86_NAME_POP && after.opcode[0].type == CDISASM_OPERAND_REGISTER && after.opcode[0].reg == cx_register;
+                if (fastcall && !taken_off && !source_x86_releases(&after, sp_register)) {
+                    /* As above, for ECX and EDX; one this body never wrote may
+                     * be its own argument, handed on. A pushed word may be an
+                     * argument the callee removes, one stored at the stack
+                     * pointer too, and EDX read afterwards a second half of
+                     * the result: not decidable here. */
+                    static const unsigned order[2] = {1, 2};
+                    xdc_x86_image image = watcom_image;
+                    image.saves = false;
+                    xdc_x86_leftovers left = {0};
+                    if (!xdc_x86_leftovers_at(&image, f->address, address, &left)) {
+                        problem = "call site scan allocation";
+                        break;
+                    }
+                    const uint32_t live = xdc_x86_watcom_live(&image, f->address + at);
+                    if (!left.complete || value_before || (room_before && (filled_before & 1)) || (live & 6) || source_x86_uses(&after, sp_register)) continue;
+                    const unsigned target = d.opcode[0].type == CDISASM_OPERAND_REGISTER ? d.opcode[0].reg - CDISASM_X86_REG_EAX : 8;
+                    while (n < 2 && order[n] != target && !(left.gpr >> order[n] & 1)) n++;
+                    for (size_t j = 0; j < n; j++) {
+                        site_parameters[site_count][j].register_index = order[j];
+                        site_parameters[site_count][j].type = (xxdecompiler_source_type){XXDECOMPILER_TYPE_U4, false, XXDECOMPILER_TYPE_VOID, 0};
+                        site_parameters[site_count][j].name = NULL;
+                    }
+                    sites[site_count] = (xxdecompiler_source_indirect_call){address, n ? site_parameters[site_count] : NULL, n, {XXDECOMPILER_TYPE_U4, false, XXDECOMPILER_TYPE_VOID, 0}};
+                    site_count++;
+                    continue;
+                }
                 if (after.name_id == CDISASM_X86_NAME_POP && after.opcode[0].type == CDISASM_OPERAND_REGISTER && after.opcode[0].reg == cx_register) {
                     /* Turbo C removes two words with two of them. */
                     cdisasm_instruction second;
                     const uint32_t size = real ? source_x86_decode(f, at + after.opcode_size, &second) : 0;
                     n = size && second.name_id == CDISASM_X86_NAME_POP && second.opcode[0].type == CDISASM_OPERAND_REGISTER && second.opcode[0].reg == cx_register ? 2 : 1;
+                    if (!real) n = source_x86_pops(f, at), popped = true; /* MSVC /O1 does the same with any number. */
                 } else if (after.name_id == CDISASM_X86_NAME_ADD && after.operand_count == 2 && after.opcode[0].type == CDISASM_OPERAND_REGISTER &&
                          after.opcode[0].reg == sp_register && after.opcode[1].type == CDISASM_OPERAND_IMMEDIATE && after.opcode[1].imm <= 32 && !(after.opcode[1].imm & (slot_bytes - 1)))
                     n = (size_t)after.opcode[1].imm / slot_bytes;
-                else continue; /* No argument, or a callee that removes them: not decidable here. */
+                else if (real && after.name_id == CDISASM_X86_NAME_INC && after.opcode[0].type == CDISASM_OPERAND_REGISTER && after.opcode[0].reg == sp_register) {
+                    /* INC SP; INC SP a word: Turbo C and Zortech C. */
+                    size_t bytes = 0, next = at;
+                    while (bytes < 32 && source_x86_decode(f, next, &after) && after.name_id == CDISASM_X86_NAME_INC && after.opcode[0].type == CDISASM_OPERAND_REGISTER &&
+                           after.opcode[0].reg == sp_register)
+                        bytes++, next += after.opcode_size;
+                    if (bytes & 1) continue;
+                    n = bytes / 2;
+                } else if (real && after.name_id == CDISASM_X86_NAME_MOV && after.operand_count == 2 && after.opcode[0].type == CDISASM_OPERAND_REGISTER && after.opcode[0].reg == sp_register &&
+                           after.opcode[1].type == CDISASM_OPERAND_REGISTER && after.opcode[1].reg == CDISASM_X86_REG_BP) {
+                    /* MOV SP, BP right after the call and before more of the
+                     * body removes every word above the frame base: all of them
+                     * are arguments. Before POP BP it may be the epilogue of a
+                     * call whose callee removed them. */
+                    cdisasm_instruction later;
+                    if (!source_x86_decode(f, at + after.opcode_size, &later) || later.name_id == CDISASM_X86_NAME_POP || later.name_id == CDISASM_X86_NAME_RET || later.name_id == CDISASM_X86_NAME_JMP) continue;
+                    unsigned char *depth = malloc(f->code_size);
+                    if (!depth || !source_real_depths(f, depth)) {
+                        free(depth);
+                        problem = "call site scan allocation";
+                        break;
+                    }
+                    const unsigned words = depth[at - length];
+                    free(depth);
+                    if (words < 2 || words > 9 || (words - 1u) * slot_bytes > pushed_before) continue;
+                    n = words - 1;
+                } else if (real) continue; /* No argument, or a callee that removes them: not decidable here. */
+                else {
+                    const int later = source_x86_later_cleanup(f, at, sp_register);
+                    if (later > 0) n = (size_t)later, popped = true, delayed = true;
+                    else if (!later && area_before && (moved_before & 1) && !source_x86_moves_sp(&after, sp_register)) {
+                        /* GCC and Clang keep one area for the arguments of every
+                         * call and write them there with MOV; nothing follows a
+                         * __cdecl call, and SUB ESP a callee that removed them.
+                         * The slots written since ESP last moved, from the lowest
+                         * up, are the arguments: a callee owns its own, so each is
+                         * written again before every call. */
+                        kept_area = true;
+                        while (n < 8 && (moved_before >> n & 1)) n++;
+                    } else continue;
+                }
+                /* POPs: the last of them may release the room that PUSH ECX
+                 * made for a local, which is no argument. */
+                if (popped && !real) {
+                    if (!words_known && n > 1) continue;
+                    if (words_known && word_count_before < n) continue;
+                    while (words_known && n && words[word_count_before - n] == 2) n--;
+                    if (!n) continue; /* No stack argument: the convention is not stated here. */
+                }
                 /* The adjustment may also clear the arguments of earlier calls. */
-                if (n * slot_bytes > pushed_before) continue;
+                if (!kept_area && n * slot_bytes > pushed_before) continue;
+                /* Which words are arguments is told by the writes to [ESP+k]. */
+                if (hidden_before && hidden_distance < n * slot_bytes && (room_before || kept_area || delayed)) continue;
                 /* GCC's alignment room is no argument. */
-                for (size_t j = 0; room_before && j < n; j++)
+                for (size_t j = 0; room_before && !kept_area && j < n; j++)
                     if (!(filled_before >> j & 1)) n = j;
                 /* A callee of a register convention removes its own stack
                  * arguments, so this adjustment proves a __cdecl one, except
                  * after GCC, whose registers may carry more. */
-                if (f->abi >= XXDECOMPILER_SOURCE_ABI_X86_BORLAND && (room_before || !n)) {
-                    const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : 32u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, false, false, f->segment_base};
+                if (f->abi >= XXDECOMPILER_SOURCE_ABI_X86_BORLAND && !watcom && (room_before || kept_area || !n)) {
+                    const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : 32u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, false, false, f->segment_base, .cache = f->code_cache};
                     xdc_x86_leftovers left = {0};
                     if (f->image_code && xdc_x86_leftovers_at(&image, f->address, address, &left) && !left.complete) continue; /* Another body's. */
                     problem = "an indirect call's register arguments are not proven";
                     break;
                 }
+                /* A value put in ECX or EDX and read by nothing before the call
+                 * is an argument in a register (a __fastcall or regparm pointer
+                 * under any compiler): the stack does not state this call. */
+                if (unread_before) continue;
                 for (size_t j = 0; j < n; j++) {
                     site_parameters[site_count][j].register_index = XXDECOMPILER_SOURCE_X64_STACK0 + (unsigned)j;
                     site_parameters[site_count][j].type = (xxdecompiler_source_type){real ? XXDECOMPILER_TYPE_U2 : XXDECOMPILER_TYPE_U4, false, XXDECOMPILER_TYPE_VOID, 0};
@@ -3477,14 +4549,14 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 const bool sysv = f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV;
                 const unsigned *const order = sysv ? sysv_order : windows_order, limit = sysv ? 6 : 4;
                 unsigned gpr[16], xmm[16];
-                if (!xdc_x64_call_site_registers(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, address, gpr, xmm, &problem)) {
+                if (!xdc_x64_call_site_registers(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, address, gpr, xmm, &problem, f->code_cache)) {
                     problem = NULL; /* Bytes past the body, or a site without a readable block. */
                     continue;
                 }
                 bool classes = true;
                 for (unsigned j = 0; j < (sysv ? 8u : 4u); j++) classes = classes && !xmm[j];
                 if (!classes) continue; /* Floating or mixed: no single reading. */
-                const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, 64, false, false, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV};
+                const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, 64, false, false, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, .cache = f->code_cache};
                 xdc_x86_leftovers left = {0};
                 if (f->image_code && !xdc_x86_leftovers_at(&image, f->address, address, &left)) {
                     problem = "call site scan allocation";
@@ -3496,7 +4568,10 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 }
                 /* Positions past the last prepared one that hold only what an
                  * earlier call left there carry nothing. */
-                while (n && !gpr[order[n - 1]] && (left.gpr >> order[n - 1] & 1)) n--;
+                while (n && !gpr[order[n - 1]] && ((left.gpr | left.gpr_cycle) >> order[n - 1] & 1)) n--;
+                /* Windows passes the k-th argument in the k-th register of one class. */
+                for (unsigned k = 0; k < (sysv ? 1u : limit); k++)
+                    if (left.own_xmm >> k & 1 && (sysv || !gpr[order[k]])) assumed |= UINT64_C(1) << site_count;
             }
             sites[site_count] = (xxdecompiler_source_indirect_call){address, n ? site_parameters[site_count] : NULL, n,
                                                                     {real ? XXDECOMPILER_TYPE_U2 : x86 ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U8, false, XXDECOMPILER_TYPE_VOID, 0}};
@@ -3511,10 +4586,38 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         rewritten.callee_count = total;
         rewritten.infer_unknown_callees = false;
         if (site_count) {
+            /* The sites that were stated keep what was stated. */
+            size_t kept = 0;
+            for (size_t i = 0; i < site_count; i++) {
+                bool stated = false;
+                for (size_t k = 0; k < f->indirect_call_count; k++) stated = stated || f->indirect_calls[k].address == sites[i].address;
+                if (assumed >> i & 1) assumed ^= UINT64_C(1) << i, assumed |= (uint64_t)!stated << kept;
+                if (!stated) sites[kept++] = sites[i];
+            }
+            site_count = kept;
+            for (size_t k = 0; k < f->indirect_call_count && site_count < 64; k++) sites[site_count++] = f->indirect_calls[k];
             rewritten.indirect_calls = sites;
             rewritten.indirect_call_count = site_count;
         }
+        xxdecompiler_source_comment comments[64];
+        if (assumed || passed_on_count) {
+            size_t count = f->comment_count;
+            for (size_t i = 0; i < count && i < 64; i++) comments[i] = f->comments[i];
+            for (size_t i = 0; i < site_count && count < 64; i++) {
+                bool stated = !(assumed >> i & 1);
+                for (size_t k = 0; k < f->comment_count; k++) stated = stated || f->comments[k].address == sites[i].address;
+                if (!stated) comments[count++] = (xxdecompiler_source_comment){sites[i].address, source_assumed_text};
+            }
+            for (size_t i = 0; i < passed_on_count && count < 64; i++) {
+                bool stated = false;
+                for (size_t k = 0; k < count; k++) stated = stated || comments[k].address == passed_on[i];
+                if (!stated) comments[count++] = (xxdecompiler_source_comment){passed_on[i], source_assumed_text};
+            }
+            rewritten.comments = comments;
+            rewritten.comment_count = count;
+        }
         status = xdc_decompile_source_function(&rewritten, options, r);
+        if (f->comment_count < 64) r->source_comment_used_mask &= (UINT64_C(1) << f->comment_count) - 1;
         if (status == XXDECOMPILER_OK) {
             uint64_t used = r->source_callee_used_mask;
             r->source_callee_used_mask = used & (f->callee_count < 64 ? (UINT64_C(1) << f->callee_count) - 1 : UINT64_MAX);
@@ -3561,10 +4664,13 @@ static const char *source_convention(xxdecompiler_source_abi abi, const xxdecomp
 {
     bool registers = false, xmm = xmm_result;
     for (size_t i = 0; i < count; i++) {
-        if (parameters[i].register_index < 16) registers = true;
+        if (parameters[i].register_index < 16 && (i || parameters[i].register_index != SOURCE_X86_ESI)) registers = true;
         if (parameters[i].register_index >= XXDECOMPILER_SOURCE_X64_XMM0 && parameters[i].register_index <= XXDECOMPILER_SOURCE_X64_XMM15) xmm = true;
     }
     if (registers && abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM) return "__watcall";
+    for (size_t i = 0; registers && i < count; i++)
+        if (parameters[i].register_index == 3) return "__watcall"; /* No other convention passes anything in EBX. */
+    if (count && parameters[0].register_index != SOURCE_X86_ESI && abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !xmm && !stack_pop) return "__cdecl";
     if (registers && abi != XXDECOMPILER_SOURCE_ABI_X86_BORLAND)
         for (size_t i = 0; i < count; i++)
             if (!parameters[i].register_index) return "__attribute__((regparm(3)))";
@@ -3773,7 +4879,7 @@ static uint8_t *source_without_cookie_jumps(const xxdecompiler_source_function *
 /* The bytes without the checks, or NULL when the body has no proven one. */
 static uint8_t *source_without_guard(const xxdecompiler_source_function *f, bool *memory)
 {
-    const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, f->mode == XXDECOMPILER_X86_32 ? 32u : 64u, false};
+    const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, f->mode == XXDECOMPILER_X86_32 ? 32u : 64u, false, .cache = f->code_cache};
     const size_t entry = (size_t)(f->address - f->image_address);
     source_guard_check check;
     cdisasm_instruction d, next;
@@ -3841,7 +4947,7 @@ static xxdecompiler_status source_decompile_entry(const xxdecompiler_source_func
 #if XXDECOMPILER_ENABLE_X86
     xxdecompiler_source_function past;
     if (f && f->msvc_c && f->code && f->image_code && f->abi >= XXDECOMPILER_SOURCE_ABI_X86_CDECL && f->address >= f->image_address) {
-        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, f->mode == XXDECOMPILER_X86_32 ? 32u : 64u};
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, f->mode == XXDECOMPILER_X86_32 ? 32u : 64u, .cache = f->code_cache};
         const unsigned check = f->mode == XXDECOMPILER_X86_32 ? xdc_x86_stack_check(&image, f->address) : 0;
         if (check && check < f->code_size) {
             /* The body starts after Watcom's stack check. */
@@ -3900,8 +5006,11 @@ static xxdecompiler_status source_decompile_entry(const xxdecompiler_source_func
         const xdc_type_graph *types = f->types ? xdc_type_graph_from_public(f->types) : NULL;
         const unsigned slot_bytes = !arm32_c && f->mode == XXDECOMPILER_X86_16 ? 2 : 4; /* Thumb mode is 16 too. */
         unsigned next_slot = 0;
-        const bool fast = arm32_c || (f->msvc_c && f->abi >= XXDECOMPILER_SOURCE_ABI_X86_STDCALL && f->abi <= XXDECOMPILER_SOURCE_ABI_X86_WATCOM);
-        if ((registers && !fast) || registers > 8 || f->infer_signature || f->infer_return_type || f->dialect != XXDECOMPILER_SOURCE_DISPLAY)
+        /* In a program compiled for __cdecl one function can be __fastcall or regparm all the same. */
+        const bool fast = arm32_c || (f->msvc_c && ((f->abi >= XXDECOMPILER_SOURCE_ABI_X86_STDCALL && f->abi <= XXDECOMPILER_SOURCE_ABI_X86_WATCOM) || f->abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC ||
+                                                    f->abi == XXDECOMPILER_SOURCE_ABI_X86_CDECL));
+        const bool in_esi = registers == 1 && f->msvc_c && f->parameters[0].register_index == SOURCE_X86_ESI;
+        if ((registers && !fast && !in_esi) || registers > 8 || f->infer_signature || f->infer_return_type || f->dialect != XXDECOMPILER_SOURCE_DISPLAY)
             return source_error(r, XXDECOMPILER_UNSUPPORTED, "validation", "unsupported-abi", "x86-32 arguments are explicit DISPLAY stack slots");
         for (size_t k = 0; k < stack_formals.count; k++) {
             xdc_type_id t = source_formal_type(stack_formals.items[k], types, slot_bytes * 8);
@@ -3967,9 +5076,53 @@ static xxdecompiler_status source_decompile_entry(const xxdecompiler_source_func
     own.parameter_count = count;
     return source_decompile(&own, options, r, NULL, 0, &stack_formals);
 }
+/* Under the program's convention first; a body whose value depends on the EAX
+ * it was entered with, which it reads before it writes any of it, then as
+ * the regparm function it is. */
+static xxdecompiler_status source_decompile_convention(const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r)
+{
+    const xxdecompiler_status status = source_decompile_entry(f, options, r);
+    if (status != XXDECOMPILER_UNSUPPORTED || !f || !r || !f->msvc_c || f->regparm || !f->infer_signature || f->family != XXDECOMPILER_FAMILY_X86 || f->mode != XXDECOMPILER_X86_32 ||
+        f->machine || !f->image_code || !r->detail.has_input || r->detail.input_register || !strstr(r->diagnostic, "live-in"))
+        return status;
+    xxdecompiler_source_function plain = *f;
+    plain.regparm = true;
+    xxdecompiler_result_free(r);
+    return source_decompile_entry(&plain, options, r);
+}
+/* A walk over the home area through a copy of RSP (MOV R11, RSP; LEA RDX,
+ * [R11 + 16]) shows only as an address without an extent. Then the body is
+ * taken as one with "...", which has to prove all it did without this. */
+static xxdecompiler_status source_decompile_walk(const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r)
+{
+    const xxdecompiler_status status = source_decompile_convention(f, options, r);
+    if (status != XXDECOMPILER_UNSUPPORTED || !f || !f->msvc_c || !f->infer_signature || f->variadic || f->family != XXDECOMPILER_FAMILY_X86 || f->mode != XXDECOMPILER_X86_64 ||
+        f->abi != XXDECOMPILER_SOURCE_ABI_X64_WINDOWS || !strstr(r->diagnostic, "mixed incoming-SP address"))
+        return status;
+    xxdecompiler_source_function walks = *f;
+    xxdecompiler_result other;
+    walks.variadic = true;
+    if (source_decompile_entry(&walks, options, &other) != XXDECOMPILER_OK) {
+        xxdecompiler_result_free(&other);
+        return status;
+    }
+    xxdecompiler_result_free(r);
+    *r = other;
+    return XXDECOMPILER_OK;
+}
 xxdecompiler_status xdc_decompile_source_function(const xxdecompiler_source_function *function, const xxdecompiler_options *options, xxdecompiler_result *result)
 {
 #if XXDECOMPILER_ENABLE_X86
+    if (function && !function->code_cache && function->family == XXDECOMPILER_FAMILY_X86) {
+        /* This one call's own; a retry from within finds it. */
+        xxdecompiler_source_function cached = *function;
+        cached.code_cache = xxdecompiler_code_cache_create();
+        if (cached.code_cache) {
+            const xxdecompiler_status status = xdc_decompile_source_function(&cached, options, result);
+            xxdecompiler_code_cache_free(cached.code_cache);
+            return status;
+        }
+    }
     if (function && (function->family == XXDECOMPILER_FAMILY_M68K || function->family == XXDECOMPILER_FAMILY_Z80)) return xdc_source_machine_decompile(function, options, result);
     if (function && (function->family == XXDECOMPILER_FAMILY_AVR || function->family == XXDECOMPILER_FAMILY_MOS65XX || function->family == XXDECOMPILER_FAMILY_MCS51)) return xdc_source_small8_decompile(function, options, result);
     if (function && result && function->msvc_c && function->family == XXDECOMPILER_FAMILY_X86 && (function->mode == XXDECOMPILER_X86_32 || function->mode == XXDECOMPILER_X86_64) &&
@@ -3986,13 +5139,175 @@ xxdecompiler_status xdc_decompile_source_function(const xxdecompiler_source_func
             xxdecompiler_source_function plain = *function;
             plain.image_code = copy;
             plain.code = copy + (size_t)(function->address - function->image_address);
-            const xxdecompiler_status status = source_decompile_entry(&plain, options, result);
+            const xxdecompiler_status status = source_decompile_walk(&plain, options, result);
             free(copy);
             return status;
         }
     }
 #endif
-    return source_decompile_entry(function, options, result);
+    return source_decompile_walk(function, options, result);
+}
+static bool source_has_variadic(const xxdecompiler_source_function *f)
+{
+    for (size_t i = 0; i < f->callee_count; i++)
+        if (f->callees[i].variadic) return true;
+    return false;
+}
+/* Where a function with "..." finds its arguments; false where this file
+ * does not know, or the body cannot be such a function. places may be NULL. */
+static bool source_variadic_places(const xxdecompiler_source_function *f, bool x86_16, const xdc_risc_target *risc, const xdc_x86_callee_contract *own, xdc_variadic *places)
+{
+    xdc_variadic v = {0};
+    if (!f->c_object_model || f->dialect != XXDECOMPILER_SOURCE_DISPLAY || f->machine) return false;
+    if (f->family == XXDECOMPILER_FAMILY_X86 && f->mode == XXDECOMPILER_X86_32 && !x86_16) {
+        /* Every convention passes these like __cdecl: on the stack, and the caller removes them. */
+        if (own->returns && (!own->stack_pop_known || own->stack_pop)) return false;
+        for (unsigned k = 0; k < 3; k++)
+            if (own->gpr_bits[k]) return false;
+        v = (xdc_variadic){.sp_variable = XDC_X64_SP, .memory_variable = XDC_X64_MEMORY, .width = 32, .first = 4, .named_in_memory = true, .result_variables = {0, 2}, .result_count = 2};
+    } else if (f->family == XXDECOMPILER_FAMILY_X86 && f->mode == XXDECOMPILER_X86_64 && f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS)
+        v = (xdc_variadic){.sp_variable = XDC_X64_SP, .memory_variable = XDC_X64_MEMORY, .width = 64, .registers = {1, 2, 8, 9}, .register_count = 4, .home = 8, .first = 40, .shared_home = true, .result_count = 1};
+    else if (f->family == XXDECOMPILER_FAMILY_X86 && f->mode == XXDECOMPILER_X86_64 && f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV)
+        v = (xdc_variadic){.sp_variable = XDC_X64_SP, .memory_variable = XDC_X64_MEMORY, .width = 64, .registers = {7, 6, 2, 1, 8, 9}, .register_count = 6, .first = 8, .result_count = 1,
+                           .kind = XDC_VARIADIC_X64, .first_vector = XDC_X64_XMM0, .vector_high = XDC_X64_XMM_HIGH0, .count_variable = 0};
+#if XXDECOMPILER_ENABLE_ARM
+    else if (risc) {
+        const unsigned width = xdc_risc_bits(f->family, f->mode);
+        v = (xdc_variadic){.sp_variable = XDC_A64_SP, .memory_variable = XDC_A64_MEMORY, .width = width, .registers = {0, 1, 2, 3, 4, 5, 6, 7}, .register_count = 8, .home = -(int64_t)width, .result_variables = {risc->result}, .result_count = 1};
+        /* o32: the caller leaves room for the four registers, as on Windows. */
+        if (risc->pairs) v.register_count = 4, v.home = 0, v.first = 16;
+    } else if (f->family == XXDECOMPILER_FAMILY_ARM && f->mode == XXDECOMPILER_ARM_64 && f->system == XXDECOMPILER_SOURCE_SYSTEM_WINDOWS)
+        v = (xdc_variadic){.sp_variable = XDC_A64_SP, .memory_variable = XDC_A64_MEMORY, .width = 64, .aligned = true, .registers = {0, 1, 2, 3, 4, 5, 6, 7}, .register_count = 8, .home = -64, .result_count = 1};
+    else if (f->family == XXDECOMPILER_FAMILY_ARM && f->mode == XXDECOMPILER_ARM_64 && f->system == XXDECOMPILER_SOURCE_SYSTEM_DARWIN)
+        v = (xdc_variadic){.sp_variable = XDC_A64_SP, .memory_variable = XDC_A64_MEMORY, .width = 64, .aligned = true, .result_count = 1}; /* Apple: always on the stack. */
+    else if (f->family == XXDECOMPILER_FAMILY_ARM && f->mode == XXDECOMPILER_ARM_64 && f->system == XXDECOMPILER_SOURCE_SYSTEM_LINUX)
+        v = (xdc_variadic){.sp_variable = XDC_A64_SP, .memory_variable = XDC_A64_MEMORY, .width = 64, .aligned = true, .registers = {0, 1, 2, 3, 4, 5, 6, 7}, .register_count = 8, .result_count = 1,
+                           .kind = XDC_VARIADIC_ARM64, .first_vector = XDC_A64_V0, .vector_high = XDC_A64_HIGH0};
+    else if (f->family == XXDECOMPILER_FAMILY_ARM && f->mode != XXDECOMPILER_ARM_64 && f->image_code)
+        v = (xdc_variadic){.sp_variable = XDC_A32_SP, .memory_variable = XDC_A32_MEMORY, .width = 32, .registers = {0, 1, 2, 3}, .register_count = 4, .home = -16, .result_variables = {0, 1}, .result_count = 2};
+#endif
+    else return false;
+    if (places) *places = v;
+    return true;
+}
+/* What the body scan counted from the variable arguments is no parameter. */
+static void source_variadic_contract(const xxdecompiler_source_function *f, const xdc_variadic *v, xdc_x86_callee_contract *own)
+{
+    const int64_t slot = v->width / 8;
+    const unsigned named = v->area > v->first ? (unsigned)((v->area - v->first) / slot) : 0;
+    (void)f;
+    if (own->stack_slots > named) own->stack_slots = named;
+    const uint32_t kept = named < 32 ? (UINT32_C(1) << named) - 1 : UINT32_MAX;
+    own->wide_slots &= kept;
+    own->float_slots &= kept;
+    own->integer_slots &= kept;
+    if (v->kind != XDC_VARIADIC_ONE_AREA) {
+        for (unsigned k = v->general; k < v->register_count; k++) own->gpr_bits[v->registers[k]] = 0;
+        for (unsigned k = v->vectors; k < 8; k++) own->xmm_bits[k] = 0;
+        if (v->kind == XDC_VARIADIC_X64) own->gpr_bits[v->count_variable] = 0;
+        return;
+    }
+    for (unsigned k = 0; k < v->register_count; k++)
+        if (v->home + slot * k >= v->area) own->gpr_bits[v->registers[k]] = 0;
+}
+/* From where va_start points, after the last declared parameter, to the area. */
+static bool source_variadic_offset(const xxdecompiler_source_function *f, const source_stack_formals *stack_formals, const xdc_type_graph *types, const xdc_variadic *v, int64_t *offset)
+{
+    const int64_t slot = v->width / 8;
+    int64_t at = v->first;
+    if (stack_formals && stack_formals->count) {
+        const xxdecompiler_source_parameter *last = stack_formals->items[stack_formals->count - 1];
+        const xdc_type_node *type = xdc_type_get(types, source_formal_type(last, types, v->width));
+        if (!type || !type->size) return false;
+        at += slot * ((int64_t)last->register_index - XXDECOMPILER_SOURCE_X64_STACK0 - (f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? 4 : 0)) + (int64_t)((type->size + (uint64_t)slot - 1) / (uint64_t)slot) * slot;
+    } else if (!f->parameter_count) return false; /* C wants a parameter before "...". */
+    else if (v->kind != XDC_VARIADIC_ONE_AREA) {
+        /* va_start keeps no register a declared parameter takes. */
+        for (size_t i = 0; i < f->parameter_count; i++) {
+            const unsigned reg = f->parameters[i].register_index;
+            for (unsigned k = v->general; k < v->register_count; k++)
+                if (reg == v->registers[k]) return false;
+            if (reg >= XXDECOMPILER_SOURCE_X64_XMM0 + v->vectors) return false;
+        }
+    } else if (v->register_count) {
+        /* A position per parameter; Windows passes a floating one of these
+         * functions in the general register too, the others do not. */
+        for (size_t i = 0; i < f->parameter_count; i++)
+            if (f->parameters[i].register_index >= XXDECOMPILER_SOURCE_X64_XMM0 && !(f->family == XXDECOMPILER_FAMILY_X86)) return false;
+        for (size_t i = 0; i < f->parameter_count; i++)
+            if (source_eight_bytes(f->parameters[i].type) && slot == 4) return false;
+        at = v->home + slot * (int64_t)f->parameter_count;
+    } else if (v->named_in_memory) return false;
+    *offset = v->area - at;
+    return *offset >= 0;
+}
+/* Once the function behind an import slot is known, a call through it is a
+ * direct one: *again, and the graph is gone. */
+static xxdecompiler_status source_with_import_calls(xdc_ir_graph *graph, const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r,
+                                                    const xdc_source_local_object *hints, size_t hint_count, const source_stack_formals *stack_formals, bool *again)
+{
+    xxdecompiler_source_dest_override dests[64];
+    size_t count = 0;
+    for (; count < f->dest_override_count && count < 64; count++) dests[count] = f->dest_overrides[count];
+    for (size_t i = 0; i < graph->node_count && count < 64; i++) {
+        const xdc_ir_node *n = graph->nodes + i;
+        bool known = false, described = false;
+        if (n->op != XDC_IR_CALL || !n->indirect_call || n->block == XDC_IR_NONE || !graph->blocks[n->block].reachable) continue;
+        if (n->origin.address < f->address || n->origin.address - f->address >= f->code_size) continue; /* In another function this one jumps into. */
+        for (size_t k = 0; k < count; k++) known = known || dests[k].address == n->origin.address;
+        const uint64_t target = known ? 0 : xdc_import_called(graph, n->inputs[n->input_count - 1], f->import_slots, f->import_slot_count);
+        for (size_t k = 0; target && k < f->callee_count; k++) described = described || f->callees[k].address == target;
+        /* An instruction read twice, on two paths, has one destination. */
+        for (size_t k = 0; described && k < graph->node_count; k++) {
+            const xdc_ir_node *o = graph->nodes + k;
+            if (k != i && o->op == XDC_IR_CALL && o->indirect_call && o->origin.address == n->origin.address && o->block != XDC_IR_NONE && graph->blocks[o->block].reachable)
+                described = xdc_import_called(graph, o->inputs[o->input_count - 1], f->import_slots, f->import_slot_count) == target;
+        }
+        if (described) dests[count++] = (xxdecompiler_source_dest_override){n->origin.address, target, XXDECOMPILER_SOURCE_DEST_CALL_CALL};
+    }
+    if (count == f->dest_override_count) return XXDECOMPILER_OK;
+    xxdecompiler_source_function known = *f;
+    known.dest_overrides = dests;
+    known.dest_override_count = count;
+    /* What was assumed of these calls no longer is. */
+    xxdecompiler_source_comment comments[64];
+    if (f->comment_count <= 64) {
+        known.comment_count = 0;
+        for (size_t i = 0; i < f->comment_count; i++) {
+            bool settled = false;
+            for (size_t k = f->dest_override_count; k < count; k++) settled = settled || (f->comments[i].text == source_assumed_text && f->comments[i].address == dests[k].address);
+            if (!settled) comments[known.comment_count++] = f->comments[i];
+        }
+        known.comments = known.comment_count ? comments : NULL;
+    }
+    xdc_ir_graph_free(graph);
+    *again = true;
+    return source_decompile(&known, options, r, hints, hint_count, stack_formals);
+}
+/* Once a call's format is known the function is read again, now with every
+ * argument the call passes: *again, and the graph is gone. */
+static xxdecompiler_status source_with_call_arguments(xdc_ir_graph *graph, const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r,
+                                                      const xdc_source_local_object *hints, size_t hint_count, const source_stack_formals *stack_formals, bool last, bool *again)
+{
+    xdc_call_arguments *found = malloc(sizeof(*found));
+    const char *problem = NULL;
+    uint64_t address = 0;
+    xxdecompiler_status status = XXDECOMPILER_OK;
+    if (!found) return source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "calls", "resource-limit", "call argument list allocation");
+    if (!xdc_call_arguments_find(graph, f, last, found, &problem, &address)) {
+        status = source_error(r, XXDECOMPILER_UNSUPPORTED, "calls", "variadic", problem);
+        r->detail.has_instruction = true;
+        r->detail.instruction_address = address;
+    } else if (found->count > f->call_argument_count) {
+        xxdecompiler_source_function known = *f;
+        known.call_arguments = found->sites;
+        known.call_argument_count = found->count;
+        xdc_ir_graph_free(graph);
+        *again = true;
+        status = source_decompile(&known, options, r, hints, hint_count, stack_formals);
+    }
+    free(found);
+    return status;
 }
 static xxdecompiler_status source_decompile(const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r,
                                             const xdc_source_local_object *hints, size_t hint_count, const source_stack_formals *stack_formals)
@@ -4234,13 +5549,18 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
 #if XXDECOMPILER_ENABLE_X86
     const bool own_known = f->msvc_c && x64 && f->image_code;
     if (own_known) {
-        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base};
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86_32 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL, .cache = f->code_cache, .sites = f->indirect_calls, .site_count = f->indirect_calls ? f->indirect_call_count : 0, .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0};
         if (!xdc_x86_callee_scan(&image, f->address, &own) || !xdc_x86_cookie(&image, f->address, &cookie_address, &cookie_check))
             return source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "signature-recovery", "resource-limit", "body scan allocation");
+        if (f->infer_signature && f->variadic) own.frame_address = true; /* source_decompile_walk. */
+        else if (f->variadic_area < 0) own.frame_address = false; /* xdc_variadic.none. */
     }
+    const xxdecompiler_source_abi own_abi = f->regparm && own_known && x86_32 && !x86_16 && (own.fresh_gpr & 1) && source_x86_regparm(f->abi, &own) ? XXDECOMPILER_SOURCE_ABI_X86_BORLAND : f->abi;
+    if (own_known && f->infer_signature && !x86_32 && own.two_results && own.float_bits && !own.result_bits)
+        return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "RAX and XMM0 both hold what may be the result");
     /* A variadic body walks its caller's argument area past the parameters it
      * names: no fixed parameter list describes those reads. */
-    if (own_known && f->infer_signature && own.frame_address)
+    if (own_known && f->infer_signature && own.frame_address && !source_variadic_places(f, x86_16, risc, &own, NULL))
         return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "the body takes the address of its incoming argument area (variadic)");
     /* Where the first stack argument is: past the return address, which a far return makes four bytes. */
     const unsigned narrow_first = x86_16 && own.far_return ? 4 : narrow_slot;
@@ -4249,7 +5569,12 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
     if (x86_16 && own.far_mixed)
         return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "the body's returns do not state one convention");
     const bool own_xmm = own_known && x86_32 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL && own.returns && own.float_bits && f->infer_signature;
-    const bool own_x87 = own_known && x86_32 && own.returns && own.x87_result == 1 && f->infer_signature;
+    bool own_x87 = own_known && x86_32 && own.returns && own.x87_result == 1 && f->infer_signature;
+    /* A byte argument whose register the body fills in further is the whole
+     * register: the bytes in between stay what the caller had there. */
+    for (unsigned i = 0; own_known && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !x86_16 && f->msvc_c && i < 4; i++)
+        if ((own.patched >> i & 1) && own.gpr_bits[i]) own.gpr_bits[i] = 32;
+    const bool own_esi = own_known && x86_32 && !x86_16 && !f->machine && source_x86_takes_esi(f->abi, &own);
     if (own_x87) abi_return = (xdc_ir_type){64, XDC_IR_FLOAT, false, 0, false};
     /* Another processor's body, lifted into the x86-32 graph. */
     if (f->machine && (!x86_32 || !xdc_source_machine_own(f, &own)))
@@ -4257,17 +5582,24 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
     if (f->machine && f->infer_signature && own.frame_address)
         return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "the body takes the address of its incoming argument area (variadic)");
 #else
-    const bool own_x87 = false, own_xmm = false, own_known = false;
+    bool own_x87 = false;
+    const bool own_xmm = false, own_known = false, own_esi = false;
 #endif
 #if XXDECOMPILER_ENABLE_ARM
     const bool a64_known = a64_path && f->msvc_c && f->image_code;
-    const xdc_arm64_code a64_image = {f->image_code, f->image_valid, f->image_size, f->image_address, f->readonly_regions, f->readonly_count};
+    const xdc_arm64_code a64_image = {f->image_code, f->image_valid, f->image_size, f->image_address, f->readonly_regions, f->readonly_count, f->indirect_calls, f->indirect_calls ? f->indirect_call_count : 0, f->callees, f->callees ? f->callee_count : 0};
     if (a64_known) {
         if (risc ? !source_risc_contract(f, f->address, &own) : !xdc_arm64_callee_scan(&a64_image, f->address, &own)) return source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "signature-recovery", "resource-limit", "body scan allocation");
-        if (f->infer_signature && own.frame_address)
+        /* Apple passes variable arguments on the stack only, and reading the
+         * first of them needs no address. Fixed ones past the registers lie
+         * there too: "..." says the same of them. */
+        if (f->infer_signature && own.stack_slots && f->system == XXDECOMPILER_SOURCE_SYSTEM_DARWIN) own.frame_address = true;
+        const bool places = f->infer_signature && own.frame_address && source_variadic_places(f, false, risc, &own, NULL);
+        if (f->infer_signature && own.frame_address && !places)
             return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "the body takes the address of its incoming argument area (variadic)");
-        if (f->infer_signature && own.stack_slots) return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "an argument on the stack");
+        if (f->infer_signature && own.stack_slots && !places) return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "an argument on the stack");
         if (f->infer_signature && own.gpr_bits[8] && !(risc && risc->pairs)) return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "a structure result in memory");
+        if (risc && own.wide_result) return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "a structure result in registers");
     }
 #else
     const bool a64_known = false;
@@ -4276,10 +5608,11 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
     const xdc_arm32_code a32_image = a32_known ? source_a32_code(f) : (xdc_arm32_code){0};
     if (a32_known) {
         if (!xdc_arm32_callee_scan(&a32_image, (uint32_t)f->address, &own)) return source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "signature-recovery", "resource-limit", "body scan allocation");
-        if (f->infer_signature && own.frame_address)
+        if (f->infer_signature && own.frame_address && !source_variadic_places(f, false, NULL, &own, NULL))
             return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "the body takes the address of its incoming argument area (variadic)");
     }
 #endif
+    int64_t variadic_offset = 0;
     if (abi_return.bits == 1) abi_return.bits = 8;
     source_bindings *bindings = calloc(1, sizeof(*bindings));
     if (!bindings) return source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "validation", "resource-limit", "source binding allocation");
@@ -4380,7 +5713,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             if (!ok) break;
             bindings->a64.call_parameters[i][0] = (xdc_arm64_parameter){8, {64, XDC_IR_POINTER, false, 0, false}, "rethidden"};
         }
-        if (c->variadic && !x64) {
+        if (c->variadic && !x64 && !f->msvc_c) {
             source_error(r, XXDECOMPILER_UNSUPPORTED, "validation", "metadata", "variadic callees require the x64 source backend");
             ok = false;
             break;
@@ -4403,7 +5736,8 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                                                         c->stack_pop,
                                                         c->preserved_xmm,
                                                         c->runtime_helper,
-                                                        c->xmm_result};
+                                                        c->xmm_result,
+                                                        c->variadic && f->msvc_c};
         else if (a64_path)
             bindings->a64.callees[i] = (xdc_arm64_callee){c->address,
                                                           c->name,
@@ -4435,7 +5769,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         }
 #endif
     }
-    if (ok && (f->dest_override_count > 64 || (f->dest_override_count && (!f->dest_overrides || !x64 || f->dialect != XXDECOMPILER_SOURCE_DISPLAY)))) {
+    if (ok && (f->dest_override_count > 64 || (f->dest_override_count && (!f->dest_overrides || !(x64 || (a64_path && f->msvc_c && !risc)) || f->dialect != XXDECOMPILER_SOURCE_DISPLAY)))) {
         source_error(r, XXDECOMPILER_INVALID_ARGUMENT, "validation", "metadata", "destination overrides require x64 or x86 DISPLAY");
         ok = false;
     }
@@ -4448,7 +5782,40 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             ok = false;
             break;
         }
-        bindings->x64.dest[i] = (xdc_x64_dest_override){o->address, o->target, (xdc_x64_dest_kind)o->kind};
+        if (x64) bindings->x64.dest[i] = (xdc_x64_dest_override){o->address, o->target, (xdc_x64_dest_kind)o->kind};
+        else bindings->a64.direct_sites[i][0] = o->address, bindings->a64.direct_sites[i][1] = o->target;
+    }
+    if (ok && f->call_argument_count > 64) ok = !source_error(r, XXDECOMPILER_INVALID_ARGUMENT, "validation", "metadata", "invalid call argument list");
+    for (size_t i = 0; ok && i < f->call_argument_count; i++) {
+        /* The callee's record with the parameters of this one call. */
+        const xxdecompiler_source_call_arguments *c = f->call_arguments + i;
+        size_t at = 0;
+        while (at < f->callee_count && f->callees[at].address != c->target) at++;
+        if (at == f->callee_count || (!x64 && !a64_path && !a32_known) || c->parameter_count > 30) {
+            ok = !source_error(r, XXDECOMPILER_INVALID_ARGUMENT, "validation", "metadata", "invalid call argument list");
+            break;
+        }
+        if (!source_parameters(c->parameters, c->parameter_count, types, width, true, false, windows, !x64 && !a64_path ? bindings->a32.site_parameters[i] : NULL, a64_path ? bindings->a64.site_parameters[i] : NULL,
+                               x64 ? bindings->x64.site_parameters[i] : NULL, r)) {
+            ok = false;
+            break;
+        }
+        if (x64) {
+            bindings->x64.call_sites[i] = bindings->x64.callees[at];
+            bindings->x64.call_sites[i].address = c->address;
+            bindings->x64.call_sites[i].parameters = bindings->x64.site_parameters[i];
+            bindings->x64.call_sites[i].parameter_count = c->parameter_count;
+        } else if (a64_path) {
+            bindings->a64.call_sites[i] = bindings->a64.callees[at];
+            bindings->a64.call_sites[i].address = c->address;
+            bindings->a64.call_sites[i].parameters = bindings->a64.site_parameters[i];
+            bindings->a64.call_sites[i].parameter_count = c->parameter_count;
+        } else {
+            bindings->a32.call_sites[i] = bindings->a32.c_callees[at];
+            bindings->a32.call_sites[i].address = (uint32_t)c->address;
+            bindings->a32.call_sites[i].parameters = bindings->a32.site_parameters[i];
+            bindings->a32.call_sites[i].parameter_count = c->parameter_count;
+        }
     }
     /* Indirect-site prototypes: callee placement, the ABI's volatile registers. */
     bool a64_backend = a64_path;
@@ -4499,7 +5866,18 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             ok = false;
             break;
         }
-        uint32_t volatile_gprs = x86_16 || (x86_32 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM) ? UINT32_C(0xf) : x86_32 ? UINT32_C(0x7) : windows ? UINT32_C(0xf07) : UINT32_C(0xfc7);
+        bool watcom_stack = x86_32 && !x86_16 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && c->parameter_count != 0;
+        for (size_t j = 0; j < c->parameter_count; j++) watcom_stack = watcom_stack && c->parameters[j].register_index >= XXDECOMPILER_SOURCE_X64_STACK0;
+        uint32_t volatile_gprs = watcom_stack ? UINT32_C(0x7) : x86_16 || (x86_32 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM) ? UINT32_C(0xf) : x86_32 ? UINT32_C(0x7) : windows ? UINT32_C(0xf07) : UINT32_C(0xfc7);
+#if XXDECOMPILER_ENABLE_X86
+        cdisasm_instruction site;
+        const uint32_t site_size = x86_32 && !x86_16 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !watcom_stack && f->msvc_c && f->image_code && c->address >= f->address ? source_x86_decode(f, (size_t)(c->address - f->address), &site) : 0;
+        if (site_size) {
+            /* What the body reads after the call without writing it the callee gave back. */
+            const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, 32, true, false, false, 0};
+            volatile_gprs &= ~(xdc_x86_watcom_live(&image, c->address + site_size) & UINT32_C(0xa));
+        }
+#endif
         bindings->x64.indirect[i] = (xdc_x64_callee){c->address,
                                                      NULL,
                                                      bindings->x64.indirect_parameters[i],
@@ -4514,6 +5892,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                                                      0,
                                                      0,
                                                      0};
+        bindings->x64.indirect[i].stack_pop = c->stack_pop;
     }
     if (a64_path)
         for (size_t i = 0; ok && i < f->flow_override_count; i++)
@@ -4557,26 +5936,19 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         input.cookie_address = cookie_address;
         input.cookie_check = cookie_check;
         input.cookie_store = f->msvc_c ? &cookie_store : NULL;
-        /* A register the body reads somewhere as an argument is one at the
-         * push too: only an ABI-undefined register's push is mere room. */
-        if (own_known && x86_32 && !own.gpr_bits[0] && !own.gpr_bits[1] && !own.gpr_bits[2]) {
-            input.room = own.room;
-            input.room_count = own.room_count;
-        } else if (own_known && own.room_eax) {
-            /* (R)AX carries no argument whatever the others do. */
-            size_t kept = 0;
-            for (unsigned i = 0; i < own.room_count; i++)
-                if (own.room_eax >> i & 1) own.room[kept++] = own.room[i];
-            input.room = own.room;
-            input.room_count = kept;
+        if (own_known) source_own_inputs(f, &own, x86_32, x86_16, &input);
+        xdc_x86_jump_edge *edges = NULL;
+        size_t edge_count = 0;
+        if (own_known && !f->machine && own.path_lost) {
+            input.jump_edges = &edges;
+            input.jump_edge_count = &edge_count;
         }
-        if (own_known && x86_32)
-            for (unsigned i = 0; i < 3; i++)
-                if (!own.gpr_bits[i] && (!i || f->abi != XXDECOMPILER_SOURCE_ABI_X86_WATCOM)) input.undefined_registers |= 1u << i;
-        if (own_known && x86_16 && !own.gpr_bits[3] && f->abi != XXDECOMPILER_SOURCE_ABI_X86_WATCOM) input.undefined_registers |= 1u << 3;
         input.x86_32 = x86_32 && !x86_16;
         input.x86_16 = x86_16;
         input.segment_base = f->segment_base;
+        input.cache = f->code_cache;
+        input.has_data_segment = x86_16 && f->has_global_pointer;
+        input.data_segment = f->global_pointer;
         if (f->msvc_c && f->image_code) {
             input.image_code = f->image_code;
             input.image_valid = f->image_valid;
@@ -4585,6 +5957,8 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         }
         input.indirect_calls = bindings->x64.indirect;
         input.indirect_call_count = f->indirect_call_count;
+        input.call_sites = bindings->x64.call_sites;
+        input.call_site_count = f->call_argument_count;
         input.dest_overrides = bindings->x64.dest;
         input.dest_override_count = f->dest_override_count;
         /* DISPLAY with types: other indirect sites are lifted opaque, for prototype discovery below. */
@@ -4596,7 +5970,58 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             input.node_storage = &raw_storage;
             input.node_storage_count = &raw_storage_count;
         }
+        uint64_t tail[2] = {0, 0};
+        if (f->msvc_c && !f->raw_pcode && !f->machine) {
+            input.import_slots = f->import_slots;
+            input.import_slot_count = f->import_slot_count;
+            input.tail = tail;
+        }
         ok = f->machine ? xdc_source_machine_lift(f, &input, &limits, &graph, r) : xdc_x64_lift(&input, &limits, &graph, r);
+        if (ok && edge_count) {
+            /* With its jump tables proven the body can be read to its ends:
+             * what it says of its registers and result is stated again, and
+             * the graph built again from that. */
+            const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86_32 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL, .cache = f->code_cache, .edges = edges, .edge_count = edge_count, .sites = f->indirect_calls, .site_count = f->indirect_calls ? f->indirect_call_count : 0, .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0};
+            input.jump_edges = NULL;
+            memset(&own, 0, sizeof(own));
+            if (!xdc_x86_callee_scan(&image, f->address, &own)) ok = false, source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "signature-recovery", "resource-limit", "body scan allocation");
+            else if (own.frame_address && !f->variadic && f->infer_signature && f->variadic_area >= 0 && !source_variadic_places(f, x86_16, risc, &own, NULL)) ok = false, source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "the body takes the address of its incoming argument area (variadic)");
+            else if (x86_16 && (own.far_mixed || (own.stack_pop_known && (own.stack_pop & 1)))) ok = false, source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "the body's returns do not state one convention");
+            if (f->infer_signature && f->variadic) own.frame_address = true;
+            else if (f->variadic_area < 0) own.frame_address = false;
+            own_x87 = x86_32 && own.returns && own.x87_result == 1 && f->infer_signature;
+            if (f->infer_signature && x86_32) abi_return = own_x87 ? (xdc_ir_type){64, XDC_IR_FLOAT, false, 0, false} : return_type;
+            input.return_type = abi_return;
+            source_own_inputs(f, &own, x86_32, x86_16, &input);
+            xdc_ir_graph_free(&graph);
+            free(raw_storage);
+            raw_storage = NULL;
+            raw_storage_count = 0;
+            if (ok) ok = xdc_x64_lift(&input, &limits, &graph, r);
+        }
+        free(edges);
+        if (!ok && tail[0] && f->dest_override_count < 64 && f->flow_override_count < 64) {
+            /* The jump is a call whose result this function returns. */
+            xxdecompiler_source_dest_override dests[64];
+            xxdecompiler_source_flow_override flows[64];
+            xxdecompiler_source_function known = *f;
+            bool stated = false;
+            for (size_t i = 0; i < f->dest_override_count; i++) dests[i] = f->dest_overrides[i], stated = stated || dests[i].address == tail[0];
+            for (size_t i = 0; i < f->flow_override_count; i++) flows[i] = f->flow_overrides[i], stated = stated || flows[i].address == tail[0];
+            /* A jump in another function this one runs into has no place in this one. */
+            if (!stated && tail[0] >= f->address && tail[0] - f->address < f->code_size) {
+                dests[f->dest_override_count] = (xxdecompiler_source_dest_override){tail[0], tail[1], XXDECOMPILER_SOURCE_DEST_CALL_CALL};
+                flows[f->flow_override_count] = (xxdecompiler_source_flow_override){tail[0], XXDECOMPILER_SOURCE_CALL_RETURN};
+                known.dest_overrides = dests;
+                known.dest_override_count++;
+                known.flow_overrides = flows;
+                known.flow_override_count++;
+                xdc_ir_graph_free(&graph);
+                for (size_t i = 0; i < 64; i++) xdc_summary_free(summaries + i);
+                free(bindings);
+                return source_decompile(&known, options, r, hints, hint_count, stack_formals);
+            }
+        }
 #endif
     }
 #if XXDECOMPILER_ENABLE_ARM
@@ -4608,6 +6033,10 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         input.image = a64_known ? &a64_image : NULL;
         input.indirect_calls = bindings->a64.indirect;
         input.indirect_call_count = f->indirect_call_count;
+        input.direct_sites = (const uint64_t (*)[2])bindings->a64.direct_sites;
+        input.direct_site_count = f->dest_override_count;
+        input.call_sites = bindings->a64.call_sites;
+        input.call_site_count = f->call_argument_count;
         if (risc) {
             ok = source_risc_image(f, &risc_image) ? xdc_risc_lift(&input, &risc_image, &limits, &graph, r)
                                               : !source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "validation", "resource-limit", "image map allocation");
@@ -4616,7 +6045,8 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         uint32_t a32_floats = 0;
         for (unsigned i = 0; i < 16; i++) a32_floats |= own.xmm_bits[i] ? (own.xmm_bits[i] == 32 ? 1u : 3u) << i : 0u;
         const xdc_arm32c_input input = {&a32_image,           (uint32_t)f->address, f->code_size,           bindings->a32.parameters, f->parameter_count, bindings->a32.c_callees,
-                                        f->callee_count,      bindings->a32.indirect, f->indirect_call_count, abi_return, a32_floats};
+                                        f->callee_count,      bindings->a32.indirect, f->indirect_call_count, abi_return, a32_floats,
+                                        bindings->a32.call_sites, f->call_argument_count};
         ok = xdc_arm32c_lift(&input, &limits, &graph, r);
     } else if (ok) {
         xdc_arm32_input input = {
@@ -4636,6 +6066,12 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
     for (size_t i = 0; i < 64; i++) xdc_summary_free(summaries + i);
     free(bindings);
     if (ok && (!xdc_ir_finalize(&graph) || !xdc_ir_analyze(&graph, 0))) {
+        source_error(r, XXDECOMPILER_UNSUPPORTED, "dataflow", "graph-analysis", graph.error ? graph.error : "source graph analysis");
+        ok = false;
+    }
+    /* ECX (x64 also R8..R11) is no result under any convention, and what it
+     * holds at a return is asked only as "is it the caller's own value". */
+    if (ok && x64 && !f->machine && f->msvc_c && !xdc_demand_simplify(&graph, width == 64 ? UINT64_C(0xf02) : UINT64_C(2), width != 16)) {
         source_error(r, XXDECOMPILER_UNSUPPORTED, "dataflow", "graph-analysis", graph.error ? graph.error : "source graph analysis");
         ok = false;
     }
@@ -4669,9 +6105,58 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         graph.fold_stack = XDC_A32_SP + 1;
         (void)xdc_stack_fold_phis(&graph, XDC_A32_SP, width);
     }
+    /* The function's own variable arguments: the area they lie in becomes
+     * what va_start gives, and the arguments before it the declared ones. */
+    int32_t variadic_area = 0;
+    bool variadic_scratch = false;
+    const bool variadic = ok && f->msvc_c && !f->raw_pcode && (f->infer_signature ? own.frame_address : f->variadic) && f->variadic_area >= 0;
+    if (variadic) {
+        const char *problem = NULL;
+        xdc_variadic places;
+        if (!source_variadic_places(f, x86_16, risc, &own, &places)) problem = "variable arguments of this processor";
+        else if (xdc_variadic_apply(&graph, &places, &problem)) {
+            if (places.none) {
+                xxdecompiler_source_function known = *f;
+                known.variadic_area = -1;
+                if (f->infer_signature) known.variadic = false;
+                xdc_ir_graph_free(&graph);
+                return source_decompile(&known, options, r, hints, hint_count, stack_formals);
+            }
+            variadic_area = (int32_t)places.area;
+            source_variadic_contract(f, &places, &own);
+            /* No C function returns the address of its own arguments: that
+             * register is a leftover, and the floating one may be the result. */
+            if (places.result_is_area && f->infer_signature) {
+                own.result_bits = 0;
+                if (x64 && !x86_32 && own.returns) own.float_bits = own.float_beside;
+                variadic_scratch = true;
+            } else if (f->infer_signature && own.result_bits && own.float_beside && places.result_used)
+                problem = "RAX and XMM0 both hold what may be the result";
+            if (!f->infer_signature && (places.area != f->variadic_area || !source_variadic_offset(f, stack_formals, types, &places, &variadic_offset))) problem = "the arguments before the variable ones do not reach them";
+        }
+        if (problem) {
+            char text[200];
+            snprintf(text, sizeof(text), "the body takes the address of its incoming argument area (variadic): %s", problem);
+            source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", text);
+            ok = false;
+        }
+    }
+    /* Calls through pointers loaded from import slots. */
+    if (ok && f->msvc_c && !f->raw_pcode && f->import_slot_count) {
+        bool again = false;
+        const xxdecompiler_status status = source_with_import_calls(&graph, f, options, r, hints, hint_count, stack_formals, &again);
+        if (again) return status;
+    }
     if (ok && !xdc_readonly_apply(&graph, f->readonly_regions, f->readonly_count, region_width, 0, &region_error)) {
         source_error(r, XXDECOMPILER_UNSUPPORTED, "dataflow", "immutable-memory", region_error);
         ok = false;
+    }
+    /* The variable arguments of calls, from their formats. */
+    if (ok && f->msvc_c && !f->raw_pcode && source_has_variadic(f)) {
+        bool again = false;
+        const xxdecompiler_status status = source_with_call_arguments(&graph, f, options, r, hints, hint_count, stack_formals, false, &again);
+        if (again) return status;
+        ok = status == XXDECOMPILER_OK;
     }
 #if XXDECOMPILER_ENABLE_X86
     if (ok && x64 && f->raw_pcode) {
@@ -4730,6 +6215,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                                        0,
                                        true,
                                        f->redzone_bytes};
+        if (risc && risc->doubles && width == 64) contract.redzone_bytes = 288, contract.redzone_calls = true; /* PowerPC64 saves registers before it allocates. */
         /* Declared locals bound dynamic indexing under the C object model. */
         xdc_ir_object indexable[64];
         size_t indexable_count = 0;
@@ -4742,9 +6228,15 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
          * read as stack formals; provisional objects bound those reads. */
         for (size_t j = 0; windows && f->infer_signature && j < 8 && indexable_count < 64; j++)
             indexable[indexable_count++] = (xdc_ir_object){XDC_IR_NONE, 0x28 + 8 * j, 8};
+        /* System V inference: the words the body's own scan found it reading
+         * above its return address (incoming SP + 8 + 8j) are stack formals. */
+        for (size_t j = 0; x64 && !x86_32 && !x86_16 && !windows && f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV && f->msvc_c && own_known && f->infer_signature &&
+                           j < own.stack_slots && j < 8 && indexable_count < 64;
+             j++)
+            indexable[indexable_count++] = (xdc_ir_object){XDC_IR_NONE, 8 + 8 * j, 8};
         /* x86-32 inference: every argument slot (incoming SP + 4 + 4j) may be a formal. */
         for (size_t j = 0; a32_known && f->infer_signature && j < 8 && indexable_count < 64; j++) indexable[indexable_count++] = (xdc_ir_object){XDC_IR_NONE, 4 * j, 4};
-        for (size_t j = 0; x86_32 && f->infer_signature && j < 8 && indexable_count < 64; j++) {
+        for (size_t j = 0; x86_32 && f->infer_signature && j < source_most_slots(f) && indexable_count < 64; j++) {
             bool eight = own.wide_slots >> j & 1;
             indexable[indexable_count++] = (xdc_ir_object){XDC_IR_NONE, narrow_first + narrow_slot * j, eight ? 8 : narrow_slot};
             j += eight;
@@ -4776,9 +6268,9 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         contract.objects = indexable;
         contract.object_count = indexable_count;
         contract.defer_indexed = f->c_object_model;
-        contract.home_bytes = windows ? 32 : 0;
+        contract.home_bytes = windows ? 32 : risc && risc->link ? risc->link - width / 8 : 0; /* PowerPC: where the return address is saved. */
         contract.reuse_storage = (x64 || a64_known || a32_known) && f->msvc_c;
-        contract.tail_calls = a32_known || (a64_known && !risc) || (own_known && !x86_32 && !windows);
+        contract.tail_calls = a32_known || (a64_known && !risc) || own_known;
         contract.unbalanced_returns = f->dialect == XXDECOMPILER_SOURCE_DISPLAY && !a32_known;
         if (!xdc_stack_analyze(&graph, contract, &stack)) {
             source_error(r, XXDECOMPILER_UNSUPPORTED, "memory-recovery", "stack-allocation", stack.error ? stack.error : "stack allocation proof");
@@ -4847,6 +6339,10 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                 bool nearer = false;
                 for (size_t q = 0; q < objects.local_count; q++)
                     if (q != k && objects.locals[q].type != XDC_TYPE_NONE && ((objects.locals[q].offset - stack.accesses[i].object_offset) & mask) < gap) nearer = true;
+                /* Nor may this body reach what lies between by itself: the index
+                 * then means those bytes too, which are no part of the object. */
+                for (size_t q = 0; q < graph.node_count && !nearer; q++)
+                    nearer = stack.accesses[q].allocated && ((stack.accesses[q].offset - stack.accesses[i].object_offset) & mask) < gap;
                 if (nearer) continue;
                 stack.accesses[i].object_offset = local->offset;
                 stack.accesses[i].object_size = local->size;
@@ -4864,7 +6360,8 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         static const unsigned x64_mixed_arguments[] = {
             XDC_X64_XMM0, XDC_X64_XMM0 + 1, XDC_X64_XMM0 + 2, XDC_X64_XMM0 + 3, XDC_X64_XMM0 + 4, XDC_X64_XMM0 + 5, XDC_X64_XMM0 + 6, XDC_X64_XMM0 + 7, 7, 6, 2, 1, 8, 9};
         static const char *const names[] = {"param_1", "param_2", "param_3",  "param_4",  "param_5",  "param_6",  "param_7",
-                                            "param_8", "param_9", "param_10", "param_11", "param_12", "param_13", "param_14"};
+                                            "param_8", "param_9", "param_10", "param_11", "param_12", "param_13", "param_14",
+                                            "param_15", "param_16"};
         xdc_signature_contract contract = {x64 ? x64_arguments : arguments,
                                            x64           ? 6u
                                            : a64_path    ? 8u
@@ -4909,23 +6406,50 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             contract.settled = &a32_result;
             contract.return_register = real ? XDC_A32C_D0 : 0;
         }
+        unsigned esi_arguments[9] = {0};
         /* x86-32 cdecl: no argument registers; EBX, EBP, ESI, EDI preserved. */
         if (x86_32) {
             contract.argument_registers = arguments;
             contract.argument_count = 0;
             contract.preserved_registers = f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM ? source_watcom_preserved(&own, x86_16) : x86_16 ? UINT64_C(0x1e0) : UINT64_C(0xe8);
             if (f->machine) contract.preserved_registers = xdc_source_machine_preserved(f);
-            if (own_x87) contract.return_register = XDC_X64_XMM0;
+            /* The result is in ST0: no register that a call leaves undefined is one. */
+            static const xdc_ir_type nothing = {0};
+            if (own_x87) contract.return_register = XDC_X64_XMM0, contract.settled = &nothing;
+            if (own_esi) contract.preserved_registers &= ~(UINT64_C(1) << SOURCE_X86_ESI);
+            /* A result in ST0 leaves Watcom's EAX like any other register. */
+            if (own_x87 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && !own.gpr_bits[0]) contract.preserved_registers |= 1;
+            /* A result in (E)DX:(E)AX uses what its high half is computed from. */
+            if (!own_x87 && !f->machine && f->msvc_c && own_known && own.result_bits == 16 * narrow_slot) contract.return_high = 2;
             /* __fastcall and __vectorcall: what the body itself reads. */
             static const unsigned fast_arguments[] = {1, 2, XDC_X64_XMM0, XDC_X64_XMM0 + 1, XDC_X64_XMM0 + 2, XDC_X64_XMM0 + 3, XDC_X64_XMM0 + 4, XDC_X64_XMM0 + 5};
             if (!x86_16 && (own.gpr_bits[1] || own.gpr_bits[2] || own.xmm_bits[0] || own.xmm_bits[1] || own.xmm_bits[2] || own.xmm_bits[3])) {
                 contract.argument_registers = fast_arguments;
                 contract.argument_count = f->abi == XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL ? 8 : 2;
             }
-            if (f->abi == XXDECOMPILER_SOURCE_ABI_X86_BORLAND || f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM) {
+            if (own_abi == XXDECOMPILER_SOURCE_ABI_X86_BORLAND || own_abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM) {
                 unsigned count;
-                contract.argument_registers = source_x86_registers(f->abi, &count);
-                contract.argument_count = source_x86_register_count(f->abi, own.gpr_bits, &own);
+                contract.argument_registers = source_x86_registers(own_abi, &count);
+                contract.argument_count = source_x86_register_count(own_abi, own.gpr_bits, &own);
+            }
+            if (f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && own_known) {
+                /* A pointer argument stepped in its register is one C variable. */
+                contract.mixed_arguments = true;
+                if (own.result_bits == 16 * narrow_slot) contract.return_high = 2;
+                /* EAX as it came is the low half of a 64-bit result (CDQ; RET). */
+                if (own.result_bits == 16 * narrow_slot) contract.argument_result = true;
+                /* Behind a jump table the scan proves no save; the graph follows the table. */
+                if (own.path_lost && !x86_16) contract.preserved_registers = own.result_bits == 64 ? 0xea : 0xee;
+                if (own.saved & 1) contract.preserved_registers |= 1;
+            }
+            if (own_esi) {
+                esi_arguments[0] = SOURCE_X86_ESI;
+                for (size_t i = 0; i < contract.argument_count && i < 8; i++) esi_arguments[1 + i] = contract.argument_registers[i];
+                /* Those the retry below may add. */
+                for (size_t i = contract.argument_count; f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && i < 4; i++) esi_arguments[1 + i] = contract.argument_registers[i];
+                contract.argument_registers = esi_arguments;
+                contract.argument_count++;
+                if (own_esi && own.path_lost) contract.preserved_registers &= ~(UINT64_C(1) << SOURCE_X86_ESI);
             }
         }
         /* System V: PUSH RAX only moves the stack pointer by a word. What the
@@ -4939,8 +6463,12 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             contract.argument_count = 8;
             contract.preserved_registers = (UINT64_C(0xf0e8) | (UINT64_C(0x3ff) << (XDC_X64_XMM0 + 6)) | (UINT64_C(0x3ff) << (XDC_X64_XMM_HIGH0 + 6)));
         }
+        contract.neutral_types = x64 && !f->machine && f->msvc_c; /* Another processor's body also comes here as x86-32. */
         signature.failed_value = XDC_IR_NONE;
         signature.failed_register = UINT32_MAX;
+        static const xdc_ir_type no_result = {0};
+        contract.neutral_arguments = f->msvc_c && width == 64;
+        if (variadic_scratch && !contract.settled) contract.settled = &no_result;
         if (f->infer_return_type) {
             xdc_memory memory = {0};
             xdc_ir_type inferred_fp = {0};
@@ -4968,8 +6496,70 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             }
         } else {
             contract.keep_result = own.result_bits != 0;
+            contract.plain_arguments = own_known;
+            /* Not for another processor's body lifted into this graph: its
+             * frames are not all read right yet, and this refusal kept one
+             * away (M68K without register variables, l_matmul). */
+            contract.carried_result = !f->machine;
+            contract.word_pointer = f->msvc_c && x64 && !x86_32 && width == 64;
             ok = xdc_signature_infer(&graph, &contract, &signature);
-            if (!ok && (risc || a64_known || (own_known && !x86_32 && !windows)) && own.returns && own.float_bits && !own.result_bits) {
+            if (!ok && contract.return_high == 2 && signature.failed_register == 2 && x86_32 && !own.gpr_bits[2]) {
+                /* The high half keeps bits the caller left in (E)DX: scratch,
+                 * and the result is (E)AX alone. */
+                xdc_signature_contract narrow = contract;
+                xdc_signature low = {0};
+                narrow.return_high = 0;
+                low.failed_value = XDC_IR_NONE;
+                low.failed_register = UINT32_MAX;
+                if (xdc_signature_infer(&graph, &narrow, &low)) signature = low, own.result_bits = 8 * narrow_slot, ok = true;
+            }
+            if (!ok && x86_32 && !contract.mixed_arguments && signature.error && !strcmp(signature.error, "conflicting argument type demands")) {
+                /* A pointer in one place and a number in another: a C integer. */
+                contract.mixed_arguments = true;
+                ok = xdc_signature_infer(&graph, &contract, &signature);
+            }
+            const xdc_ir_type nothing = {0};
+            if (!ok && x86_32 && !x86_16 && own_known && own.complete && own.returns && !own.result_bits && !own.float_bits && !own.x87_result && !own.x87_unknown && signature.error &&
+                !strcmp(signature.error, "cyclic scalar return representation")) {
+                /* Some path returns EAX as it came: no result, as its callers see it. */
+                contract.settled = &nothing;
+                ok = xdc_signature_infer(&graph, &contract, &signature);
+                contract.settled = NULL;
+            }
+            if (!ok && x86_32 && !x86_16 && own_known && own.complete && own.result_bits == 32 && !signature.failed_register &&
+                (f->abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC || f->abi == XXDECOMPILER_SOURCE_ABI_X86_STDCALL || f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL)) {
+                /* These conventions pass nothing in EAX: a result that holds
+                 * what was in it is narrower than the register. */
+                static const xdc_ir_type narrow[] = {{16, XDC_IR_INTEGER, false, 0, false}, {8, XDC_IR_INTEGER, false, 0, false}};
+                for (unsigned k = 0; !ok && k < 2; k++) {
+                    contract.settled = narrow + k;
+                    ok = xdc_signature_infer(&graph, &contract, &signature);
+                }
+                contract.settled = NULL;
+            }
+            /* Watcom: whatever the graph, which follows jump tables, demands of
+             * an argument register at the entry is an argument, and so are
+             * those before it. */
+            for (unsigned more = 0; !ok && x86_32 && own_known && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && more < 4; more++) {
+                unsigned count, position = 0;
+                const unsigned *order = source_x86_registers(f->abi, &count);
+                while (position < count && order[position] != signature.failed_register) position++;
+                if (position < count && (own.saved >> signature.failed_register & 1)) {
+                    /* What the caller left in a register the body saves is no
+                     * part of the result: one it shows up in is narrower. */
+                    static const xdc_ir_type narrow[] = {{16, XDC_IR_INTEGER, false, 0, false}, {8, XDC_IR_INTEGER, false, 0, false}};
+                    for (unsigned k = 0; !ok && own.result_bits == 32 && k < 2; k++) {
+                        contract.settled = narrow + k;
+                        ok = xdc_signature_infer(&graph, &contract, &signature);
+                    }
+                    contract.settled = NULL;
+                    break;
+                }
+                if (position == count || position + own_esi < contract.argument_count) break;
+                contract.argument_count = position + 1 + own_esi;
+                ok = xdc_signature_infer(&graph, &contract, &signature);
+            }
+            if (!ok && (risc || a64_known || (own_known && !x86_32)) && own.returns && own.float_bits && !own.result_bits) {
                 /* The result is the floating one; a0 (X0, RAX) is scratch. */
                 xdc_signature_contract plain = contract;
                 xdc_signature floating = {0};
@@ -5004,6 +6594,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                     fp.failed_register = UINT32_MAX;
                     xdc_signature_contract fp_contract = contract;
                     fp_contract.return_register = float_register;
+                    if (variadic_scratch) fp_contract.settled = NULL;
                     fp_contract.keep_result = own.float_bits != 0;
                     if (xdc_signature_infer_fp_chosen(&graph, &fp_contract, inferred_fp, &fp)) signature = fp;
                 }
@@ -5042,7 +6633,8 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                 xdc_ir_graph_free(&graph);
                 return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "inferred parameter list exceeds ABI proof capacity");
             }
-            xxdecompiler_source_parameter parameters[8];
+            xxdecompiler_source_parameter parameters[16];
+            const size_t most = source_most_slots(f);
             size_t parameter_total = signature.parameter_count;
             if (x86_32) {
                 /* Arguments are the read slots at incoming SP + 4 + 4j, contiguous from the first. */
@@ -5050,9 +6642,14 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                 size_t registers = 0;
                 int register_at[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
                 unsigned limit;
-                const unsigned *order = source_x86_registers(f->abi, &limit);
+                const unsigned *order = source_x86_registers(own_abi, &limit);
                 for (size_t k = 0; ok && k < signature.parameter_count; k++) {
                     unsigned reg = signature.parameters[k].reg, position = 4 + reg - XDC_X64_XMM0;
+                    if (own_esi && reg == SOURCE_X86_ESI) {
+                        parameters[registers] = (xxdecompiler_source_parameter){reg, source_inferred_type((xdc_ir_type){32, XDC_IR_INTEGER, false, 0, false}), names[registers]};
+                        registers++;
+                        continue;
+                    }
                     if (reg < XDC_X64_XMM0) {
                         position = 0;
                         while (position < limit && order[position] != reg) position++;
@@ -5067,10 +6664,10 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                  * from the arguments after it, so it is declared. */
                 unsigned demanded[16] = {0};
                 for (size_t k = 0; k < limit; k++) demanded[order[k]] = register_at[k] >= 0;
-                size_t integers = source_x86_register_count(f->abi, demanded, &own), floats = 0;
+                size_t integers = source_x86_register_count(own_abi, demanded, &own), floats = 0;
                 for (size_t k = 4; k < 10; k++)
                     if (register_at[k] >= 0) floats = k - 3;
-                for (size_t k = 0; ok && k < integers + floats && k < 8; k++, registers++) {
+                for (size_t k = 0; ok && k < integers + floats && registers < 8; k++, registers++) {
                     size_t position = k < integers ? k : 4 + k - integers;
                     xdc_ir_type t = {k < integers ? 8u * narrow_slot : 64u, k < integers ? XDC_IR_INTEGER : XDC_IR_FLOAT, k < integers, 0, false};
                     if (register_at[position] >= 0) t = signature.parameters[register_at[position]].type;
@@ -5079,9 +6676,15 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                     parameters[registers] = (xxdecompiler_source_parameter){position < 4 ? order[position] : XXDECOMPILER_SOURCE_X64_XMM0 + (unsigned)position - 4,
                                                                             source_inferred_type(t), names[registers]};
                 }
-                for (size_t j = 0; ok && j + registers < 8; j++) {
-                    unsigned bits = 0;
-                    if (f->msvc_c && j < own.stack_slots && own.stack_slots <= 8) bits = 8 * narrow_slot;
+                /* What its return removes are its arguments, read or not. */
+                const unsigned removed = f->msvc_c && !x86_16 && own.returns && own.stack_pop_known ? own.stack_pop / 4 : 0;
+                if (ok && removed + registers > most) {
+                    source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "inferred parameter list exceeds ABI proof capacity");
+                    ok = false;
+                }
+                for (size_t j = 0; ok && j + registers < most; j++) {
+                    unsigned bits = j < removed ? 32 : 0;
+                    if (f->msvc_c && j < own.stack_slots && own.stack_slots <= most) bits = 8 * narrow_slot;
                     for (size_t q = 0; q < graph.node_count; q++)
                         if (graph.nodes[q].op == XDC_IR_LOAD && stack.accesses[q].indexed && stack.accesses[q].object_offset == narrow_first + narrow_slot * j &&
                             graph.nodes[q].block != XDC_IR_NONE && graph.blocks[graph.nodes[q].block].reachable && graph.nodes[q].type.bits > bits)
@@ -5103,6 +6706,14 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                     if (floating == 64) j++;
                 }
                 parameter_total = registers + stack_count;
+                /* In a program of __cdecl or __stdcall functions, what only a
+                 * push reads is no argument beside others on the stack. */
+                if (ok && f->msvc_c && registers && stack_count && (f->abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC || f->abi == XXDECOMPILER_SOURCE_ABI_X86_CDECL || f->abi == XXDECOMPILER_SOURCE_ABI_X86_STDCALL))
+                    for (size_t k = 0; ok && k < limit; k++)
+                        if (register_at[k] >= 0 && !(own.fresh_gpr >> order[k] & 1)) {
+                            source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "non-argument register live-in");
+                            ok = false;
+                        }
             } else if (windows && !f->infer_return_type) {
                 /* Positional: each used position k has one register (XMMk or
                  * the kth GPR); positions are contiguous from the first. */
@@ -5261,9 +6872,11 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                         source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "a vector argument has no floating interpretation");
                         ok = false;
                     }
+                    if (risc && risc->doubles) t.bits = own.xmm_bits[k] == 32 ? 32 : 64; /* A double either way: what the body computes with. */
                     parameters[n] = (xxdecompiler_source_parameter){XXDECOMPILER_SOURCE_X64_XMM0 + (unsigned)k, source_inferred_type(t), names[n]};
                 }
                 parameter_total = n;
+                if (risc && risc->doubles && signature.return_type.kind == XDC_IR_FLOAT) signature.return_type.bits = own.float_bits == 32 ? 32 : 64;
             } else if (x64 && f->msvc_c && own_known && !f->infer_return_type) {
                 /* System V: integer arguments up to the last one read, those
                  * read from the stack, then the floating ones. An argument
@@ -5338,6 +6951,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             xxdecompiler_source_function inferred = *f;
             inferred.infer_signature = false;
             inferred.infer_return_type = false;
+            if (variadic) inferred.variadic = true, inferred.variadic_area = variadic_area;
             inferred.parameters = parameters;
             inferred.parameter_count = parameter_total;
             inferred.return_type = source_inferred_type(signature.return_type);
@@ -5345,6 +6959,17 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             xdc_stack_free(&stack);
             xdc_ir_graph_free(&graph);
             xxdecompiler_status status = xdc_decompile_source_function(&inferred, options, r);
+            /* A loop variable that lives in the whole register of a narrower
+             * argument: that argument is declared as wide as the register. */
+            if (status == XXDECOMPILER_UNSUPPORTED && variadic && width == 64 && !strcmp(r->detail.category, "undefined-input")) {
+                bool wider = false;
+                for (size_t i = 0; i < parameter_total; i++)
+                    if (parameters[i].register_index < 32 && source_wider_type(&parameters[i].type)) wider = true;
+                if (wider) {
+                    xxdecompiler_result_free(r);
+                    status = xdc_decompile_source_function(&inferred, options, r);
+                }
+            }
             if (status == XXDECOMPILER_OK && f->infer_return_type && r->source_parameter_renamed_mask) {
                 xxdecompiler_result_free(r);
                 return source_error(r, XXDECOMPILER_UNSUPPORTED, "source-lowering", "mapped-parameter-name", "locked mapped parameter name requires renaming");
@@ -5382,6 +7007,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                              : x86_32 ? (f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM ? source_watcom_preserved(&own, x86_16) : x86_16 ? UINT64_C(0x1e0) : UINT64_C(0xe8))
                                       : UINT64_C(0xf028);
         if (f->machine) preserved = xdc_source_machine_preserved(f);
+        if (own_esi) preserved &= ~(UINT64_C(1) << SOURCE_X86_ESI);
         if (f->dialect == XXDECOMPILER_SOURCE_DISPLAY) {
             uint64_t saved = 0;
             for (size_t i = 0; i < graph.node_count; i++) {
@@ -5500,6 +7126,21 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
     if (ok && !xdc_private_lower_retaining(&graph, &stack, objects.memory, objects.memory_count, objects.retain_loads, &private_memory)) {
         source_error(r, XXDECOMPILER_UNSUPPORTED, "memory-recovery", "private-memory", private_memory.error ? private_memory.error : "private memory proof");
         ok = false;
+    }
+    if (ok && f->msvc_c && source_has_variadic(f)) {
+        bool again = false;
+        source_objects kept = objects;
+        xdc_private_lowering lowered = private_memory;
+        xdc_stack_proof proof = stack;
+        const xxdecompiler_status status = source_with_call_arguments(&graph, f, options, r, hints, hint_count, stack_formals, true, &again);
+        if (again) {
+            free(named_resolutions);
+            source_objects_free(&kept);
+            xdc_private_lowering_free(&lowered);
+            xdc_stack_free(&proof);
+            return status;
+        }
+        ok = status == XXDECOMPILER_OK;
     }
     /* Opaque indirect calls: a target loaded from a pointer-to-function
      * member of a typed pointer parameter has that member's prototype. */
@@ -5746,7 +7387,8 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                 typed_callees[i] = (xdc_source_callee_binding){callee->address,      callee->return_type.type_ref ? callee->return_type.type_ref - 1 : XDC_TYPE_NONE,
                                                                callee_parameters[i], callee->parameter_count,
                                                                indirect_callee,      callee->variadic,
-                                                               x86_32 && f->msvc_c ? source_convention(f->abi, callee->parameters, callee->parameter_count, callee->stack_pop, callee->xmm_result) : NULL};
+                                                               x86_32 && f->msvc_c ? source_convention(f->abi, callee->parameters, callee->parameter_count, callee->stack_pop, callee->xmm_result) : NULL,
+                                                               x86_32 && !x86_16 && callee->parameter_count && callee->parameters[0].register_index == SOURCE_X86_ESI};
             }
             xdc_type_id inferred_result = XDC_TYPE_NONE;
             if (!hidden_result && !f->return_type.type_ref) source_argument_types(&objects, &graph, f, types, typed_callees, f->callee_count, &inferred_result);
@@ -5778,12 +7420,20 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                                               NULL,
                                               0};
             if (x86_32 && f->msvc_c) print.convention = source_convention(f->abi, f->parameters, f->parameter_count, own.stack_pop, own.float_bits && return_type.kind == XDC_IR_FLOAT && f->abi == XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL);
+            print.variadic = variadic;
+            print.variadic_offset = variadic_offset;
+            print.variadic_member = a32_known ? ".__ap" : x64 && !x86_32 && !windows ? "->overflow_arg_area" : a64_path && !risc && f->system == XXDECOMPILER_SOURCE_SYSTEM_LINUX ? ".__stack" : NULL;
+            if (variadic) print.convention = x86_32 && (f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL || f->abi == XXDECOMPILER_SOURCE_ABI_X86_STDCALL || f->abi >= XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL) ? "__cdecl" : NULL;
             print.terminate_labels = f->msvc_c;
+            print.esi_first = own_esi && f->parameter_count && f->parameters[0].register_index == SOURCE_X86_ESI;
+            print.register_site_convention = f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL ? "__fastcall" : "__watcall";
+            for (size_t i = 0; x86_32 && !x86_16 && (f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM || f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL) && i < f->indirect_call_count && i < 64; i++)
+                if (f->indirect_calls[i].parameter_count && f->indirect_calls[i].parameters[0].register_index < 16) print.register_sites[print.register_site_count++] = f->indirect_calls[i].address;
             print.exact_negation = f->msvc_c;
             print.arguments_at_stack = a32_known;
-            if (f->msvc_c && x86_32 && (f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL || f->abi == XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL || f->abi >= XXDECOMPILER_SOURCE_ABI_X86_BORLAND)) {
+            if (f->msvc_c && x86_32 && (f->abi == XXDECOMPILER_SOURCE_ABI_X86_FASTCALL || f->abi == XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL || own_abi >= XXDECOMPILER_SOURCE_ABI_X86_BORLAND)) {
                 unsigned count;
-                const unsigned *order = source_x86_registers(f->abi, &count);
+                const unsigned *order = source_x86_registers(own_abi, &count);
                 for (unsigned i = 0; i < count; i++) print.argument_registers |= 1u << order[i];
             } else if (f->msvc_c && !x86_32 && f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS)
                 print.argument_registers = 1u << 1 | 1u << 2 | 1u << 8 | 1u << 9;
@@ -5864,7 +7514,30 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                 }
                 print.parameter_keys = keys;
             }
-            (void)xdc_source_print(&graph, &print, r);
+            {
+                /* A partial register write over undefined bits that nothing reads
+                 * (MOV BL / SETcc DL in a loop, a 32-bit argument in a 64-bit
+                 * register): only after the plain graph was refused for it, so
+                 * that whatever printed before prints the same. Not for a body
+                 * with no result: there this refusal also kept away one whose
+                 * floating result the signature had dropped (ARM64, a loop that
+                 * hands its argument back on one path: r_d6). */
+                const xxdecompiler_result unprinted = *r;
+                xdc_ir_id *narrowed = NULL;
+                size_t narrowed_count = 0;
+                if (xdc_source_print(&graph, &print, r) != XXDECOMPILER_OK && print.return_type.bits &&
+                    (strstr(r->diagnostic, "observable undefined source value") || strstr(r->diagnostic, "a printed value has no variable")) &&
+                    (narrowed_count = xdc_demand_narrow_inserts(&graph, &narrowed)) != 0) {
+                    *r = unprinted;
+                    if (xdc_source_print(&graph, &print, r) != XXDECOMPILER_OK) {
+                        /* No better: the graph and the refusal as they were. */
+                        xdc_demand_restore_inserts(&graph, narrowed, narrowed_count);
+                        *r = unprinted;
+                        (void)xdc_source_print(&graph, &print, r);
+                    }
+                }
+                free(narrowed);
+            }
             /* Synthetic inlining warnings are not caller comments. */
             if (f->comment_count < 64) r->source_comment_used_mask &= (UINT64_C(1) << f->comment_count) - 1;
             /* Object indices back to input order (typed, then rename-only). */

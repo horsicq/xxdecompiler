@@ -37,10 +37,10 @@
  * where every value left in the set agrees. Both ways of such a branch must
  * do nothing but that arithmetic until they meet, and one of them is lifted.
  * So each access (c_sp),Y with a known Y is a byte at a fixed distance from
- * the incoming pointer, and those bytes are variables of the graph. An
- * address of the C stack is never a number of the program in this model: a
- * function that uses one as a value (passes it, stores it, indexes it with a
- * value that is not constant) is refused.
+ * the incoming pointer, and those bytes are variables of the graph. A
+ * function that uses an address of the C stack as a value (passes it, stores
+ * it, indexes it with a value that is not constant) is lifted again with that
+ * stack in memory, at the stack pointer of the graph.
  *
  * The runtime. cc65's code calls its runtime for nearly everything (pushax,
  * ldaxysp, tosaddax, incsp4, ...). The routines are not described here by
@@ -66,7 +66,9 @@
  * Calls. A C function that is called is followed through its instructions
  * the same way: the bytes of the C stack it removes are its arguments, with
  * A/X and sreg where it reads them, and its result is what its own returns
- * leave. */
+ * leave. A call through a pointer (JSR jmpvec, the JMP whose operand the code
+ * has written) is given all that was pushed after the pointer, A/X and
+ * sreg: nobody knows what the function called takes. */
 #define XDC_M65_MEMORY UINT32_C(0x21000000)
 typedef struct xdc_m65_image {
     const uint8_t *code, *valid;
@@ -80,7 +82,9 @@ typedef struct xdc_m65_program {
     size_t function_count;
 } xdc_m65_program;
 /* Where a parameter is. */
-enum { XDC_M65_IN_STACK /* the next cell of the C stack, downwards */, XDC_M65_IN_AX, XDC_M65_IN_SREG };
+enum { XDC_M65_IN_STACK /* the next cell of the C stack, downwards */, XDC_M65_IN_AX, XDC_M65_IN_SREG, XDC_M65_IN_VECTOR /* the word of memory a call through a pointer jumps by */ };
+/* The target of such a call: XDC_M65_MEMORY, this and the address of the instruction, beyond all memory. */
+#define XDC_M65_INDIRECT 0x100000u
 typedef struct xdc_m65_signature {
     unsigned count;
     uint8_t where[40];
@@ -94,6 +98,8 @@ typedef struct xdc_m65_call {
     unsigned stack_bytes; /* Bytes of the C stack it takes and removes. */
     bool ax, sreg;        /* It reads A/X, sreg. */
     bool returns, keeps;  /* keeps: regbank comes back as it was. */
+    bool indirect;        /* Through a pointer, its first argument. */
+    uint16_t vector;      /* Where in memory that is. */
     unsigned result_bits; /* 0, 16 or 32. */
     unsigned count;
     uint8_t where[40], bits[40]; /* Each argument: where it is, and 8 or 16 bits. */

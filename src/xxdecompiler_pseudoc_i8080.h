@@ -26,10 +26,13 @@
  * DAD SP) are followed through the instructions, so each access of the
  * function's frame is known as a cell at a fixed distance from the incoming
  * stack pointer. A local is a cell of the x86 frame at the same distance; an
- * argument, a 16-bit cell at 2 + 2k, is the x86 argument cell at 4 + 4k. A
- * frame address is never a number of the program in this model, so a
+ * argument, a 16-bit cell at 2 + 2k, is the x86 argument cell at 4 + 4k. An
+ * address of an argument is never a number of the program in this model, so a
  * function that uses one as a value (stores it, passes it, indexes it with a
- * value that is not constant) is refused. The carry DAD SP leaves is that of
+ * value that is not constant) is refused. One of the function's own part of the
+ * stack may be: that part is then one array of bytes in the source (graph flag
+ * window16), whose address has the 16 bits the program uses. A function whose
+ * every return leaves a frame address in HL has no result. The carry DAD SP leaves is that of
  * the stack pointer's number and is undefined here.
  *
  * Calls. A callee is followed through its instructions, and so is every
@@ -71,6 +74,7 @@ typedef struct xdc_i80_input {
     xdc_x64_input base; /* x86_32 must be set. Stack parameters only. */
     unsigned abi;
     xdc_i80_image image; /* The whole program, for the library's routines; code may be NULL. */
+    bool frame_memory;   /* The function's own part of the stack is memory, even if no address of it is a number. */
 } xdc_i80_input;
 bool xdc_i80_lift(const xdc_i80_input *, const xxdecompiler_options *, xdc_ir_graph *, xxdecompiler_result *);
 uint32_t xdc_i80_volatile(void);

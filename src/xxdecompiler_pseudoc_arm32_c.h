@@ -44,6 +44,8 @@ typedef struct xdc_arm32c_input {
     size_t indirect_call_count;
     xdc_ir_type return_type;
     uint32_t float_arguments; /* S registers that hold arguments, by the body. */
+    const xdc_arm32c_callee *call_sites; /* Direct calls of variadic callees with all they pass, by the address of the instruction. */
+    size_t call_site_count;
 } xdc_arm32c_input;
 /* One block for every instruction, as xdc_arm64_lift_instructions. */
 bool xdc_arm32c_lift(const xdc_arm32c_input *, const xxdecompiler_options *, xdc_ir_graph *, xxdecompiler_result *);

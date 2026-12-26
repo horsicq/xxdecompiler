@@ -17,11 +17,12 @@ static xxdecompiler_status s5_error(xxdecompiler_result *r, xxdecompiler_status 
 }
 typedef struct s5_callees {
     xxdecompiler_source_callee callees[64];
-    xxdecompiler_source_parameter parameters[64];
+    xxdecompiler_source_parameter parameters[64][7];
     char names[64][64];
     xdc_s51_call calls[64];
 } s5_callees;
 static const char *const places[5] = {"", "DPL", "DPTR", "B:DPTR", "A:B:DPTR"};
+static const char *const upper[5] = {"", ", param_2 in R4", ", param_2 in R5:R4", ", param_2 in R6:R5:R4", ", param_2 in R7:R6:R5:R4"};
 static int hex(char c)
 {
     return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
@@ -34,13 +35,14 @@ static int word(char c)
  * other. An address is written as its number in its own space: CODE(n),
  * XDATA(n), DATA(n), which the first lines define. The line before them says
  * where the parameter and the result are, of which a prototype says nothing. */
-static bool s5_spaces(xxdecompiler_result *r, const xdc_s51_signature *signature)
+static bool s5_spaces(xxdecompiler_result *r, const xdc_s51_signature *signature, bool indirect)
 {
     static const char *const names[3] = {"CODE", "XDATA", "DATA"}, *const notes[3] = {"__code", "__xdata", "__data, __idata"};
     bool used[3] = {false, false, false};
-    char head[600];
-    int length = snprintf(head, sizeof(head), "/* 8051: %s%s, %s%s */\n", signature->parameter ? "param_1 in " : "no parameter in a register", places[signature->parameter],
-                          signature->result ? "result in " : "no result", places[signature->result]);
+    char head[900];
+    int length = snprintf(head, sizeof(head), "/* 8051: %s%s%s, %s%s%s */\n", signature->parameter ? "param_1 in " : "no parameter in a register", places[signature->parameter > 4 ? 4 : signature->parameter],
+                          upper[signature->parameter > 4 ? signature->parameter - 4 : 0], signature->result ? "result in " : "no result", signature->result > 4 ? "R7:R6:R5:R4:" : "", places[signature->result > 4 ? 4 : signature->result]);
+    if (indirect) length += snprintf(head + length, sizeof(head) - (size_t)length, "/* call_ADDRESS: the call there of the function whose address is the first argument, with all that may be one of its own */\n");
     const size_t size = r->source_size;
     /* Each address grows by at most the name and two brackets less the digits it loses. */
     char *text = malloc(size + size / 2 + sizeof(head) + 16);
@@ -93,6 +95,7 @@ xxdecompiler_status xdc_source_s51_decompile(const xxdecompiler_source_function 
     s5_callees *bound = calloc(1, sizeof(*bound));
     if (!bound) return s5_error(r, XXDECOMPILER_OUT_OF_MEMORY, "validation", "resource-limit", "callee allocation");
     size_t count = 0;
+    bool indirect = false;
     const char *problem = NULL;
     if (!xdc_s51_calls(&small8.s51, &body, bound->calls, 64, &count, &problem)) {
         free(bound);
@@ -103,14 +106,22 @@ xxdecompiler_status xdc_source_s51_decompile(const xxdecompiler_source_function 
         const xdc_s51_call *call = bound->calls + t;
         xxdecompiler_source_callee *c = bound->callees + t;
         /* The name says where the argument goes. */
-        snprintf(bound->names[t], sizeof(bound->names[t]), "func_0x%08" PRIx64 "%s", call->target, suffix[call->parameter]);
-        bound->parameters[t].register_index = XXDECOMPILER_SOURCE_X64_STACK0;
-        bound->parameters[t].type.kind = call->parameter == 1 ? XXDECOMPILER_TYPE_U1 : call->parameter == 2 ? XXDECOMPILER_TYPE_U2 : XXDECOMPILER_TYPE_U4;
+        const unsigned first = call->indirect, in_registers = xdc_s51_slots(call->parameter), slots = in_registers + xdc_s51_slots(call->stacked);
+        int length = snprintf(bound->names[t], sizeof(bound->names[t]), "%s_0x%08" PRIx64 "%s", first ? "call" : "func", first ? call->target - XDC_S51_INDIRECT : call->target, suffix[call->parameter > 4 ? 4 : call->parameter]);
+        if (call->parameter > 4) length += snprintf(bound->names[t] + length, sizeof(bound->names[t]) - (size_t)length, "_r4_r%u", call->parameter - 1);
+        if (call->stacked) snprintf(bound->names[t] + length, sizeof(bound->names[t]) - (size_t)length, "_stack%u", call->stacked);
+        indirect = indirect || first;
+        if (first) bound->parameters[t][0].register_index = XXDECOMPILER_SOURCE_X64_STACK0, bound->parameters[t][0].type.kind = XXDECOMPILER_TYPE_U2;
+        for (unsigned k = 0; k < slots && k < 6; k++) {
+            const unsigned left = k < in_registers ? call->parameter - 4 * k : call->stacked - 4 * (k - in_registers);
+            bound->parameters[t][first + k].register_index = XXDECOMPILER_SOURCE_X64_STACK0 + first + k;
+            bound->parameters[t][first + k].type.kind = left == 1 ? XXDECOMPILER_TYPE_U1 : left == 2 ? XXDECOMPILER_TYPE_U2 : XXDECOMPILER_TYPE_U4;
+        }
         c->address = call->target;
         c->name = bound->names[t];
-        c->parameters = call->parameter ? bound->parameters + t : NULL;
-        c->parameter_count = call->parameter ? 1 : 0;
-        c->return_type.kind = !call->returns || !call->result ? XXDECOMPILER_TYPE_VOID : call->result == 1 ? XXDECOMPILER_TYPE_U1 : call->result == 2 ? XXDECOMPILER_TYPE_U2 : XXDECOMPILER_TYPE_U4;
+        c->parameters = first + slots ? bound->parameters[t] : NULL;
+        c->parameter_count = first + slots;
+        c->return_type.kind = !call->returns || !call->result ? XXDECOMPILER_TYPE_VOID : call->result == 1 ? XXDECOMPILER_TYPE_U1 : call->result == 2 ? XXDECOMPILER_TYPE_U2 : call->result <= 4 ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U8;
         c->does_not_return = !call->returns;
         c->memory_effects = XXDECOMPILER_SOURCE_MEMORY_READ | XXDECOMPILER_SOURCE_MEMORY_WRITE | XXDECOMPILER_SOURCE_MEMORY_UNKNOWN;
     }
@@ -136,7 +147,7 @@ xxdecompiler_status xdc_source_s51_decompile(const xxdecompiler_source_function 
     xxdecompiler_status status = xdc_decompile_source_function(&x, options, r);
     if (status == XXDECOMPILER_OK) {
         r->source_callee_used_mask = 0;
-        if (!signature.complete || !r->source || !s5_spaces(r, &signature)) {
+        if (!signature.complete || !r->source || !s5_spaces(r, &signature, indirect)) {
             xxdecompiler_result_free(r);
             memset(r, 0, sizeof(*r));
             status = s5_error(r, XXDECOMPILER_OUT_OF_MEMORY, "rendering", "resource-limit", "signature comment allocation");

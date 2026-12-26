@@ -436,7 +436,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
     bool ok = out->private_store && rewrites && reads && hideable, suppress = true;
     size_t phi_work = 1000000;
     if (!ok) error = "private lowering allocation failed";
-    if (ok && !xdc_memory_init_with_frames(&memory, g, bindings, binding_count, stack->has_frame ? &stack->frame : NULL, stack->has_frame ? 1 : 0, 1000000)) {
+    if (ok && !xdc_memory_init_with_frames(&memory, g, bindings, binding_count, stack->has_frame ? &stack->frame : NULL, stack->has_frame ? 1 : 0, 4000000)) {
         ok = false;
         error = memory.error;
     }

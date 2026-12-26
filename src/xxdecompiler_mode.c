@@ -248,6 +248,14 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_FLAT32(id, name, system, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_X86, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_flat32.def"
 #undef XDM_FLAT32
+#define XDM_MSVC_FAMILY_PPC32 XXDECOMPILER_FAMILY_PPC, XXDECOMPILER_C, XXDECOMPILER_PPC_32_BIG
+#define XDM_MSVC_FAMILY_PPC64LE XXDECOMPILER_FAMILY_PPC, XXDECOMPILER_C, XXDECOMPILER_PPC_64
+#define XDM_MSVC_FAMILY_PPC64 XXDECOMPILER_FAMILY_PPC, XXDECOMPILER_C, XXDECOMPILER_PPC_64_BIG
+#define XDM_MSVC_FAMILY_SPARC32 XXDECOMPILER_FAMILY_SPARC, XXDECOMPILER_C, XXDECOMPILER_SPARC_32
+#define XDM_MSVC_FAMILY_SPARC64 XXDECOMPILER_FAMILY_SPARC, XXDECOMPILER_C, XXDECOMPILER_SPARC_64
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_ppcsparc.def"
+#undef XDM_LINUX
 };
 
 #define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
@@ -259,6 +267,11 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_MSVC_RISCV64 XXDECOMPILER_FAMILY_RISCV, XXDECOMPILER_RISCV_64
 #define XDM_MSVC_MIPS32EL XXDECOMPILER_FAMILY_MIPS, XXDECOMPILER_MIPS_32
 #define XDM_MSVC_MIPS32 XXDECOMPILER_FAMILY_MIPS, XXDECOMPILER_MIPS_32_BIG
+#define XDM_MSVC_PPC32 XXDECOMPILER_FAMILY_PPC, XXDECOMPILER_PPC_32_BIG
+#define XDM_MSVC_PPC64LE XXDECOMPILER_FAMILY_PPC, XXDECOMPILER_PPC_64
+#define XDM_MSVC_PPC64 XXDECOMPILER_FAMILY_PPC, XXDECOMPILER_PPC_64_BIG
+#define XDM_MSVC_SPARC32 XXDECOMPILER_FAMILY_SPARC, XXDECOMPILER_SPARC_32
+#define XDM_MSVC_SPARC64 XXDECOMPILER_FAMILY_SPARC, XXDECOMPILER_SPARC_64
 
 static const xxdecompiler_msvc_profile xdm_msvc_profiles[] = {
 #define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
@@ -337,10 +350,16 @@ static const xxdecompiler_cc_profile xdm_cc_profiles[] = {
     {XDM_MSVC_X86, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_##system},
 #include "xxdecompiler/xxdecompiler_mode_flat32.def"
 #undef XDM_FLAT32
+}, xdm_ppcsparc_profiles[] = {
+#define XDM_LINUX(id, name, arch, compiler, optimization, version) \
+    {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_LINUX},
+#include "xxdecompiler/xxdecompiler_mode_ppcsparc.def"
+#undef XDM_LINUX
 };
 enum { XDM_WIN16_COUNT = sizeof(xdm_win16_profiles) / sizeof(xdm_win16_profiles[0]), XDM_WIN16_FIRST = XXDECOMPILER_MODE_X86_16_WATCOM_C_OD_WIN_S_0200 };
 enum { XDM_MACOS_COUNT = sizeof(xdm_macos_profiles) / sizeof(xdm_macos_profiles[0]), XDM_MACOS_FIRST = XXDECOMPILER_MODE_X64_MACOS_CLANG_C_O0_2210 };
 enum { XDM_FLAT32_COUNT = sizeof(xdm_flat32_profiles) / sizeof(xdm_flat32_profiles[0]), XDM_FLAT32_FIRST = XXDECOMPILER_MODE_X86_DJGPP_C_O0_1220 };
+enum { XDM_PPCSPARC_COUNT = sizeof(xdm_ppcsparc_profiles) / sizeof(xdm_ppcsparc_profiles[0]), XDM_PPCSPARC_FIRST = XXDECOMPILER_MODE_PPC32_LINUX_CLANG_C_O0_2110 };
 enum { XDM_DOS16_COUNT = sizeof(xdm_dos16_profiles) / sizeof(xdm_dos16_profiles[0]), XDM_DOS16_FIRST = XXDECOMPILER_MODE_X86_16_TURBOC_C_OD_S_0200 };
 enum { XDM_RISC_COUNT = sizeof(xdm_risc_profiles) / sizeof(xdm_risc_profiles[0]), XDM_RISC_FIRST = XXDECOMPILER_MODE_RISCV64_GCC_C_O0_1520 };
 enum { XDM_CC_COUNT = sizeof(xdm_cc_profiles) / sizeof(xdm_cc_profiles[0]), XDM_CC_FIRST = XXDECOMPILER_MODE_X64_GCC_C_O0_1310 };
@@ -362,6 +381,10 @@ bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profil
     }
     if (profile && (unsigned)mode >= (unsigned)XDM_FLAT32_FIRST && (unsigned)mode - (unsigned)XDM_FLAT32_FIRST < (unsigned)XDM_FLAT32_COUNT) {
         *profile = xdm_flat32_profiles[(unsigned)mode - (unsigned)XDM_FLAT32_FIRST];
+        return true;
+    }
+    if (profile && (unsigned)mode >= (unsigned)XDM_PPCSPARC_FIRST && (unsigned)mode - (unsigned)XDM_PPCSPARC_FIRST < (unsigned)XDM_PPCSPARC_COUNT) {
+        *profile = xdm_ppcsparc_profiles[(unsigned)mode - (unsigned)XDM_PPCSPARC_FIRST];
         return true;
     }
     if (profile && (unsigned)mode >= (unsigned)XDM_RISC_FIRST && (unsigned)mode - (unsigned)XDM_RISC_FIRST < (unsigned)XDM_RISC_COUNT) {
@@ -546,6 +569,7 @@ bool xxdecompiler_mode_enabled(xxdecompiler_mode mode)
     if (entry->family == XXDECOMPILER_FAMILY_X86 || entry->family == XXDECOMPILER_FAMILY_ARM)
         return entry->decode_mode == 16u || entry->decode_mode == 32u || entry->decode_mode == 64u;
     if (entry->family == XXDECOMPILER_FAMILY_RISCV || entry->family == XXDECOMPILER_FAMILY_MIPS) return true;
+    if (entry->family == XXDECOMPILER_FAMILY_PPC || entry->family == XXDECOMPILER_FAMILY_SPARC) return true;
     if (entry->family == XXDECOMPILER_FAMILY_M68K) return entry->decode_mode == XXDECOMPILER_M68K_68000 || entry->decode_mode == XXDECOMPILER_M68K_68020;
     if (entry->family == XXDECOMPILER_FAMILY_Z80) return entry->decode_mode == XXDECOMPILER_Z80_Z80 || entry->decode_mode == XXDECOMPILER_Z80_I8080;
     if (entry->family == XXDECOMPILER_FAMILY_AVR) return entry->decode_mode == XXDECOMPILER_AVR_AVR5;

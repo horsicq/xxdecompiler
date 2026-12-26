@@ -85,8 +85,9 @@ typedef struct avr_callees {
     xdc_avr_call calls[64];
     uint32_t callable[64];
 } avr_callees;
-xxdecompiler_status xdc_source_avr_decompile(const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r)
+static xxdecompiler_status avr_decompile(const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r, bool narrow, bool *eight)
 {
+    *eight = false;
     if (!r) return XXDECOMPILER_INVALID_ARGUMENT;
     memset(r, 0, sizeof(*r));
     if (!f || f->family != XXDECOMPILER_FAMILY_AVR) return small8_error(r, XXDECOMPILER_INVALID_ARGUMENT, "validation", "metadata", "missing function descriptor");
@@ -107,9 +108,12 @@ xxdecompiler_status xdc_source_avr_decompile(const xxdecompiler_source_function 
     /* The callees given are the program's names for its library: all this takes from them. */
     for (size_t i = 0; i < f->callee_count && small8.avr.callable_count < 64; i++)
         if (xdc_avr_callable(f->callees[i].name) && f->callees[i].address >= XDC_AVR_FLASH && f->callees[i].address - XDC_AVR_FLASH < 0x20000)
-            bound->callable[small8.avr.callable_count++] = (uint32_t)(f->callees[i].address - XDC_AVR_FLASH);
+            bound->callable[small8.avr.callable_count++] = (uint32_t)(f->callees[i].address - XDC_AVR_FLASH) | (xdc_avr_callable_whole(f->callees[i].name) ? XDC_AVR_WHOLE : 0);
     small8.avr.callable = bound->callable;
+    small8.avr.narrow_result = narrow;
+    *eight = !narrow && xdc_avr_own_result(&small8.avr, &body) == 64;
     size_t count = 0;
+    bool indirect = false;
     const char *problem = NULL;
     if (!xdc_avr_calls(&small8.avr, &body, bound->calls, 64, &count, &problem)) {
         free(bound);
@@ -123,7 +127,8 @@ xxdecompiler_status xdc_source_avr_decompile(const xxdecompiler_source_function 
         /* A routine of the compiler's library takes its arguments where it likes:
          * the name then says in which registers, argument by argument. */
         bool plain = true;
-        int length = snprintf(bound->names[t], sizeof(bound->names[t]), "func_0x%08" PRIx64, call->target);
+        int length = snprintf(bound->names[t], sizeof(bound->names[t]), "%s_0x%08" PRIx64, call->indirect ? "call" : "func", call->indirect ? call->target - XDC_AVR_INDIRECT : call->target);
+        indirect = indirect || call->indirect;
         for (unsigned j = 0; j < call->count; j++)
             if (call->pair[j] != 24 - 2 * j) plain = false;
         for (unsigned j = 0; !plain && j < call->count; j++) length += snprintf(bound->names[t] + length, sizeof(bound->names[t]) - (size_t)length, "_r%u", call->pair[j]);
@@ -156,6 +161,35 @@ xxdecompiler_status xdc_source_avr_decompile(const xxdecompiler_source_function 
     x.machine = &machine;
     const xxdecompiler_status status = xdc_decompile_source_function(&x, options, r);
     if (status == XXDECOMPILER_OK) r->source_callee_used_mask = 0;
+    /* A 64-bit value is r18..r25 here and r22..r25 there: say which. */
+    if (status == XXDECOMPILER_OK && r->source && (*eight || indirect)) {
+        static const char lines[3][176] = {"/* avr-gcc: result in r18..r25 */\n", "/* call_ADDRESS: the call there of the function whose word address is the first argument, with all registers that may hold one of its own */\n",
+                                           "/* avr-gcc: result in r18..r25 */\n/* call_ADDRESS: the call there of the function whose word address is the first argument, with all registers that may hold one of its own */\n"};
+        const char *line = lines[*eight ? indirect ? 2 : 0 : 1];
+        const size_t length = strlen(line);
+        char *text = malloc(length + 1 + r->source_size);
+        if (!text) {
+            free(bound);
+            xxdecompiler_result_free(r);
+            memset(r, 0, sizeof(*r));
+            return small8_error(r, XXDECOMPILER_OUT_OF_MEMORY, "rendering", "resource-limit", "result comment allocation");
+        }
+        memcpy(text, line, length);
+        memcpy(text + length, r->source, r->source_size);
+        text[length + r->source_size] = 0;
+        free(r->source);
+        r->source = text;
+        r->source_size += length;
+    }
     free(bound);
     return status;
+}
+xxdecompiler_status xdc_source_avr_decompile(const xxdecompiler_source_function *f, const xxdecompiler_options *options, xxdecompiler_result *r)
+{
+    bool eight;
+    xxdecompiler_status status = avr_decompile(f, options, r, false, &eight);
+    if (status != XXDECOMPILER_UNSUPPORTED || !eight) return status;
+    /* A path that never set r18..r21: the result is then what r22..r25 hold. */
+    xxdecompiler_result_free(r);
+    return avr_decompile(f, options, r, true, &eight);
 }

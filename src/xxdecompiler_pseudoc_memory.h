@@ -73,6 +73,7 @@ typedef struct xdc_memory {
                                * allocated frame bytes may change there, while the
                                * return continuation above the frame stays private. */
     const char *error;        /* Sticky error; exhaustion never returns partial facts. */
+    struct xdc_memory_cache *cache; /* Owned: answers already given, and storage queries reuse. NULL after a failed init. */
 } xdc_memory;
 
 /* Graph must be finalized and analyzed, and remain immutable for this object.

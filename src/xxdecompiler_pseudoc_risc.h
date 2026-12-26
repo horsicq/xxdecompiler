@@ -14,6 +14,10 @@
  * the return address, XDC_A64_SP the stack pointer; floating ones in slots
  * 32..63 with the arguments first (XDC_A64_V0 + slot - 32 in a graph). */
 enum { XDC_ROP_ZERO = 255, XDC_ROP_FLAG = 254 }; /* The constant zero; MIPS's condition flag. */
+/* One-bit registers of a target with `fields`: thirty-two condition bits (on
+ * PowerPC CR0's LT, GT, EQ, SO first), then the carry. The callee scan and
+ * the switch resolver leave every slot from 64 on alone. */
+enum { XDC_ROP_FIELD0 = 64, XDC_ROP_CARRY = 96, XDC_ROP_SHADOW = 97 };
 typedef enum xdc_rop_kind {
     XDC_ROP_SET,      /* rd = imm */
     XDC_ROP_ALU,      /* rd = rs ir (rt or imm), computed in `bits`, then sign extended */
@@ -39,7 +43,20 @@ typedef enum xdc_rop_kind {
     XDC_ROP_TO_FLOAT, /* rd (`bits`) = the integer rs of `bytes` * 8 bits; `sign` */
     XDC_ROP_TO_INT,   /* rd (`bytes` * 8 bits) = the floating rs, truncated; `sign` */
     XDC_ROP_RESIZE,   /* rd (`bits`) = the floating rs of the other size */
-    XDC_ROP_OPAQUE    /* rd changes, how is not stated: refused */
+    XDC_ROP_OPAQUE,   /* rd changes, how is not stated: refused */
+    /* Those of xxdecompiler_pseudoc_risc_more.h. */
+    XDC_ROP_UNKNOWN,  /* rd holds what is not described: a use of it is refused */
+    XDC_ROP_RELATE,   /* The bits rd (less), rd + 1 (greater), rd + 2 (equal) = rs against rt or imm in `bits`; `sign`; rd + 3 unknown, or unordered for floating ones (`sign2`: quiet) */
+    XDC_ROP_SUM,      /* rd = rs (`sign`: inverted) + (rt or imm) + (`bytes` 1: one, 2: the carry); the carry = that out of the register */
+    XDC_ROP_SHIFT,    /* rd = rs shifted by rt or imm, which counts to 2 * `bits` - 1; ASHR also sets the carry: a negative value lost ones */
+    XDC_ROP_MASK,     /* rd = (rs turned left by `bytes`, or by rt when `sign2`) & imm, in `bits` and never sign extended; `sign`: only those bits of rd change */
+    XDC_ROP_LOGIC,    /* rd = rs ir rt, `sign2`: rt inverted, `sign`: the result inverted; of any registers */
+    XDC_ROP_BIT,      /* rd = the one-bit rs shifted left by imm */
+    XDC_ROP_TEST_LOW, /* rd = the low `bits` of rs ir (rt or imm) as 0 or 1 */
+    XDC_ROP_PRODUCT,  /* rd = the low `bits` of rs times those of rt, as wide as the register; `sign` */
+    XDC_ROP_REVERSE,  /* rd = the low `bytes` bytes of rs in the other order, then zeros */
+    XDC_ROP_STORE_REVERSED, /* memory at rs + ru + imm = the low `bytes` bytes of rt in the other order */
+    XDC_ROP_SINGLE    /* rd = rs ir rt (FUSED: * rt + ru, `sign2`: - ru; conversions: of rs, an integer of `bytes` bytes) computed as a single, registers holding doubles */
 } xdc_rop_kind;
 typedef struct xdc_rop {
     uint8_t kind, ir, bits, bytes;
@@ -95,6 +112,10 @@ struct xdc_risc_target {
     unsigned result, result_high, float_result;
     unsigned arguments, floats;
     bool pairs; /* Floating slot n + 16 is the high half of slot n. */
+    bool fields;  /* Has the one-bit registers from XDC_ROP_FIELD0 on. */
+    bool doubles; /* A floating register holds a single as the double of the same value. */
+    uint8_t link; /* Bytes at the entry's stack pointer that are the callee's to write: not arguments. */
+    uint8_t window; /* SPARC: a call's arguments and result are in the slots this many after the argument ones; the lifter and the callee scan trade the two sets around a call. */
 };
 
 const xdc_risc_target *xdc_risc_target_of(xxdecompiler_family family, xxdecompiler_mode mode);
@@ -103,6 +124,10 @@ unsigned xdc_risc_bits(xxdecompiler_family family, xxdecompiler_mode mode);
 bool xdc_risc_word(const xdc_risc_image *, uint64_t address, unsigned bytes, uint32_t *value);
 bool xdc_riscv_decode(const xdc_risc_image *, uint64_t address, xdc_risc_instruction *);
 bool xdc_mips_decode(const xdc_risc_image *, uint64_t address, xdc_risc_instruction *);
+bool xdc_ppc_decode(const xdc_risc_image *, uint64_t address, xdc_risc_instruction *);
+bool xdc_sparc_decode(const xdc_risc_image *, uint64_t address, xdc_risc_instruction *);
+/* Whether the function decompiled has no register window of its own. */
+bool xdc_sparc_leaf(const xdc_risc_image *);
 
 /* False on allocation failure; release with xdc_risc_image_free. */
 bool xdc_risc_image_init(xdc_risc_image *, xxdecompiler_family family, xxdecompiler_mode mode, const xdc_arm64_code *code);

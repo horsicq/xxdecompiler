@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <cdisasm/cdisasm.h>
+#include "xxdecompiler_pseudoc_x86_cache.h"
 
 /* What a callee's own instructions take from its caller and leave behind.
  *
@@ -22,6 +23,7 @@
 typedef struct xdc_x86_callee_contract {
     bool complete;
     unsigned gpr_bits[16];  /* Widest read of the incoming value; 0 for none. */
+    uint32_t fresh_gpr;     /* Bit r: read where no part of it was written yet, so not for the leftover upper half of a narrow value, and not by a push, which may only make room. */
     bool home_only[16];     /* Only ever stored to its own home slot (Microsoft x64). */
     unsigned xmm_bits[16];  /* 32, 64, or 128 for a whole-register read. */
     unsigned stack_slots;   /* Incoming slots read: 4 bytes on x86-32, 8 on x64 past the home area. */
@@ -31,25 +33,39 @@ typedef struct xdc_x86_callee_contract {
     uint64_t room[8];        /* x86-32: pushes before any branch of a register that holds nothing. */
     unsigned room_count;
     unsigned room_eax;       /* Bit i: room[i] pushes (R)AX under a convention that passes nothing in it. */
+    uint32_t gpr_changed;   /* x86-32 Watcom, EAX to EBX: written, or perhaps written, on a path that has not saved it to give it back before every return. */
     uint32_t gpr_written, xmm_written; /* Registers any path writes; complete only when `complete`. */
     unsigned float_slots, integer_slots; /* Bit i: slot i is read as a scalar IEEE value / otherwise. */
     unsigned wide_slots;     /* Bit i: an 8-byte access starts at slot i (x86-32). */
     bool frame_address;      /* The address of the incoming area is taken (a variadic body). */
+    bool cut;               /* A call back into a body still being read was left out, and with it what that body writes. */
+    uint32_t open_gpr;      /* Bit r: something the scan did not see (a call it cannot follow, a lost path) may read the incoming value of r. */
+    bool stack_open;        /* So may something the incoming stack slots: a lost path, or an access at an unknown depth. */
     bool path_lost;         /* A path could not be followed (rather than an effect described). */
+    bool jumps_on;          /* AArch64, RISC-V, MIPS: a path ends in a jump through a pointer, which takes the arguments along, the ones on the stack too. */
     bool returns;           /* Some path returns. */
+    bool unread;            /* A path met bytes that are no instruction. */
     /* A result left for the caller: on every return the register holds a value
      * this body computed, and on some return nothing in the body has used it.
      * A value also stored counts as left; one compared or addressed through
      * does not. */
     unsigned result_bits;   /* RAX: 32 or 64 (on x86-32, 64 is EDX:EAX); 0 for none. */
+    unsigned float_beside;  /* What float_bits would be without result_bits. */
     unsigned float_bits;    /* x64 XMM0: 32 or 64; 0 for none. */
     unsigned x87_result;    /* 1 when every return leaves exactly one x87 value. */
     bool x87_unknown;       /* The x87 stack effect is not that: a helper taking ST0, say. */
     bool far_return;        /* Real mode: the body returns with RETF, so its arguments start 4 bytes up. */
     bool far_mixed;         /* Real mode: some returns are far and some near. */
+    uint32_t saved;         /* x86-32 Watcom: registers every path hands back as it got them. */
+    bool passes_variable;   /* It ends in a function of variable arguments, which may take more of the caller's than shows. */
     unsigned stack_written; /* Bit i: the body writes its incoming stack slot i (a parameter it changes in place). */
+    bool wide_result;       /* SPARC: a return leaves a computed value nothing read in a register after the result's: a structure in registers. */
+    uint32_t patched;       /* AH..BH of these registers is written over the incoming value, whose other bytes stay. */
 } xdc_x86_callee_contract;
 
+typedef struct xdc_x86_jump_edge {
+    uint64_t from, to;
+} xdc_x86_jump_edge;
 typedef struct xdc_x86_image {
     const uint8_t *code, *valid; /* valid: nonzero per readable byte, or NULL. Real mode: 2 for a byte of a word the loader relocates. */
     size_t size;
@@ -62,14 +78,46 @@ typedef struct xdc_x86_image {
      * (xdc_x86_decode_real). There a slot is 2 bytes, BX is as free as AX, CX
      * and DX, and a result is AX (16) or DX:AX (32). */
     uint64_t segment;
+    bool fastcall; /* x86-32 __fastcall: ECX read back from the slot it was pushed to is an argument. */
+    xdc_x86_cache *cache; /* Or NULL. */
+    /* Where proven jump tables go, or NULL: an indirect jump without an entry
+     * here loses its paths. */
+    const xdc_x86_jump_edge *edges;
+    size_t edge_count;
+    /* Calls through pointers whose prototype is stated: their results. */
+    const struct xxdecompiler_source_indirect_call *sites;
+    size_t site_count;
+    /* Direct jumps stated to be calls whose result the body returns: what
+     * they reach is another function, not more of this body. */
+    const struct xxdecompiler_source_flow_override *tails;
+    size_t tail_count;
 } xdc_x86_image;
 
 /* The 64-bit shift helpers of the 32-bit Microsoft C runtime (EDX:EAX shifted
  * by CL, zero or sign for counts of 64 and more), recognized by their exact
  * bytes: 1 __allshl, 2 __aullshr, 3 __allshr, 0 anything else.
  * 4 is __RTC_CheckEsp (/RTC1): it returns with nothing changed unless a call
- * left the stack pointer wrong, which the stack proof excludes. */
+ * left the stack pointer wrong, which the stack proof excludes.
+ * 32-bit Watcom's (XDC_X86_HELPER_WATCOM_*), recognized by their whole bodies:
+ *   MUL        EDX:EAX = EDX:EAX * ECX:EBX
+ *   UDIV, SDIV EDX:EAX = EDX:EAX / ECX:EBX and ECX:EBX = the remainder
+ *   SHL, LSHR, ASHR  EDX:EAX shifted by the low six bits of EBX */
+enum {
+    XDC_X86_HELPER_WATCOM_MUL = 9, /* Up to 14: clear of the conversions, 5 to 8, and of 16 and 32 on. */
+    XDC_X86_HELPER_WATCOM_UDIV,
+    XDC_X86_HELPER_WATCOM_SDIV,
+    XDC_X86_HELPER_WATCOM_SHL,
+    XDC_X86_HELPER_WATCOM_LSHR,
+    XDC_X86_HELPER_WATCOM_ASHR
+};
 unsigned xdc_x86_runtime_helper(const xdc_x86_image *, uint64_t address);
+unsigned xdc_x86_watcom_helper(const xdc_x86_image *, uint64_t address);
+/* 32-bit Watcom: the register pushed just before `at`, `before` bytes under
+ * the return address, is popped back from that slot on every path to every
+ * return, unchanged from there on, and nothing else reads or writes the slot.
+ * Without `removes` a body that calls anything has no such proof. */
+bool xdc_x86_watcom_saved(const xdc_x86_image *, uint64_t at, int r, int32_t before, unsigned (*removes)(const xdc_x86_image *, uint64_t callee));
+uint32_t xdc_x86_watcom_live(const xdc_x86_image *, uint64_t at);
 /* Real mode (image mode 16): the long-arithmetic routines of the 16-bit
  * compilers' libraries, recognized by their exact bytes as well. The low byte
  * is the operation; bits 8..15 are the registers (variables 0..7) it leaves
@@ -79,7 +127,9 @@ unsigned xdc_x86_runtime_helper(const xdc_x86_image *, uint64_t address);
  *   SDIV, UDIV, SREM, UREM  DX:AX = the long at SP + 0 by the long at SP + 4,
  *              both removed by the routine
  *   MUL_STACK  DX:AX = the product of those two
- *   SDIV_REG, UDIV_REG  DX:AX = DX:AX / CX:BX and CX:BX = the remainder */
+ *   SDIV_REG, UDIV_REG  DX:AX = DX:AX / CX:BX and CX:BX = the remainder
+ *              unless the code calls CX or BX lost
+ *   SREM_REG, UREM_REG  DX:AX = the remainder */
 enum {
     XDC_X86_HELPER16_MUL = 16,
     XDC_X86_HELPER16_SHL,
@@ -92,6 +142,10 @@ enum {
     XDC_X86_HELPER16_MUL_STACK,
     XDC_X86_HELPER16_SDIV_REG,
     XDC_X86_HELPER16_UDIV_REG,
+    XDC_X86_HELPER16_SREM_REG,
+    XDC_X86_HELPER16_UREM_REG,
+    /* The second operand (and the remainder) is in BX:CX, not CX:BX. */
+    XDC_X86_HELPER16_PAIR_BC = 0x20000,
     /* A shift whose count is the whole of CX, not CL (Turbo C 1.0). */
     XDC_X86_HELPER16_COUNT_CX = 0x10000
 };
@@ -99,11 +153,47 @@ enum {
  * CMP SP, [limit] with the length of the whole probe; 0 when there is none
  * (xxdecompiler_pseudoc_x86_real.c). */
 uint32_t xdc_x86_real_probe(const xdc_x86_image *, uint64_t address, cdisasm_instruction *);
+/* The kind of Watcom's __CHP: ST0 truncated to an integer, nothing else. */
+#define XDC_X86_HELPER_CHOP 5
+/* __ftol: EDX:EAX = ST0 truncated to a signed 64-bit integer, ST0 popped; ECX
+ * and the flags are lost. __ftol2_sse: only EAX is stated, a signed 32-bit one. */
+#define XDC_X86_HELPER_FTOL 6
+#define XDC_X86_HELPER_FTOL32 7
+/* __ftol that keeps ECX: Borland's, Pelles', Microsoft's first and LCC's. */
+#define XDC_X86_HELPER_FTOL_ECX 8
+/* The 64-bit arithmetic routines of the 32-bit compilers that take it in
+ * registers, by their exact bytes: kind in bits 0..7, the registers left
+ * undefined in bits 8..15, where the second operand is above. EDX:EAX is the
+ * first operand and the result. */
+enum {
+    XDC_X86_HELPER32_MUL = 32,
+    XDC_X86_HELPER32_SHL,
+    XDC_X86_HELPER32_LSHR,
+    XDC_X86_HELPER32_ASHR,
+    XDC_X86_HELPER32_UDIV,
+    XDC_X86_HELPER32_SDIV,
+    XDC_X86_HELPER32_UREM,
+    XDC_X86_HELPER32_SREM,
+    XDC_X86_HELPER32_STACK = 0x10000,     /* At SP + 0, removed by the routine; else ECX:EBX, or the count CL. */
+    XDC_X86_HELPER32_COUNT_BL = 0x20000,  /* The count in BL, taken modulo 64. */
+    XDC_X86_HELPER32_REMAINDER = 0x40000, /* ECX:EBX = the remainder. */
+};
+static inline bool xdc_x86_wide_helper(unsigned helper) { return (helper & 0xff) >= XDC_X86_HELPER32_MUL; }
+/* What an instruction other than CALL adds to the x87 stack depth, or
+ * XDC_X86_X87_UNKNOWN. */
+#define XDC_X86_X87_UNKNOWN INT32_MIN
+int xdc_x86_x87_effect(const cdisasm_instruction *);
 /* One instruction of the image; 0 when it cannot be decoded. */
 uint32_t xdc_x86_decode_at(const xdc_x86_image *, uint64_t address, cdisasm_instruction *);
 /* The size of Watcom's stack check at a body's start (push size; call __CHK),
  * which changes no register, or 0. */
 unsigned xdc_x86_stack_check(const xdc_x86_image *, uint64_t entry);
+/* The function at `callee` is that check: it removes its one word and changes
+ * nothing else. */
+bool xdc_x86_is_stack_check(const xdc_x86_image *, uint64_t callee);
+/* Direct call targets in the code another function shares with the one of
+ * `size` bytes at `entry`, which jumps into it: added to targets[]. */
+bool xdc_x86_shared_end_calls(const xdc_x86_image *, uint64_t entry, uint64_t size, uint64_t *targets, size_t capacity, size_t *count);
 /* False only on allocation failure. */
 bool xdc_x86_callee_scan(const xdc_x86_image *, uint64_t target, xdc_x86_callee_contract *);
 /* The Microsoft stack cookie: a direct callee whose body begins by comparing
@@ -118,6 +208,8 @@ bool xdc_x86_written_before(const xdc_x86_image *, uint64_t entry, uint64_t call
 typedef struct xdc_x86_leftovers {
     bool complete;
     uint32_t gpr, xmm;
+    uint32_t gpr_cycle; /* Registers that every path from the site's own return back to the site leaves as the call left them. */
+    uint32_t own_xmm; /* Registers that may still hold what the body's caller put there. */
 } xdc_x86_leftovers;
 bool xdc_x86_leftovers_at(const xdc_x86_image *, uint64_t entry, uint64_t site, xdc_x86_leftovers *);
 #endif

@@ -1,10 +1,11 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_risc_callee.h"
+#include <xxdecompiler/xxdecompiler_source.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum { RISC_LIMIT = 6000, RISC_FUNCTIONS = 128, RISC_DEPTH = 24, RISC_UNKNOWN = INT32_MIN };
+enum { RISC_LIMIT = 6000, RISC_NODES = 32, RISC_FUNCTIONS = 128, RISC_DEPTH = 24, RISC_UNKNOWN = INT32_MIN };
 
 /* What is true at an instruction, over the paths that reach it. */
 typedef struct risc_state {
@@ -20,6 +21,7 @@ typedef struct risc_state {
     uint64_t maybe;      /* Every path computed it or left the register alone. */
     uint64_t solid;      /* Nothing read the value on a path that computed it. */
     uint64_t stale;      /* Some path left what a call did. */
+    uint64_t touched;    /* Some path put a value there since the walk began. */
     uint64_t made;       /* Every path left what an instruction of the body computed, not a call. */
     uint64_t carried;    /* Every path left what was computed with a carry. */
     uint8_t other;       /* A register, plus one, with an address in the caller's argument words, */
@@ -51,31 +53,51 @@ typedef struct risc_scan {
     bool memory;
     uint64_t site;
     xdc_risc_site *found;
+    bool cycle; /* The walk begins behind the call at `site`: see risc_site_cycle. */
+    const xdc_arm64_code *stated; /* ARM64, the body itself: its sites. */
 } risc_scan;
 typedef struct risc_body {
-    risc_node *nodes;
+    risc_node *nodes[RISC_LIMIT / RISC_NODES + 1]; /* As far as they are used. */
     size_t count;
     uint32_t *slots, *queue; /* Address hash, and a ring of nodes. */
     size_t head, waiting;
+    bool memory; /* There was none for another node. */
 } risc_body;
 
-static risc_node *risc_find(risc_body *b, uint64_t address, bool *created)
+static risc_node *risc_at(const risc_body *b, size_t i)
+{
+    return b->nodes[i / RISC_NODES] + i % RISC_NODES;
+}
+static void risc_free(risc_body *b)
+{
+    for (size_t i = 0; i < sizeof(b->nodes) / sizeof(*b->nodes) && b->nodes[i]; i++) free(b->nodes[i]);
+    free(b->slots), free(b->queue);
+}
+static risc_node *risc_find(risc_body *b, uint64_t address, uint32_t *index, bool *created)
 {
     size_t h = (size_t)((address >> 1) * UINT64_C(0x9e3779b97f4a7c15) >> 50);
     while (b->slots[h]) {
-        if (b->nodes[b->slots[h] - 1].address == address) return b->nodes + b->slots[h] - 1;
+        *index = b->slots[h] - 1;
+        if (risc_at(b, *index)->address == address) return risc_at(b, *index);
         h = (h + 1) & 16383;
     }
     if (b->count == RISC_LIMIT) return NULL;
+    if (!(b->count % RISC_NODES) && !(b->nodes[b->count / RISC_NODES] = (risc_node *)calloc(RISC_NODES, sizeof(risc_node)))) {
+        b->memory = true;
+        return NULL;
+    }
+    *index = (uint32_t)b->count;
     b->slots[h] = (uint32_t)++b->count;
-    b->nodes[b->count - 1].address = address;
+    risc_node *n = risc_at(b, *index);
+    n->address = address;
     *created = true;
-    return b->nodes + b->count - 1;
+    return n;
 }
 static bool risc_reach(risc_body *b, uint64_t address, const risc_state *state)
 {
     bool created = false;
-    risc_node *n = risc_find(b, address, &created);
+    uint32_t index = 0;
+    risc_node *n = risc_find(b, address, &index, &created);
     if (!n) return false;
     if (created) n->state = *state;
     else {
@@ -91,6 +113,7 @@ static bool risc_reach(risc_body *b, uint64_t address, const risc_state *state)
         merged.computed &= state->computed;
         merged.fresh |= state->fresh;
         merged.stale |= state->stale;
+        merged.touched |= state->touched;
         merged.carried &= state->carried;
         if (merged.other != state->other || merged.other_at != state->other_at) {
             if (!merged.other) merged.other = state->other;
@@ -111,7 +134,7 @@ static bool risc_reach(risc_body *b, uint64_t address, const risc_state *state)
     }
     if (!n->queued) {
         n->queued = true;
-        b->queue[(b->head + b->waiting++) % RISC_LIMIT] = (uint32_t)(n - b->nodes);
+        b->queue[(b->head + b->waiting++) % RISC_LIMIT] = index;
     }
     return true;
 }
@@ -126,10 +149,11 @@ static void risc_read(const risc_scan *s, risc_state *state, xdc_x86_callee_cont
 {
     if (state->written[reg] < bits) {
         if (reg < 16 && c->gpr_bits[reg] < bits) c->gpr_bits[reg] = bits;
-        if (reg >= 32 && reg < 48 && c->xmm_bits[reg - 32] < bits) c->xmm_bits[reg - 32] = bits;
+        if (reg >= 32 && reg < 48 && s->m->doubles) {
+            if (bits == 32 || !c->xmm_bits[reg - 32]) c->xmm_bits[reg - 32] = (uint8_t)bits;
+        } else if (reg >= 32 && reg < 48 && c->xmm_bits[reg - 32] < bits) c->xmm_bits[reg - 32] = bits;
         if (!stored) *computed_with |= UINT64_C(1) << reg;
     }
-    (void)s;
     if (state->value[reg] || state->written[reg]) state->solid &= ~(UINT64_C(1) << reg);
     state->idle &= ~(UINT64_C(1) << reg);
     if (!stored) state->fresh &= ~(UINT64_C(1) << reg);
@@ -189,6 +213,28 @@ static void risc_call(risc_scan *s, risc_state *state, xdc_x86_callee_contract *
         const uint64_t bit = UINT64_C(1) << m->float_result;
         state->value[m->float_result] = (uint8_t)floating, state->computed |= bit, state->fresh |= bit, state->maybe |= bit, state->solid |= bit;
     }
+}
+/* A call of, or a jump to, a function of variable arguments whose prototype is
+ * stated: it takes the fixed ones, and what else is the call's to say. */
+static void risc_variable(risc_scan *s, unsigned depth, risc_state *state, xdc_x86_callee_contract *c, uint64_t *computed_with, xdc_risc_effect *e)
+{
+    const struct xxdecompiler_source_callee *variable = NULL;
+    xdc_x86_callee_contract stated;
+    if (!s->stated || depth || (e->kind != XDC_RISC_CALL && e->kind != XDC_RISC_JUMP)) return;
+    for (size_t i = 0; i < s->stated->callee_count; i++)
+        if (s->stated->callees[i].address == e->target && s->stated->callees[i].variadic) variable = s->stated->callees + i;
+    if (!variable) return;
+    const xxdecompiler_type_kind result = variable->return_type.kind;
+    memset(&stated, 0, sizeof(stated));
+    for (size_t i = 0; i < variable->parameter_count; i++)
+        if (variable->parameters[i].register_index < 16) stated.gpr_bits[variable->parameters[i].register_index] = 64;
+    stated.returns = stated.complete = true;
+    stated.gpr_written = stated.xmm_written = UINT32_MAX;
+    if (result == XXDECOMPILER_TYPE_F4 || result == XXDECOMPILER_TYPE_F8) stated.float_bits = result == XXDECOMPILER_TYPE_F4 ? 32 : 64;
+    else if (variable->return_type.is_pointer || result == XXDECOMPILER_TYPE_I8 || result == XXDECOMPILER_TYPE_U8) stated.result_bits = 64;
+    else if (result != XXDECOMPILER_TYPE_VOID) stated.result_bits = 32;
+    risc_call(s, state, c, computed_with, &stated);
+    e->kind = e->kind == XDC_RISC_JUMP ? XDC_RISC_RETURN : XDC_RISC_PLAIN; /* The jump's result is this body's. */
 }
 static void risc_home_read(xdc_x86_callee_contract *c, uint64_t *computed_with, unsigned home)
 {
@@ -259,10 +305,33 @@ static void slots_written(const xdc_risc_machine *m, risc_state *state, const xd
     if (e->moves && e->to == reg && e->from == reg) state->placed &= ~bit;
     else state->placed |= bit;
 }
+/* The result register's bit of `fresh` where `made` puts that register plus a
+ * constant in another one, which one of the next three instructions, in a
+ * straight line, stores to memory before anything writes it; else 0. */
+static uint64_t risc_stored_next(risc_scan *s, const xdc_risc_machine *m, const xdc_risc_effect *made, uint64_t at, uint64_t fresh)
+{
+    const unsigned reg = made->to;
+    fresh &= UINT64_C(1) << m->result;
+    if (m->rules != XDC_RISC_RULES_ARM32 || made->kind != XDC_RISC_PLAIN || !made->moves || !made->by || made->from != m->result || made->to == made->from || made->read_count != 1) return 0;
+    for (unsigned step = 0; step < 3; step++) {
+        xdc_risc_effect e;
+        memset(&e, 0, sizeof(e));
+        if (!m->effect(s->context, at, &e) || e.kind != XDC_RISC_PLAIN || e.conditional || !e.size) return 0;
+        for (unsigned i = 0; i < e.read_count; i++)
+            if (e.read[i].reg == reg) return e.memory && !e.load && e.read[i].stored ? fresh : 0;
+        for (unsigned i = 0; i < e.write_count; i++)
+            if (e.write[i].reg == reg) return 0;
+        at += e.size;
+    }
+    return 0;
+}
 typedef struct slots_result {
     uint64_t placed;
     /* A path returns the first argument as it came; one a value of its own. */
     bool kept, own;
+    /* A return has the result register written by the body; the body reaches
+     * memory or other code (see slots_finish). */
+    bool made, reaches;
 } slots_result;
 /* The registers this return may hand something back in. */
 static uint64_t slots_return(const xdc_risc_machine *m, const risc_state *state, slots_result *r)
@@ -273,20 +342,68 @@ static uint64_t slots_return(const xdc_risc_machine *m, const risc_state *state,
     if (floats && !state->written[m->float_result] && !(state->spoiled >> m->float_result & 1)) have |= UINT64_C(1) << m->float_result;
     r->placed |= state->fresh & state->placed;
     r->own = r->own || (state->fresh & state->placed) >> m->result & 1;
+    r->made = r->made || (state->written[m->result] && (state->computed >> m->result & 1));
     return have;
+}
+/* AArch64 at a return: the floating result register that no instruction on
+ * every path computed, but that every path computed or left as it came, hands
+ * the first floating argument back where a path left it (a loop that may not
+ * run, a value changed under a condition). */
+static uint64_t risc_float_maybe(const xdc_risc_machine *m, const risc_state *state, slots_result *r)
+{
+    const uint64_t bit = UINT64_C(1) << m->float_result;
+    if (m->rules == XDC_RISC_RULES_ARM32 || m->rules == XDC_RISC_RULES_SLOTS || !m->float_count || m->float_result != m->float_first) return 0;
+    if (state->computed & bit || !(state->maybe & bit) || state->spoiled & bit || state->stale & bit) return 0;
+    r->kept = true;
+    return bit;
+}
+/* That holds only for an argument the body reads in the result's width. */
+static bool risc_float_kept(const xdc_risc_machine *m, const slots_result *r, const xdc_x86_callee_contract *c, unsigned floating)
+{
+    if (m->rules == XDC_RISC_RULES_SLOTS || !r->kept) return true;
+    return m->float_result >= 32 && m->float_result < 48 && c->xmm_bits[m->float_result - 32] == (floating == 32 ? 32u : 64u);
 }
 /* After the walk: true for a result of two registers. */
 static bool slots_finish(const xdc_risc_machine *m, const slots_result *r, uint64_t results, uint64_t *left, unsigned *general)
 {
     const uint64_t result = UINT64_C(1) << m->result, high = m->pair ? UINT64_C(1) << m->pair : 0;
-    const bool wide = high && results & *left & r->placed & high;
+    const bool wide = high && results & *left & r->placed & high && (!m->flags || results & *left & result);
     if (r->kept) *general = m->bits;
     if (wide && r->kept) *left |= result;
     if (wide) *left |= results & result;                  /* Read again for the carry. */
     if (r->kept && !r->own && !wide) *left &= ~result; /* An advanced pointer. */
+    /* A body with no memory access and no call can be seen only by a result:
+     * where one return hands back the first argument and another what the
+     * body wrote there, that register is it (gcd: the loop copies it on). */
+    if (r->kept && r->made && !r->reaches && !wide && results & result) *left |= result;
     return wide;
 }
 /* What the argument registers hold at the instruction asked about. */
+/* A register window: for the time of a call the outgoing registers stand
+ * where the callee finds its arguments, and the incoming ones out of its way. */
+static void risc_trade(const xdc_risc_machine *m, risc_state *state)
+{
+    uint64_t *const masks[] = {&state->computed, &state->fresh, &state->idle, &state->chosen, &state->maybe, &state->solid, &state->stale, &state->made, &state->carried, &state->spoiled, &state->placed, &state->touched};
+    uint8_t *const names[] = {&state->other, &state->within, &state->sum[0], &state->sum[1]};
+    for (unsigned k = 0; k < m->argument_count; k++) {
+        const unsigned a = m->argument_first + k, b = a + m->window;
+        const uint8_t written = state->written[a], value = state->value[a];
+        state->written[a] = state->written[b], state->written[b] = written;
+        state->value[a] = state->value[b], state->value[b] = value;
+        for (size_t i = 0; i < sizeof(masks) / sizeof(masks[0]); i++)
+            if ((*masks[i] >> a & 1) != (*masks[i] >> b & 1)) *masks[i] ^= UINT64_C(1) << a | UINT64_C(1) << b;
+        if ((state->frame >> a & 1) != (state->frame >> b & 1)) state->frame ^= UINT32_C(1) << a | UINT32_C(1) << b;
+        for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+            if (*names[i] == a + 1) *names[i] = (uint8_t)(b + 1);
+            else if (*names[i] == b + 1) *names[i] = (uint8_t)(a + 1);
+    }
+}
+/* A computed value nothing read, left in a register after the result's. */
+static bool risc_wide(const xdc_risc_machine *m, const risc_state *state)
+{
+    const uint64_t unread = state->computed & state->fresh & state->idle;
+    return m->results && (unread >> (m->result + 1) & ((UINT64_C(1) << m->results) - 1)) != 0;
+}
 static void risc_site(const risc_scan *s, const risc_state *state)
 {
     const xdc_risc_machine *m = s->m;
@@ -300,9 +417,14 @@ static void risc_site(const risc_scan *s, const risc_state *state)
         if (m->rules == XDC_RISC_RULES_ARM32 && state->stale >> i & 1) f->left |= UINT32_C(1) << i, f->lost |= UINT32_C(1) << i;
         if (state->spoiled >> i & 1) f->spoiled |= UINT32_C(1) << i;
         if (state->written[i]) f->bits[i] = own ? state->value[i] : 64;
+        if (s->cycle && !(state->touched >> i & 1)) f->cycle |= UINT32_C(1) << i;
     }
     for (unsigned i = 0; i < m->float_count; i++)
-        if (state->fresh >> (m->float_first + i) & 1) f->floats |= UINT32_C(1) << i;
+    {
+        const unsigned reg = m->float_first + i;
+        if (state->fresh >> reg & 1) f->floats |= UINT32_C(1) << i;
+        if (!state->written[reg] && !((state->computed | state->spoiled) >> reg & 1)) f->own_floats |= UINT32_C(1) << i;
+    }
 }
 static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_callee_contract *c)
 {
@@ -317,20 +439,32 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
     memset(c, 0, sizeof(*c));
     c->complete = true;
     c->stack_pop_known = true;
-    b.nodes = (risc_node *)calloc(RISC_LIMIT, sizeof(*b.nodes));
     b.slots = (uint32_t *)calloc(16384, sizeof(*b.slots));
     b.queue = (uint32_t *)malloc(RISC_LIMIT * sizeof(*b.queue));
-    if (!b.nodes || !b.slots || !b.queue) {
-        free(b.nodes), free(b.slots), free(b.queue);
+    if (!b.slots || !b.queue) {
+        risc_free(&b);
         s->memory = false;
         return false;
     }
     memset(&start, 0, sizeof(start));
     start.at[1] = RISC_UNKNOWN;
     start.maybe = start.solid = UINT64_MAX;
+    /* The outgoing registers of a new window hold nothing of the caller's. */
+    for (unsigned k = 0; m->window && k < m->argument_count; k++) {
+        const unsigned reg = m->argument_first + m->window + k;
+        start.written[reg] = 128;
+        start.stale |= UINT64_C(1) << reg;
+        start.spoiled |= UINT64_C(1) << reg;
+        start.maybe &= ~(UINT64_C(1) << reg);
+    }
+    if (s->cycle && !depth) {
+        /* Behind a call: what it may change holds what it left, and where the stack is was not followed. */
+        start.at[0] = RISC_UNKNOWN;
+        risc_call(s, &start, c, &computed_with, NULL);
+    }
     risc_reach(&b, entry, &start);
     for (size_t work = 0; b.waiting && work < RISC_LIMIT * 24; work++) {
-        risc_node *n = b.nodes + b.queue[b.head];
+        risc_node *n = risc_at(&b, b.queue[b.head]);
         risc_state state = n->state;
         xdc_risc_effect e;
         b.head = (b.head + 1) % RISC_LIMIT;
@@ -343,8 +477,10 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             if (!e.read_count) continue;
         }
         const uint64_t next = n->address + e.size;
-        if (!slots_rules && s->found && !depth && n->address == s->site) risc_site(s, &state);
+        if (e.variable) c->passes_variable = true;
+        if (!slots_rules && s->found && !depth && (n->address == s->site || (e.kind == XDC_RISC_CALL && e.target == s->site))) risc_site(s, &state);
         const bool other = state.other && e.memory && state.other == e.base + 1;
+        if (e.memory || e.kind == XDC_RISC_CALL || e.kind == XDC_RISC_CALL_REG || e.kind == XDC_RISC_LOST || e.kind == XDC_RISC_STOP) slots.reaches = true;
         if (state.other && !(e.moves && e.from == state.other - 1)) {
             /* The address may only serve to load the words. */
             for (unsigned i = 0; i < e.read_count; i++)
@@ -352,7 +488,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         } else if (state.other) c->frame_address = true;
         if (e.memory && (e.base == m->stack || e.base == m->frame || other)) {
             const int32_t base = other ? state.other_at : state.at[e.base == m->frame];
-            const int64_t at = base == RISC_UNKNOWN ? -1 : base + e.offset;
+            const int64_t at = base == RISC_UNKNOWN ? -1 : base + e.offset - (int64_t)m->link;
             if (at >= 0) {
                 if (e.load && at / m->slot < 16) {
                     const unsigned slot = (unsigned)(at / m->slot);
@@ -371,10 +507,19 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             if (arm32 && at >= 0 && at / 4 < 16 && c->stack_bits[at / 4] > 32) c->stack_bits[at / 4] = 32;
         }
         if (arm32) risc_homes(s, &state, c, &computed_with, &e);
+        /* The list's address may be made before its first words are stored. */
+        if (arm32 && e.memory && !e.load && state.within && state.within_at < 0 && state.within_at >= -64 && state.home[(-state.within_at + 3) / 4 - 1] &&
+            state.home[0] == m->argument_first + m->argument_count) {
+            risc_home_read(c, &computed_with, state.home[(-state.within_at + 3) / 4 - 1]);
+            c->frame_address = true;
+        }
         /* The low half of a sum is compared for its carry, and is a result still. */
         const bool carry = slots_rules && m->second_low && e.below && e.read_count == 2 && e.read[0].reg == m->pair && e.read[1].reg < 32 &&
                            (state.sum[0] == e.read[1].reg + 1u || state.sum[1] == e.read[1].reg + 1u);
-        const uint64_t kept_fresh = carry ? state.fresh & UINT64_C(1) << m->pair : 0;
+        const uint64_t kept_fresh = (carry ? state.fresh & UINT64_C(1) << m->pair : 0) | risc_stored_next(s, m, &e, n->address + e.size, state.fresh);
+        /* 32-bit ARM: a new value made of the result register's in another
+         * register and stored from there leaves the old one as it was, which
+         * a body with no result has no reason to keep (return g++). */
         for (unsigned i = 0; i < e.read_count; i++) risc_read(s, &state, c, &computed_with, e.read[i].reg, e.read[i].bits, e.read[i].stored);
         state.fresh |= kept_fresh;
         if (e.kind == XDC_RISC_LOST) continue;
@@ -413,6 +558,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             if (reg == m->stack || reg == m->frame) state.at[reg == m->frame] = e.moves && e.to == reg ? moved : RISC_UNKNOWN;
             /* A narrow write clears the rest of the register. */
             state.written[reg] = 128;
+            if (e.write[i].bits) state.touched |= bit;
             state.stale = e.write[i].bits ? state.stale & ~bit : state.stale | bit;
             if (reg < 16 && e.rest >> reg & 1) state.stale &= ~bit;
             if (state.within == reg + 1) state.within = 0, state.within_at = 0;
@@ -432,7 +578,9 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         }
         if (within < 0) state.within = (uint8_t)(e.to + 1), state.within_at = within;
         if (taken) state.other = (uint8_t)(e.to + 1), state.other_at = moved;
-        if (slots_rules && s->found && !depth && n->address == s->site) risc_site(s, &state);
+        const bool windowed = m->window && (e.kind == XDC_RISC_CALL || e.kind == XDC_RISC_CALL_REG);
+        if (windowed) risc_trade(m, &state);
+        if (slots_rules && s->found && !depth && (n->address == s->site || (e.kind == XDC_RISC_CALL && e.target == s->site))) risc_site(s, &state);
         if (e.kind == XDC_RISC_JUMP_REG) {
             uint64_t targets[XDC_ARM64_CASES];
             size_t count = 0;
@@ -448,12 +596,23 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
                 continue;
             }
         }
+        xdc_x86_callee_contract stated = {0};
+        const struct xxdecompiler_source_indirect_call *known = NULL;
+        for (size_t i = 0; s->stated && !depth && (e.kind == XDC_RISC_CALL_REG || e.kind == XDC_RISC_JUMP_REG) && i < s->stated->site_count; i++)
+            if (s->stated->sites[i].address == n->address && !s->stated->sites[i].return_type.type_ref) known = s->stated->sites + i;
+        if (known) {
+            const xxdecompiler_type_kind result = known->return_type.kind;
+            if (result == XXDECOMPILER_TYPE_F4 || result == XXDECOMPILER_TYPE_F8) stated.float_bits = result == XXDECOMPILER_TYPE_F4 ? 32 : 64;
+            else if (result == XXDECOMPILER_TYPE_VOID && !known->return_type.is_pointer) stated.returns = true;
+            else known = NULL;
+        }
+        risc_variable(s, depth, &state, c, &computed_with, &e);
         if (e.kind == XDC_RISC_CALL_REG || e.kind == XDC_RISC_JUMP_REG)
             /* What the body leaves untouched may be passed on. */
-            for (unsigned i = m->argument_first; i < m->argument_first + m->argument_count && i != e.read[0].reg; i++)
+            for (unsigned i = m->argument_first; !windowed && i < m->argument_first + m->argument_count && i != e.read[0].reg; i++)
                 if (!state.written[i]) risc_read(s, &state, c, &computed_with, i, m->bits, false);
         if (e.kind == XDC_RISC_CALL || e.kind == XDC_RISC_CALL_REG || e.kind == XDC_RISC_JUMP_REG) {
-            const xdc_x86_callee_contract *callee = NULL;
+            const xdc_x86_callee_contract *callee = known ? &stated : NULL;
             if (e.kind == XDC_RISC_CALL) {
                 callee = risc_function(s, e.target, depth + 1);
                 if (!s->memory) break;
@@ -462,8 +621,10 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             }
             risc_call(s, &state, c, &computed_with, callee);
         }
+        if (windowed) risc_trade(m, &state);
         if (e.kind == XDC_RISC_RETURN || e.kind == XDC_RISC_JUMP_REG) {
             c->returns = true;
+            if (e.kind == XDC_RISC_JUMP_REG) c->jumps_on = true;
             if (arm32) {
                 results &= state.computed | state.chosen;
                 maybe &= state.maybe & state.solid;
@@ -476,11 +637,13 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
                     if (state.value[i]) some |= UINT64_C(1) << i;
                     if (!state.written[i]) incoming |= UINT64_C(1) << i;
                 }
-            } else results &= slots_rules ? slots_return(m, &state, &slots) : state.computed;
+            } else results &= slots_rules ? slots_return(m, &state, &slots) : state.computed | risc_float_maybe(m, &state, &slots);
+            if (risc_wide(m, &state)) c->wide_result = true;
             left |= state.fresh;
             halves &= state.computed & state.idle;
             if (state.value[m->result] > general) general = state.value[m->result];
             if (m->float_count && state.value[m->float_result] > floating) floating = state.value[m->float_result];
+            if (m->doubles && !state.value[m->float_result]) floating = 64; /* As it came: a double unless every return makes a single. */
             continue;
         }
         if (e.kind == XDC_RISC_STOP) continue;
@@ -489,7 +652,8 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         if (e.kind != XDC_RISC_JUMP && !risc_reach(&b, next, &state)) c->complete = false;
     }
     if (b.waiting) c->complete = false;
-    free(b.nodes), free(b.slots), free(b.queue);
+    if (b.memory) s->memory = false;
+    risc_free(&b);
     if (arm32) {
         /* A value left unread at one return is there for the caller: the
          * other returns hand back what the register holds. */
@@ -515,7 +679,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
     if (c->returns && (results & left) >> m->result & 1) c->result_bits = general <= 32 ? 32 : general > 64 ? 64 : general;
     if (arm32 && m->pair && c->result_bits && halves >> m->pair & 1) c->result_bits = m->bits * 2;
     if (wide && c->result_bits) c->result_bits = 64;
-    if (c->returns && m->float_count && (results & left) >> m->float_result & 1) c->float_bits = floating == 32 ? 32 : 64;
+    if (c->returns && m->float_count && (results & left) >> m->float_result & 1 && risc_float_kept(m, &slots, c, floating)) c->float_bits = floating == 32 ? 32 : 64;
     if (arm32) {
         /* What a path hands back as it came is an argument. */
         if (c->result_bits && incoming >> m->result & 1) c->gpr_bits[m->result] = 32;
@@ -572,9 +736,9 @@ static const xdc_x86_callee_contract *risc_function(risc_scan *s, uint64_t entry
     memo->busy = false;
     return &memo->contract;
 }
-bool xdc_risc_callee_scan(const xdc_risc_machine *m, const void *context, uint64_t entry, xdc_x86_callee_contract *contract)
+static bool risc_callee_scan(const xdc_risc_machine *m, const void *context, uint64_t entry, xdc_x86_callee_contract *contract, const xdc_arm64_code *stated)
 {
-    risc_scan s = {m, context, NULL, 0, true, 0, NULL};
+    risc_scan s = {m, context, NULL, 0, true, 0, NULL, false, stated};
     s.memo = (risc_memo *)calloc(RISC_FUNCTIONS, sizeof(*s.memo));
     if (!s.memo) return false;
     const xdc_x86_callee_contract *found = risc_function(&s, entry, 0);
@@ -582,16 +746,39 @@ bool xdc_risc_callee_scan(const xdc_risc_machine *m, const void *context, uint64
     free(s.memo);
     return s.memory && found;
 }
+bool xdc_risc_callee_scan(const xdc_risc_machine *m, const void *context, uint64_t entry, xdc_x86_callee_contract *contract)
+{
+    return risc_callee_scan(m, context, entry, contract, NULL);
+}
 
+/* Round a loop: every path from this call's own return back to it leaves a
+ * register as the call left it. The second time round it holds nothing, and
+ * an argument is put there before every execution of the call. Not for ARM32,
+ * whose sites already drop what a call left on any path. */
+static bool risc_site_cycle(const xdc_risc_machine *m, const void *context, uint64_t site, xdc_risc_site *found)
+{
+    xdc_risc_effect e;
+    xdc_risc_site again;
+    xdc_x86_callee_contract contract;
+    risc_scan s = {m, context, NULL, 0, true, site, &again, true};
+    memset(&e, 0, sizeof(e));
+    memset(&again, 0, sizeof(again));
+    if (!found->reached || m->rules == XDC_RISC_RULES_ARM32 || !m->effect(context, site, &e) || (e.kind != XDC_RISC_CALL && e.kind != XDC_RISC_CALL_REG) || !e.size) return true;
+    s.memo = (risc_memo *)calloc(RISC_FUNCTIONS, sizeof(*s.memo));
+    if (!s.memo) return false;
+    if (risc_walk(&s, site + e.size, 0, &contract) && again.reached && !contract.path_lost) found->cycle = again.cycle & (uint32_t)(m->volatile_registers & 0xffff);
+    free(s.memo);
+    return s.memory;
+}
 bool xdc_risc_site_scan(const xdc_risc_machine *m, const void *context, uint64_t entry, uint64_t site, xdc_risc_site *found)
 {
-    risc_scan s = {m, context, NULL, 0, true, site, found};
+    risc_scan s = {m, context, NULL, 0, true, site, found, false, NULL};
     memset(found, 0, sizeof(*found));
     s.memo = (risc_memo *)calloc(RISC_FUNCTIONS, sizeof(*s.memo));
     if (!s.memo) return false;
     (void)risc_function(&s, entry, 0);
     free(s.memo);
-    return s.memory;
+    return s.memory && risc_site_cycle(m, context, site, found);
 }
 
 /* ---- AArch64 ------------------------------------------------------------ */
@@ -696,6 +883,7 @@ static bool a64_effect(const void *context, uint64_t address, xdc_risc_effect *e
         a64_reads(e, rn, 64, false);
         return true;
     }
+    if (w == XXDECOMPILER_SOURCE_VARIADIC_A64) e->variable = true;
     if ((w & 0xfffff01fu) == 0xd503201fu) return true;                /* Hints: NOP, BTI, PACIASP. */
     if ((w & 0xffe0001fu) == 0xd4200000u || (w >> 16) == 0) { /* BRK, UDF */
         e->kind = XDC_RISC_STOP;
@@ -1159,15 +1347,15 @@ static int a64_targets(const void *context, uint64_t address, uint64_t *targets,
 static const xdc_risc_machine a64_machine = {a64_effect, a64_targets, 64, 31, 29, 0, 8, 0, 32, 8, 32, UINT64_C(0xffff00ff4007ffff), 8};
 bool xdc_arm64_site_scan(const xdc_arm64_code *image, uint64_t entry, uint64_t site, xdc_risc_site *found)
 {
-    risc_scan s = {&a64_machine, image, NULL, 0, true, site, found};
+    risc_scan s = {&a64_machine, image, NULL, 0, true, site, found, false, NULL};
     memset(found, 0, sizeof(*found));
     s.memo = (risc_memo *)calloc(RISC_FUNCTIONS, sizeof(*s.memo));
     if (!s.memo) return false;
     (void)risc_function(&s, entry, 0);
     free(s.memo);
-    return s.memory;
+    return s.memory && risc_site_cycle(&a64_machine, image, site, found);
 }
 bool xdc_arm64_callee_scan(const xdc_arm64_code *image, uint64_t entry, xdc_x86_callee_contract *contract)
 {
-    return xdc_risc_callee_scan(&a64_machine, image, entry, contract);
+    return risc_callee_scan(&a64_machine, image, entry, contract, image);
 }

@@ -43,6 +43,10 @@ typedef struct xdc_stack_contract {
     /* A call with nothing allocated right before a return is a tail call: no
      * part of the frame has to outlive it. */
     bool tail_calls;
+    /* PowerPC64: a function with calls writes below SP what it allocates
+     * after (its saved registers); redzone_bytes may then be up to 512. Every
+     * such byte must lie in the frame that each call finds allocated. */
+    bool redzone_calls;
 } xdc_stack_contract;
 typedef struct xdc_stack_access {
     bool allocated;

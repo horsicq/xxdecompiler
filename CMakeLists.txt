@@ -96,7 +96,7 @@ if(NOT TARGET xxbyte::xxbyte)
     set(XXBYTE_INSTALL ${XXDECOMPILER_INSTALL} CACHE BOOL "" FORCE)
     add_subdirectory("${XXDECOMPILER_XXBYTE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/xxbyte")
 endif()
-add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c src/xxdecompiler_assembly.c
+add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c src/xxdecompiler_assembly.c src/xxdecompiler_prototypes.c src/xxdecompiler_call_arguments.c src/xxdecompiler_format_wrapper.c src/xxdecompiler_variadic_body.c
     src/xxdecompiler_arena.c src/xxdecompiler_writer.c src/xxdecompiler_graph.c
     src/xxdecompiler_python_policy.c
     src/xxdecompiler_x64_runner.c
@@ -104,6 +104,7 @@ add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/x
     src/xxdecompiler_pseudoc_graph.c
     src/xxdecompiler_pseudoc_ast.c
     src/xxdecompiler_pseudoc_flow.c
+    src/xxdecompiler_pseudoc_demand.c
     src/xxdecompiler_pseudoc_loops.c
     src/xxdecompiler_pseudoc_print.c
     src/xxdecompiler_pseudoc_rawprint.c
@@ -121,14 +122,16 @@ add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/x
     src/xxdecompiler_pseudoc_returns.c
     src/xxdecompiler_pseudoc_readonly.c
     src/xxdecompiler_pseudoc_signature.c
+    src/xxdecompiler_pseudoc_narrow.c
     src/xxdecompiler_pseudoc_types.c
     src/xxdecompiler_pseudoc_abi.c
     src/xxdecompiler_types.c
     src/xxdecompiler_pseudoc_named_values.c
+    src/xxdecompiler_pseudoc_x86_cache.c
     src/xxdecompiler_pseudoc_values.c)
 add_library(xxdecompiler::xxdecompiler ALIAS xxdecompiler)
 if(XXDECOMPILER_ENABLE_X86)
-    target_sources(xxdecompiler PRIVATE src/xxdecompiler_x86.c src/xxdecompiler_pseudoc_x64.c src/xxdecompiler_pseudoc_x64_calls.c src/xxdecompiler_pseudoc_x86_callee.c src/xxdecompiler_pseudoc_x86_real.c
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_x86.c src/xxdecompiler_pseudoc_x64.c src/xxdecompiler_pseudoc_x64_calls.c src/xxdecompiler_pseudoc_x86_callee.c src/xxdecompiler_pseudoc_x86_watcom.c src/xxdecompiler_pseudoc_x86_real.c
         src/xxdecompiler_pseudoc_m68k.c src/xxdecompiler_source_m68k.c src/xxdecompiler_pseudoc_i8080.c src/xxdecompiler_source_i8080.c
         src/xxdecompiler_pseudoc_avr.c src/xxdecompiler_source_avr.c
         src/xxdecompiler_pseudoc_z80sdcc.c src/xxdecompiler_source_z80sdcc.c
@@ -141,7 +144,7 @@ if(UNIX AND NOT APPLE)
 endif()
 if(XXDECOMPILER_ENABLE_ARM)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_arm.c src/xxdecompiler_pseudoc_risc_callee.c src/xxdecompiler_pseudoc_arm64.c src/xxdecompiler_pseudoc_arm64_calls.c src/xxdecompiler_pseudoc_arm32.c src/xxdecompiler_pseudoc_arm32_calls.c src/xxdecompiler_pseudoc_arm32_code.c src/xxdecompiler_pseudoc_arm32_c.c)
-    target_sources(xxdecompiler PRIVATE src/xxdecompiler_pseudoc_risc.c src/xxdecompiler_pseudoc_riscv.c src/xxdecompiler_pseudoc_mips.c)
+    target_sources(xxdecompiler PRIVATE src/xxdecompiler_pseudoc_risc.c src/xxdecompiler_pseudoc_riscv.c src/xxdecompiler_pseudoc_mips.c src/xxdecompiler_pseudoc_ppc.c src/xxdecompiler_pseudoc_sparc.c)
     target_link_libraries(xxdecompiler PRIVATE cdisasm::cdisasm_arm)
 endif()
 if(XXDECOMPILER_ENABLE_DEX)

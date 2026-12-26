@@ -12,8 +12,8 @@
  * lifter builds. Every register is a variable of 8 bits of its own (R0..R7 of
  * bank 0, A, B, DPL, DPH), CY is CF and OV is OF; F0 and F1 have variables
  * too. AC and P have none: DA A, XCHD and a jump on P are refused, and so is
- * every special function register but those (ports, timers, SP, PSW as a
- * byte), and MOVX through R0 or R1, which needs the port P2.
+ * every special function register but those (ports, timers, SP other than
+ * for the arguments of a call, PSW as a byte), and MOVX through R0 or R1, which needs the port P2.
  *
  * Memory. The 8051 has three address spaces, and the source has them one
  * after the other: the byte at the address a of the program (__code) is at
@@ -27,7 +27,8 @@
  * program is taken not to lead to either (no pointer of a C program does).
  *
  * Arguments. SDCC passes the first in DPL, DPH, B and A (as many bytes as it
- * has, in this order) and writes the others to variables of the called
+ * has, in this order; one of eight bytes has its upper half in R4..R7, which
+ * is a second parameter here) and writes the others to variables of the called
  * function before the call: those are memory here like any other, written by
  * the caller and read by the function. So a function has one parameter or
  * none: the bytes of DPL, DPH, B, A that came in and are read (not only kept
@@ -48,16 +49,31 @@
  * function that reads a register or a flag other than DPL, DPH, B, A as its
  * caller left it is refused.
  *
+ * SDCC's floating-point library takes its second operand from the stack. The
+ * bytes a caller pushed and throws away right after a call, unread, are given
+ * to the called function as parameters; a function that reads the stack
+ * pointer and is called without any is refused. How far below its return
+ * address a function reads is followed where it takes the address the way
+ * that library does, so a function that calls the library has no arguments on
+ * the stack itself. The library's one look at PSW as a byte (do F0 and F1
+ * differ?) is known by its bytes.
+ *
  * SDCC's __gptrget and __gptrput (a read or a write through a pointer that
  * says in B which memory it points to) are known by their bytes: they leave
  * DPH as it was, or 0 where B names the internal or the paged memory.
  *
  * A switch is the table of jumps SDCC writes after MOV DPTR,#table and
- * JMP @A+DPTR (LJMP or SJMP for each case): the cases are compared with A one
+ * JMP @A+DPTR (LJMP or SJMP for each case), or two tables of the low and the
+ * high bytes of the addresses, read by MOVC A,@A+PC: the cases are compared one
  * by one and the last one takes what is left, which holds where the compiler
  * checked the bound before the jump, as SDCC's code does. Any other jump
- * through a register is refused, and so is a return to an address the
- * function pushed (a call through a pointer). */
+ * through a register is refused.
+ *
+ * A call through a pointer is a call of a place that pushes the two bytes of
+ * the pointer and returns to them. Nobody knows what the function called
+ * takes: it is given DPL, DPH, B, A and R4..R7 as the machine has them, after
+ * the target itself, and its result is as many of them as are read. Only the
+ * function itself may have such a call; a callee that has one is refused. */
 #define XDC_S51_CODE UINT32_C(0x21000000)
 #define XDC_S51_XDATA UINT32_C(0x21010000)
 #define XDC_S51_DATA UINT32_C(0x21020000)
@@ -67,20 +83,33 @@ typedef struct xdc_s51_image {
     uint64_t address; /* XDC_S51_CODE + the program's address of code[0]. */
 } xdc_s51_image;
 typedef struct xdc_s51_signature {
-    unsigned parameter; /* Bytes of DPL, DPH, B, A the body takes: 0 to 4. */
-    unsigned result;    /* Bytes of them it returns: 0 to 4. */
+    unsigned parameter; /* Bytes of DPL, DPH, B, A, R4..R7 the body takes: 0 to 8. More than four are two parameters. */
+    unsigned result;    /* Bytes of them it returns: 0 to 4, or 8. */
     bool complete;
 } xdc_s51_signature;
+/* The target of a call through a pointer: XDC_S51_CODE, this and the address of the instruction, beyond all memory. */
+#define XDC_S51_INDIRECT 0x100000u
 /* A function the body calls, as the caller sees it. */
 typedef struct xdc_s51_call {
     uint64_t target;
-    unsigned parameter;    /* Bytes of DPL, DPH, B, A it takes. */
+    unsigned parameter;    /* Bytes of DPL, DPH, B, A, R4..R7 it takes. */
     unsigned result;       /* Bytes of them the callers read of it. */
     uint16_t may, must;    /* By register: R0..R7, A, B, DPL, DPH, CY, OV, F0, F1. */
     bool returns;
+    unsigned stacked;      /* Bytes it is given on the stack: a parameter for every four, after those of the registers. */
+    bool indirect;         /* Through a pointer, which is its first argument, before all others. */
 } xdc_s51_call;
+/* So many bytes as parameters of up to four each, and the size of one. */
+static inline unsigned xdc_s51_slots(unsigned bytes)
+{
+    return (bytes + 3) / 4;
+}
+static inline unsigned xdc_s51_slot_bits(unsigned bytes)
+{
+    return bytes == 1 ? 8 : bytes == 2 ? 16 : 32;
+}
 typedef struct xdc_s51_input {
-    xdc_x64_input base;  /* x86_32 must be set. One stack parameter or none. */
+    xdc_x64_input base;  /* x86_32 must be set. */
     xdc_s51_image image; /* The whole program. */
 } xdc_s51_input;
 /* The registers, the two flags the processor leaves to the program and the

@@ -12,8 +12,9 @@
 enum { R_A = 8, R_B, R_DPL, R_DPH, F_CY, F_OV, F_F0, F_F1 };
 #define BIT(r) (1u << (r))
 #define ARGS (BIT(R_DPL) | BIT(R_DPH) | BIT(R_B) | BIT(R_A))
-/* The bytes of an argument and of a result, the lowest first. */
-static const uint8_t arg_register[4] = {R_DPL, R_DPH, R_B, R_A};
+#define ARGS8 (ARGS | 0xf0u)
+/* The bytes of an argument and of a result, the lowest first: four, and R4..R7 for one of eight bytes. */
+static const uint8_t arg_register[8] = {R_DPL, R_DPH, R_B, R_A, 4, 5, 6, 7};
 enum {
     I_BAD, I_NOP,
     I_MOV,                 /* d = s */
@@ -27,6 +28,7 @@ enum {
     I_PUSH /* s */, I_POP /* d */,
     I_JMP, I_JZ, I_JNZ, I_JC, I_JNC,
     I_JB, I_JNB, I_JBC,    /* bit */
+    I_JXF,                 /* Jump where F0 and F1 differ. */
     I_CJNE,                /* d with s; CY = d < s */
     I_DJNZ,                /* d */
     I_CALL, I_RET,
@@ -34,12 +36,16 @@ enum {
     I_MOVCB, I_MOVBC,       /* CY = bit; bit = CY */
     I_ANLC, I_ORLC,         /* CY and bit, or its inverse */
     I_JMPA,                 /* JMP @A+DPTR */
+    I_DROP,                 /* SP -= imm: DEC SP, or MOV A,SP; ADD A,#-n; MOV SP,A, which leaves A, CY and OV to nobody. */
     /* What the walk makes of them. */
     I_TAIL,  /* A jump out of the function: a call and a return. */
-    I_SWITCH /* JMP @A+DPTR into imm jumps at target, three bytes each. */
+    I_SWITCH, /* JMP @A+DPTR into imm jumps at target, s.n bytes each by A; or, s.n 1, by a table of addresses there and the register d. */
+    I_ENTER,  /* An LCALL of a place in the function that pushes the address of a function and returns to that: a jump there, */
+    I_THROUGH /* and the RET: a call of that function, which goes on at target. Without the LCALL a call and a return: target is NONE.
+               * imm: the bytes it takes off the stack. */
 };
 enum { O_NONE, O_REG, O_MEM /* internal memory at n */, O_IND /* internal memory at R0 or R1 */, O_IMM, O_XDPTR, O_CDPTR /* the program at A+DPTR */, O_CPC /* at A + target */,
-       O_XIND /* external memory at P2:R0 or P2:R1: followed in a called function, not lifted */, O_BAD };
+       O_SP /* the stack pointer, read: followed in a called function, not lifted */, O_XIND /* external memory at P2:R0 or P2:R1: followed in a called function, not lifted */, O_BAD };
 enum { B_NONE, B_FLAG, B_REG, B_MEM, B_BAD };
 enum { WHY_NONE, WHY_SFR, WHY_OTHER };
 typedef struct s5_operand {
@@ -62,6 +68,10 @@ typedef struct s5_sum {
     uint16_t may;    /* Written on some way, and not what it was again at every return. */
     uint16_t must;   /* Written, whole, on every way to every return. */
     uint16_t fresh;  /* And not read since, at every return. */
+    uint16_t clean;  /* Nor copied. */
+    bool stack;      /* It, or a function it calls, reads the stack pointer: it may take arguments from the stack. */
+    uint8_t reach;   /* Then: so many bytes below its return address, or REACH_UNKNOWN. */
+    bool pokes;      /* And it may write there. */
     const char *problem;
     /* SDCC's own function that reads or writes through a pointer to any memory (B says which, DPTR where),
      * known by its bytes: it leaves DPH as it was, or 0 where B says the internal memory or the paged one. */
@@ -85,7 +95,8 @@ typedef struct s5_world {
 typedef struct s5_state {
     bool reached;
     int8_t sp; /* The stack pointer less its incoming value. */
-    uint16_t must, may, fresh;
+    uint16_t must, may, fresh, clean;
+    uint16_t hollow; /* What a called function may have written and did not write on every way: no argument for another. */
     /* What a register, or a byte the function pushed, may hold: bit r the incoming value of register r, bit 15 any other value. */
     uint16_t tag[12], cell[XDC_S51_STACK_CELLS + 1];
 } s5_state;
@@ -93,6 +104,7 @@ typedef struct s5_node {
     s5_insn x;
     uint32_t where;
     s5_sum sum; /* Of a call. */
+    uint8_t stacked; /* Bytes of the stack given to it: pushed, and thrown away right after it. */
 } s5_node;
 typedef struct s5_code {
     s5_world *w;
@@ -106,14 +118,23 @@ typedef struct s5_code {
     size_t count, capacity;
     const char *problem;
     uint32_t problem_at;
-    uint16_t inputs, passed, may, must, fresh, kept, result_set;
+    uint16_t inputs, passed, may, must, fresh, clean, kept, result_set;
+    bool stack; /* As s5_sum.stack. */
+    uint8_t reach;
+    bool pokes;
+    bool upper, no_upper; /* At some return R4..R7 hold what the function made and has not used; at some, neither that nor what came in. */
     uint16_t written;   /* At every return: written whole and not read since, a register put back as it was too. */
     uint16_t left[12];  /* By register: what it may hold at a return (as s5_state.tag). */
     bool returns;
     unsigned result; /* Bytes. */
     int deepest;
+    struct {
+        uint32_t ret, back;
+    } through[32]; /* The RETs of I_ENTER. */
+    unsigned through_count;
 } s5_code;
 #define NONE UINT32_MAX
+#define REACH_UNKNOWN 255
 #define TAG_OTHER UINT16_C(0x8000)
 static void s5_free(s5_code *c)
 {
@@ -150,6 +171,7 @@ static s5_operand direct(uint8_t a)
 {
     if (a < 8) return (s5_operand){O_REG, a};
     if (a < 0x80) return (s5_operand){O_MEM, a};
+    if (a == 0x81) return (s5_operand){O_SP, 0};
     if (a == 0x82) return (s5_operand){O_REG, R_DPL};
     if (a == 0x83) return (s5_operand){O_REG, R_DPH};
     if (a == 0xe0) return (s5_operand){O_REG, R_A};
@@ -335,6 +357,20 @@ static bool s5_decode(const xdc_s51_image *program, uint32_t at, s5_insn *x)
         }
     }
     if (n > have) return false;
+    if (x->op == I_MOV && x->d.kind == O_REG && x->d.n == R_A && x->s.kind == O_SP && mem(program, at + 2, 4, &p) && p[0] == 0x24 && p[1] >= 0x80 && p[2] == 0xf5 && p[3] == 0x81) {
+        x->op = I_DROP, x->s = (s5_operand){O_NONE, 0}, x->imm = (uint16_t)(256 - p[1]);
+        n = 6;
+    } else if (x->op == I_DEC && x->d.kind == O_SP) x->op = I_DROP, x->d = (s5_operand){O_NONE, 0}, x->imm = 1;
+    /* MOV A,PSW; SWAP A; XRL A,PSW; JB ACC.1,there: bit 1 is F1 xor what was bit 5, F0. Of A nothing is left: here MOV A,R2
+     * follows and there CLR C; MOV A,R2. Only this use of PSW as a byte is known (the sum of SDCC's floating-point library). */
+    if (op == 0xe5 && mem(program, at, 9, &p) && !memcmp(p, "\xe5\xd0\xc4\x65\xd0\x20\xe1", 7) && p[8] == 0xea) {
+        const uint32_t there = (at + 8 + (uint32_t)(int32_t)(int8_t)p[7]) & 0xffff;
+        if (mem(program, there, 2, &p) && p[0] == 0xc3 && p[1] == 0xea) {
+            x->op = I_JXF, x->d = x->s = (s5_operand){O_NONE, 0}, x->target = there, x->length = 8;
+            return true;
+        }
+    }
+    if (x->d.kind == O_SP || (x->s.kind == O_SP && (x->op != I_MOV || op == 0x85))) x->d.kind = O_BAD; /* Read by a MOV, else not described. */
     if (x->d.kind == O_BAD || x->s.kind == O_BAD || x->bit.kind == B_BAD) x->op = I_BAD, x->why = WHY_SFR;
     if (rel >= 0) x->target = (at + n + (uint32_t)(int32_t)(int8_t)b[rel]) & 0xffff;
     x->length = (uint8_t)n;
@@ -400,6 +436,7 @@ static void s5_rw(const s5_insn *x, uint16_t *reads, uint16_t *writes, uint16_t 
         case I_JNC: r = BIT(F_CY); break;
         case I_JB:
         case I_JNB: r = bit_read; break;
+        case I_JXF: r = BIT(F_F0) | BIT(F_F1); break;
         case I_CJNE: r = op_reads(x->d) | op_reads(x->s), w = BIT(F_CY); break;
         case I_JBC:
         case I_CPLB:
@@ -421,7 +458,11 @@ static void s5_rw(const s5_insn *x, uint16_t *reads, uint16_t *writes, uint16_t 
         case I_ANLC:
         case I_ORLC: r = BIT(F_CY) | bit_read, w = BIT(F_CY); break;
         case I_JMPA: r = BIT(R_A) | BIT(R_DPL) | BIT(R_DPH); break;
-        case I_SWITCH: r = BIT(R_A); break;
+        case I_SWITCH:
+            if (x->s.n != 1) r = BIT(R_A);
+            else r = op_reads(x->d), w = BIT(R_A) | BIT(R_DPL) | BIT(R_DPH) | BIT(F_CY) | BIT(F_OV);
+            break;
+        case I_DROP: w = x->d.kind == O_REG ? BIT(R_A) | BIT(F_CY) | BIT(F_OV) : 0; break;
         default: break;
     }
     *reads = r, *writes = w, *part = some;
@@ -431,7 +472,7 @@ static void s5_rw(const s5_insn *x, uint16_t *reads, uint16_t *writes, uint16_t 
 static bool s5_function(s5_code *c, s5_world *w, uint32_t start, uint32_t end, bool strict);
 static s5_sum sum_problem(const char *problem)
 {
-    return (s5_sum){false, false, 0, 0, 0, 0, problem, false};
+    return (s5_sum){.problem = problem};
 }
 /* __gptrget and __gptrput of SDCC 4.5.0's library, whole. */
 static bool s5_generic_pointer(const xdc_s51_image *program, uint32_t target)
@@ -443,7 +484,7 @@ static bool s5_generic_pointer(const xdc_s51_image *program, uint32_t target)
 }
 static bool same_sum(const s5_sum *a, const s5_sum *b)
 {
-    return a->complete == b->complete && a->returns == b->returns && a->inputs == b->inputs && a->may == b->may && a->must == b->must && a->fresh == b->fresh;
+    return a->complete == b->complete && a->returns == b->returns && a->inputs == b->inputs && a->may == b->may && a->must == b->must && a->fresh == b->fresh && a->clean == b->clean && a->stack == b->stack && a->reach == b->reach && a->pokes == b->pokes;
 }
 /* What the function at an address does, as its caller sees it. One that calls
  * itself, or is called by what it calls, is followed with what is known of it
@@ -468,7 +509,7 @@ static s5_sum s5_called(s5_world *w, uint32_t target)
     e->state = 1;
     e->depth = ++w->depth;
     /* Before anything is known of it: it returns, having read nothing and written everything. */
-    e->sum = (s5_sum){true, true, 0, 0, 0xffff, 0xffff, NULL, false};
+    e->sum = (s5_sum){.complete = true, .returns = true, .must = 0xffff, .fresh = 0xffff, .clean = 0xffff};
     for (unsigned round = 0;; round++) {
         s5_sum now;
         s5_code *c = calloc(1, sizeof(*c));
@@ -479,7 +520,8 @@ static s5_sum s5_called(s5_world *w, uint32_t target)
             w->failed = true;
             now = sum_problem("out of memory");
         } else if (c->problem) now = sum_problem(c->problem);
-        else now = (s5_sum){true, c->returns, c->inputs, c->may, c->returns ? c->must : 0xffff, c->returns ? c->fresh : 0xffff, NULL, s5_generic_pointer(w->program, target)};
+        else now = (s5_sum){.complete = true, .returns = c->returns, .inputs = c->inputs, .may = c->may, .must = c->returns ? c->must : 0xffff, .fresh = c->returns ? c->fresh : 0xffff,
+                            .clean = c->returns ? c->clean : 0xffff, .stack = c->stack, .reach = c->reach, .pokes = c->pokes, .generic_pointer = s5_generic_pointer(w->program, target)};
         if (c) s5_free(c);
         free(c);
         mine = w->lowest;
@@ -511,9 +553,14 @@ static size_t s5_index(const s5_code *c, uint32_t at)
 {
     return at < 0x10000 && c->map[at] != NONE ? c->map[at] : SIZE_MAX;
 }
+/* On at its target and nowhere else. */
+static bool goes_to(unsigned op)
+{
+    return op == I_JMP || op == I_ENTER || op == I_THROUGH;
+}
 static bool is_conditional(unsigned op)
 {
-    return op == I_JZ || op == I_JNZ || op == I_JC || op == I_JNC || op == I_JB || op == I_JNB || op == I_JBC || op == I_CJNE || op == I_DJNZ;
+    return op == I_JZ || op == I_JNZ || op == I_JC || op == I_JNC || op == I_JB || op == I_JNB || op == I_JBC || op == I_JXF || op == I_CJNE || op == I_DJNZ;
 }
 /* A table of jumps after JMP @A+DPTR, as SDCC writes a switch: MOV DPTR,#table
  * before it, the table after it, an LJMP (or, all of them, an SJMP) into the
@@ -546,14 +593,61 @@ static bool s5_switch(const s5_code *c, uint32_t at, s5_insn *x)
     x->s.n = (uint8_t)stride;
     return true;
 }
+/* MOV A,Rn; ADD A,#low; MOVC A,@A+PC; MOV DPL,A; MOV A,Rn; ADD A,#high; MOVC A,@A+PC; MOV DPH,A; CLR A; JMP @A+DPTR: SDCC's switch
+ * of more cases, a table of the low bytes of the addresses and right after it one of the high bytes. The two are of one
+ * size, so the place of the second says how many cases there are; the bound was tested before, as for the other kind. */
+static bool s5_table_switch(const s5_code *c, uint32_t at, s5_insn *x)
+{
+    const uint8_t *p, *t;
+    if (at + 14 > c->end || !mem(c->w->program, at, 14, &p) || (p[0] & 0xf8) != 0xe8 || p[6] != p[0] || p[1] != 0x24 || p[3] != 0x83 || p[4] != 0xf5 || p[5] != 0x82 || p[7] != 0x24 || p[9] != 0x83 ||
+        p[10] != 0xf5 || p[11] != 0x83 || p[12] != 0xe4 || p[13] != 0x73) return false;
+    const uint32_t low = at + 4 + p[2], high = at + 10 + p[8];
+    if (low != at + 14 || high <= low || high - low > 128) return false;
+    const unsigned n = high - low;
+    /* The sums are of eight bits: no case may go round. */
+    if (n - 1 + p[2] > 255 || n - 1 + p[8] > 255 || high + n > c->end || !mem(c->w->program, low, 2 * n, &t)) return false;
+    for (unsigned k = 0; k < n; k++) {
+        const uint32_t to = (uint32_t)t[n + k] << 8 | t[k];
+        if (to < c->start || to >= c->end || (to > at && to < high + n)) return false;
+    }
+    *x = (s5_insn){.op = I_SWITCH, .length = 14, .d = {O_REG, (uint8_t)(p[0] & 7)}, .s = {O_NONE, 1}, .imm = (uint16_t)n, .target = low};
+    return true;
+}
 static uint32_t case_target(const s5_code *c, const s5_insn *x, unsigned k)
 {
+    const uint8_t *p;
+    if (x->s.n == 1) return mem(c->w->program, x->target, 2 * x->imm, &p) ? (uint32_t)p[x->imm + k] << 8 | p[k] : NONE;
     return table_target(c, x->target, x->s.n, k);
 }
 static int by_where(const void *a, const void *b)
 {
     const s5_node *x = a, *y = b;
     return x->where < y->where ? -1 : x->where > y->where;
+}
+/* An LCALL at `at` of a place in the function that does nothing but load what the called function takes and push an address
+ * of two bytes, and then RET: SDCC's call through a pointer. The function there returns to what follows the LCALL. */
+static bool s5_enter(s5_code *c, uint32_t at, s5_insn *x)
+{
+    uint32_t to = x->target;
+    unsigned pushed = 0;
+    for (unsigned steps = 0; steps < 48; steps++) {
+        s5_insn y;
+        if (to < c->start || to >= c->end || !s5_decode(c->w->program, to, &y)) return false;
+        if (y.op == I_RET) {
+            if (pushed != 2 || c->through_count == 32) return false;
+            for (unsigned k = 0; k < c->through_count; k++)
+                if (c->through[k].ret == to) return false;
+            if (c->map[to] != NONE) return false;
+            c->through[c->through_count].ret = to;
+            c->through[c->through_count++].back = at + x->length;
+            x->op = I_ENTER;
+            return true;
+        }
+        if (y.op == I_PUSH) pushed++;
+        else if (y.op == I_BAD || y.op == I_POP || y.op == I_DROP || y.op == I_CALL || y.op == I_JMP || y.op == I_JMPA || is_conditional(y.op)) return false;
+        to += y.length;
+    }
+    return false;
 }
 /* Every instruction that can be reached, in the order of their addresses. False on allocation failure. */
 static bool s5_walk(s5_code *c)
@@ -608,6 +702,7 @@ static bool s5_walk(s5_code *c)
             s5_problem(c, "code outside the program", at);
             break;
         }
+        if (c->strict) (void)s5_table_switch(c, at, x);
         if (x->op == I_JMPA && !(c->strict && s5_switch(c, at, x))) {
             s5_problem(c, "a jump through a register", at);
             break;
@@ -616,11 +711,21 @@ static bool s5_walk(s5_code *c)
             s5_problem(c, x->why == WHY_SFR ? "a special function register" : "an instruction this decompiler does not describe", at);
             break;
         }
+        if (x->s.kind == O_SP) {
+            if (c->strict) {
+                s5_problem(c, "the stack pointer is read", at);
+                break;
+            }
+            c->stack = true;
+        }
         if (c->strict && x->op == I_JMP && (x->target < c->start || x->target >= c->end)) x->op = I_TAIL;
         if (c->strict && is_conditional(x->op) && (x->target < c->start || x->target >= c->end)) {
             s5_problem(c, "a conditional jump out of the function", at);
             break;
         }
+        if (c->strict && x->op == I_CALL && x->target > c->start && x->target < c->end) s5_enter(c, at, x);
+        for (unsigned k = 0; k < c->through_count; k++)
+            if (c->through[k].ret == at) x->op = I_THROUGH, x->imm = 4, x->target = c->through[k].back;
         if (x->op == I_CALL || x->op == I_TAIL) {
             node->sum = s5_called(c->w, x->target);
             if (!node->sum.complete) {
@@ -628,14 +733,15 @@ static bool s5_walk(s5_code *c)
                 break;
             }
         }
+        c->stack = c->stack || node->sum.stack;
         c->map[at] = (uint32_t)c->count++;
         if (x->op == I_SWITCH) {
             for (unsigned k = 0; k < x->imm; k++) PUSH(case_target(c, x, k));
             continue;
         }
         if (x->op == I_RET || x->op == I_TAIL || (x->op == I_CALL && !node->sum.returns)) continue;
-        if (x->op == I_JMP || is_conditional(x->op)) PUSH(x->target);
-        if (x->op != I_JMP) PUSH(at + x->length);
+        if (goes_to(x->op) || is_conditional(x->op)) PUSH(x->target);
+        if (!goes_to(x->op)) PUSH(at + x->length);
     }
 #undef PUSH
     free(todo);
@@ -644,15 +750,51 @@ static bool s5_walk(s5_code *c)
     for (size_t i = 0; i < c->count; i++) c->map[c->nodes[i].where] = (uint32_t)i;
     return true;
 }
+/* A call and the function's return. */
+static bool leaves(const s5_insn *x)
+{
+    return x->op == I_TAIL || (x->op == I_THROUGH && x->target == NONE);
+}
+static bool is_call(const s5_insn *x)
+{
+    return x->op == I_CALL || x->op == I_TAIL || x->op == I_THROUGH;
+}
+/* Every byte of the function is one of an instruction the walk has come to (but for a RET that stands behind another, where the
+ * compiler ends a function that does not come there), so there is no case of a switch it does not know. */
+static bool s5_covered(const s5_code *c)
+{
+    const uint8_t *p;
+    size_t before = SIZE_MAX;
+    for (uint32_t at = c->start; at < c->end;) {
+        const size_t i = s5_index(c, at);
+        if (i == SIZE_MAX) {
+            if (before == SIZE_MAX || (c->nodes[before].x.op != I_RET && c->nodes[before].x.op != I_THROUGH) || !mem(c->w->program, at, 1, &p) || p[0] != 0x22) return false;
+            before = SIZE_MAX;
+            at++;
+            continue;
+        }
+        before = i;
+        at += c->nodes[i].x.length;
+    }
+    return true;
+}
+/* What a call through a pointer does. Nobody knows what the function there takes: it gets the bytes of an argument as the
+ * machine has them, from the first as far as they hold anything, and may leave a result in all of them. */
+static s5_sum s5_unknown(const s5_state *s)
+{
+    s5_sum sum = {.complete = true, .returns = true, .may = 0xffff, .must = ARGS8, .fresh = ARGS8, .clean = ARGS8};
+    for (unsigned j = 0; j < 8 && !(s->hollow & BIT(arg_register[j])); j++) sum.inputs |= (uint16_t)BIT(arg_register[j]);
+    return sum;
+}
 /* Where an instruction goes on: up to two places (a switch has its own). */
 static unsigned s5_next(const s5_code *c, size_t i, size_t out[2])
 {
     const s5_node *node = c->nodes + i;
     const s5_insn *x = &node->x;
     unsigned n = 0;
-    if (x->op == I_RET || x->op == I_TAIL || x->op == I_SWITCH || (x->op == I_CALL && !node->sum.returns)) return 0;
-    if (x->op != I_JMP) out[n++] = s5_index(c, node->where + x->length);
-    if (x->op == I_JMP || is_conditional(x->op)) out[n++] = s5_index(c, x->target);
+    if (x->op == I_RET || leaves(x) || x->op == I_SWITCH || (x->op == I_CALL && !node->sum.returns)) return 0;
+    if (!goes_to(x->op)) out[n++] = s5_index(c, node->where + x->length);
+    if (goes_to(x->op) || is_conditional(x->op)) out[n++] = s5_index(c, x->target);
     return n;
 }
 /* These are read: what holds a value that came in makes that an input, and a flag nothing has written is one. */
@@ -665,28 +807,46 @@ static void s5_used(s5_code *c, const s5_state *s, uint16_t reads)
 /* The state an instruction leaves. False with a problem. */
 static bool s5_flow(s5_code *c, size_t i, s5_state *s)
 {
-    const s5_node *node = c->nodes + i;
-    const s5_insn *x = &node->x;
+    s5_node *node = c->nodes + i;
+    s5_insn *x = &node->x;
     uint16_t r, w, part;
-    if (x->op == I_CALL || x->op == I_TAIL) {
+    if (c->strict && x->op == I_RET && s->sp == 2 && s5_covered(c)) x->op = I_THROUGH, x->imm = 2, x->target = NONE;
+    if (x->op == I_ENTER) {
+        if (s->sp + 2 > XDC_S51_STACK_CELLS) return s5_problem(c, "more on the stack than this follows", node->where);
+        s->cell[s->sp + 1] = s->cell[s->sp + 2] = 0;
+        s->sp += 2;
+        if (s->sp > c->deepest) c->deepest = s->sp;
+        return true;
+    }
+    if (is_call(x)) {
         const s5_sum *sum = &node->sum;
+        if (x->op == I_THROUGH) {
+            if (s->sp < x->imm || (leaves(x) && s->sp != 2)) return s5_problem(c, "a return with the stack not as it was", node->where);
+            node->sum = s5_unknown(s);
+            /* The address: the byte pushed last is the high one. */
+            c->inputs |= (uint16_t)((s->cell[s->sp] | s->cell[s->sp - 1]) & 0x0fff);
+            for (unsigned k = 0; k < x->imm; k++) s->cell[s->sp--] = 0;
+        }
         if (x->op == I_TAIL && s->sp) return s5_problem(c, "a jump out of the function with the stack not as it was", node->where);
         s5_used(c, s, sum->inputs);
         /* What it writes on some ways only may still be what it was. */
         for (unsigned k = 0; k < 12; k++)
             if (sum->may & BIT(k)) s->tag[k] = (uint16_t)(sum->must & BIT(k) ? TAG_OTHER : s->tag[k] | TAG_OTHER);
         s->fresh = (uint16_t)((s->fresh & ~sum->inputs & ~sum->may) | sum->fresh);
+        s->clean = (uint16_t)((s->clean & ~sum->inputs & ~sum->may) | sum->clean);
         /* Jumped to at the end, it leaves what this function returns: what it writes on every way, and
          * of what it was given what it may write (its own functions written by hand read a result as they make it). */
-        if (x->op == I_TAIL) s->fresh |= (uint16_t)((sum->must | (sum->may & sum->inputs)) & ARGS);
+        if (leaves(x)) s->fresh |= (uint16_t)((sum->must | (sum->may & sum->inputs)) & ARGS);
         s->must |= sum->must;
         s->may |= sum->may;
+        s->hollow = (uint16_t)((s->hollow & ~sum->must) | (sum->may & ~sum->must));
         return true;
     }
     s5_rw(x, &r, &w, &part);
     /* A register moved, kept on the stack or exchanged is not yet read: what holds it now is it. */
     const bool moved = (x->op == I_MOV && x->d.kind == O_REG && x->s.kind == O_REG) || (x->op == I_PUSH && x->s.kind == O_REG) || (x->op == I_XCH && x->s.kind == O_REG);
     uint16_t from = TAG_OTHER;
+    const uint16_t hollow = s->hollow;
     if (moved) from = s->tag[x->s.n];
     else s5_used(c, s, r);
     if (x->op == I_XCH && moved) s->tag[x->s.n] = s->tag[R_A], s->tag[R_A] = from;
@@ -697,9 +857,18 @@ static bool s5_flow(s5_code *c, size_t i, s5_state *s)
     }
     /* A copy of it taken leaves a register what it was written as. */
     s->fresh = (uint16_t)((s->fresh & ~((moved ? 0 : r) | part)) | w);
-    if (x->op == I_DJNZ) s->fresh &= (uint16_t)~w; /* A count that ran out is no result. */
+    s->clean = (uint16_t)((s->clean & ~(r | part)) | w);
+    if (x->op == I_XCH && moved) s->fresh = (uint16_t)(s->fresh | w), s->clean = (uint16_t)(s->clean | w);
+    if (x->op == I_DJNZ || x->op == I_DROP || x->op == I_SWITCH) s->fresh &= (uint16_t)~w, s->clean &= (uint16_t)~w; /* A count that ran out is no result, nor is the stack pointer. */
+    if (x->op == I_DROP) {
+        if (s->sp < x->imm) return s5_problem(c, "more is taken off the stack than the function put there", node->where);
+        /* Not popped, so put there for a called function to read: that is reading it. */
+        for (unsigned k = 0; k < x->imm; k++) c->inputs |= (uint16_t)(s->cell[s->sp] & 0x0fff), s->cell[s->sp--] = 0;
+    }
     s->must |= w;
     s->may |= (uint16_t)(w | part);
+    s->hollow &= (uint16_t)~w;
+    if (moved && x->op == I_MOV && (r & hollow)) s->hollow |= w;
     if (x->op == I_PUSH) {
         if (s->sp >= XDC_S51_STACK_CELLS) return s5_problem(c, "more on the stack than this follows", node->where);
         s->sp++;
@@ -764,9 +933,10 @@ static bool s5_states(s5_code *c)
                     s5_problem(c, "the stack is not the same on every way to an instruction", c->nodes[next[k]].where);
                     break;
                 }
-                const uint16_t must = t->must & s.must, fresh = t->fresh & s.fresh, may = t->may | s.may;
-                changed = must != t->must || fresh != t->fresh || may != t->may;
-                t->must = must, t->fresh = fresh, t->may = may;
+                const uint16_t must = t->must & s.must, fresh = t->fresh & s.fresh, clean = t->clean & s.clean, may = t->may | s.may;
+                const uint16_t hollow = t->hollow | s.hollow;
+                changed = hollow != t->hollow || must != t->must || fresh != t->fresh || clean != t->clean || may != t->may;
+                t->hollow = hollow, t->must = must, t->fresh = fresh, t->clean = clean, t->may = may;
                 for (unsigned r = 0; r < 12 + (unsigned)s.sp; r++) {
                     uint16_t *mine = r < 12 ? t->tag + r : t->cell + (r - 11);
                     const uint16_t both = (uint16_t)(*mine | (r < 12 ? s.tag[r] : s.cell[r - 11]));
@@ -812,6 +982,7 @@ static uint16_t s5_needs(const s5_insn *x, uint16_t out)
         case I_MOVDPTR:
         case I_MOVCB:
         case I_ANLC:
+        case I_DROP:
         case I_ORLC: registers = true; break;
         case I_SETB:
         case I_CLRB:
@@ -837,8 +1008,8 @@ static void s5_liveness(s5_code *c)
             for (unsigned k = 0; k < n; k++)
                 if (next[k] != SIZE_MAX) out |= c->live[next[k]];
             /* What the function's caller reads: the result, or anything where this is a function that is called. */
-            if (x->op == I_RET || x->op == I_TAIL) out = c->strict ? c->result_set : 0xffff;
-            if (x->op == I_CALL || x->op == I_TAIL) in = (uint16_t)((out & ~node->sum.must) | node->sum.inputs);
+            if (x->op == I_RET || leaves(x)) out = c->strict ? c->result_set : 0xffff;
+            if (is_call(x)) in = (uint16_t)((out & ~node->sum.must) | node->sum.inputs);
             else {
                 s5_rw(x, &r, &w, &part);
                 in = (uint16_t)((out & ~w) | s5_needs(x, out));
@@ -851,9 +1022,73 @@ static void s5_liveness(s5_code *c)
 static unsigned arg_bytes(uint16_t set)
 {
     unsigned n = 0;
-    for (unsigned j = 0; j < 4; j++)
+    for (unsigned j = 0; j < 8; j++)
         if (set & BIT(arg_register[j])) n = j + 1;
     return n;
+}
+/* What a call finds on the stack for it: the bytes thrown away after it, before anything else is done with the stack or
+ * called. A byte the function wants back it pops; one nobody reads again was put there for the called function. */
+static unsigned s5_stacked(const s5_code *c, size_t i)
+{
+    size_t next[2];
+    unsigned bytes = 0;
+    for (unsigned steps = 0; steps < 24; steps++) {
+        if (s5_next(c, i, next) != 1 || next[0] == SIZE_MAX) break;
+        i = next[0];
+        const uint8_t op = c->nodes[i].x.op;
+        if (op == I_DROP) bytes += c->nodes[i].x.imm;
+        else if (op == I_PUSH || op == I_POP || op == I_CALL || op == I_TAIL || op == I_RET || op == I_ENTER || op == I_THROUGH) break;
+    }
+    return bytes;
+}
+/* The bytes a function reads through the stack pointer: MOV A,SP; ADD A,#-k; MOV R0,A; MOV A,@R0, or MOV R0,SP; DEC R0 k times;
+ * XCH A,@R0, with R0 only counted up from there reaches from SP-k on. Any other use is not known. */
+static unsigned s5_reads_from(const s5_code *c, size_t i, bool *pokes)
+{
+    const uint8_t *p;
+    const uint32_t at = c->nodes[i].where;
+    uint32_t first = at + 4, last = at + 4; /* Where R0 is set. */
+    int below = 0;
+    if (!mem(c->w->program, at, 6, &p)) return REACH_UNKNOWN;
+    if (p[0] == 0xe5 && p[1] == 0x81 && p[2] == 0x24 && p[3] >= 0x80 && p[4] == 0xf8 && p[5] == 0xe6) below = 256 - p[3];
+    else if (p[0] == 0xa8 && p[1] == 0x81) {
+        while (below < 3 && p[2 + below] == 0x18) below++;
+        if (p[2 + below] != 0xc6) return REACH_UNKNOWN;
+        first = at, last = at + 1 + (uint32_t)below;
+    } else return REACH_UNKNOWN;
+    for (size_t k = 0; k < c->count; k++) {
+        const s5_insn *x = &c->nodes[k].x;
+        const bool r0 = (x->d.kind == O_REG && !x->d.n) || (x->s.kind == O_REG && !x->s.n);
+        if ((k != i && x->s.kind == O_SP) || (r0 && x->op != I_INC && (c->nodes[k].where < first || c->nodes[k].where > last))) return REACH_UNKNOWN;
+        if ((x->d.kind == O_IND && !x->d.n) || (x->op == I_XCH && x->s.kind == O_IND)) *pokes = true;
+        if ((x->op == I_CALL || x->op == I_TAIL) && (c->nodes[k].sum.inputs & BIT(0))) return REACH_UNKNOWN;
+        if ((goes_to(x->op) || is_conditional(x->op)) && x->target > at && x->target <= last + 1) return REACH_UNKNOWN;
+    }
+    const int reach = below - 1 - c->states[i].sp;
+    return reach <= 0 ? 0 : (unsigned)reach;
+}
+/* How far below its return address the function may read, by itself or by what it calls: a called function finds this one's
+ * pushes and its own return address first. */
+static void s5_reach(s5_code *c)
+{
+    unsigned most = 0;
+    for (size_t i = 0; i < c->count; i++) {
+        const s5_node *node = c->nodes + i;
+        unsigned reach = 0;
+        if (!c->states[i].reached) continue;
+        if (node->x.s.kind == O_SP) reach = s5_reads_from(c, i, &c->pokes);
+        else if ((node->x.op == I_CALL || node->x.op == I_TAIL) && node->sum.stack) {
+            const unsigned between = node->x.op == I_CALL ? 2u + (unsigned)c->states[i].sp : 0;
+            /* What it writes there must be nothing the function looks at again. */
+            const bool lost = node->sum.pokes && node->x.op == I_CALL && s5_stacked(c, i) < node->sum.reach;
+            if (node->x.op == I_TAIL && node->sum.pokes) c->pokes = true;
+            reach = lost || node->sum.reach == REACH_UNKNOWN ? REACH_UNKNOWN : node->sum.reach > between ? node->sum.reach - between : 0;
+        }
+        if (reach > most) most = reach;
+    }
+    c->reach = (uint8_t)(most > REACH_UNKNOWN ? REACH_UNKNOWN : most);
+    c->stack = c->reach != 0;
+    if (!c->stack) c->pokes = false;
 }
 static bool s5_function(s5_code *c, s5_world *w, uint32_t start, uint32_t end, bool strict)
 {
@@ -874,8 +1109,18 @@ static bool s5_function(s5_code *c, s5_world *w, uint32_t start, uint32_t end, b
     if (!c->states || !c->live || !c->after || !c->leader) return false;
     if (!s5_states(c)) return false;
     if (c->problem) return true;
+    s5_reach(c);
     /* What every return leaves. */
-    c->must = c->fresh = c->kept = c->written = 0xffff;
+    c->must = c->fresh = c->clean = c->kept = c->written = 0xffff;
+    for (size_t i = 0; strict && i < c->count; i++) {
+        s5_node *node = c->nodes + i;
+        if (!c->states[i].reached || (!node->sum.stack && node->x.op != I_THROUGH)) continue;
+        const unsigned bytes = node->x.op == I_CALL || (node->x.op == I_THROUGH && !leaves(&node->x)) ? s5_stacked(c, i) : 0;
+        /* A function nobody knows is given what is pushed for it; where nothing is thrown away after it, that is nothing. */
+        if (!bytes && node->x.op == I_THROUGH) continue;
+        if (!bytes || bytes > 16 || bytes % 4 == 3 || (node->x.op == I_CALL && node->sum.reach != REACH_UNKNOWN && node->sum.reach > bytes)) return s5_problem(c, "a called function reads the stack, and what it is given there is not seen", node->where), true;
+        node->stacked = (uint8_t)bytes;
+    }
     for (size_t i = 0; i < c->count; i++) {
         const s5_node *node = c->nodes + i;
         s5_state s = c->states[i];
@@ -883,11 +1128,16 @@ static bool s5_function(s5_code *c, s5_world *w, uint32_t start, uint32_t end, b
         if (!s.reached) continue;
         if (!s5_flow(c, i, &s)) return true;
         c->may |= s.may;
-        if (node->x.op == I_RET || (node->x.op == I_TAIL && node->sum.returns)) {
+        if (node->x.op == I_RET || (leaves(&node->x) && node->sum.returns)) {
             uint16_t kept = 0xf000;
             c->returns = true;
             c->must &= s.must;
             c->fresh &= s.fresh;
+            c->clean &= s.clean;
+            /* The upper half of a result: made here, or here still the argument's. */
+            for (unsigned k = 4; k < 8; k++)
+                if (!(s.clean & BIT(k)) && s.tag[k] != BIT(k)) c->no_upper = true;
+            if ((s.clean & 0xf0) == 0xf0) c->upper = true;
             /* A register that holds what it held is kept; one that holds what another held gives that out. */
             for (unsigned k = 0; k < 12; k++) {
                 if (s.tag[k] == BIT(k)) kept |= (uint16_t)BIT(k);
@@ -903,18 +1153,18 @@ static bool s5_function(s5_code *c, s5_world *w, uint32_t start, uint32_t end, b
                 const size_t to = s5_index(c, case_target(c, &node->x, k));
                 if (to != SIZE_MAX) c->leader[to] = 1;
             }
-        } else if (node->x.op == I_JMP || is_conditional(node->x.op)) {
+        } else if (goes_to(node->x.op) || is_conditional(node->x.op)) {
             const unsigned n = s5_next(c, i, next);
             for (unsigned k = 0; k < n; k++)
-                if (next[k] != SIZE_MAX) c->leader[next[k]] |= (uint8_t)(node->x.op == I_JMP || k ? 3 : 1); /* 2: a jump leads here. */
+                if (next[k] != SIZE_MAX) c->leader[next[k]] |= (uint8_t)(goes_to(node->x.op) || k ? 3 : 1); /* 2: a jump leads here. */
         }
     }
-    if (!c->returns) c->must = c->fresh = c->kept = c->written = 0;
+    if (!c->returns) c->must = c->fresh = c->clean = c->kept = c->written = 0;
     c->kept &= 0x0fff;
-    c->may &= (uint16_t)~c->kept, c->must &= (uint16_t)~c->kept, c->fresh &= (uint16_t)~c->kept;
+    c->may &= (uint16_t)~c->kept, c->must &= (uint16_t)~c->kept, c->fresh &= (uint16_t)~c->kept, c->clean &= (uint16_t)~c->kept;
     for (size_t i = 0; i < c->count; i++) {
         /* The table's address is in DPTR only where the MOV before the jump put it. */
-        if (c->nodes[i].x.op == I_SWITCH && ((c->leader[i] & 2) || !i || c->nodes[i - 1].x.op != I_MOVDPTR || c->nodes[i - 1].where + 3 != c->nodes[i].where))
+        if (c->nodes[i].x.op == I_SWITCH && c->nodes[i].x.s.n != 1 && ((c->leader[i] & 2) || !i || c->nodes[i - 1].x.op != I_MOVDPTR || c->nodes[i - 1].where + 3 != c->nodes[i].where))
             return s5_problem(c, "a jump through a register", c->nodes[i].where), true;
     }
     if (strict) {
@@ -922,9 +1172,13 @@ static bool s5_function(s5_code *c, s5_world *w, uint32_t start, uint32_t end, b
          * since, at every return. A register never touched is none of it: a function that returns its
          * argument as it came, or the low bytes of a wider number so, has no result or a shorter one here. */
         while (c->result < 4 && (c->written & BIT(arg_register[c->result]))) c->result_set |= (uint16_t)BIT(arg_register[c->result]), c->result++;
+        /* R4..R7 are the upper half of one of eight bytes where all four were written and then neither read nor
+         * copied (what a function only worked with there it has used), on some ways perhaps left as they came. */
+        if (c->result == 4 && c->upper && !c->no_upper) c->result_set |= 0xf0, c->result = 8;
     }
     s5_liveness(c);
-    if (strict && (c->live[c->map[start]] & ~ARGS)) {
+    /* R4 as it came in: a first argument of eight bytes has its upper half in R4..R7, and nothing else is ever there for a function. */
+    if (strict && (c->live[c->map[start]] & ~ARGS) && ((c->live[c->map[start]] & ~ARGS8) || !(c->live[c->map[start]] & BIT(4)))) {
         /* A byte of it that rests on what no caller sets is none of the result: so many bytes less,
          * where that leaves a result that rests on the argument alone. */
         const unsigned whole = c->result;
@@ -984,11 +1238,12 @@ bool xdc_s51_own_scan(const xdc_s51_image *program, const xdc_s51_image *body, x
         own->path_lost = !known;
         if (known) {
             const unsigned bytes = arg_bytes(c->inputs);
-            own->stack_slots = bytes ? 1 : 0;
+            own->stack_slots = bytes > 4 ? 2 : bytes ? 1 : 0;
             own->stack_bits[0] = bytes == 1 ? 8 : bytes == 2 ? 16 : 32;
-            own->integer_slots = bytes ? 1 : 0;
+            own->stack_bits[1] = bytes == 5 ? 8 : bytes == 6 ? 16 : 32;
+            own->integer_slots = own->stack_slots;
             own->returns = c->returns;
-            own->result_bits = c->result ? 32 : 0;
+            own->result_bits = c->result == 8 ? 64 : c->result ? 32 : 0;
             own->stack_pop_known = true;
             own->gpr_written = 0x4f;
             if (signature) *signature = (xdc_s51_signature){bytes, c->result, true};
@@ -999,6 +1254,11 @@ bool xdc_s51_own_scan(const xdc_s51_image *program, const xdc_s51_image *body, x
     free(w);
     return ok;
 }
+/* What a call is known by: its function, or through a pointer the place of the call, beyond all memory. */
+static uint64_t call_key(const s5_node *node)
+{
+    return (uint64_t)XDC_S51_CODE + (node->x.op == I_THROUGH ? XDC_S51_INDIRECT + node->where : node->x.target);
+}
 /* The functions the code calls, each once, with what its callers read of it. */
 static bool s5_collect(const s5_code *c, xdc_s51_call *calls, size_t capacity, size_t *count, const char **problem)
 {
@@ -1007,24 +1267,28 @@ static bool s5_collect(const s5_code *c, xdc_s51_call *calls, size_t capacity, s
         const s5_node *node = c->nodes + i;
         const s5_sum *sum = &node->sum;
         size_t k = 0;
-        if (!c->states[i].reached || (node->x.op != I_CALL && node->x.op != I_TAIL)) continue;
-        if (sum->inputs & ~ARGS) {
+        if (!c->states[i].reached || !is_call(&node->x)) continue;
+        if (sum->inputs & ~ARGS8) {
             *problem = "a called function reads a register or a flag that carries no argument";
             return false;
         }
         /* What is read after it of what it writes; where it writes that on some ways only, what it leaves
          * rests on what was there: that is given to it too. */
-        const uint16_t after = node->x.op == I_TAIL ? c->result_set : c->after[i];
-        const uint16_t read = (uint16_t)(after & (sum->must | sum->may) & ARGS), given = (uint16_t)(sum->inputs | (after & sum->may & ~sum->must & ARGS));
+        const uint16_t after = leaves(&node->x) ? c->result_set : c->after[i];
+        const uint16_t read = (uint16_t)(after & (sum->must | sum->may) & ARGS8), given = (uint16_t)(sum->inputs | (after & sum->may & ~sum->must & ARGS8));
         const unsigned result = sum->returns ? arg_bytes(read) : 0, parameter = arg_bytes(given);
-        for (; k < *count && calls[k].target != (uint64_t)XDC_S51_CODE + node->x.target; k++) {}
+        for (; k < *count && calls[k].target != call_key(node); k++) {}
         if (k == *count) {
             if (*count == capacity) {
                 *problem = "more called functions than this follows";
                 return false;
             }
-            calls[(*count)++] = (xdc_s51_call){(uint64_t)XDC_S51_CODE + node->x.target, parameter, result, sum->may, sum->must, sum->returns};
+            calls[(*count)++] = (xdc_s51_call){call_key(node), parameter, result, sum->may, sum->must, sum->returns, node->stacked, node->x.op == I_THROUGH};
         } else {
+            if (calls[k].stacked != node->stacked) {
+                *problem = "a called function is given more on the stack here than there";
+                return false;
+            }
             if (result > calls[k].result) calls[k].result = result;
             if (parameter > calls[k].parameter) calls[k].parameter = parameter;
         }
@@ -1274,14 +1538,23 @@ static bool lift_return(s5_lifter *l)
 {
     const xdc_ir_type type = l->input->base.return_type;
     xdc_ir_id value = XDC_IR_NONE;
-    for (unsigned j = 0; j < l->c.result; j++) {
+    for (unsigned j = 0; j < l->c.result && j < 4; j++) {
         const xdc_ir_id part = resize(l, reg(l, arg_register[j]), 8, 32);
         value = j ? bin(l, XDC_IR_OR, 32, value, bin(l, XDC_IR_SHL, 32, part, cst(l, 8, 8 * j))) : part;
         if (value == XDC_IR_NONE) return false;
     }
     /* The shared code looks for a result in variable 0. */
     if (l->c.result && !vwrite(l, 0, value)) return false;
-    if (type.bits && (type.kind == XDC_IR_FLOAT || type.bits != 32 || !l->c.result))
+    if (l->c.result == 8 && value != XDC_IR_NONE) {
+        xdc_ir_id high = XDC_IR_NONE;
+        for (unsigned j = 0; j < 4; j++) {
+            const xdc_ir_id part = resize(l, reg(l, arg_register[4 + j]), 8, 32);
+            high = j ? bin(l, XDC_IR_OR, 32, high, bin(l, XDC_IR_SHL, 32, part, cst(l, 8, 8 * j))) : part;
+        }
+        value = bin(l, XDC_IR_OR, 64, bin(l, XDC_IR_SHL, 64, resize(l, high, 32, 64), cst(l, 8, 32)), resize(l, value, 32, 64));
+        if (value == XDC_IR_NONE) return false;
+    }
+    if (type.bits && (type.kind == XDC_IR_FLOAT || type.bits != (l->c.result == 8 ? 64u : 32u) || !l->c.result))
         return i_error(l, XXDECOMPILER_UNSUPPORTED, "signature", "the result is not what the body leaves in DPL, DPH, B and A", l->c.nodes[l->current].where);
     if (!type.bits) value = XDC_IR_NONE;
     if (!vwrite(l, XDC_X64_SP, l->stack)) return false;
@@ -1289,8 +1562,10 @@ static bool lift_return(s5_lifter *l)
 }
 static bool lift_call(s5_lifter *l, const s5_insn *x)
 {
-    const uint64_t target = (uint64_t)XDC_S51_CODE + x->target;
+    const uint64_t target = call_key(l->c.nodes + l->current);
     const uint32_t where = l->c.nodes[l->current].where;
+    const bool indirect = x->op == I_THROUGH;
+    const int sp = l->c.states[l->current].sp - (indirect ? x->imm : 0);
     const xdc_x64_callee *callee = NULL;
     const xdc_s51_call *call = NULL;
     for (size_t i = 0; i < l->input->base.callee_count; i++)
@@ -1298,19 +1573,35 @@ static bool lift_call(s5_lifter *l, const s5_insn *x)
     for (size_t i = 0; i < l->call_count; i++)
         if (l->calls[i].target == target) call = l->calls + i;
     if (!callee || !call) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "explicit callee prototype", where);
-    const unsigned bits = call->parameter == 1 ? 8 : call->parameter == 2 ? 16 : 32, result_bits = !call->result ? 0 : call->result == 1 ? 8 : call->result == 2 ? 16 : 32;
-    if (callee->parameter_count != (call->parameter ? 1u : 0u) || callee->return_type.kind == XDC_IR_FLOAT || callee->return_type.bits != result_bits)
+    const unsigned result_bits = !call->result ? 0 : call->result == 1 ? 8 : call->result == 2 ? 16 : call->result <= 4 ? 32 : 64;
+    const unsigned first = indirect, in_registers = xdc_s51_slots(call->parameter), parameters = in_registers + xdc_s51_slots(call->stacked);
+    if (callee->parameter_count != first + parameters || parameters > 6 || callee->return_type.kind == XDC_IR_FLOAT || callee->return_type.bits != result_bits)
         return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "the callee's prototype is not the one its body states", where);
-    xdc_ir_id inputs[2], memory = vread(l, XDC_X64_MEMORY);
+    xdc_ir_id inputs[9], memory = vread(l, XDC_X64_MEMORY);
     const xdc_ir_id b_before = reg(l, R_B), dph_before = reg(l, R_DPH);
     size_t count = 1;
     inputs[0] = memory;
-    if (call->parameter) {
-        const xdc_x64_parameter *p = callee->parameters;
+    if (indirect) {
+        /* The function's address, the low byte pushed first. */
+        unsigned lo = 0, hi = 0;
+        const int top = l->c.states[l->current].sp;
+        if (callee->parameters[0].reg != 64 || callee->parameters[0].type.bits != 16) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "the address of the called function is of 16 bits", where);
+        if (!cell_variable(l, top - 1, &lo) || !cell_variable(l, top, &hi)) return false;
+        const xdc_ir_id value = join16(l, vread(l, lo), vread(l, hi));
+        if (value == XDC_IR_NONE) return false;
+        inputs[count++] = xdc_ir_make(l->g, XDC_IR_COPY, callee->parameters[0].type, &value, 1, 0, i_origin(l, 0));
+    }
+    for (unsigned k = 0; k < parameters; k++) {
+        const xdc_x64_parameter *p = callee->parameters + first + k;
         xdc_ir_id value = XDC_IR_NONE;
-        if (p->reg != 64 || p->type.kind == XDC_IR_FLOAT || p->type.bits != bits) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "an 8051 argument is DPL, DPH, B and A", where);
-        for (unsigned j = 0; j < call->parameter; j++) {
-            const xdc_ir_id part = resize(l, reg(l, arg_register[j]), 8, bits);
+        const bool pushed = k >= in_registers;
+        const unsigned from = 4 * (pushed ? k - in_registers : k), left = (pushed ? call->stacked : call->parameter) - from, bytes = left < 4 ? left : 4, bits = xdc_s51_slot_bits(bytes);
+        if (p->reg != 64 + first + k || p->type.kind == XDC_IR_FLOAT || p->type.bits != bits) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "an 8051 argument is DPL, DPH, B and A", where);
+        for (unsigned j = 0; j < bytes; j++) {
+            unsigned cell = 0;
+            /* The byte pushed first is the lowest. */
+            if (pushed && !cell_variable(l, sp - (int)call->stacked + 1 + (int)(from + j), &cell)) return false;
+            const xdc_ir_id part = resize(l, pushed ? vread(l, cell) : reg(l, arg_register[from + j]), 8, bits);
             value = j ? bin(l, XDC_IR_OR, bits, value, bin(l, XDC_IR_SHL, bits, part, cst(l, 8, 8 * j))) : part;
         }
         if (value == XDC_IR_NONE) return false;
@@ -1329,12 +1620,12 @@ static bool lift_call(s5_lifter *l, const s5_insn *x)
     }
     /* What it writes on every way is its result, as far as a caller reads it; what it may write holds nothing. */
     for (unsigned r = 0; r < 12; r++) {
-        unsigned byte = 4;
+        unsigned byte = 8;
         if (!(call->may & BIT(r))) continue;
         /* Written on every way, or given to it: then what it leaves is its to say. */
         for (unsigned j = 0; j < call->result; j++)
             if (arg_register[j] == r && ((call->must & BIT(r)) || j < call->parameter)) byte = j;
-        xdc_ir_id value = byte < 4 ? byte_of(l, node, result_bits, 8 * byte) : undefined(l, 8, r);
+        xdc_ir_id value = byte < 8 ? byte_of(l, node, result_bits, 8 * byte) : undefined(l, 8, r);
         if (r == R_DPH && l->c.nodes[l->current].sum.generic_pointer) {
             /* B.7 the program, else B.6 clear the external memory: DPH as it was. Else 0. */
             xdc_ir_id in[] = {bin(l, XDC_IR_EQ, 1, bin(l, XDC_IR_AND, 8, b_before, cst(l, 8, 0xc0)), cst(l, 8, 0x40)), cst(l, 8, 0), dph_before};
@@ -1366,7 +1657,10 @@ static bool lift_switch(s5_lifter *l, const s5_insn *x)
 {
     /* Compared as 32 bits: the shared printer writes the value a switch goes by without a cast,
      * and C would then do the arithmetic of a byte in an int. */
-    const xdc_ir_id value = resize(l, reg(l, R_A), 8, 32);
+    const bool table = x->s.n == 1;
+    const xdc_ir_id value = resize(l, reg(l, table ? x->d.n : R_A), 8, 32);
+    if (table && (!set_reg(l, R_A, undefined(l, 8, R_A)) || !set_reg(l, R_DPL, undefined(l, 8, R_DPL)) || !set_reg(l, R_DPH, undefined(l, 8, R_DPH)) ||
+                  !flag_write(l, F_CY, undefined(l, 1, F_CY)) || !flag_write(l, F_OV, undefined(l, 1, F_OV)))) return false;
     const uint32_t parent = l->g->current_block;
     for (unsigned k = 0; k + 1 < x->imm; k++) {
         const uint32_t yes = block_at(l, case_target(&l->c, x, k));
@@ -1392,6 +1686,7 @@ static bool lift(s5_lifter *l)
     if (x->d.kind == O_XIND || x->s.kind == O_XIND) return i_refuse(l, "MOVX through R0 or R1: the port P2 is the other half of the address");
     switch (x->op) {
         case I_NOP:
+        case I_ENTER:
         case I_JMP: return true;
         case I_MOV:
             from = operand_address(l, x, x->s);
@@ -1448,6 +1743,7 @@ static bool lift(s5_lifter *l)
             v = bin(l, XDC_IR_ADD, 16, dptr(l), cst(l, 16, 1));
             return v != XDC_IR_NONE && set_reg(l, R_DPL, resize(l, v, 16, 8)) && set_reg(l, R_DPH, byte_of(l, v, 16, 8));
         case I_MOVDPTR: return set_reg(l, R_DPL, cst(l, 8, x->imm & 0xffu)) && set_reg(l, R_DPH, cst(l, 8, x->imm >> 8));
+        case I_DROP: return x->d.kind != O_REG || (set_reg(l, R_A, undefined(l, 8, R_A)) && flag_write(l, F_CY, undefined(l, 1, F_CY)) && flag_write(l, F_OV, undefined(l, 1, F_OV)));
         case I_PUSH:
             v = operand_read(l, x->s, operand_address(l, x, x->s));
             return v != XDC_IR_NONE && cell_variable(l, sp + 1, &variable) && vwrite(l, variable, v);
@@ -1461,6 +1757,7 @@ static bool lift(s5_lifter *l)
         case I_JNC:
             v = flag_read(l, F_CY);
             return v != XDC_IR_NONE && xdc_ir_branch(l->g, x->op == I_JC ? v : inv(l, v), yes, no);
+        case I_JXF: return xdc_ir_branch(l->g, bin(l, XDC_IR_XOR, 1, flag_read(l, F_F0), flag_read(l, F_F1)), yes, no);
         case I_JB:
         case I_JNB:
         case I_JBC:
@@ -1489,9 +1786,10 @@ static bool lift(s5_lifter *l)
             return flag_write(l, F_CY, bin(l, x->op == I_ANLC ? XDC_IR_AND : XDC_IR_OR, 1, flag_read(l, F_CY), v));
         case I_CALL:
         case I_TAIL:
+        case I_THROUGH:
             if (!lift_call(l, x)) return false;
             if (l->g->blocks[l->g->current_block].terminator != XDC_IR_OPEN) return true;
-            if (x->op == I_TAIL) return lift_return(l);
+            if (leaves(x)) return lift_return(l);
             return true;
         case I_RET: return lift_return(l);
         case I_SWITCH: return lift_switch(l, x);
@@ -1500,11 +1798,12 @@ static bool lift(s5_lifter *l)
 }
 static bool lift_entry(s5_lifter *l)
 {
-    const unsigned bytes = l->signature.parameter, bits = bytes == 1 ? 8 : bytes == 2 ? 16 : 32;
-    if (!bytes) return true;
-    const xdc_ir_id value = load(l, bin(l, XDC_IR_ADD, 32, l->stack, cst(l, 32, 4)), bits);
-    for (unsigned j = 0; j < bytes; j++)
-        if (!set_reg(l, arg_register[j], byte_of(l, value, bits, 8 * j))) return false;
+    for (unsigned k = 0; 4 * k < l->signature.parameter; k++) {
+        const unsigned left = l->signature.parameter - 4 * k, bytes = left < 4 ? left : 4, bits = xdc_s51_slot_bits(bytes);
+        const xdc_ir_id value = load(l, bin(l, XDC_IR_ADD, 32, l->stack, cst(l, 32, 4 + 4 * k)), bits);
+        for (unsigned j = 0; j < bytes; j++)
+            if (!set_reg(l, arg_register[4 * k + j], byte_of(l, value, bits, 8 * j))) return false;
+    }
     return true;
 }
 bool xdc_s51_lift(const xdc_s51_input *input, const xxdecompiler_options *options, xdc_ir_graph *g, xxdecompiler_result *result)
@@ -1564,7 +1863,7 @@ bool xdc_s51_lift(const xdc_s51_input *input, const xxdecompiler_options *option
         /* A block starts at the first instruction, where a jump leads, and after what does not simply go on. */
         for (size_t i = 0; i < count; i++) {
             const bool follows = i && i != first && l->c.states[i].reached && !l->c.leader[i] && l->c.states[i - 1].reached && l->c.nodes[i - 1].where + l->c.nodes[i - 1].x.length == l->c.nodes[i].where &&
-                                 l->c.nodes[i - 1].x.op != I_JMP && l->c.nodes[i - 1].x.op != I_RET && l->c.nodes[i - 1].x.op != I_TAIL && l->c.nodes[i - 1].x.op != I_SWITCH && !is_conditional(l->c.nodes[i - 1].x.op);
+                                 !goes_to(l->c.nodes[i - 1].x.op) && l->c.nodes[i - 1].x.op != I_RET && l->c.nodes[i - 1].x.op != I_TAIL && l->c.nodes[i - 1].x.op != I_SWITCH && !is_conditional(l->c.nodes[i - 1].x.op);
             l->blocks[i] = follows || !l->c.states[i].reached ? XDC_IR_NONE : 0;
             block_count += l->blocks[i] == 0;
         }
@@ -1642,7 +1941,7 @@ bool xdc_s51_lift(const xdc_s51_input *input, const xxdecompiler_options *option
             /* Goes on: in this block where the next instruction only follows, else with a jump. */
             if (node->x.op == I_CALL && !node->sum.returns) ok = xdc_ir_trap(g);
             else {
-                const size_t to = s5_index(&l->c, node->x.op == I_JMP ? node->x.target : node->where + node->x.length);
+                const size_t to = s5_index(&l->c, goes_to(node->x.op) ? node->x.target : node->where + node->x.length);
                 if (to == SIZE_MAX) ok = i_refuse(l, "code that cannot be followed");
                 else if (l->blocks[to] != XDC_IR_NONE) ok = xdc_ir_jump(g, l->blocks[to]);
                 else if (to != i + 1) ok = i_refuse(l, "code that cannot be followed");

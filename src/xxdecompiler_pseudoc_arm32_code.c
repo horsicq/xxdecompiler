@@ -827,11 +827,11 @@ void xdc_a32_vector_decode(uint32_t w, xdc_a32_vector *v)
 
 /* ---- The runtime's helpers ---------------------------------------------- */
 
-static uint64_t helper_hash(const xdc_arm32_code *c, uint32_t address, unsigned size, uint32_t calls[4], unsigned *call_count)
+/* Goes on from *from bytes, whose hash is `hash`, to `size`. */
+static uint64_t helper_hash(const xdc_arm32_code *c, uint32_t address, unsigned *from, uint64_t hash, unsigned size, uint32_t calls[4], unsigned *call_count)
 {
-    uint64_t hash = UINT64_C(0xcbf29ce484222325);
-    *call_count = 0;
-    for (unsigned at = 0; at < size;) {
+    unsigned at = *from;
+    while (at < size) {
         uint8_t b[4];
         if (!code_bytes(c, address + at, 2, b)) return 0;
         uint32_t half[2] = {b[0] | (uint32_t)b[1] << 8, 0};
@@ -849,6 +849,7 @@ static uint64_t helper_hash(const xdc_arm32_code *c, uint32_t address, unsigned 
         for (unsigned i = 0; i < count; i++) hash = (hash ^ half[i]) * UINT64_C(0x100000001b3);
         at += count * 2;
     }
+    *from = at;
     return hash;
 }
 static bool helper_cookie(const xdc_arm32_code *c, uint32_t address, bool pop)
@@ -897,10 +898,17 @@ xdc_a32_helper xdc_a32_find_helper(const xdc_arm32_code *c, uint32_t address)
     if (!c->windows || !c->thumb) return XDC_A32_HELPER_NONE;
     if (helper_cookie(c, address, false)) return XDC_A32_HELPER_COOKIE_PUSH;
     if (helper_cookie(c, address, true)) return XDC_A32_HELPER_COOKIE_POP;
+    static const uint8_t by_size[] = {6, 7, 4, 5, 0, 1, 3, 2}; /* One pass over the code gives every hash. */
+    uint64_t hashes[8] = {0}, hash = UINT64_C(0xcbf29ce484222325);
+    uint32_t calls[4];
+    unsigned counts[8] = {0}, count = 0, from = 0;
+    for (unsigned k = 0; k < 8 && hash; k++) {
+        hash = helper_hash(c, address, &from, hash, known[by_size[k]].size, calls, &count);
+        hashes[by_size[k]] = hash;
+        counts[by_size[k]] = count;
+    }
     for (size_t i = 0; i < sizeof(known) / sizeof(*known); i++) {
-        uint32_t calls[4];
-        unsigned count;
-        if (helper_hash(c, address, known[i].size, calls, &count) != known[i].hash || count != known[i].calls) continue;
+        if (hashes[i] != known[i].hash || (count = counts[i]) != known[i].calls) continue;
         if (count && xdc_a32_find_helper(c, calls[0]) != XDC_A32_HELPER_UDIV_SWAPPED) continue;
         return known[i].helper;
     }
@@ -1475,19 +1483,38 @@ typedef struct walk_seen {
 typedef struct walk {
     const xdc_arm32_code *code;
     walk_seen *seen;
-    size_t used;
+    size_t used, room; /* room: a power of two, up to WALK_SEEN. */
 } walk;
+static walk walk_open(const xdc_arm32_code *c)
+{
+    const walk w = {c, (walk_seen *)calloc(256, sizeof(walk_seen)), 0, 256};
+    return w;
+}
 static walk_seen *walk_find(const walk *w, uint32_t address)
 {
-    size_t h = (address >> 1) * UINT32_C(0x9e3779b1) >> 17;
-    while (w->seen[h].address && w->seen[h].address != address + 1) h = (h + 1) & (WALK_SEEN - 1);
+    size_t h = (address >> 1) * UINT32_C(0x9e3779b1) >> 17 & (w->room - 1);
+    while (w->seen[h].address && w->seen[h].address != address + 1) h = (h + 1) & (w->room - 1);
     return w->seen + h;
+}
+static bool walk_grow(walk *w)
+{
+    walk larger = {w->code, (walk_seen *)calloc(w->room * 2, sizeof(walk_seen)), w->used, w->room * 2};
+    if (!larger.seen) return false;
+    for (size_t i = 0; i < w->room; i++)
+        if (w->seen[i].address) *walk_find(&larger, w->seen[i].address - 1) = w->seen[i];
+    free(w->seen);
+    *w = larger;
+    return true;
 }
 static walk_seen *walk_enter(walk *w, uint32_t address)
 {
     walk_seen *s = walk_find(w, address);
     if (!s->address) {
         if (w->used == WALK_SEEN - 1) return NULL;
+        if (w->used * 2 >= w->room && w->room < WALK_SEEN) {
+            if (!walk_grow(w)) return NULL;
+            s = walk_find(w, address);
+        }
         w->used++;
         s->address = address + 1;
     }
@@ -1565,7 +1592,7 @@ bool xdc_arm32_callee_scan(const xdc_arm32_code *c, uint32_t entry, xdc_x86_call
         contract->xmm_written = 0xffff;
         return true;
     }
-    walk w = {c, (walk_seen *)calloc(WALK_SEEN, sizeof(walk_seen)), 0};
+    walk w = walk_open(c);
     const xdc_risc_machine m = walk_machine(c, entry);
     if (!w.seen) return false;
     const bool ok = xdc_risc_callee_scan(&m, &w, entry, contract);
@@ -1575,7 +1602,7 @@ bool xdc_arm32_callee_scan(const xdc_arm32_code *c, uint32_t entry, xdc_x86_call
 }
 bool xdc_arm32_site_scan(const xdc_arm32_code *c, uint32_t entry, uint32_t site, xdc_risc_site *found)
 {
-    walk w = {c, (walk_seen *)calloc(WALK_SEEN, sizeof(walk_seen)), 0};
+    walk w = walk_open(c);
     const xdc_risc_machine m = walk_machine(c, entry);
     if (!w.seen) return false;
     const bool ok = xdc_risc_site_scan(&m, &w, entry, site, found);
@@ -1590,7 +1617,7 @@ typedef struct calls_place {
 enum { CALLS_UNKNOWN = INT32_MIN, CALLS_WORDS = 256 };
 bool xdc_arm32_find_calls(const xdc_arm32_code *c, uint32_t entry, size_t size, xdc_arm32_calls *calls)
 {
-    walk w = {c, (walk_seen *)calloc(WALK_SEEN, sizeof(walk_seen)), 0};
+    walk w = walk_open(c);
     uint8_t *done = (uint8_t *)calloc(size / 2 + 1, 1);
     size_t capacity = 1024, count = 0;
     calls_place *left = (calls_place *)malloc(capacity * sizeof(*left));

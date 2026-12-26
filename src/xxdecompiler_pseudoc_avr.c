@@ -39,17 +39,19 @@ typedef struct avr_insn {
     uint8_t a[4], b[4], imm[4];
     uint8_t span; /* Instructions this one stands for, itself included. */
 } avr_insn;
-enum { V_ANY, V_ENTRY, V_CONST, V_FLO, V_FHI, V_POISON, V_SREG };
+enum { V_ANY, V_ENTRY, V_CONST, V_FLO, V_FHI, V_POISON, V_SREG, V_DLO, V_DHI, V_NEAR /* A number, on some path one that is an address of the frame. */ };
 typedef struct avr_value {
     uint8_t kind;
-    uint8_t q;  /* ENTRY: the register whose incoming value this is. */
+    uint8_t q;  /* ENTRY: the register whose incoming value this is. CONST: 1 when it is the zero r1 is expected to hold on entry. */
     int16_t at; /* CONST: the byte. FLO, FHI: a byte of the incoming stack pointer plus this. */
+    uint32_t tag; /* DLO, DHI: which address of the frame, at a distance not known; the halves of one have one tag. */
 } avr_value;
 enum { AVR_CELLS = 24 };
 typedef struct avr_state {
     bool reached, sph;
     int16_t sph_at;
     int32_t sp; /* The stack pointer less its incoming value. */
+    int32_t pushed; /* The last byte pushed that is a number and still there, or 0. */
     avr_value r[32];
     uint32_t used; /* Read since it was written. */
     int8_t zreg;   /* The register that is 0 exactly when Z is set, or -1. */
@@ -63,6 +65,9 @@ typedef struct avr_summary {
     bool complete, returns;
     uint32_t inputs, written;
     const char *problem;
+    bool needs_zero; /* It takes r1 to be 0. A library routine may be entered with, and leave, half a product there: written then has r1. */
+    bool leftover;   /* r18..r21 hold nothing it returns. */
+    bool sets_zero;  /* Whatever r1 was, every return leaves the 0 the routine has put there itself. */
 } avr_summary;
 typedef struct avr_chain {
     struct avr_chain *up;
@@ -92,8 +97,9 @@ typedef struct avr_code {
     avr_chain *chain;
     unsigned *budget;
     uint32_t inputs, written;
-    bool returns;
-    unsigned result; /* 0, 8, 16 or 32. */
+    bool other_r1; /* Some return leaves r1 as it came, or no 0. */
+    bool returns, needs_zero, escapes; /* escapes: an address of the frame is used as a number. */
+    unsigned result; /* 0, 8, 16, 32 or 64. */
 } avr_code;
 #define ARG_REGS UINT32_C(0x03ffff00)  /* r8..r25 */
 #define SAVED_REGS UINT32_C(0x3003fffc) /* r2..r17, r28, r29 */
@@ -194,6 +200,7 @@ static bool avr_decode(const avr_code *c, uint32_t at, avr_insn *x)
             if (w == 0x9409) x->op = O_IJMP;
             else if (w == 0x9509) x->op = O_ICALL;
             else return false;
+            x->target = XDC_AVR_INDIRECT + at; /* The calls are told apart by their places. */
         } else if ((w & 14) == 12 || (w & 14) == 14) {
             if (!flash(c->program, at, 4, &p)) return false;
             const uint32_t k = ((uint32_t)((w >> 3) & 0x3e) | (w & 1)) << 16 | p[2] | (uint32_t)p[3] << 8;
@@ -633,15 +640,40 @@ static void avr_fuse(avr_code *c)
 static bool avr_summarize(const xdc_avr_image *program, uint32_t target, avr_chain *up, unsigned *budget, avr_summary *out);
 static bool frame_kind(const avr_value *v)
 {
-    return v->kind == V_FLO || v->kind == V_FHI || v->kind == V_POISON;
+    return v->kind == V_FLO || v->kind == V_FHI || v->kind == V_POISON || v->kind == V_DLO || v->kind == V_DHI;
 }
-/* The register is read as a number. */
+static bool frame_pair(const avr_state *s, unsigned lo, int32_t *at)
+{
+    if (s->r[lo].kind != V_FLO || s->r[lo + 1].kind != V_FHI || s->r[lo].at != s->r[lo + 1].at) return false;
+    *at = s->r[lo].at;
+    return true;
+}
+/* A pair that points into the frame somewhere: what a loop walks an array with. */
+static bool moving_pair(const avr_state *s, unsigned lo)
+{
+    return s->r[lo].kind == V_DLO && s->r[lo + 1].kind == V_DHI && s->r[lo].tag == s->r[lo + 1].tag;
+}
+/* Either: the lifter holds its 32-bit address in the pair's variable. */
+static bool address_pair(const avr_state *s, unsigned lo)
+{
+    int32_t at;
+    return !(lo & 1) && lo >= 2 && (frame_pair(s, lo, &at) || moving_pair(s, lo));
+}
+static void put_moving(avr_state *s, unsigned lo, uint32_t tag)
+{
+    s->r[lo] = (avr_value){V_DLO, 0, 0, tag};
+    s->r[lo + 1] = (avr_value){V_DHI, 0, 0, tag};
+    s->used &= ~(UINT32_C(3) << lo);
+}
+/* The register is read as a number: of a whole address of the frame the variable has it. */
 static bool num(avr_code *c, avr_state *s, unsigned r, uint32_t where)
 {
     const avr_value *v = s->r + r;
-    if (frame_kind(v) && c->strict) return avr_problem(c, "the address of a local is used as a number", where);
+    if (frame_kind(v) && c->strict && !address_pair(s, r & ~1u)) return avr_problem(c, "the address of a local is used as a number", where);
     if (v->kind == V_SREG && c->strict) return avr_problem(c, "the status register is used as a number", where);
     if (v->kind == V_ENTRY) c->inputs |= UINT32_C(1) << v->q;
+    if (v->kind == V_CONST && v->q) c->needs_zero = true;
+    if (frame_kind(v) || v->kind == V_NEAR) c->escapes = true;
     s->used |= UINT32_C(1) << r;
     return true;
 }
@@ -650,17 +682,11 @@ static void put(avr_state *s, unsigned r, uint8_t kind, int at)
     s->r[r] = (avr_value){kind, 0, (int16_t)at};
     s->used &= ~(UINT32_C(1) << r);
 }
-static bool frame_pair(const avr_state *s, unsigned lo, int32_t *at)
-{
-    if (s->r[lo].kind != V_FLO || s->r[lo + 1].kind != V_FHI || s->r[lo].at != s->r[lo + 1].at) return false;
-    *at = s->r[lo].at;
-    return true;
-}
 /* A copy: what a register holds goes with it, but an incoming value, which is then read. */
 static bool copy(avr_code *c, avr_state *s, unsigned d, unsigned r, uint32_t where)
 {
     const avr_value v = s->r[r];
-    if (v.kind == V_ENTRY || v.kind == V_ANY) {
+    if (v.kind == V_ENTRY || v.kind == V_ANY || v.kind == V_NEAR || v.kind == V_DLO || v.kind == V_DHI) {
         if (!num(c, s, r, where)) return false;
         put(s, d, V_ANY, 0);
     } else {
@@ -701,7 +727,7 @@ static bool through(avr_code *c, avr_state *s, const avr_insn *x, unsigned bytes
             if (s->cell[k].at >= *at && s->cell[k].at < *at + (int32_t)bytes) return avr_problem(c, "a saved register is read from the frame", where);
         return true;
     }
-    if (frame_kind(s->r + x->r) || frame_kind(s->r + x->r + 1)) return avr_problem(c, c->strict ? "an address that is the frame's on one path only" : "a stack address it cannot follow", where);
+    if ((frame_kind(s->r + x->r) || frame_kind(s->r + x->r + 1)) && !moving_pair(s, x->r)) return avr_problem(c, c->strict ? "an address that is the frame's on one path only" : "a stack address it cannot follow", where);
     return num(c, s, x->r, where) && num(c, s, x->r + 1u, where);
 }
 /* The base register after the access. */
@@ -711,6 +737,8 @@ static void moved(avr_state *s, const avr_insn *x, bool frame, int by)
     if (frame) {
         s->r[x->r].at = (int16_t)(s->r[x->r].at + by);
         s->r[x->r + 1].at = (int16_t)(s->r[x->r + 1].at + by);
+    } else if (moving_pair(s, x->r)) {
+        /* It stays in the array it is in. */
     } else {
         put(s, x->r, V_ANY, 0);
         put(s, x->r + 1u, V_ANY, 0);
@@ -718,10 +746,17 @@ static void moved(avr_state *s, const avr_insn *x, bool frame, int by)
 }
 static bool zero_r1(avr_code *c, const avr_state *s, uint32_t where)
 {
+    if (s->r[1].kind == V_CONST && s->r[1].q) c->needs_zero = true;
     return s->r[1].kind == V_CONST && s->r[1].at == 0 ? true : avr_problem(c, "r1 is not zero where the compiler's code takes it to be", where);
 }
 static bool avr_called(avr_code *c, size_t i, avr_summary *out)
 {
+    if (c->insns[i].op == O_ICALL || c->insns[i].op == O_IJMP) {
+        /* Nobody knows what it takes: it gets every register an argument may be in, as the machine gives it, and may leave
+         * a result in any that one is returned in. The rest is the compiler's convention. */
+        c->sums[i] = (avr_summary){.complete = true, .returns = true, .inputs = UINT32_C(0xc0000000) | ARG_REGS, .written = UINT32_C(0xcffc0001), .needs_zero = true};
+        c->summed[i] = 1;
+    }
     if (!c->summed[i]) {
         if (!avr_summarize(c->program, c->insns[i].target, c->chain, c->budget, c->sums + i)) return false;
         c->summed[i] = 1;
@@ -733,13 +768,26 @@ static bool avr_called(avr_code *c, size_t i, avr_summary *out)
 static bool returned(avr_code *c, const avr_state *s, uint32_t where)
 {
     if (s->sp != 0) return avr_problem(c, "a return with the function's own pushes on the stack", where);
-    if (!zero_r1(c, s, where)) return false;
+    if (c->strict && !zero_r1(c, s, where)) return false;
     for (unsigned r = 0; r < 32; r++) {
-        const bool kept = r == 1 || (s->r[r].kind == V_ENTRY && s->r[r].q == r);
+        const bool kept = (r == 1 && s->r[1].kind == V_CONST && s->r[1].at == 0) || (s->r[r].kind == V_ENTRY && s->r[r].q == r);
         if (!kept) c->written |= UINT32_C(1) << r;
         if (!kept && c->strict && (SAVED_REGS >> r & 1)) return avr_problem(c, "a register the caller keeps is not restored", where);
     }
+    if (!(s->r[1].kind == V_CONST && s->r[1].at == 0 && !s->r[1].q)) c->other_r1 = true;
     c->returns = true;
+    return true;
+}
+/* Every byte of the function is an instruction the walk has come to: no case of a switch is left that a jump through a
+ * register might lead to, so it is the call of another function in place of a return. */
+static bool avr_covered(const avr_code *c)
+{
+    uint32_t at = c->start;
+    while (at < c->end) {
+        const size_t i = avr_index(c, at);
+        if (i == SIZE_MAX) return false;
+        at += c->insns[i].length;
+    }
     return true;
 }
 static void avr_rw(avr_code *c, size_t i, uint32_t *reads, uint32_t *writes);
@@ -765,6 +813,16 @@ static bool avr_step(avr_code *c, size_t i, avr_state *s, bool *leaves)
     s->zreg = (int8_t)zreg;
     return true;
 }
+/* p + n, n + p or p - n of a pair p with an address of the frame and a number n: 1 when p is the left operand, 2 the right one. */
+static unsigned address_arithmetic(const avr_state *s, const avr_insn *x)
+{
+    if (x->op != O_WARITH || x->n != 2 || x->wop == W_CMP || (x->a[0] & 1) || x->a[1] != x->a[0] + 1 || x->a[0] < 2) return 0;
+    const bool left = address_pair(s, x->a[0]), right = !(x->bimm & 3) && x->b[1] == x->b[0] + 1 && address_pair(s, x->b[0]);
+    /* The other operand has no half of an address either. */
+    if (left && !right && ((x->bimm & 1) || !frame_kind(s->r + x->b[0])) && ((x->bimm & 2) || !frame_kind(s->r + x->b[1]))) return 1;
+    if (right && !left && x->wop == W_ADD && !frame_kind(s->r + x->a[0]) && !frame_kind(s->r + x->a[1])) return 2;
+    return 0;
+}
 static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
 {
     const avr_insn *x = c->insns + i;
@@ -775,7 +833,12 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
     switch (x->op) {
         case O_NOP:
         case O_ABSORBED: return true;
-        case O_MOVW: return copy(c, s, x->d, x->r, where) && copy(c, s, x->d + 1u, x->r + 1u, where);
+        case O_MOVW:
+            if (moving_pair(s, x->r)) {
+                put_moving(s, x->d, s->r[x->r].tag);
+                return true;
+            }
+            return copy(c, s, x->d, x->r, where) && copy(c, s, x->d + 1u, x->r + 1u, where);
         case O_MOV: return copy(c, s, x->d, x->r, where);
         case O_LDI:
             put(s, x->d, V_CONST, x->k);
@@ -817,6 +880,7 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
                 s->r[x->d].at = s->r[x->d + 1].at = (int16_t)at;
                 return true;
             }
+            if (moving_pair(s, x->d)) return true;
             if (!num(c, s, x->d, where) || !num(c, s, x->d + 1u, where)) return false;
             put(s, x->d, V_ANY, 0);
             put(s, x->d + 1u, V_ANY, 0);
@@ -827,7 +891,6 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
             put(s, x->d, V_ANY, 0);
             return true;
         case O_ST:
-            if (frame_kind(s->r + x->d) && c->strict) return avr_problem(c, "the address of a local is stored", where);
             if (!num(c, s, x->d, where) || !through(c, s, x, 1, true, where, &frame, &at)) return false;
             moved(s, x, frame, x->mode == M_POST ? 1 : x->mode == M_PRE ? -1 : 0);
             return true;
@@ -839,10 +902,8 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
             for (unsigned k = 0; k < x->n; k++) put(s, x->a[k], V_ANY, 0);
             return true;
         case O_WSTORE:
-            for (unsigned k = 0; k < x->n; k++) {
-                if (frame_kind(s->r + x->b[k]) && c->strict) return avr_problem(c, "the address of a local is stored", where);
+            for (unsigned k = 0; k < x->n; k++)
                 if (!num(c, s, x->b[k], where)) return false;
-            }
             if (x->wop == O_ST) {
                 if (!through(c, s, x, x->n, true, where, &frame, &at)) return false;
                 moved(s, x, frame, x->k2);
@@ -852,16 +913,16 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
             put(s, x->d, V_ANY, 0);
             return true;
         case O_STS:
-            if (frame_kind(s->r + x->d) && c->strict) return avr_problem(c, "the address of a local is stored", where);
             return num(c, s, x->d, where);
         case O_PUSH:
             if (frame_kind(s->r + x->d)) {
-                if (c->strict) return avr_problem(c, "the address of a local is pushed", where);
+                if (!num(c, s, x->d, where)) return false;
             } else if (s->r[x->d].kind == V_ENTRY) {
                 if (s->held == AVR_CELLS) return avr_problem(c, "more registers pushed than this follows", where);
                 s->cell[s->held].at = (int16_t)s->sp;
                 s->cell[s->held++].v = s->r[x->d];
             } else if (!num(c, s, x->d, where)) return false;
+            else s->pushed = s->sp;
             s->sp -= 1;
             if (s->sp < -30000) return avr_problem(c, "a frame too large", where);
             return true;
@@ -872,6 +933,7 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
             for (unsigned k = 0; k < s->held; k++)
                 if (s->cell[k].at == s->sp) s->r[x->d] = s->cell[k].v;
             forget_below(s);
+            if (s->pushed <= s->sp) s->pushed = 0;
             return true;
         case O_ALLOC:
             s->sp -= 2;
@@ -907,6 +969,14 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
                 const int32_t by = (int32_t)(int16_t)(uint16_t)(x->imm[0] | (unsigned)x->imm[1] << 8);
                 at += x->wop == W_ADD ? by : -by;
                 s->r[x->a[0]].at = s->r[x->a[1]].at = (int16_t)at;
+                return true;
+            }
+            if (address_arithmetic(s, x)) {
+                /* A C pointer stays in its object: the sum is an address of the frame again. */
+                const bool left = address_pair(s, x->a[0]);
+                for (unsigned k = 0; k < 2; k++)
+                    if (left ? !(x->bimm >> k & 1) && !num(c, s, x->b[k], where) : !num(c, s, x->a[k], where)) return false;
+                put_moving(s, x->a[0], (uint32_t)i << 5 | 1);
                 return true;
             }
             for (unsigned k = 0; k < x->n; k++)
@@ -949,6 +1019,12 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
             put(s, 31, V_ANY, 0);
             put(s, 0, V_ANY, 0);
             return true;
+        case O_ICALL:
+        case O_IJMP:
+            if (!c->strict) return avr_problem(c, x->op == O_IJMP ? "a jump through a register" : "a call through a register", where);
+            if (x->op == O_IJMP && !avr_covered(c)) return avr_problem(c, "a jump through a register", where);
+            if (s->pushed && s->pushed == s->sp + 1) return avr_problem(c, "a call through a register that may have arguments on the stack", where);
+            /* fall through */
         case O_CALL:
         case O_TAIL: {
             avr_summary sum;
@@ -957,19 +1033,20 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
                 return false;
             }
             if (!sum.complete) return avr_problem(c, sum.problem ? sum.problem : "a callee that cannot be followed", where);
-            if (!zero_r1(c, s, where)) return false;
+            if (sum.needs_zero && !zero_r1(c, s, where)) return false;
             for (unsigned r = 0; r < 32; r++)
                 if (sum.inputs >> r & 1) {
-                    if (frame_kind(s->r + r) && c->strict) return avr_problem(c, "the address of a local is passed to a function", where);
                     if (!num(c, s, r, where)) return false;
                 }
             for (unsigned r = 0; r < 32; r++)
                 if (sum.written >> r & 1) put(s, r, V_ANY, 0);
+            if (sum.leftover) s->used |= UINT32_C(0x003c0000); /* Not left there for the caller. */
+            if (sum.sets_zero) put(s, 1, V_CONST, 0);
             if (!sum.returns) {
                 *leaves = true;
                 return true;
             }
-            if (x->op == O_TAIL) {
+            if (x->op == O_TAIL || x->op == O_IJMP) {
                 *leaves = true;
                 return returned(c, s, where);
             }
@@ -978,17 +1055,16 @@ static bool avr_step_(avr_code *c, size_t i, avr_state *s, bool *leaves)
         case O_RET:
             *leaves = true;
             return returned(c, s, where);
-        case O_IJMP: return avr_problem(c, "a jump through a register", where);
-        case O_ICALL: return avr_problem(c, "a call through a register", where);
         default: return avr_problem(c, "an instruction this decompiler does not describe", where);
     }
 }
 static void value_merge(avr_value *to, const avr_value *from, bool *changed)
 {
-    if (to->kind == from->kind && (to->kind == V_ANY || to->kind == V_POISON || to->kind == V_SREG || (to->kind == V_ENTRY ? to->q == from->q : to->at == from->at))) return;
-    const uint8_t kind = frame_kind(to) || frame_kind(from) ? V_POISON : V_ANY;
+    if (to->kind == V_CONST && from->kind == V_CONST && from->q && !to->q) to->q = 1, *changed = true;
+    if (to->kind == from->kind && to->tag == from->tag && (to->kind == V_ANY || to->kind == V_POISON || to->kind == V_SREG || (to->kind == V_ENTRY ? to->q == from->q : to->at == from->at))) return;
+    const uint8_t kind = frame_kind(to) || frame_kind(from) ? V_POISON : to->kind == V_NEAR || from->kind == V_NEAR ? V_NEAR : V_ANY;
     if (to->kind != kind) *changed = true;
-    *to = (avr_value){kind, 0, 0};
+    *to = (avr_value){kind, 0, 0, 0};
 }
 static bool avr_merge(avr_code *c, uint32_t target, const avr_state *s, bool *changed)
 {
@@ -1002,8 +1078,34 @@ static bool avr_merge(avr_code *c, uint32_t target, const avr_state *s, bool *ch
         return true;
     }
     if (t->sp != s->sp || t->sph != s->sph || (t->sph && t->sph_at != s->sph_at)) return avr_problem(c, "the stack depth differs between two paths", target);
-    for (unsigned r = 0; r < 32; r++) value_merge(t->r + r, s->r + r, changed);
+    for (unsigned r = 0; r < 32; r += 2) {
+        const bool ours = address_pair(t, r), theirs = address_pair(s, r);
+        int32_t a, b;
+        if (ours && theirs && !(frame_pair(t, r, &a) && frame_pair(s, r, &b) && a == b)) {
+            /* Two places of the frame: an address of it either way. */
+            const uint32_t tag = (uint32_t)to << 5 | 2;
+            if (!(moving_pair(t, r) && (moving_pair(s, r) ? s->r[r].tag == t->r[r].tag : t->r[r].tag == tag)) && !(moving_pair(t, r) && t->r[r].tag == tag)) {
+                const uint32_t used = t->used;
+                put_moving(t, r, tag);
+                t->used = used;
+                *changed = true;
+            }
+            continue;
+        }
+        /* An address of the frame on one path and a number on the other: a number. */
+        if (ours != theirs && (ours || !frame_kind(t->r + r)) && (ours || !frame_kind(t->r + r + 1)) && (theirs || !frame_kind(s->r + r)) && (theirs || !frame_kind(s->r + r + 1))) {
+            if (t->r[r].kind != V_NEAR || t->r[r + 1].kind != V_NEAR) *changed = true;
+            t->r[r] = t->r[r + 1] = (avr_value){V_NEAR, 0, 0, 0};
+            continue;
+        }
+        for (unsigned k = r; k < r + 2; k++) {
+            const bool zero = (t->r[k].kind == V_CONST && t->r[k].q) || (s->r[k].kind == V_CONST && s->r[k].q);
+            value_merge(t->r + k, s->r + k, changed);
+            if (zero && t->r[k].kind != V_CONST) c->needs_zero = true; /* Whoever reads it now may be reading that zero. */
+        }
+    }
     if (s->used & ~t->used) t->used |= s->used, *changed = true;
+    if (s->pushed < t->pushed) t->pushed = s->pushed, *changed = true;
     if (t->zreg != s->zreg && t->zreg != -1) t->zreg = -1, *changed = true;
     unsigned kept = 0;
     for (unsigned k = 0; k < t->held; k++) {
@@ -1067,6 +1169,8 @@ static void avr_rw(avr_code *c, size_t i, uint32_t *reads, uint32_t *writes)
         case O_SWITCH: *reads = B(30) | B(31), *writes = B(30) | B(31) | 1; break;
         case O_CALL:
         case O_TAIL:
+        case O_ICALL:
+        case O_IJMP:
             if (c->summed[i]) *reads = c->sums[i].inputs, *writes = c->sums[i].written;
             break;
         default: break;
@@ -1094,7 +1198,7 @@ static void avr_liveness(avr_code *c)
             uint32_t next[2], reads, writes;
             uint32_t out = 0;
             if (!c->states[i].reached) continue;
-            if (x->op == O_RET || x->op == O_TAIL) out = at_exit;
+            if (x->op == O_RET || x->op == O_TAIL || x->op == O_IJMP) out = at_exit;
             else if (x->op == O_SWITCH) {
                 for (unsigned k = 0; k < x->k; k++) {
                     const size_t j = avr_index(c, case_target(c, x, k));
@@ -1120,7 +1224,7 @@ static bool avr_states(avr_code *c)
     memset(&first, 0, sizeof(first));
     first.reached = true;
     for (unsigned r = 0; r < 32; r++) first.r[r] = (avr_value){V_ENTRY, (uint8_t)r, 0};
-    first.r[1] = (avr_value){V_CONST, 0, 0};
+    first.r[1] = (avr_value){V_CONST, 1, 0, 0};
     first.zreg = -1;
     c->states[0] = first;
     for (bool changed = true; changed;) {
@@ -1184,13 +1288,30 @@ static bool avr_frame_conflicts(avr_code *c)
     }
     return found;
 }
-/* The function's own result, from what its returns leave in r22..r25. */
-static bool avr_result(avr_code *c)
+/* The registers of r18..r25 in mask that some return hands back as they came. */
+static uint32_t avr_kept(avr_code *c, unsigned mask)
 {
-    bool wide = true, unused = false, any = false, written = false;
+    uint32_t kept = 0;
     for (size_t i = 0; i < c->count; i++) {
         const avr_insn *x = c->insns + i;
-        if (!c->states[i].reached || (x->op != O_RET && x->op != O_TAIL)) continue;
+        if (!c->states[i].reached || (x->op != O_RET && x->op != O_TAIL && x->op != O_IJMP)) continue;
+        avr_state s = c->states[i];
+        bool leaves;
+        if (!avr_step(c, i, &s, &leaves) || (x->op == O_TAIL && !c->sums[i].returns)) continue;
+        for (unsigned n = 18; n < 26; n++)
+            if ((mask >> (n - 18) & 1) && s.r[n].kind == V_ENTRY && s.r[n].q == n) kept |= UINT32_C(1) << n;
+    }
+    return kept;
+}
+/* The function's own result, from what its returns leave in r18..r25. A wider
+ * one than the source's holds it too: nothing that is returned is left out,
+ * and the line before the function names the registers. */
+static bool avr_result(avr_code *c)
+{
+    bool wide = true, unused = false, any = false, written = false, eight = true, left = false;
+    for (size_t i = 0; i < c->count; i++) {
+        const avr_insn *x = c->insns + i;
+        if (!c->states[i].reached || (x->op != O_RET && x->op != O_TAIL && x->op != O_IJMP)) continue;
         avr_state s = c->states[i];
         bool leaves;
         if (!avr_step(c, i, &s, &leaves)) return false;
@@ -1201,13 +1322,23 @@ static bool avr_result(avr_code *c)
         written = written || WRITTEN(24) || WRITTEN(25);
         wide = wide && WRITTEN(22) && WRITTEN(23) && WRITTEN(24) && WRITTEN(25);
         if (!(s.used >> 22 & 3)) unused = true;
+        /* Eight bytes: each one set here or an argument the body reads, or all of them the first argument handed back. */
+        unsigned kept = 0;
+        for (unsigned n = 18; n < 26; n++) {
+            if (s.r[n].kind == V_POISON || !LEFT(n)) eight = eight && s.r[n].kind != V_POISON, kept++;
+            /* No compiler sets a byte nothing reads, if it is no part of the result. */
+            if (n < 22 && WRITTEN(n) && !(s.used >> n & 1)) left = true;
+        }
+        if (kept && kept != 8)
+            for (unsigned n = 18; n < 26; n++) eight = eight && LEFT(n);
     }
-    c->result = !any || !written ? 0 : wide && unused ? 32 : 16;
+    c->result = !any || !written ? 0 : eight && left && !c->program->narrow_result ? 64 : wide && unused ? 32 : 16;
+    if (c->result == 64) c->inputs |= avr_kept(c, 0xff);
     /* A byte of r25:r24 no return path writes is the caller's own, handed back:
      * the high byte of an argument the body never reads (a & 0xff00 | b & 0xff). */
     for (size_t i = 0; c->result == 16 && i < c->count; i++) {
         const avr_insn *x = c->insns + i;
-        if (!c->states[i].reached || (x->op != O_RET && x->op != O_TAIL)) continue;
+        if (!c->states[i].reached || (x->op != O_RET && x->op != O_TAIL && x->op != O_IJMP)) continue;
         avr_state s = c->states[i];
         bool leaves;
         if (!avr_step(c, i, &s, &leaves)) return false;
@@ -1238,7 +1369,7 @@ static bool avr_open(avr_code *c, const xdc_avr_image *program, uint32_t start, 
         avr_fuse(c);
         memset(c->states, 0, c->count * sizeof(*c->states));
         c->inputs = c->written = 0;
-        c->returns = false;
+        c->returns = c->needs_zero = c->other_r1 = false;
         if (!avr_states(c)) {
             free(raw);
             return false;
@@ -1273,6 +1404,10 @@ bool xdc_avr_callable(const char *name)
         if (!strcmp(name, names[i])) return true;
     return false;
 }
+bool xdc_avr_callable_whole(const char *name)
+{
+    return name && (!strcmp(name, "__fixsfdi") || !strcmp(name, "__fixunssfdi"));
+}
 static uint32_t program_end(const xdc_avr_image *p)
 {
     return (uint32_t)(p->address - XDC_AVR_FLASH + p->size);
@@ -1287,7 +1422,7 @@ static bool avr_summarize(const xdc_avr_image *program, uint32_t target, avr_cha
             *out = e->provisional;
             return true;
         }
-    avr_chain link = {up, target, {true, false, 0, 0, NULL}, false, up ? up->depth + 1 : 0};
+    avr_chain link = {up, target, {true, false, 0, 0, NULL, false, false, false}, false, up ? up->depth + 1 : 0};
     if (link.depth > 12) {
         out->problem = "its calls go too deep to follow";
         return true;
@@ -1305,16 +1440,16 @@ static bool avr_summarize(const xdc_avr_image *program, uint32_t target, avr_cha
             avr_free(&c);
             return false;
         }
-        avr_summary now = {ok, c.returns, c.inputs, c.written, ok ? NULL : c.problem};
+        avr_summary now = {ok, c.returns, c.inputs, c.written, ok ? NULL : c.problem, c.needs_zero, false, ok && c.returns && !c.other_r1};
         /* Its arguments are in registers: one read from the stack has no place in the prototype. */
         avr_free(&c);
-        const bool same = now.complete == link.provisional.complete && now.returns == link.provisional.returns && now.inputs == link.provisional.inputs && now.written == link.provisional.written;
+        const bool same = now.complete == link.provisional.complete && now.returns == link.provisional.returns && now.inputs == link.provisional.inputs && now.written == link.provisional.written && now.needs_zero == link.provisional.needs_zero && now.sets_zero == link.provisional.sets_zero;
         link.provisional = now;
         if (!now.complete || !link.cyclic || same) break;
     }
     *out = link.provisional;
     for (size_t i = 0; out->complete && i < program->callable_count; i++)
-        if (program->callable[i] == target) out->inputs &= ~UINT32_C(0xcc000001);
+        if ((program->callable[i] & ~XDC_AVR_WHOLE) == target) out->inputs &= ~UINT32_C(0xcc000001), out->leftover = !(program->callable[i] & XDC_AVR_WHOLE);
     return true;
 }
 static bool body_extent(const xdc_avr_image *body, uint32_t *start, uint32_t *end)
@@ -1359,12 +1494,23 @@ bool xdc_avr_own_scan(const xdc_avr_image *program, const xdc_avr_image *body, x
         for (unsigned j = 0; j < own->stack_slots; j++) own->stack_bits[j] = 16;
         own->integer_slots = (1u << own->stack_slots) - 1;
         own->returns = c.returns;
-        own->result_bits = !c.returns || !c.result ? 0 : c.result == 32 ? 64 : 32;
+        own->result_bits = !c.returns || !c.result ? 0 : c.result >= 32 ? 64 : 32;
         own->stack_pop_known = true;
         own->gpr_written = 0xffcf & ~(uint32_t)xdc_avr_preserved();
     }
     avr_free(&c);
     return true;
+}
+/* The width of the result in r25 and down: 0, 8, 16, 32 or 64 bits. */
+unsigned xdc_avr_own_result(const xdc_avr_image *program, const xdc_avr_image *body)
+{
+    avr_code c;
+    uint32_t start, end;
+    unsigned budget = 4000, result = 0;
+    if (!body_extent(body, &start, &end)) return 0;
+    if (avr_open(&c, program, start, end, true, 100000, NULL, &budget) && c.returns) result = c.result;
+    avr_free(&c);
+    return result;
 }
 /* The calls of an opened function, one entry for each function called. */
 static bool avr_collect(avr_code *c, xdc_avr_call *calls, size_t capacity, size_t *count, const char **problem)
@@ -1373,7 +1519,7 @@ static bool avr_collect(avr_code *c, xdc_avr_call *calls, size_t capacity, size_
     *count = 0;
     for (size_t i = 0; i < c->count; i++) {
         const avr_insn *x = c->insns + i;
-        if (!c->states[i].reached || (x->op != O_CALL && x->op != O_TAIL) || !c->summed[i]) continue;
+        if (!c->states[i].reached || (x->op != O_CALL && x->op != O_TAIL && x->op != O_ICALL && x->op != O_IJMP) || !c->summed[i]) continue;
         const avr_summary *s = c->sums + i;
         const uint64_t target = (uint64_t)XDC_AVR_FLASH + x->target;
         const unsigned bits = result_bits(c->after[i] & s->written & UINT32_C(0x03fc0000));
@@ -1402,6 +1548,8 @@ static bool avr_collect(avr_code *c, xdc_avr_call *calls, size_t capacity, size_
         call->complete = s->complete;
         call->problem = s->problem;
         call->result_bits = bits;
+        call->indirect = x->target >= XDC_AVR_INDIRECT;
+        if (call->indirect) call->pair[0] = 30, call->bits[call->count++] = 16;
         const unsigned pairs = parameter_pairs(s->inputs);
         for (unsigned j = 0; j < pairs; j++) {
             const unsigned r = 24 - 2 * j, in = (s->inputs >> r) & 3;
@@ -1410,7 +1558,7 @@ static bool avr_collect(avr_code *c, xdc_avr_call *calls, size_t capacity, size_
         }
         for (unsigned j = 0; j < sizeof(others); j++) {
             const unsigned r = others[j], in = (s->inputs >> r) & 3;
-            if (!in || (r == 0 && in == 2)) continue; /* r1 alone: the zero every caller holds there. */
+            if (!in || (r == 0 && in == 2) || call->indirect) continue; /* r1 alone: the zero every caller holds there. */
             call->pair[call->count] = (uint8_t)r;
             call->bits[call->count++] = in == 1 ? 8 : 16;
         }
@@ -1553,7 +1701,12 @@ static bool wr8(avr_lifter *l, unsigned r, xdc_ir_id value)
     const unsigned other = r ^ 1u;
     const avr_value *v = l->current < l->c.count ? &state(l)->r[other] : NULL;
     const bool argument = (other >= 8 && other < 26 && (24 - (other & ~1u)) / 2 < l->parameters) || (l->c.inputs >> other & 1);
-    if (v && !(l->written_now >> other & 1) && v->kind == V_ENTRY && v->q == other && !argument) {
+    /* Nor is a half anything to keep that no instruction reads any more, here or later (a register that
+     * holds what came in it is one the caller may want back). */
+    uint32_t reads = 0, writes = 0;
+    if (v) avr_rw(&l->c, l->current, &reads, &writes);
+    const bool dead = v && !((l->c.after[l->current] | reads | writes) >> other & 1) && !(v->kind == V_ENTRY && v->q == other);
+    if (v && !(l->written_now >> other & 1) && (dead || (v->kind == V_ENTRY && v->q == other && !argument))) {
         const xdc_ir_id wide = resize(l, value, 8, 16);
         l->written_now |= UINT32_C(1) << r;
         return wide != XDC_IR_NONE && xdc_ir_write(l->g, pair_variable[r / 2], resize(l, r & 1 ? bin(l, XDC_IR_SHL, 16, wide, cst(l, 8, 8)) : wide, 16, 32));
@@ -1638,6 +1791,12 @@ static bool store(avr_lifter *l, xdc_ir_id address, xdc_ir_id value)
     l->g->nodes[id].effects = XDC_IR_EFFECT_WRITE;
     return xdc_ir_write(l->g, XDC_X64_MEMORY, id);
 }
+/* The pair's variable gets an address of the frame, whose low 16 bits are the pair's number. */
+static bool address_write(avr_lifter *l, unsigned lo, xdc_ir_id address)
+{
+    l->written_now |= UINT32_C(3) << lo;
+    return address != XDC_IR_NONE && xdc_ir_write(l->g, pair_variable[lo / 2], address);
+}
 /* The address an LD or ST names, in the state before it, and the base register after it. */
 static xdc_ir_id through_address(avr_lifter *l, const avr_insn *x, int gain)
 {
@@ -1645,6 +1804,11 @@ static xdc_ir_id through_address(avr_lifter *l, const avr_insn *x, int gain)
     const int32_t disp = x->mode == M_DISP ? (int32_t)x->k : x->mode == M_PRE ? -1 : 0;
     int32_t at;
     if (frame_pair(s, x->r, &at)) return frame_address(l, at + disp);
+    if (moving_pair(s, x->r)) {
+        const xdc_ir_id address = xdc_ir_read(l->g, pair_variable[x->r / 2]);
+        if (gain && !address_write(l, x->r, bin(l, XDC_IR_ADD, 32, address, cst(l, 32, (uint32_t)gain)))) return XDC_IR_NONE;
+        return disp ? bin(l, XDC_IR_ADD, 32, address, cst(l, 32, (uint32_t)disp)) : address;
+    }
     xdc_ir_id base = pair_read(l, x->r);
     if (gain && !pair_write(l, x->r, bin(l, XDC_IR_ADD, 16, base, cst(l, 16, (uint32_t)gain)))) return XDC_IR_NONE;
     if (disp) base = bin(l, XDC_IR_ADD, 16, base, cst(l, 16, (uint32_t)disp));
@@ -1668,7 +1832,8 @@ static bool flags_logic(avr_lifter *l, xdc_ir_id value, unsigned bits)
 static xdc_ir_id arithmetic(avr_lifter *l, xdc_ir_id a, xdc_ir_id b, unsigned bits, bool subtract, bool carry, bool z_and, bool z_low)
 {
     const xdc_ir_op op = subtract ? XDC_IR_SUB : XDC_IR_ADD, carry_op = subtract ? XDC_IR_SUB_BORROW : XDC_IR_ADD_CARRY, over_op = subtract ? XDC_IR_SUB_OVERFLOW : XDC_IR_ADD_OVERFLOW;
-    xdc_ir_id result = bin(l, op, bits, a, b), out = bin(l, carry_op, 1, a, b), over = bin(l, over_op, 1, a, b);
+    /* The carry out of x + x (LSL) is the top bit of x. */
+    xdc_ir_id result = bin(l, op, bits, a, b), out = op == XDC_IR_ADD && a == b ? bit(l, a, bits - 1) : bin(l, carry_op, 1, a, b), over = bin(l, over_op, 1, a, b);
     if (carry) {
         const xdc_ir_id in = resize(l, xdc_ir_read(l->g, XDC_X64_CF), 1, bits), first = result;
         result = bin(l, op, bits, first, in);
@@ -1711,9 +1876,13 @@ static bool lift_return(avr_lifter *l)
     const avr_state *s = state(l);
     xdc_ir_id value = XDC_IR_NONE;
     if (type.bits) {
-        if (type.kind == XDC_IR_FLOAT || (type.bits != 32 && type.bits != 64) || !l->c.result || (l->c.result == 32) != (type.bits == 64))
+        if (type.kind == XDC_IR_FLOAT || (type.bits != 32 && type.bits != 64) || !l->c.result || (l->c.result >= 32) != (type.bits == 64))
             return i_error(l, XXDECOMPILER_UNSUPPORTED, "signature", "the result is not what the body leaves in r22..r25", l->c.where[l->current]);
-        if (l->c.result == 32) {
+        if (l->c.result == 64) {
+            static const uint8_t low[4] = {18, 19, 20, 21}, high[4] = {22, 23, 24, 25};
+            const xdc_ir_id first = resize(l, wide_read(l, low, NULL, 0, 4), 32, 64), second = resize(l, wide_read(l, high, NULL, 0, 4), 32, 64);
+            value = bin(l, XDC_IR_OR, 64, bin(l, XDC_IR_SHL, 64, second, cst(l, 8, 32)), first);
+        } else if (l->c.result == 32) {
             static const uint8_t regs[4] = {22, 23, 24, 25};
             value = resize(l, wide_read(l, regs, NULL, 0, 4), 32, 64);
         } else if (l->c.result == 16) value = resize(l, pair_read(l, 24), 16, 32);
@@ -1779,7 +1948,12 @@ static bool lift_call(avr_lifter *l, const avr_insn *x)
         if (low && high) {
             xdc_ir_id part = node;
             if (lo > first) part = bin(l, XDC_IR_LSHR, call->result_bits, node, cst(l, 8, 8 * (lo - first)));
-            if (!pair_write(l, lo, resize(l, part, call->result_bits, 16))) return false;
+            if (part == XDC_IR_NONE) return false;
+            /* A byte the function does not write is still the caller's own. */
+            if (written == 3 ? !pair_write(l, lo, resize(l, part, call->result_bits, 16))
+                : written == 1 ? !wr8(l, lo, resize(l, part, call->result_bits, 8))
+                               : !wr8(l, lo + 1, resize(l, bin(l, XDC_IR_LSHR, call->result_bits, part, cst(l, 8, 8)), call->result_bits, 8)))
+                return false;
             continue;
         }
         if (written & 1) {
@@ -1788,7 +1962,7 @@ static bool lift_call(avr_lifter *l, const avr_insn *x)
         if ((written & 2) && !lose(l, lo + 1)) return false;
     }
     if (callee->does_not_return) return xdc_ir_noreturn(l->g);
-    return x->op != O_TAIL || lift_return(l);
+    return (x->op != O_TAIL && x->op != O_IJMP) || lift_return(l);
 }
 static bool lift_switch(avr_lifter *l, const avr_insn *x)
 {
@@ -1818,12 +1992,13 @@ static bool lift(avr_lifter *l)
         case O_NOP:
         case O_ABSORBED: return true;
         case O_MOVW:
+            if (address_pair(s, x->r) && x->d >= 2) return address_write(l, x->d, xdc_ir_read(l->g, pair_variable[x->r / 2]));
             if (frame_kind(s->r + x->r) || frame_kind(s->r + x->r + 1)) return undefine(l, x->d) && undefine(l, x->d + 1u);
             return pair_write(l, x->d, pair_read(l, x->r));
-        case O_MOV: return frame_kind(s->r + x->r) ? undefine(l, x->d) : wr8(l, x->d, rd8(l, x->r));
+        case O_MOV: return frame_kind(s->r + x->r) && !address_pair(s, x->r & ~1u) ? undefine(l, x->d) : wr8(l, x->d, rd8(l, x->r));
         case O_LDI: return wr8(l, x->d, cst(l, 8, x->k));
         case O_ADD: case O_ADC:
-            a = rd8(l, x->d), b = rd8(l, x->r);
+            a = rd8(l, x->d), b = x->d == x->r ? a : rd8(l, x->r);
             return wr8(l, x->d, arithmetic(l, a, b, 8, false, x->op == O_ADC, false, false));
         case O_SUB: case O_SBC: case O_CP: case O_CPC:
             a = rd8(l, x->d), b = rd8(l, x->r);
@@ -1866,8 +2041,9 @@ static bool lift(avr_lifter *l)
             r = bin(l, XDC_IR_MUL, 16, a, b);
             return r != XDC_IR_NONE && xdc_ir_write(l->g, XDC_X64_CF, bit(l, r, 15)) && xdc_ir_write(l->g, XDC_X64_ZF, bin(l, XDC_IR_EQ, 1, r, cst(l, 16, 0))) && pair_write(l, 0, r);
         case O_ADIW: case O_SBIW:
-            /* A frame address is not held in the variable: the walk knows it. */
-            if (frame_pair(s, x->d, &at)) return flags_unknown(l);
+            if (address_pair(s, x->d))
+                return flags_unknown(l) && address_write(l, x->d, frame_pair(s, x->d, &at) ? frame_address(l, x->op == O_ADIW ? at + (int32_t)x->k : at - (int32_t)x->k)
+                                                                                           : bin(l, x->op == O_ADIW ? XDC_IR_ADD : XDC_IR_SUB, 32, xdc_ir_read(l->g, pair_variable[x->d / 2]), cst(l, 32, x->k)));
             r = arithmetic(l, pair_read(l, x->d), cst(l, 16, x->k), 16, x->op == O_SBIW, false, false, false);
             return pair_write(l, x->d, r);
         case O_LD: {
@@ -1890,7 +2066,6 @@ static bool lift(avr_lifter *l)
             return store(l, x->wop == O_STS ? cst(l, 32, XDC_AVR_DATA + x->k) : through_address(l, x, x->k2), value);
         }
         case O_PUSH:
-            if (frame_kind(s->r + x->d)) return false;
             /* What the caller left in a register is kept by the walk, not in a cell. */
             if (s->r[x->d].kind == V_ENTRY) return true;
             return store(l, frame_address(l, s->sp), rd8(l, x->d));
@@ -1917,6 +2092,12 @@ static bool lift(avr_lifter *l)
         case O_WARITH: {
             const unsigned bits = 8u * x->n;
             if (x->n == 2 && (x->bimm & 3) == 3 && x->wop != W_CMP && frame_pair(s, x->a[0], &at) && x->a[1] == x->a[0] + 1) return flags_unknown(l);
+            const unsigned address = address_arithmetic(s, x);
+            if (address) {
+                /* The number is a distance inside an object, less than 32 KB either way. */
+                const xdc_ir_id by = address == 1 ? wide_read(l, x->b, x->imm, x->bimm, 2) : pair_read(l, x->a[0]), from = xdc_ir_read(l->g, pair_variable[(address == 1 ? x->a[0] : x->b[0]) / 2]);
+                return flags_unknown(l) && address_write(l, x->a[0], bin(l, x->wop == W_ADD ? XDC_IR_ADD : XDC_IR_SUB, 32, from, (x->bimm & 3) == 3 && address == 1 ? cst(l, 32, (uint32_t)(int32_t)(int16_t)(uint16_t)(x->imm[0] | (unsigned)x->imm[1] << 8)) : sext(l, by, 32)));
+            }
             a = wide_read(l, x->a, NULL, 0, x->n);
             b = wide_read(l, x->b, x->imm, x->bimm, x->n);
             r = arithmetic(l, a, b, bits, x->wop != W_ADD, false, false, x->wop == W_ADD);
@@ -1927,7 +2108,7 @@ static bool lift(avr_lifter *l)
             if (x->wop == O_LDI) return wide_write(l, x->a, x->n, wide_read(l, x->a, x->imm, x->bimm, x->n));
             if (x->wop == O_MOV) {
                 for (unsigned k = 0; k < x->n; k++)
-                    if (frame_kind(s->r + x->b[k]) ? !undefine(l, x->a[k]) : !wr8(l, x->a[k], rd8(l, x->b[k]))) return false;
+                    if (frame_kind(s->r + x->b[k]) && !address_pair(s, x->b[k] & ~1u) ? !undefine(l, x->a[k]) : !wr8(l, x->a[k], rd8(l, x->b[k]))) return false;
                 return true;
             }
             a = wide_read(l, x->a, NULL, 0, x->n);
@@ -1986,7 +2167,9 @@ static bool lift(avr_lifter *l)
             return yes != XDC_IR_NONE && no != XDC_IR_NONE && skip != XDC_IR_NONE && xdc_ir_branch(l->g, skip, yes, no);
         }
         case O_CALL:
-        case O_TAIL: return lift_call(l, x);
+        case O_TAIL:
+        case O_ICALL:
+        case O_IJMP: return lift_call(l, x);
         case O_RET: return lift_return(l);
         default: return false;
     }
@@ -2059,6 +2242,7 @@ bool xdc_avr_lift(const xdc_avr_input *input, const xxdecompiler_options *option
     }
     if (ok) {
         g->external_objects = in->c_object_model;
+        g->window16 = l->c.escapes; /* Else no number carries an address of the frame. */
         xdc_ir_type pointer = i_type(32);
         pointer.kind = XDC_IR_POINTER;
         const xdc_ir_id stack = xdc_ir_make(g, XDC_IR_STACK_ADDRESS, pointer, NULL, 0, 0, i_origin(l, 0));
@@ -2112,6 +2296,11 @@ bool xdc_avr_lift(const xdc_avr_input *input, const xxdecompiler_options *option
             avr_state after = l->c.states[i];
             bool leaves;
             ok = avr_step(&l->c, i, &after, &leaves) && (after.sp == l->c.states[i].sp || xdc_ir_write(g, XDC_X64_SP, at_stack(l, after.sp)));
+            /* A pair that has come to hold a known address of the frame: the variable gets it. */
+            for (unsigned lo = 2; ok && lo < 32; lo += 2) {
+                int32_t is, was;
+                if (frame_pair(&after, lo, &is) && !(frame_pair(l->c.states + i, lo, &was) && was == is && !(l->written_now >> lo & 3))) ok = xdc_ir_write(g, pair_variable[lo / 2], frame_address(l, is));
+            }
         }
         if (ok && g->blocks[g->current_block].terminator == XDC_IR_OPEN) {
             const uint32_t next = block_at(l, at + l->c.insns[i].length);

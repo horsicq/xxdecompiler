@@ -18,6 +18,7 @@ typedef struct xdc_signature_contract {
     bool display_inputs;
     /* The result register's value stands even when each definition of it has
      * another consumer: the caller has its own evidence of a result. */
+    bool plain_arguments; /* An argument dereferenced here and handed on as an integer there is a register-wide integer; off, it is refused. */
     bool keep_result;
     /* What the body returns, when that is known: an integer in the return
      * register (64 bits: with the next one above it), a scalar IEEE value in
@@ -27,8 +28,13 @@ typedef struct xdc_signature_contract {
     /* The first argument arrives where the result goes, on a 64-bit target
      * whose narrow results all fill the register. */
     bool argument_result;
+    bool neutral_types;       /* A register used as an address and as a number is a plain integer, not a conflict. */
     bool neutral_result;      /* A whole register returned says nothing about a pointer passed in. */
+    bool carried_result;      /* A value carried round a loop is no representation of its own, also with no result known beforehand. */
+    bool word_pointer; /* A register asked for as a pointer and as an integer of its whole width is that integer. */
+    bool neutral_arguments;   /* An argument used as a pointer and as an integer is an integer of the whole register. */
     unsigned return_high;     /* Holds the high half of a result of two registers, or 0. */
+    bool mixed_arguments;     /* An argument demanded as two kinds is a plain integer, as with `settled`. */
 } xdc_signature_contract;
 typedef struct xdc_signature_parameter {
     unsigned reg;
