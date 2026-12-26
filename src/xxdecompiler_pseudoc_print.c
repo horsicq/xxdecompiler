@@ -1552,7 +1552,9 @@ static bool outside_variables(source_printer *p, xdc_ast_id id)
     if (source >= p->graph->node_count || !local_stack_base(p, source) || local_address(p, id, &delta) != SIZE_MAX) return false;
     for (size_t i = 0; i < p->options->local_count; i++) {
         const xdc_source_local_object *object = p->options->local_objects + i;
-        if (xdc_ir_resolve(p->graph, source) == xdc_ir_resolve(p->graph, object->base) && (((uint64_t)offset - object->offset) & xdc_pc_width_mask(p->graph->nodes[source].type.bits)) == object->size) return false;
+        if (xdc_ir_resolve(p->graph, source) == xdc_ir_resolve(p->graph, object->base) && (((uint64_t)offset - object->offset) & xdc_pc_width_mask(p->graph->nodes[source].type.bits)) == object->size)
+            /* One past the end of an array; past a single variable stands another object. */
+            return !object->count && object->type == XDC_TYPE_NONE && object->scalar.kind == XDC_IR_INTEGER && object->size <= 4;
     }
     return true;
 }

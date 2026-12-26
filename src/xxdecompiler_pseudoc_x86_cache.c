@@ -17,7 +17,7 @@ void xxdecompiler_code_cache_free(xxdecompiler_code_cache *c)
 #include <string.h>
 
 #define DECODED_BITS 13u /* Places at first, */
-#define DECODED_MOST 16u /* and at most (17 MB). */
+#define DECODED_MOST 18u /* and at most (70 MB). */
 #define ROOMS 6u
 #define ROOM_SPAN 69632u /* What the largest scan asks for (xxdecompiler_pseudoc_x86_callee.c). */
 

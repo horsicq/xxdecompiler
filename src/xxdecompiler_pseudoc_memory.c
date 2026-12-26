@@ -1211,7 +1211,9 @@ static bool mem_stack_search(mem_query *q, xdc_ir_id id)
      * carry a usable address of this activation. */
     unsigned pointer_bits = q->owner->frame_count ? g->nodes[xdc_ir_resolve(g, q->owner->frames[0].base)].type.bits : 0;
     if (g->window16 && pointer_bits) pointer_bits = 8;
-    if (g->external_objects && pointer_bits && n->type.kind == XDC_IR_INTEGER && n->type.bits < pointer_bits) result = false;
+    const bool narrow = g->external_objects && pointer_bits && n->type.kind == XDC_IR_INTEGER && n->type.bits < pointer_bits;
+    /* Whole bytes copied one by one may still be put together again. */
+    if (narrow && (n->type.bits < 8 || (n->op != XDC_IR_LOAD && n->op != XDC_IR_PHI && n->op != XDC_IR_TRUNC && n->op != XDC_IR_SELECT))) result = false;
     /* A floating value is never an address (its bits reach memory only as data). */
     else if (n->type.kind == XDC_IR_FLOAT) result = false;
     else if (n->op == XDC_IR_STACK_ADDRESS) result = true;
@@ -1274,7 +1276,7 @@ static bool mem_stack_search(mem_query *q, xdc_ir_id id)
                         free(active);
                     }
                 }
-            } else result = mem_address(q, n->inputs[1]).kind == XDC_MEMORY_STACK_RELATIVE;
+            } else result = !narrow && mem_address(q, n->inputs[1]).kind == XDC_MEMORY_STACK_RELATIVE;
         }
     } else
         for (size_t i = 0; i < n->input_count; i++)
@@ -1299,7 +1301,7 @@ bool xdc_memory_init_with_frames(xdc_memory *m, const xdc_ir_graph *g, const xdc
     if (!g || g->error || !g->finalized || !g->node_count || (count && !bindings) || (frame_count && !frames))
         return mem_error(m, "invalid memory proof graph or bindings");
     if (g->node_count > SIZE_MAX / sizeof(mem_state) || g->node_count > SIZE_MAX / sizeof(xdc_pc_bitvector)) return mem_error(m, "memory proof graph size overflow");
-    m->work_limit = limit ? limit : g->node_count > 131072 ? 16777216 : g->node_count * 128 + 1000000;
+    m->work_limit = (limit ? limit : g->node_count > 131072 ? 16777216 : g->node_count * 128 + 1000000) * (g->placed_by_bytes ? 4u : 1u);
     for (size_t i = 0; i < g->node_count; i++) {
         const xdc_ir_node *n = g->nodes + i;
         if (mem_reachable(g, n) && !n->facts_reached) return mem_error(m, "memory proof graph is not analyzed");

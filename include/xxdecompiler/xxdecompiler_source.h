@@ -485,6 +485,10 @@ typedef struct xxdecompiler_source_function {
      * Signature inference sets both; -1 where the code shows it takes none. */
     bool variadic;
     int32_t variadic_area;
+    /* With msvc_c: what the C text of this function would silently leave out,
+     * known from the file and not from the code (a handler of exceptions).
+     * Not NULL: the function is refused with this text. */
+    const char *left_out;
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

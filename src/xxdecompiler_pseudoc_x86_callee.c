@@ -78,6 +78,7 @@ typedef struct scan {
     size_t touched_count;
     xdc_x86_callee_contract *out;
     bool other_use[16];
+    uint64_t ecx_push;              /* Where scan_state.ecx_slot was pushed. */
     bool value_used;
     bool high_half; /* The above at some return. */
     unsigned char fresh;       /* scan_state.fresh of every return, an XMM0 that still is the argument aside. */
@@ -679,6 +680,20 @@ static void incoming_slot(scan *s, const scan_state *state, const cdisasm_instru
     unsigned last = (unsigned)((at - first + size - 1) / slot) + 1;
     if (last > s->out->stack_slots) s->out->stack_slots = last;
 }
+/* The address of ECX's word as it was pushed: a parameter somebody reads
+ * through a pointer. (Room for a variable looks the same; a parameter too
+ * many is harmless, one too few is not.) */
+static void pushed_parameter(scan *s, const scan_state *state)
+{
+    unsigned kept = 0;
+    if (!s->out || state->branched) return;
+    s->out->gpr_bits[1] = 32;
+    s->other_use[1] = true;
+    for (unsigned r = 0; r < s->out->room_count; r++)
+        if (s->out->room[r] != s->ecx_push) s->out->room[kept++] = s->out->room[r];
+        else s->out->room_eax = (s->out->room_eax & ((1u << r) - 1)) | (s->out->room_eax >> (r + 1) << r);
+    s->out->room_count = kept;
+}
 /* ECX pushed as it came: where its word is read before anything wrote it, it
  * is an argument. Anything that might write the word otherwise ends that. */
 static void pushed_ecx(scan *s, scan_state *state, const cdisasm_instruction *d)
@@ -689,6 +704,9 @@ static void pushed_ecx(scan *s, scan_state *state, const cdisasm_instruction *d)
         const cdisasm_opcode *o = d->opcode + i;
         unsigned bits;
         /* ESP or EBP in another register is an address of the frame. */
+        if (o->type == CDISASM_OPERAND_REGISTER && i && d->name_id == CDISASM_X86_NAME_MOV && o->reg == CDISASM_X86_REG_ESP && state->depth == state->ecx_slot &&
+            d->opcode[0].type == CDISASM_OPERAND_REGISTER && d->opcode[0].reg != CDISASM_X86_REG_EBP)
+            pushed_parameter(s, state);
         if (o->type == CDISASM_OPERAND_REGISTER && i && d->name_id == CDISASM_X86_NAME_MOV && (o->reg == CDISASM_X86_REG_ESP || o->reg == CDISASM_X86_REG_EBP) &&
             !(d->opcode[0].type == CDISASM_OPERAND_REGISTER && (d->opcode[0].reg == CDISASM_X86_REG_EBP || d->opcode[0].reg == CDISASM_X86_REG_ESP)))
             state->ecx_slot = 0;
@@ -697,7 +715,10 @@ static void pushed_ecx(scan *s, scan_state *state, const cdisasm_instruction *d)
         if (base != 4 && base != 5 && index != 5) continue;
         const int32_t depth = base == 4 ? state->depth : state->frame;
         const int64_t at = (int64_t)(int32_t)o->imm - depth, slot = -(int64_t)state->ecx_slot, size = o->size ? o->size : 1;
-        if (depth == DEPTH_UNKNOWN || index >= 0 || (o->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY)) state->ecx_slot = 0;
+        if (depth == DEPTH_UNKNOWN || index >= 0 || (o->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY)) {
+            if (depth != DEPTH_UNKNOWN && index < 0 && at == slot) pushed_parameter(s, state);
+            state->ecx_slot = 0;
+        }
         else if (at < slot + 4 && at + size > slot) {
             if ((o->access & CDISASM_OPERAND_ACCESS_READ) && at == slot && size <= 4 && s->out) {
                 if (s->out->gpr_bits[1] < (unsigned)size * 8) s->out->gpr_bits[1] = (unsigned)size * 8;
@@ -1453,7 +1474,7 @@ static bool step(scan *s, size_t at)
         }
         if (state.depth != DEPTH_UNKNOWN) state.depth += (int32_t)slot;
         if (word == 16 && s->image->saves && r == 2 && saved && !state.dx_slot && state.depth != DEPTH_UNKNOWN) state.dx_slot = state.depth;
-        if (word == 32 && s->image->fastcall && r == 1 && !state.gpr[1] && !state.ecx_slot && state.depth != DEPTH_UNKNOWN) state.ecx_slot = state.depth;
+        if (word == 32 && s->image->fastcall && r == 1 && !state.gpr[1] && !state.ecx_slot && state.depth != DEPTH_UNKNOWN) state.ecx_slot = state.depth, s->ecx_push = address;
         enqueue(s, next, &state);
         return true;
     }

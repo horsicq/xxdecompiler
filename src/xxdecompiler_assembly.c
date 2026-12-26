@@ -453,7 +453,12 @@ done:
 
 xxdecompiler_status xxdecompiler_decompile_source_function(const xxdecompiler_source_function *function, const xxdecompiler_options *options, xxdecompiler_result *result)
 {
-    xxdecompiler_status status = xdc_decompile_with_prototypes(function, options, result);
+    xxdecompiler_status status;
+    if (result && function && function->msvc_c && function->left_out) {
+        memset(result, 0, sizeof(*result));
+        result->status = status = XXDECOMPILER_UNSUPPORTED;
+        snprintf(result->diagnostic, sizeof(result->diagnostic), "%s", function->left_out);
+    } else status = xdc_decompile_with_prototypes(function, options, result);
 #if XXDECOMPILER_ENABLE_X86
     if (result && function && options && options->assembly_fallback && options->syntax != XXDECOMPILER_SYNTAX_RAW_PCODE &&
         (status == XXDECOMPILER_UNSUPPORTED || status == XXDECOMPILER_LIMIT_REACHED || status == XXDECOMPILER_INVALID_IMAGE) && function->code && function->code_size &&

@@ -6107,6 +6107,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
 #endif
     /* The explicit C object model applies to every source backend. */
     if (ok) graph.external_objects = f->c_object_model;
+    if (ok) graph.placed_by_bytes = f->msvc_c;
     for (size_t i = 0; ok && f->parameters && i < f->parameter_count; i++) {
         const unsigned at = f->parameters[i].register_index;
         const bool vector = at >= XXDECOMPILER_SOURCE_X64_XMM0 && at <= XXDECOMPILER_SOURCE_X64_XMM15;

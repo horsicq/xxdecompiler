@@ -192,6 +192,7 @@ typedef struct xdc_ir_graph {
     /* Bit v: variable v holds a declared argument on entry. Storing one into
      * storage a callee can reach is the program's own store, not a save. */
     uint64_t argument_variables[2];
+    bool placed_by_bytes; /* C compiler modes: an address that escapes without a known place may be that of any argument's store; memory proofs may take longer. */
     bool big_endian; /* The first byte in memory is a value's highest. */
     /* Nonzero: variable index + 1 of a stack pointer whose joins resolve to
      * proven displacements from its incoming value on every analysis. */

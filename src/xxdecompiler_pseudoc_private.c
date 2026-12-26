@@ -159,7 +159,8 @@ static xdc_ir_id memory_root(xdc_memory *memory, xdc_ir_id token, const xdc_memo
  * path, passing calls and stores without stack provenance (they reach C
  * objects only) and non-overlapping frame stores. */
 /* The value is one a register held on entry, so that storing it only saves
- * the register. Where others can reach the bytes an argument's store counts. */
+ * the register. Where others can reach the bytes an argument's store counts,
+ * and so it does when an address escaped that cannot be placed in the frame. */
 static bool entry_register_value(const xdc_ir_graph *g, xdc_ir_id value, bool reachable)
 {
     for (size_t v = 0; value != XDC_IR_NONE && v < g->variable_count; v++)
@@ -559,7 +560,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
                 xdc_ir_id store = active ? object_model_writer(&memory, n->inputs[0], &proof.address, n->type.bits / 8, active, &walk, 0) : XDC_IR_NONE;
                 free(active);
                 xdc_ir_id value = store != XDC_IR_NONE ? xdc_ir_resolve(g, g->nodes[store].inputs[2]) : XDC_IR_NONE;
-                const bool saved = entry_register_value(g, value, xdc_memory_exposed(&memory, proof.address, n->type.bits / 8));
+                const bool saved = entry_register_value(g, value, (g->placed_by_bytes && memory.stack_escaped) || xdc_memory_exposed(&memory, proof.address, n->type.bits / 8));
                 if (saved && g->nodes[value].type.bits == n->type.bits) {
                     private_rewrite *r = rewrites + i;
                     r->input = malloc(sizeof(*r->input));
@@ -618,7 +619,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
                 /* A call may read an exposed object: its writes stay visible,
                  * except prologue spills of incoming registers (C object model). */
                 xdc_ir_id value = xdc_ir_resolve(g, n->inputs[2]);
-                const bool saved = g->external_objects && entry_register_value(g, value, xdc_memory_exposed(&memory, proof.address, bits / 8));
+                const bool saved = g->external_objects && entry_register_value(g, value, (g->placed_by_bytes && memory.stack_escaped) || xdc_memory_exposed(&memory, proof.address, bits / 8));
                 /* A call argument area below the frame shared by every call:
                  * declared callee stack arguments are explicit reads, so only
                  * the remaining-read overlap check below can keep it visible. */
@@ -650,7 +651,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
                 const xdc_stack_access *access = stack->accesses + i;
                 xdc_memory_frame range = {stack->root, access->offset, access->bytes};
                 xdc_ir_id stored = xdc_ir_resolve(g, g->nodes[i].inputs[2]);
-                const bool spill = g->external_objects && entry_register_value(g, stored, xdc_memory_exposed(&memory, stack->accesses[i].allocated ? (xdc_memory_address){XDC_MEMORY_STACK_RELATIVE, stack->address_bits, stack->root, SIZE_MAX, access->offset} : (xdc_memory_address){0}, access->bytes));
+                const bool spill = g->external_objects && entry_register_value(g, stored, (g->placed_by_bytes && memory.stack_escaped) || xdc_memory_exposed(&memory, stack->accesses[i].allocated ? (xdc_memory_address){XDC_MEMORY_STACK_RELATIVE, stack->address_bits, stack->root, SIZE_MAX, access->offset} : (xdc_memory_address){0}, access->bytes));
                 for (size_t j = 0; j < read_count; j++) {
                     if (comparisons++ >= 1000000) {
                         ok = false;
