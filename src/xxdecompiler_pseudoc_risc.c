@@ -641,6 +641,11 @@ static xxdecompiler_status risc_reach(const xdc_risc_image *image, uint64_t entr
                 *error = "a jump through a register";
                 break;
             }
+            if (kind == 2) { /* Its contract is a lost path: no arguments, no result. */
+                status = XXDECOMPILER_UNSUPPORTED;
+                *error = "a jump through a stored pointer, whose arguments and result the code does not state";
+                break;
+            }
             if (kind != 1) continue;
             ++*switch_count;
             for (unsigned k = 0; status == XXDECOMPILER_OK && k < s->table.count; k++) RISC_GO(s->table.targets[k], true);

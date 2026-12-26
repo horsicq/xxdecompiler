@@ -884,6 +884,11 @@ static bool a64_effect(const void *context, uint64_t address, xdc_risc_effect *e
         a64_writes(e, 32 + rd, 128);
         return true;
     }
+    if ((w & 0x9fe0fc00u) == 0x0f20a400u) { /* SXTL, UXTL of two words */
+        a64_reads(e, 32 + rn, w >> 30 & 1 ? 128 : 64, false);
+        a64_writes(e, 32 + rd, 128);
+        return true;
+    }
     if ((w & 0xdf200000u) == 0x5e200000u && (w >> 10 & 3) == 2) { /* Scalar conversions of one register */
         a64_reads(e, 32 + rn, w >> 22 & 1 ? 64 : 32, false);
         a64_writes(e, 32 + rd, w >> 22 & 1 ? 64 : 32);

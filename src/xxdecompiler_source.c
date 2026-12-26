@@ -789,9 +789,11 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
     } frame_base;
     frame_base bases[64];
     uint64_t barriers[64];
+    size_t saved_at[64]; /* The barrier of each preserved register, plus one. */
     size_t base_count = 0, barrier_count = 0;
     const uint64_t mask = xdc_pc_width_mask(width), sign = UINT64_C(1) << (width - 1);
     xdc_memory probe = {0};
+    memset(saved_at, 0, sizeof(saved_at));
     if (!xdc_memory_init_with_frames(&probe, g, objects->memory, objects->memory_count, &stack->frame, 1, 0)) return probe.error;
     const char *error = NULL;
     for (size_t i = 0; !error && i < g->node_count; i++) {
@@ -805,10 +807,18 @@ static const char *source_frame_arrays(source_objects *objects, xdc_ir_graph *g,
         } else if (n->op == XDC_IR_STORE && access->allocated && (access->offset & sign)) {
             xdc_ir_id stored = xdc_ir_resolve(g, n->inputs[2]);
             bool save = n->origin.address == cookie_store && cookie_store;
+            size_t reg = 64;
             for (size_t v = 0; !save && v < g->variable_count; v++)
                 /* The registers a callee preserves; not a spilled argument. */
-                if (v < 64 && saves >> v & 1 && g->variable_bits[v] == width && xdc_ir_resolve(g, g->initial[v]) == stored) save = true;
-            if (save && barrier_count < 64) barriers[barrier_count++] = (0 - access->offset) & mask;
+                if (v < 64 && saves >> v & 1 && g->variable_bits[v] == width && xdc_ir_resolve(g, g->initial[v]) == stored) save = true, reg = v;
+            const uint64_t depth = (0 - access->offset) & mask;
+            if (save && reg < 64 && saved_at[reg]) {
+                /* GCC pushes a register again only to make room: the save is the first. */
+                if (depth < barriers[saved_at[reg] - 1]) barriers[saved_at[reg] - 1] = depth;
+            } else if (save && barrier_count < 64) {
+                barriers[barrier_count++] = depth;
+                if (reg < 64) saved_at[reg] = barrier_count;
+            }
         } else if (n->op == XDC_IR_CALL)
             for (size_t j = 1; !error && j < n->input_count; j++) {
                 xdc_ir_id argument = xdc_ir_resolve(g, n->inputs[j]);
@@ -1628,7 +1638,62 @@ static bool source_value_used(const xdc_ir_graph *g, xdc_ir_id id)
     free(live);
     return used;
 }
-static bool source_local_storage(const source_objects *objects, const xdc_ir_graph *g, const xdc_stack_proof *stack, bool display, xxdecompiler_result *r)
+/* Read only to be handed to a call: the room before an argument, taken for one
+ * more. The callee finds the same leftover there. */
+static bool source_only_argument(const xdc_ir_graph *g, xdc_ir_id load)
+{
+    bool argument = false;
+    for (size_t i = 0; i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        if (xdc_ir_resolve(g, (xdc_ir_id)i) != i || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
+        for (size_t k = 0; k < n->input_count; k++)
+            if (xdc_ir_resolve(g, n->inputs[k]) == xdc_ir_resolve(g, load)) {
+                if (n->op != XDC_IR_CALL || k < 2) return false;
+                argument = true;
+            }
+    }
+    for (uint32_t b = 0; b < g->block_count; b++)
+        if (g->blocks[b].reachable && g->blocks[b].result != XDC_IR_NONE && xdc_ir_resolve(g, g->blocks[b].result) == xdc_ir_resolve(g, load)) return false;
+    return argument;
+}
+/* No path from the entry stores to these bytes of the frame before the read,
+ * so it gives what earlier calls left there: C has no such value. */
+static bool source_unset_read(xdc_memory *memory, const xdc_ir_graph *g, xdc_ir_id load, const xdc_memory_proof *proof)
+{
+    const unsigned bytes = g->nodes[load].type.bits / 8;
+    const uint64_t mask = xdc_pc_width_mask(proof->address.bits);
+    if (!proof->private_frame || proof->written_bytes || proof->stack_escaped || xdc_memory_exposed(memory, proof->address, bytes)) return false;
+    unsigned char *seen = calloc(g->node_count, 1);
+    xdc_ir_id *pending = calloc(g->node_count, sizeof(*pending));
+    bool unset = seen && pending;
+    size_t count = 0;
+    if (unset) {
+        pending[count++] = g->nodes[load].inputs[0];
+        seen[pending[0]] = 1;
+    }
+    while (unset && count) {
+        const xdc_ir_node *n = g->nodes + pending[--count];
+        if (n->op == XDC_IR_STORE) {
+            xdc_memory_address at;
+            const unsigned stored = g->nodes[n->inputs[2]].type.bits / 8;
+            if (!xdc_memory_resolve_address(memory, n->inputs[1], &at) || at.kind == XDC_MEMORY_UNKNOWN) unset = false;
+            else if (at.kind == XDC_MEMORY_STACK_RELATIVE)
+                unset = at.base == proof->address.base && ((at.offset - proof->address.offset) & mask) >= bytes && ((proof->address.offset - at.offset) & mask) >= stored;
+        }
+        size_t from = 0;
+        for (size_t i = 0; unset && i < n->input_count; i++) {
+            const xdc_ir_id input = n->inputs[i];
+            if (g->nodes[input].type.kind != XDC_IR_MEMORY) continue;
+            from++;
+            if (!seen[input]) seen[input] = 1, pending[count++] = input;
+        }
+        if (!from && n->op != XDC_IR_MEMORY_ENTRY) unset = false;
+    }
+    free(seen);
+    free(pending);
+    return unset;
+}
+static bool source_local_storage(const source_objects *objects, const xdc_ir_graph *g, const xdc_stack_proof *stack, bool display, bool c_mode, xxdecompiler_result *r)
 {
     if (!objects->local_count) return true;
     xdc_memory memory = {0};
@@ -1657,6 +1722,9 @@ static bool source_local_storage(const source_objects *objects, const xdc_ir_gra
         if (proof.address.kind == XDC_MEMORY_STACK_RELATIVE && !caller_area &&
             (!stack->accesses[i].allocated || !proof.private_frame || (!proof.initialized && !implicit)))
             if (!display || source_value_used(g, (xdc_ir_id)i)) error = "remaining local storage read is not proven initialized";
+        if (!error && c_mode && implicit && !caller_area && proof.address.kind == XDC_MEMORY_STACK_RELATIVE && source_unset_read(&memory, g, (xdc_ir_id)i, &proof) &&
+            source_value_used(g, (xdc_ir_id)i) && !source_only_argument(g, (xdc_ir_id)i))
+            error = "read of a stack variable that nothing has set";
     }
     xdc_memory_free(&memory);
     return !error || (source_error(r, XXDECOMPILER_UNSUPPORTED, "memory-recovery", "local-object", error), false);
@@ -2938,7 +3006,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         /* The callee's own code, when the image has it. */
         xdc_x86_callee_contract contract = {0};
         bool body = f->image_code && callees[i].address >= f->image_address && callees[i].address - f->image_address < f->image_size;
-        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : x86 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f), f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base};
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : x86 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base};
         if (body && !xdc_x86_callee_scan(&image, callees[i].address, &contract)) {
             problem = "callee body scan allocation";
             break;
@@ -3055,6 +3123,8 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 } else if (contract.complete) proto.integer_count = contract.stack_slots;
                 else if (contract.stack_slots > proto.integer_count) proto.integer_count = contract.stack_slots;
                 float_result = contract.returns && (contract.x87_result == 1 || callees[i].xmm_result);
+                /* EDX the body never changes is, after the call, the caller's own. */
+                if (!real && f->msvc_c && contract.complete && !(contract.gpr_written >> 2 & 1) && contract.result_bits < 64 && proto.return_bits > 32) proto.return_bits = 32;
                 /* EAX read after the call is the caller's own. */
                 if (f->msvc_c && contract.complete && !(contract.gpr_written & 1) && !contract.result_bits) proto.return_bits = 0;
                 if (float_result) proto.return_bits = 0;
@@ -4125,7 +4195,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
 #if XXDECOMPILER_ENABLE_X86
     const bool own_known = f->msvc_c && x64 && f->image_code;
     if (own_known) {
-        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f), f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base};
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base};
         if (!xdc_x86_callee_scan(&image, f->address, &own) || !xdc_x86_cookie(&image, f->address, &cookie_address, &cookie_check))
             return source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "signature-recovery", "resource-limit", "body scan allocation");
     }
@@ -4669,7 +4739,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         contract.defer_indexed = f->c_object_model;
         contract.home_bytes = windows ? 32 : 0;
         contract.reuse_storage = (x64 || a64_known || a32_known) && f->msvc_c;
-        contract.tail_calls = a32_known;
+        contract.tail_calls = a32_known || (a64_known && !risc) || (own_known && !x86_32 && !windows);
         contract.unbalanced_returns = f->dialect == XXDECOMPILER_SOURCE_DISPLAY && !a32_known;
         if (!xdc_stack_analyze(&graph, contract, &stack)) {
             source_error(r, XXDECOMPILER_UNSUPPORTED, "memory-recovery", "stack-allocation", stack.error ? stack.error : "stack allocation proof");
@@ -4819,6 +4889,10 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                 contract.argument_count = source_x86_register_count(f->abi, own.gpr_bits, &own);
             }
         }
+        /* System V: PUSH RAX only moves the stack pointer by a word. What the
+         * caller left in RAX is no argument, so a slot holding it and never
+         * read is like a saved register's. */
+        if (own_known && !x86_32 && !windows) contract.preserved_registers |= 1;
         /* Microsoft x64: positions 1..4 in XMM0..3 or RCX, RDX, R8, R9. */
         static const unsigned windows_arguments[] = {XDC_X64_XMM0, XDC_X64_XMM0 + 1, XDC_X64_XMM0 + 2, XDC_X64_XMM0 + 3, 1, 2, 8, 9};
         if (windows) {
@@ -4856,11 +4930,11 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         } else {
             contract.keep_result = own.result_bits != 0;
             ok = xdc_signature_infer(&graph, &contract, &signature);
-            if (!ok && risc && own.returns && own.float_bits && !own.result_bits) {
-                /* The result is the floating one; a0 is scratch. */
+            if (!ok && (risc || a64_known || (own_known && !x86_32 && !windows)) && own.returns && own.float_bits && !own.result_bits) {
+                /* The result is the floating one; a0 (X0, RAX) is scratch. */
                 xdc_signature_contract plain = contract;
                 xdc_signature floating = {0};
-                plain.return_register = (risc->pairs && own.float_bits == 32 ? XDC_A64_HIGH0 : XDC_A64_V0) + risc->float_result;
+                plain.return_register = risc ? (risc->pairs && own.float_bits == 32 ? XDC_A64_HIGH0 : XDC_A64_V0) + risc->float_result : a64_known ? XDC_A64_V0 : XDC_X64_XMM0;
                 plain.keep_result = true;
                 floating.failed_value = XDC_IR_NONE;
                 floating.failed_register = UINT32_MAX;
@@ -5557,7 +5631,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         source_error(r, XXDECOMPILER_UNSUPPORTED, "memory-recovery", "local-object", graph.error ? graph.error : "redundant load merge");
         ok = false;
     }
-    if (ok) ok = source_local_storage(&objects, &graph, &stack, f->dialect == XXDECOMPILER_SOURCE_DISPLAY, r);
+    if (ok) ok = source_local_storage(&objects, &graph, &stack, f->dialect == XXDECOMPILER_SOURCE_DISPLAY, f->msvc_c, r);
     if (ok && (x64 || a64_known || a32_known)) {
         const char *error = NULL;
         if (!xdc_fp_unsigned_canonicalize(&graph, x64 ? XDC_X64_FP_STATE : a32_known ? XDC_A32C_FP_STATE : XDC_A64_FP_STATE, 0, NULL, &error)) {

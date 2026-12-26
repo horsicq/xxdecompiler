@@ -734,6 +734,26 @@ static bool restored(const xdc_x86_image *image, uint64_t at, int r)
     }
     return false;
 }
+/* The check of the DOS extenders' library, which knows the stack's limit and
+ * selector from two variables: of 2.0, and of 10.0 to 11.0. */
+static bool stack_check_dos(const xdc_x86_image *image, uint64_t callee)
+{
+    enum { ANY = 0x100, COMPARE = 0x200, SUBTRACT = 0x300 }; /* EAX with ESP, in either encoding. */
+    static const uint16_t whole[] = {0x50, 0x8b, 0x44, 0x24, 0x08, COMPARE, ANY, 0x73, 0x1c, SUBTRACT, ANY, 0xf7, 0xd8, 0x3b, 0x05, ANY, ANY, ANY, ANY, 0x77, 0x0a, 0x66, 0x8c, 0xd0, 0x66, 0x3b, 0x05, ANY, ANY, ANY, ANY, 0x74, 0x04, 0x58, 0xc2, 0x04, 0x00};
+    static const uint16_t apart[] = {0x87, 0x44, 0x24, 0x04, 0xe8, 0x0a, 0x00, 0x00, 0x00, 0x8b, 0x44, 0x24, 0x04, 0xc2, 0x04, 0x00, 0xc2, 0x04, 0x00, COMPARE, ANY, 0x73, 0x0d, SUBTRACT, ANY, 0xf7, 0xd8, 0x3b, 0x05, ANY, ANY, ANY, ANY,
+                                     0x76, 0x01, 0xc3, 0x66, 0x8c, 0xd0, 0x66, 0x3b, 0x05, ANY, ANY, ANY, ANY, 0x74, 0x01, 0xc3};
+    const uint8_t *const p = image->code + callee;
+    const uint16_t *const sign = p[0] == 0x50 ? whole : apart;
+    const size_t length = sign == whole ? sizeof(whole) / sizeof(whole[0]) : sizeof(apart) / sizeof(apart[0]);
+    if (image->size - callee < length) return false;
+    for (size_t i = 0; i < length; i++) {
+        if (image->valid && !image->valid[callee + i]) return false;
+        if (sign[i] == COMPARE ? !(p[i] == 0x3b && p[i + 1] == 0xc4) && !(p[i] == 0x39 && p[i + 1] == 0xe0)
+            : sign[i] == SUBTRACT ? !(p[i] == 0x2b && p[i + 1] == 0xc4) && !(p[i] == 0x29 && p[i + 1] == 0xe0)
+                                  : sign[i] != ANY && p[i] != sign[i]) return false;
+    }
+    return true;
+}
 unsigned xdc_x86_stack_check(const xdc_x86_image *image, uint64_t entry)
 {
     static const uint8_t check[] = {0x50, 0x8b, 0x44, 0x24, 0x08, 0x50, 0x3b, 0xc4, 0x73};
@@ -752,6 +772,7 @@ unsigned xdc_x86_stack_check(const xdc_x86_image *image, uint64_t entry)
     for (size_t i = 0; i < 10; i++)
         if (image->valid && !image->valid[at + i]) return 0;
     if (callee >= image->size || image->size - callee < sizeof(apart)) return 0;
+    if (stack_check_dos(image, callee)) return 10;
     const uint8_t *const sign = image->code[callee] != none[0] ? check : image->code[callee + 4] != apart[4] ? none : image->code[callee + 17] == apart[17] ? apart : apart_other;
     for (size_t i = 0; i < (sign == none ? sizeof(none) : sign == apart || sign == apart_other ? sizeof(apart) : sizeof(check)); i++)
         if ((image->valid && !image->valid[callee + i]) || image->code[callee + i] != sign[i]) return 0;
@@ -814,6 +835,17 @@ static bool step(scan *s, size_t at)
      * saved word for the stack walker and takes no value from the caller. */
     if (word == 16 && length == 1 && s->image->size - offset >= 4 && s->image->code[offset] == 0x45 && s->image->code[offset + 1] == 0x55 &&
         ((s->image->code[offset + 2] == 0x8b && s->image->code[offset + 3] == 0xec) || (s->image->code[offset + 2] == 0x89 && s->image->code[offset + 3] == 0xe5))) {
+        enqueue(s, next, &state);
+        return true;
+    }
+    if (d.name_id == CDISASM_X86_NAME_NOP) { /* Its operand is padding. */
+        enqueue(s, next, &state);
+        return true;
+    }
+    /* Padding (lea esi, [esi + 0]; mov esi, esi) reads no argument. */
+    if (word == 32 && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].size == 4 && !(d.opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE) &&
+        ((d.name_id == CDISASM_X86_NAME_LEA && d.opcode[1].base_reg == d.opcode[0].reg && !d.opcode[1].index_reg && !(uint32_t)d.opcode[1].imm) ||
+         (d.name_id == CDISASM_X86_NAME_MOV && d.opcode[1].type == CDISASM_OPERAND_REGISTER && d.opcode[1].reg == d.opcode[0].reg))) {
         enqueue(s, next, &state);
         return true;
     }

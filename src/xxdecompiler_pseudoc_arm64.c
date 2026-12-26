@@ -772,6 +772,13 @@ static int a64_lanes(a64_lifter *l, uint32_t w)
         return a64_set_vector(l, rd, a64_binary(l, XDC_IR_ADD, 64, a64_lane(l, rn, 0, 64), a64_lane(l, rn, 1, 64)), 64, XDC_IR_NONE) ? 1 : -1;
     if ((w & 0x9f800400u) == 0x0f000400u && w >> 19 & 15) { /* Shifts by a constant */
         const unsigned code = w >> 16 & 127, lane = code >> 6 ? 64 : 32, right = lane * 2 - code, left = code - lane;
+        if (op == 20 && lane == 32 && code >= 32) { /* SXTL, UXTL and their shifts, of two words. */
+            for (unsigned i = 0; i < 2; i++) {
+                const xdc_ir_id half = a64_lane(l, rn, i + (total == 128 ? 2 : 0), 32);
+                out[i] = a64_shift(l, XDC_IR_SHL, 64, a64_resize(l, half, 32, 64, !u, i), left);
+            }
+            return a64_set_lanes(l, rd, out, 2, 64) ? 1 : -1;
+        }
         if (code < 32 || (lane == 64 && total == 64) || (op == 10 && u) || (op != 0 && op != 2 && op != 10)) return -1;
         for (unsigned i = 0; i < total / lane; i++) {
             xdc_ir_id a = a64_lane(l, rn, i, lane);
@@ -1231,6 +1238,10 @@ static bool a64_decode(a64_lifter *l, size_t limit)
             const int kind = l->input->image ? xdc_arm64_jump(l->input->image, d->address, l->input->address, &s->table) : -1;
             if (kind < 0) {
                 ok = a64_error(l, XXDECOMPILER_UNSUPPORTED, "cfg-structuring", "a jump through a register", d->address);
+                break;
+            }
+            if (kind == 2) { /* Its contract is a lost path: no arguments, no result. */
+                ok = a64_error(l, XXDECOMPILER_UNSUPPORTED, "calls", "a jump through a stored pointer, whose arguments and result the code does not state", d->address);
                 break;
             }
             if (kind == 1) {

@@ -1297,6 +1297,15 @@ static bool expression(source_printer *, xdc_ast_id, unsigned, xdc_ir_type, unsi
 /* A character constant has no suffix; as an int it already compares alike. */
 static bool unsigned_suffix(source_printer *p)
 {
+    /* The lowest number of a type is written as a sum, which takes no suffix. */
+    static const char *const lowest[2] = {"(-2147483647 - 1)", "(-9223372036854775807 - 1)"};
+    for (unsigned i = 0; i < 2; ++i) {
+        const size_t size = strlen(lowest[i]);
+        if (p->text.size < size || memcmp(p->text.data + p->text.size - size, lowest[i], size)) continue;
+        p->text.size -= size;
+        p->text.data[p->text.size] = 0;
+        return xdc_append(&p->text, i ? "0x8000000000000000U" : "0x80000000U");
+    }
     return (p->text.size && p->text.data[p->text.size - 1] == '\'') || xdc_append(&p->text, "U");
 }
 static bool decimal_coefficient(uint64_t value)
@@ -2594,8 +2603,20 @@ static bool relative_address(source_printer *p, xdc_ast_id address, xdc_ir_type 
     path->want_set = true;
     return relative_member(p, relative, offset, want.bits, path, adjusted);
 }
+static void address_sum(source_printer *p, xdc_ast_id id, bool negative, size_t *scalar, uint64_t *constant, bool *varies, unsigned depth);
+static bool touches_local(source_printer *p, xdc_ir_id id, size_t local);
 static bool lvalue(source_printer *p, xdc_ast_id address, xdc_ir_type t, unsigned depth)
 {
+    if (display(p) && p->options->exact_negation && p->options->local_count) {
+        /* An access that leaves the one variable its address comes from: the
+         * machine code reaches the next one, C does not. */
+        size_t scalar = SIZE_MAX;
+        uint64_t constant = 0;
+        bool varies = false;
+        address_sum(p, address, false, &scalar, &constant, &varies, 0);
+        if (scalar != SIZE_MAX && !varies && (constant & xdc_pc_width_mask(p->ast.expressions[address].type.bits)) + t.bits / 8 > p->options->local_objects[scalar].size)
+            return fail(p, "access past the end of a single stack variable", p->ast.expressions[address].source);
+    }
     /* Relative pointer: ptr->m inside the record it points at, else
      * ADJ(ptr)->m in the parent (Ghidra's functional syntax). */
     {
@@ -4319,6 +4340,41 @@ static void address_sum(source_printer *p, xdc_ast_id id, bool negative, size_t 
         const xdc_type_node *type = object->type == XDC_TYPE_NONE ? NULL : xdc_type_get(p->options->types, xdc_type_unalias(p->options->types, object->type));
         if (!negative && !object->count && (!type || type->kind == XDC_TYPE_INTEGER || type->kind == XDC_TYPE_FLOAT || type->kind == XDC_TYPE_POINTER)) *scalar = local, *constant += delta;
         else *varies = true;
+    } else if (p->load_forward && depth < 64 && (e->op == XDC_IR_LOAD || e->op == XDC_AST_LEAF) && e->source < p->graph->node_count && p->load_forward[e->source] != XDC_IR_NONE) {
+        /* An address kept in a variable: the text has the stored value here. */
+        const xdc_ir_node *folded = p->graph->nodes + p->load_forward[e->source];
+        const uint32_t saved = p->block;
+        const bool saved_edge = p->on_edge;
+        p->block = folded->block;
+        p->on_edge = false;
+        const xdc_ast_id value = value_ast(p, folded->inputs[2]);
+        if (value != XDC_IR_NONE) address_sum(p, value, negative, scalar, constant, varies, depth + 1);
+        else *varies = true;
+        p->block = saved;
+        p->on_edge = saved_edge;
+    } else if (depth < 48 && (e->op == XDC_IR_LOAD || e->op == XDC_AST_LEAF) && e->source < p->graph->node_count && p->graph->nodes[e->source].op == XDC_IR_LOAD) {
+        /* Read back from a local: the address of a variable any store may have put there. */
+        const xdc_ir_id source = e->source;
+        const uint32_t saved = p->block;
+        const bool saved_edge = p->on_edge;
+        p->block = p->graph->nodes[source].block;
+        p->on_edge = false;
+        const size_t slot = local_address(p, value_ast(p, p->graph->nodes[source].inputs[1]), &delta);
+        size_t found = SIZE_MAX, stores = 0;
+        uint64_t part = 0;
+        bool other = false;
+        for (size_t i = 0; slot != SIZE_MAX && i < p->graph->node_count; i++) {
+            const xdc_ir_node *n = p->graph->nodes + i;
+            if (n->op != XDC_IR_STORE || n->block == XDC_IR_NONE || !p->graph->blocks[n->block].reachable || !touches_local(p, (xdc_ir_id)i, slot)) continue;
+            const xdc_ast_id value = value_ast(p, n->inputs[2]);
+            stores++;
+            if (value != XDC_IR_NONE) address_sum(p, value, false, &found, &part, &other, depth + 16);
+            else other = true;
+        }
+        p->block = saved;
+        p->on_edge = saved_edge;
+        if (found != SIZE_MAX && !negative) *scalar = found, *constant += part;
+        if (found == SIZE_MAX || negative || stores != 1 || other) *varies = true;
     } else if (e->op == XDC_IR_CONSTANT) *constant += negative ? 0 - e->immediate : e->immediate;
     else if ((e->op == XDC_IR_ADD || e->op == XDC_IR_SUB) && e->input_count == 2 && depth < 64) {
         const xdc_ast_id left = e->inputs[0], right = e->inputs[1];

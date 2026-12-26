@@ -127,6 +127,19 @@ typedef struct x64_lifter {
      * NONE; carried like the register stack. */
     xdc_ir_id x87_cc[3];
     uint64_t x87_status; /* Address after an FNSTSW AX: what SAHF there loads is x87_cc. */
+    /* x87 control word, along a straight line only: which locals and registers
+     * hold the function's own word (1) or that word with the rounding set to
+     * truncation (2), and whether the second one is loaded now. */
+    struct x87_control {
+        struct {
+            unsigned base;
+            uint32_t disp;
+            unsigned char kind;
+        } slot[4];
+        unsigned char reg[8];
+        bool truncating;
+        bool storing; /* The store being lifted writes one of these words. */
+    } control;
 } x64_lifter;
 static xdc_ir_type integer(unsigned bits)
 {
@@ -522,6 +535,7 @@ static bool write_operand(x64_lifter *l, const cdisasm_opcode *p, xdc_ir_id valu
     xdc_ir_id store = xdc_ir_make(l->graph, XDC_IR_STORE, memory_type(), in, 3, 0, origin(l, 0));
     if (store == XDC_IR_NONE) return false;
     l->graph->nodes[store].effects = XDC_IR_EFFECT_WRITE;
+    if (l->control.storing) l->graph->nodes[store].immediate = XDC_IR_STORE_CONTROL_WORD;
     return xdc_ir_write(l->graph, XDC_X64_MEMORY, store);
 }
 static xdc_ir_id read_fp_operand(x64_lifter *l, const cdisasm_opcode *p, unsigned bits)
@@ -1694,6 +1708,87 @@ static xdc_ir_id x87_double_bits(x64_lifter *l, xdc_ir_id wide)
     xdc_ir_id narrow = x87_double(l, wide);
     return narrow == XDC_IR_NONE ? narrow : bitcast(l, narrow, integer(64));
 }
+static bool control_local(const cdisasm_opcode *p)
+{
+    return p->type == CDISASM_OPERAND_MEMORY && (p->base_reg == CDISASM_X86_REG_EBP || p->base_reg == CDISASM_X86_REG_ESP) && !p->index_reg && !p->segment_reg;
+}
+static unsigned char control_loaded(const x64_lifter *l, const cdisasm_opcode *p)
+{
+    for (unsigned k = 0; k < 4; k++)
+        if (l->control.slot[k].kind && l->control.slot[k].base == p->base_reg && l->control.slot[k].disp == (uint32_t)p->imm) return control_local(p) ? l->control.slot[k].kind : 0;
+    return 0;
+}
+/* A store of `size` bytes forgets the control words it may overwrite; one of
+ * a control word (kind nonzero) is remembered. */
+static void control_store(x64_lifter *l, const cdisasm_opcode *p, unsigned char kind)
+{
+    const bool local = control_local(p) && p->size;
+    unsigned room = 4;
+    for (unsigned k = 0; k < 4; k++) {
+        const uint32_t apart = l->control.slot[k].disp - (uint32_t)p->imm;
+        if (!local || l->control.slot[k].base != p->base_reg || apart < p->size || (uint32_t)(0u - apart) < 2) l->control.slot[k].kind = 0;
+        if (!l->control.slot[k].kind) room = k;
+    }
+    l->control.storing = local && kind;
+    if (!local || !kind || room == 4) return;
+    l->control.slot[room].base = p->base_reg;
+    l->control.slot[room].disp = (uint32_t)p->imm;
+    l->control.slot[room].kind = kind;
+}
+/* Follow the control word through one instruction. False: it runs while the
+ * rounding is truncation and is not known to be independent of that. */
+static bool control_follow(x64_lifter *l)
+{
+    const cdisasm_instruction *d = l->instruction;
+    const cdisasm_opcode *p = d->opcode;
+    unsigned bits = 0, shift = 0;
+    const int to = d->operand_count && p->type == CDISASM_OPERAND_REGISTER ? storage(l, p->reg, &bits, &shift) : -1;
+    const bool constant = d->operand_count == 2 && p[1].type == CDISASM_OPERAND_IMMEDIATE;
+    l->control.storing = false;
+    switch (d->name_id) {
+        case CDISASM_X86_NAME_FNSTCW:
+        case CDISASM_X86_NAME_FSTCW:
+        case CDISASM_X86_NAME_FLDCW:
+        case CDISASM_X86_NAME_FISTP: return true; /* x87_c_instruction */
+        case CDISASM_X86_NAME_FLD: return true;
+        case CDISASM_X86_NAME_FST:
+        case CDISASM_X86_NAME_FSTP:
+            if (d->operand_count && p->type == CDISASM_OPERAND_MEMORY) control_store(l, p, 0);
+            return !l->control.truncating;
+        case CDISASM_X86_NAME_MOV:
+        case CDISASM_X86_NAME_MOVZX:
+            if (d->operand_count != 2) break;
+            if (p->type == CDISASM_OPERAND_MEMORY) {
+                const int from = p[1].type == CDISASM_OPERAND_REGISTER ? storage(l, p[1].reg, &bits, &shift) : -1;
+                control_store(l, p, from >= 0 && from < 8 && bits >= 16 && !shift ? l->control.reg[from] : 0);
+                return true;
+            }
+            if (to < 0 || to > 7 || to == 4) break;
+            /* mov ah, 0xc: the low byte stays, precision does not matter to a conversion. */
+            if (bits == 8 && shift == 8 && constant && d->name_id == CDISASM_X86_NAME_MOV && ((uint32_t)p[1].imm & 0xff) == 0xc && l->control.reg[to]) l->control.reg[to] = 2;
+            else l->control.reg[to] = bits >= 16 && p[1].size >= 2 ? control_loaded(l, p + 1) : 0;
+            return true;
+        case CDISASM_X86_NAME_OR:
+            if (to < 0 || to > 7 || to == 4) break;
+            if (l->control.reg[to] && constant && ((bits == 8 && shift == 8 && ((uint32_t)p[1].imm & 0xff) == 0xc) || (bits >= 16 && (uint32_t)p[1].imm == 0xc00))) l->control.reg[to] = 2;
+            else l->control.reg[to] = 0;
+            return true;
+        case CDISASM_X86_NAME_LEA:
+        case CDISASM_X86_NAME_ADD:
+        case CDISASM_X86_NAME_SUB:
+        case CDISASM_X86_NAME_AND:
+        case CDISASM_X86_NAME_XOR:
+            if (to < 0 || to > 7 || to == 4 || to == 5) break;
+            l->control.reg[to] = 0;
+            return true;
+        case CDISASM_X86_NAME_CMP:
+        case CDISASM_X86_NAME_TEST: return true;
+        default: break;
+    }
+    if (l->control.truncating) return false;
+    memset(&l->control, 0, sizeof(l->control));
+    return true;
+}
 /* The forms C compilers of x86-32 use beyond the Ghidra-conformant set. */
 static int x87_c_instruction(x64_lifter *l)
 {
@@ -1738,6 +1833,27 @@ static int x87_c_instruction(x64_lifter *l)
             xdc_ir_id value = xdc_ir_make(l->graph, XDC_IR_FP_I_TO_F, float_type(80), args, 2, 0, origin(l, 0));
             return x87_after(l, args[0], value) && x87_push(l, value) ? 1 : -1;
         }
+        case CDISASM_X86_NAME_MOV:
+        case CDISASM_X86_NAME_MOVZX:
+            /* The control word read back, by GCC 2 with the two bytes above it. */
+            if (d->operand_count != 2 || p->type != CDISASM_OPERAND_REGISTER || p->size < 2 || p[1].type != CDISASM_OPERAND_MEMORY || p[1].size < 2 || !control_loaded(l, p + 1)) return 0;
+            return write_register(l, p->reg, make(l, XDC_IR_UNDEFINED, p->size * 8u, NULL, 0, 0, 0)) ? 1 : -1;
+        case CDISASM_X86_NAME_FNSTCW:
+        case CDISASM_X86_NAME_FSTCW:
+            /* What the word holds is not modelled, only where it goes. */
+            if (l->control.truncating || !d->operand_count || p->size != 2 || !control_local(p)) return -1;
+            control_store(l, p, 1);
+            return write_operand(l, p, make(l, XDC_IR_UNDEFINED, 16, NULL, 0, 0, 0)) ? 1 : -1;
+        case CDISASM_X86_NAME_FLDCW: {
+            const unsigned char kind = d->operand_count ? control_loaded(l, p) : 0;
+            if (!kind) return -1;
+            l->control.truncating = kind == 2;
+            return 1;
+        }
+        case CDISASM_X86_NAME_FISTP:
+            if (!l->control.truncating || !d->operand_count) return -1;
+            control_store(l, p, 0);
+            /* fall through */
         case CDISASM_X86_NAME_FISTTP: {
             const unsigned to = d->operand_count ? p->size * 8u : 0;
             if (p->type != CDISASM_OPERAND_MEMORY || (to != 32 && to != 64) || !l->x87_depth) return -1;
@@ -1824,6 +1940,7 @@ static int x87_instruction(x64_lifter *l)
     bool compare = name == CDISASM_X86_NAME_FCOM || name == CDISASM_X86_NAME_FCOMP || name == CDISASM_X86_NAME_FCOMPP || name == CDISASM_X86_NAME_FUCOM ||
                    name == CDISASM_X86_NAME_FUCOMP || name == CDISASM_X86_NAME_FUCOMPP || flags;
     if (l->input->c_division && !l->machine && l->gpr == 32) {
+        if (!control_follow(l)) return -1;
         const int c_form = x87_c_instruction(l);
         if (c_form) return c_form;
     }
@@ -3616,6 +3733,11 @@ static bool build(x64_lifter *l, size_t limit, size_t block_limit)
             l->instruction = l->instructions + l->map[off];
             l->sequence = 0;
             if (!l->x87_carry[off]) {
+                if (l->control.truncating) {
+                    error_at(l, XXDECOMPILER_UNSUPPORTED, "unsupported-semantics", "x87 rounding control across blocks", l->instruction->address);
+                    return false;
+                }
+                memset(&l->control, 0, sizeof(l->control));
                 l->x87_depth = 0;
                 for (unsigned k = 0; k < 8; k++) l->x87[k] = XDC_IR_NONE;
                 for (unsigned k = 0; k < 3; k++) l->x87_cc[k] = XDC_IR_NONE;

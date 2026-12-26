@@ -9,6 +9,8 @@
  * identifiers here never alias an architecture's register enumeration. */
 typedef uint32_t xdc_ir_id;
 #define XDC_IR_NONE UINT32_MAX
+/* STORE.immediate of an x87 control word put into a local: its value is undefined, which is no error by itself. */
+#define XDC_IR_STORE_CONTROL_WORD UINT64_C(1)
 typedef enum xdc_ir_type_class {
     XDC_IR_INTEGER,
     XDC_IR_FLOAT,

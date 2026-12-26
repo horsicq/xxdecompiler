@@ -242,6 +242,12 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_SMALL8(id, name, cpu, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_SMALL8_##cpu, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_small8.def"
 #undef XDM_SMALL8
+#define XDM_MACOS(id, name, arch, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_macos.def"
+#undef XDM_MACOS
+#define XDM_FLAT32(id, name, system, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_X86, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_flat32.def"
+#undef XDM_FLAT32
 };
 
 #define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
@@ -321,8 +327,20 @@ static const xxdecompiler_cc_profile xdm_cc_profiles[] = {
     {XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_16, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_SYSTEM_##system, XXDECOMPILER_MODEL_##model},
 #include "xxdecompiler/xxdecompiler_mode_win16.def"
 #undef XDM_WIN16
+}, xdm_macos_profiles[] = {
+#define XDM_MACOS(id, name, arch, compiler, optimization, version) \
+    {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_MACOS},
+#include "xxdecompiler/xxdecompiler_mode_macos.def"
+#undef XDM_MACOS
+}, xdm_flat32_profiles[] = {
+#define XDM_FLAT32(id, name, system, compiler, optimization, version) \
+    {XDM_MSVC_X86, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_##system},
+#include "xxdecompiler/xxdecompiler_mode_flat32.def"
+#undef XDM_FLAT32
 };
 enum { XDM_WIN16_COUNT = sizeof(xdm_win16_profiles) / sizeof(xdm_win16_profiles[0]), XDM_WIN16_FIRST = XXDECOMPILER_MODE_X86_16_WATCOM_C_OD_WIN_S_0200 };
+enum { XDM_MACOS_COUNT = sizeof(xdm_macos_profiles) / sizeof(xdm_macos_profiles[0]), XDM_MACOS_FIRST = XXDECOMPILER_MODE_X64_MACOS_CLANG_C_O0_2210 };
+enum { XDM_FLAT32_COUNT = sizeof(xdm_flat32_profiles) / sizeof(xdm_flat32_profiles[0]), XDM_FLAT32_FIRST = XXDECOMPILER_MODE_X86_DJGPP_C_O0_1220 };
 enum { XDM_DOS16_COUNT = sizeof(xdm_dos16_profiles) / sizeof(xdm_dos16_profiles[0]), XDM_DOS16_FIRST = XXDECOMPILER_MODE_X86_16_TURBOC_C_OD_S_0200 };
 enum { XDM_RISC_COUNT = sizeof(xdm_risc_profiles) / sizeof(xdm_risc_profiles[0]), XDM_RISC_FIRST = XXDECOMPILER_MODE_RISCV64_GCC_C_O0_1520 };
 enum { XDM_CC_COUNT = sizeof(xdm_cc_profiles) / sizeof(xdm_cc_profiles[0]), XDM_CC_FIRST = XXDECOMPILER_MODE_X64_GCC_C_O0_1310 };
@@ -336,6 +354,14 @@ bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profil
     }
     if (profile && (unsigned)mode >= (unsigned)XDM_WIN16_FIRST && (unsigned)mode - (unsigned)XDM_WIN16_FIRST < (unsigned)XDM_WIN16_COUNT) {
         *profile = xdm_win16_profiles[(unsigned)mode - (unsigned)XDM_WIN16_FIRST];
+        return true;
+    }
+    if (profile && (unsigned)mode >= (unsigned)XDM_MACOS_FIRST && (unsigned)mode - (unsigned)XDM_MACOS_FIRST < (unsigned)XDM_MACOS_COUNT) {
+        *profile = xdm_macos_profiles[(unsigned)mode - (unsigned)XDM_MACOS_FIRST];
+        return true;
+    }
+    if (profile && (unsigned)mode >= (unsigned)XDM_FLAT32_FIRST && (unsigned)mode - (unsigned)XDM_FLAT32_FIRST < (unsigned)XDM_FLAT32_COUNT) {
+        *profile = xdm_flat32_profiles[(unsigned)mode - (unsigned)XDM_FLAT32_FIRST];
         return true;
     }
     if (profile && (unsigned)mode >= (unsigned)XDM_RISC_FIRST && (unsigned)mode - (unsigned)XDM_RISC_FIRST < (unsigned)XDM_RISC_COUNT) {
@@ -1042,7 +1068,7 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
     function.msvc_c = true;
     if (profile.family == XXDECOMPILER_FAMILY_X86) {
         function.abi = profile.decode_mode == XXDECOMPILER_X86_32 ? abis[profile.convention]
-                       : profile.system == XXDECOMPILER_SYSTEM_LINUX       ? XXDECOMPILER_SOURCE_ABI_X64_SYSV
+                       : profile.system == XXDECOMPILER_SYSTEM_LINUX || profile.system == XXDECOMPILER_SYSTEM_MACOS ? XXDECOMPILER_SOURCE_ABI_X64_SYSV
                                                                           : XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
         if (function.abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV) function.redzone_bytes = 128;
     }

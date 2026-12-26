@@ -140,6 +140,14 @@ typedef enum xxdecompiler_mode {
 #define XDM_SMALL8(id, name, cpu, compiler, optimization, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_small8.def"
 #undef XDM_SMALL8
+    /* C compiled for macOS: XXDECOMPILER_MODE_ARM64_MACOS_CLANG_C_O2_2210. */
+#define XDM_MACOS(id, name, arch, compiler, optimization, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_macos.def"
+#undef XDM_MACOS
+    /* C compiled by DJGPP for DOS: XXDECOMPILER_MODE_X86_DJGPP_C_O2_1220. */
+#define XDM_FLAT32(id, name, system, compiler, optimization, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_flat32.def"
+#undef XDM_FLAT32
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -197,11 +205,14 @@ typedef enum xxdecompiler_msvc_extra {
 
 /* The system whose conventions and image format the code has. */
 typedef enum xxdecompiler_mode_system {
-    XXDECOMPILER_SYSTEM_WINDOWS = 0, /* PE and COFF */
+    XXDECOMPILER_SYSTEM_WINDOWS = 0, /* PE and COFF; its x86 code also in LE and LX */
     XXDECOMPILER_SYSTEM_LINUX,       /* ELF, System V conventions */
     XXDECOMPILER_SYSTEM_DOS,         /* MZ and COM, real mode */
     XXDECOMPILER_SYSTEM_WIN16,       /* NE of Windows 3.x, 16-bit protected mode */
-    XXDECOMPILER_SYSTEM_OS2_16       /* NE of OS/2 1.x */
+    XXDECOMPILER_SYSTEM_OS2_16,      /* NE of OS/2 1.x */
+    XXDECOMPILER_SYSTEM_MACOS,       /* Mach-O; System V conventions on x64, Apple's own on ARM64 */
+    XXDECOMPILER_SYSTEM_GO32,        /* DJGPP's COFF, 32-bit protected mode */
+    XXDECOMPILER_SYSTEM_OS2          /* LX, the conventions of GCC (EMX) */
 } xxdecompiler_mode_system;
 
 /* How 16-bit code reaches code and data. NONE for every flat mode. */

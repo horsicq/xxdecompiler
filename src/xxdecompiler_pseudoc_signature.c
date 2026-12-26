@@ -283,6 +283,11 @@ static bool merge_return(signature_context *p, xdc_ir_id value, xdc_ir_type inco
         *type = integer(64);
         return true;
     }
+    if (p->contract->keep_result && type->bits == incoming.bits && type->kind != incoming.kind && type->kind != XDC_IR_FLOAT && incoming.kind != XDC_IR_FLOAT) {
+        /* An address on one path and a number on another, as an integer. */
+        *type = integer(type->bits);
+        return true;
+    }
     if (type->bits && incoming.bits && (type->bits != incoming.bits || type->kind != incoming.kind)) {
         *type = integer(0);
         return true;
@@ -408,9 +413,10 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
     if (p->return_state[value]) return fail(p, value, "cyclic scalar return representation");
     if (n->op == XDC_IR_UNDEFINED) {
         /* Borland, Watcom and regparm C pass the first argument where the result
-         * goes: beside computed values it is a result (return a > b ? a : b). */
+         * goes: beside computed values it is a result (return a > b ? a : b). So it is in
+         * X0 where the body itself puts it back before every return. */
         bool argument = false;
-        for (size_t i = 0; p->contract->keep_result && (p->contract->argument_result || (depth && p->g->variable_bits[p->contract->return_register] == 32)) && i < p->contract->argument_count; i++)
+        for (size_t i = 0; p->contract->keep_result && (p->contract->argument_result || depth || p->g->variable_bits[p->contract->return_register] == 64) && i < p->contract->argument_count; i++)
             if (p->contract->argument_registers[i] == p->contract->return_register) argument = true;
         if (value == p->g->initial[p->contract->return_register] && !argument) {
             *type = integer(0);
@@ -505,6 +511,24 @@ static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type
     p->return_state[value] = 0;
     return ok;
 }
+/* The preserved register whose incoming value this is, also when it comes back
+ * from the slot it was saved in: a function that jumps into another one
+ * restores its registers, and that one saves them again. -1: none. */
+static int spilled_register(signature_context *p, xdc_ir_id value)
+{
+    for (unsigned depth = 0; depth < 8; depth++) {
+        value = xdc_ir_resolve(p->g, value);
+        const int reg = incoming_register(p, value);
+        if (reg >= 0) return reg < 64 && (p->contract->preserved_registers & (UINT64_C(1) << reg)) ? reg : -1;
+        if (value >= p->g->node_count || p->g->nodes[value].op != XDC_IR_LOAD) return -1;
+        xdc_memory_proof proof;
+        if (!xdc_memory_load(&p->memory, value, &proof) || !proof.private_frame || proof.forwarded_value == XDC_IR_NONE || proof.forwarded_bit_offset ||
+            p->g->nodes[xdc_ir_resolve(p->g, proof.forwarded_value)].type.bits != p->g->nodes[value].type.bits)
+            return -1;
+        value = proof.forwarded_value;
+    }
+    return -1;
+}
 static bool preserved_store(signature_context *p, xdc_ir_id id, bool *preserved)
 {
     *preserved = false;
@@ -513,18 +537,19 @@ static bool preserved_store(signature_context *p, xdc_ir_id id, bool *preserved)
     /* C object model: an escaped object address never reaches a prologue save. */
     bool escaped = p->memory.stack_escaped && !p->g->external_objects;
     if (p->preservation_observed || escaped) return true;
-    int reg = incoming_register(p, value);
-    if (reg < 0 || reg >= 64 || !(p->contract->preserved_registers & (UINT64_C(1) << reg))) return true;
+    int reg = spilled_register(p, value);
+    if (reg < 0) return true;
     unsigned bits = p->g->nodes[value].type.bits;
     if (bits != p->g->nodes[n->inputs[2]].type.bits || !xdc_ir_address_bits(p->g, bits)) return true;
     xdc_memory_proof proof;
     if (!xdc_memory_range(&p->memory, id, n->inputs[1], bits / 8, &proof)) return fail(p, id, p->memory.error);
-    *preserved = proof.private_frame && (!proof.stack_escaped || p->g->external_objects) && proof.saved_entry_value == value && proof.forwarded_bit_offset == 0;
+    *preserved = proof.private_frame && (!proof.stack_escaped || p->g->external_objects) && proof.forwarded_bit_offset == 0 &&
+                 (proof.saved_entry_value == value || (proof.forwarded_value != XDC_IR_NONE && spilled_register(p, proof.forwarded_value) == reg));
     return true;
 }
-/* A value only carried by COPY/PHI nodes and register outputs: no
- * operation, effect, condition or result reads it. */
-static bool unobserved_restore(const signature_context *p, xdc_ir_id value)
+/* A value only carried by COPY/PHI nodes and register outputs, or saved again:
+ * no operation, effect, condition or result reads it. */
+static bool unobserved_restore(signature_context *p, xdc_ir_id value)
 {
     const xdc_ir_graph *g = p->g;
     xdc_ir_id carried[64];
@@ -538,6 +563,7 @@ static bool unobserved_restore(const signature_context *p, xdc_ir_id value)
             for (size_t a = 0; a < u->input_count; a++)
                 if (u->inputs[a] == carried[c]) reads = true;
             if (!reads) continue;
+            if (u->op == XDC_IR_STORE && u->inputs[1] != carried[c] && spilled_register(p, u->inputs[2]) >= 0) continue; /* Its slot is one more to check. */
             if (u->op != XDC_IR_COPY && u->op != XDC_IR_PHI) return false;
             bool known = false;
             for (size_t k = 0; k < count; k++)
@@ -578,8 +604,7 @@ static bool preservation_observers(signature_context *p)
             for (size_t j = 0; disjoint && j < p->g->node_count; j++) {
                 const xdc_ir_node *s = p->g->nodes + j;
                 if (s->op != XDC_IR_STORE || s->block == XDC_IR_NONE || !p->g->blocks[s->block].reachable) continue;
-                int reg = incoming_register(p, xdc_ir_resolve(p->g, s->inputs[2]));
-                if (reg < 0 || reg >= 64 || !(p->contract->preserved_registers & (UINT64_C(1) << reg))) continue;
+                if (spilled_register(p, s->inputs[2]) < 0) continue;
                 xdc_memory_address at;
                 if (!xdc_memory_resolve_address(&p->memory, s->inputs[1], &at)) return fail(p, (xdc_ir_id)j, p->memory.error);
                 if (at.kind != XDC_MEMORY_STACK_RELATIVE || xdc_ir_resolve(p->g, at.base) != xdc_ir_resolve(p->g, proof.address.base)) {
@@ -943,7 +968,8 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
             if (ok && n->op == XDC_IR_STORE) {
                 bool preserved;
                 ok = preserved_store(&p, (xdc_ir_id)i, &preserved);
-                if (ok && !preserved) ok = require_full(&p, n->inputs[2], integer(0), 0);
+                /* An x87 control word in a local is not modelled: whoever reads it back asks for its value there. */
+                if (ok && !preserved && n->immediate != XDC_IR_STORE_CONTROL_WORD) ok = require_full(&p, n->inputs[2], integer(0), 0);
             }
         }
     }

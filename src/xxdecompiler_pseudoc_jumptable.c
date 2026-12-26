@@ -164,6 +164,32 @@ static bool not_negative(table_query *q, xdc_ast_id selector, uint32_t block)
     }
     return false;
 }
+/* `narrow` is the low part of `wide`, bit for bit. */
+static bool low_part(table_query *q, xdc_ast_id narrow, xdc_ast_id wide, unsigned depth)
+{
+    if (narrow >= q->ast.count || wide >= q->ast.count || depth > 8 || !spend(q, 1)) return false;
+    const xdc_ast_expression n = q->ast.expressions[narrow], w = q->ast.expressions[wide];
+    uint64_t a, b;
+    if (n.type.kind != XDC_IR_INTEGER || w.type.kind != XDC_IR_INTEGER || n.type.bits > w.type.bits) return false;
+    if (n.type.bits == w.type.bits) return same_value(q, narrow, wide, 0);
+    if (constant(&q->ast, narrow, &a) && constant(&q->ast, wide, &b)) return ((a ^ b) & xdc_pc_width_mask(n.type.bits)) == 0;
+    if (n.op == XDC_IR_TRUNC && same_value(q, n.inputs[0], wide, 0)) return true;
+    if ((w.op == XDC_IR_ZEXT || w.op == XDC_IR_SEXT) && q->ast.expressions[w.inputs[0]].type.bits >= n.type.bits) return low_part(q, narrow, w.inputs[0], depth + 1);
+    if (n.op == XDC_IR_AND && w.op == XDC_IR_AND)
+        return (low_part(q, n.inputs[0], w.inputs[0], depth + 1) && low_part(q, n.inputs[1], w.inputs[1], depth + 1)) ||
+               (low_part(q, n.inputs[0], w.inputs[1], depth + 1) && low_part(q, n.inputs[1], w.inputs[0], depth + 1));
+    return false;
+}
+/* The guard tests a byte of a selector that is never larger than that byte
+ * holds (and eax, 7; cmp al, 6). */
+static bool narrow_guard(table_query *q, xdc_ast_id tested, xdc_ast_id selector)
+{
+    uint64_t minimum = 0, maximum = 0;
+    if (tested >= q->ast.count || selector >= q->ast.count || q->ast.expressions[tested].type.bits >= q->ast.expressions[selector].type.bits) return false;
+    const size_t work = q->work < 4096 ? q->work : 4096;
+    return low_part(q, tested, selector, 0) && work && spend(q, work) && xdc_ast_unsigned_range(&q->ast, selector, &minimum, &maximum, work) &&
+           maximum <= xdc_pc_width_mask(q->ast.expressions[tested].type.bits);
+}
 static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uint32_t *guard, uint32_t *fallback)
 {
     const xdc_ir_graph *g = q->g;
@@ -183,7 +209,8 @@ static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uin
                 bound <= xdc_pc_width_mask(q->ast.expressions[e.inputs[1]].type.bits) >> 1)
                 from_zero = not_negative(q, selector, (uint32_t)b);
             if (q->error) return false;
-            if ((e.op != XDC_IR_ULT && e.op != XDC_IR_ULE && !from_zero) || (!same_value(q, e.inputs[0], selector, 0) && !same_value(q, forwarded(q, e.inputs[0]), forwarded(q, selector), 0)) || !constant(&q->ast, e.inputs[1], &bound)) continue;
+            if ((e.op != XDC_IR_ULT && e.op != XDC_IR_ULE && !from_zero) || (!same_value(q, e.inputs[0], selector, 0) && !same_value(q, forwarded(q, e.inputs[0]), forwarded(q, selector), 0) &&
+                 (from_zero || !narrow_guard(q, e.inputs[0], selector))) || !constant(&q->ast, e.inputs[1], &bound)) continue;
             if (e.op == XDC_IR_ULE || e.op == XDC_IR_SLE) {
                 if (bound == UINT64_MAX) continue;
                 bound++;
