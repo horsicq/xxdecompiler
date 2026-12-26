@@ -978,6 +978,8 @@ static bool ir_collapse_phi_webs(xdc_ir_graph *g)
     free(web);
     return changed;
 }
+/* Nodes looked at over all rounds: compiled code needs a few rounds. */
+#define IR_WORK_LIMIT ((size_t)20000000)
 bool xdc_ir_analyze(xdc_ir_graph *g, size_t limit)
 {
     if (!g || g->error) return false;
@@ -995,7 +997,7 @@ bool xdc_ir_analyze(xdc_ir_graph *g, size_t limit)
     if (!changed_at) return ir_error(g, "cannot allocate SSA propagation");
     bool changed = true;
     for (size_t iteration = 0; changed; iteration++) {
-        if (iteration >= limit) {
+        if (iteration >= limit || iteration * g->node_count > IR_WORK_LIMIT) {
             free(changed_at);
             return ir_error(g, "SSA propagation iteration limit exceeded");
         }
@@ -1048,7 +1050,8 @@ bool xdc_ir_analyze(xdc_ir_graph *g, size_t limit)
     /* Remove only identity nodes. Algebraic/condition rewrites are separately
      * checked by the AST layer; no textual rendering drives this analysis. */
     changed = true;
-    while (changed) {
+    for (size_t round = 0; changed; round++) {
+        if (round * g->node_count > IR_WORK_LIMIT) return ir_error(g, "SSA identity work limit exceeded");
         changed = false;
         for (size_t i = 0; i < g->node_count; i++) {
             xdc_ir_node *n = g->nodes + i;

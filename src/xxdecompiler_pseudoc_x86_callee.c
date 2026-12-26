@@ -1280,6 +1280,32 @@ static bool slot_loaded_elsewhere(const xdc_x86_image *image, uint64_t at, uint6
     return false;
 }
 static bool cookie_check_at(const xdc_x86_image *image, uint64_t at, uint64_t *variable);
+/* A jump that is a call and a return: what it takes is the call's to say, but
+ * its result is this body's. */
+static bool tail_result(scan *s, scan_state *state, uint64_t target)
+{
+    const unsigned word = s->image->mode;
+    const xdc_x86_image body = *s->image;
+    xdc_x86_callee_contract inner = {0};
+    if (!s->out || word == 16 || s->depth + 1 >= CALLEE_DEPTH_LIMIT || target == s->active[0]) return true;
+    if (!scan_body(&body, target, &inner, 0, NULL, s->active, s->depth + 1, s->budget)) return false;
+    if (!inner.returns) return true;
+    leave(state, 0, inner.result_bits ? LEFT_VALUE : LEFT_JUNK, inner.result_bits > word ? word : inner.result_bits);
+    leave(state, 1, word == 32 && inner.result_bits == 64 ? LEFT_VALUE : LEFT_JUNK, word == 32 && inner.result_bits == 64 ? 32 : 0);
+    leave(state, 2, inner.float_bits ? LEFT_VALUE : LEFT_JUNK, inner.float_bits);
+    returned(s, state);
+    if (word == 32) {
+        if (!s->out->returns) {
+            s->out->stack_pop = inner.stack_pop, s->out->stack_pop_known = inner.stack_pop_known;
+            s->out->x87_result = inner.x87_result, s->out->x87_unknown |= inner.x87_unknown;
+        } else {
+            if (s->out->stack_pop != inner.stack_pop || !inner.stack_pop_known) s->out->stack_pop_known = false;
+            if (s->out->x87_result != inner.x87_result || inner.x87_unknown) s->out->x87_unknown = true, s->out->x87_result = 0;
+        }
+    }
+    s->out->returns = true;
+    return true;
+}
 static bool step(scan *s, size_t at)
 {
     scan_state state = s->states[at];
@@ -1589,6 +1615,13 @@ static bool step(scan *s, size_t at)
                 }
             }
             if (found) return true;
+            for (size_t i = 0; word == 32 && i < s->image->tail_count; i++)
+                for (size_t k = 0; s->image->tails[i].address == address && k < s->image->dest_count; k++)
+                    if (s->image->dests[k].address == address) {
+                        /* Through an import's slot. */
+                        if (s->out) s->out->complete = false, s->out->path_lost = true;
+                        return tail_result(s, &state, s->image->dests[k].target);
+                    }
             for (size_t i = 0; i < s->image->site_count; i++) {
                 /* A stated tail call: this body returns what it returns. */
                 const xxdecompiler_source_type result = s->image->sites[i].return_type;
@@ -1621,18 +1654,7 @@ static bool step(scan *s, size_t at)
             for (size_t i = 0; i < s->image->tail_count; i++)
                 if (s->image->tails[i].address == address) {
                     if (s->out) s->out->complete = false, s->out->path_lost = true;
-                    if (s->out && word == 64 && s->depth + 1 < CALLEE_DEPTH_LIMIT && target != s->active[0]) {
-                        /* What it takes is the call's to say, but its result is this body's. */
-                        const xdc_x86_image body = *s->image;
-                        xdc_x86_callee_contract inner = {0};
-                        if (!scan_body(&body, target, &inner, 0, NULL, s->active, s->depth + 1, s->budget)) return false;
-                        if (!inner.returns) return true;
-                        leave(&state, 0, inner.result_bits ? LEFT_VALUE : LEFT_JUNK, inner.result_bits);
-                        leave(&state, 1, LEFT_JUNK, 0);
-                        leave(&state, 2, inner.float_bits ? LEFT_VALUE : LEFT_JUNK, inner.float_bits);
-                        returned(s, &state);
-                        s->out->returns = true;
-                    }
+                    if (!tail_result(s, &state, target)) return false;
                     return true;
                 }
             if (target < s->base || target - s->base >= s->span) return nested(s, &state, target, true, false, &over);

@@ -55,7 +55,10 @@ typedef struct risc_scan {
     xdc_risc_site *found;
     bool cycle; /* The walk begins behind the call at `site`: see risc_site_cycle. */
     const xdc_arm64_code *stated; /* ARM64, the body itself: its sites. */
+    size_t steps; /* Instructions looked at for this question: bodies that call each other are read again. */
+    bool spent;
 } risc_scan;
+#define RISC_STEPS ((size_t)400000)
 typedef struct risc_body {
     risc_node *nodes[RISC_LIMIT / RISC_NODES + 1]; /* As far as they are used. */
     size_t count;
@@ -238,7 +241,7 @@ static void risc_variable(risc_scan *s, unsigned depth, risc_state *state, xdc_x
 }
 static void risc_home_read(xdc_x86_callee_contract *c, uint64_t *computed_with, unsigned home)
 {
-    if (!home) return;
+    if (!home || home > 16) return;
     c->gpr_bits[home - 1] = 32;
     *computed_with |= UINT64_C(1) << (home - 1);
 }
@@ -251,7 +254,7 @@ static void risc_homes(const risc_scan *s, risc_state *state, xdc_x86_callee_con
     const int32_t base = frame ? state->at[e->base == m->frame] : e->memory && state->other == e->base + 1 ? state->other_at : e->memory && state->within == e->base + 1 ? state->within_at : RISC_UNKNOWN;
     const int64_t at = base == RISC_UNKNOWN ? 0 : base + e->offset;
     if (e->restores) {
-        if (e->homes & 1 && at < 0 && at >= -64) risc_home_read(c, computed_with, state->home[-at / 4 - 1]);
+        if (e->homes & 1 && at <= -4 && at >= -64 && !(at & 3)) risc_home_read(c, computed_with, state->home[-at / 4 - 1]);
         return;
     }
     if (e->load) {
@@ -265,7 +268,7 @@ static void risc_homes(const risc_scan *s, risc_state *state, xdc_x86_callee_con
         if (!(e->homes >> i & 1)) continue;
         const int64_t k = at + 4 * word++;
         const bool argument = i >= m->argument_first && i < m->argument_first + m->argument_count, own = argument && state->written[i] < 32;
-        if (k < 0 && k >= -64) state->home[-k / 4 - 1] = own ? (uint8_t)(i + 1) : 0;
+        if (k <= -4 && k >= -64 && !(k & 3)) state->home[-k / 4 - 1] = own ? (uint8_t)(i + 1) : 0;
         else if (own) risc_read(s, state, c, computed_with, i, 32, true);
         if (argument && !own) state->idle &= ~(UINT64_C(1) << i);
     }
@@ -464,6 +467,8 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
     }
     risc_reach(&b, entry, &start);
     for (size_t work = 0; b.waiting && work < RISC_LIMIT * 24; work++) {
+        if (++s->steps > RISC_STEPS) s->spent = true;
+        if (s->spent) break; /* c->complete goes with what still waits. */
         risc_node *n = risc_at(&b, b.queue[b.head]);
         risc_state state = n->state;
         xdc_risc_effect e;
@@ -704,7 +709,7 @@ static const xdc_x86_callee_contract *risc_function(risc_scan *s, uint64_t entry
             }
             return s->memo[i].busy ? NULL : &s->memo[i].contract;
         }
-    if (depth > RISC_DEPTH || s->memo_count == RISC_FUNCTIONS) return NULL;
+    if (depth > RISC_DEPTH || s->memo_count == RISC_FUNCTIONS || s->spent) return NULL;
     risc_memo *memo = s->memo + s->memo_count++;
     memo->entry = entry;
     memo->busy = true;

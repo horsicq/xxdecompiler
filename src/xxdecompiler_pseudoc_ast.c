@@ -1416,10 +1416,14 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
     }
     if (context && node->op == XDC_IR_PHI && (node->block == context->block || xdc_ir_dominates(a->graph, node->block, context->block))) {
         xdc_flow_select select;
-        if (xdc_flow_phi_select(context->flow, id, &select)) {
+        if (!a->select_depth) a->select_work = 0;
+        if (a->select_work < 512 && xdc_flow_phi_select(context->flow, id, &select)) {
+            ++a->select_work;
+            ++a->select_depth;
             xdc_ast_id args[] = {contextual(a, context->flow, select.branch, XDC_IR_NONE, XDC_IR_NONE, select.condition, depth + 1),
                                  contextual(a, context->flow, select.true_predecessor, select.true_predecessor, select.join, select.when_true, depth + 1),
                                  contextual(a, context->flow, select.false_predecessor, select.false_predecessor, select.join, select.when_false, depth + 1)};
+            --a->select_depth;
             xdc_ast_id selected = make(a, XDC_IR_SELECT, node->type, args, 3, 0, id, depth + 1);
             if (selected == XDC_IR_NONE || args[1] == args[2] || !a->preserve_scalar_phis || boolean_encoding(a, selected, 0)) return value_keep(a, context, id, selected);
         }

@@ -40,6 +40,8 @@ typedef struct xdc_ast {
     xdc_ast_expression *expressions;
     size_t count, capacity, limit;
     size_t identity_work;   /* Bounded, optional identical-phi proof. */
+    size_t select_work;     /* Joins put together below select_depth: the arms are read anew for each. */
+    unsigned select_depth;
     size_t projection_work; /* Exact bit-range reconstruction budget. */
     xdc_ast_id *values;
     const char *error;

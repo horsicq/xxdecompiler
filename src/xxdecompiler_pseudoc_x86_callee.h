@@ -50,6 +50,7 @@ typedef struct xdc_x86_callee_contract {
      * A value also stored counts as left; one compared or addressed through
      * does not. */
     unsigned result_bits;   /* RAX: 32 or 64 (on x86-32, 64 is EDX:EAX); 0 for none. */
+    bool two_results; /* x64: some return leaves RAX as one call left it and XMM0 as a later one did. */
     unsigned float_beside;  /* What float_bits would be without result_bits. */
     unsigned float_bits;    /* x64 XMM0: 32 or 64; 0 for none. */
     unsigned x87_result;    /* 1 when every return leaves exactly one x87 value. */
@@ -89,6 +90,8 @@ typedef struct xdc_x86_image {
     size_t site_count;
     /* Direct jumps stated to be calls whose result the body returns: what
      * they reach is another function, not more of this body. */
+    const struct xxdecompiler_source_dest_override *dests; /* Where a tail in `tails` through a slot goes. */
+    size_t dest_count;
     const struct xxdecompiler_source_flow_override *tails;
     size_t tail_count;
 } xdc_x86_image;
