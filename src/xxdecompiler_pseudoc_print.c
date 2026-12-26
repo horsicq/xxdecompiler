@@ -1535,6 +1535,23 @@ static size_t local_address(source_printer *p, xdc_ast_id id, uint64_t *delta)
     }
     return SIZE_MAX;
 }
+/* The same for an address that is handed out, which may also be the end of an array. */
+static size_t given_address(source_printer *p, xdc_ast_id id, uint64_t *delta)
+{
+    xdc_ast_id base;
+    int64_t offset;
+    const size_t local = local_address(p, id, delta);
+    if (local != SIZE_MAX || !p->options->local_count || !pointer_offset(p, id, &base, &offset, 0)) return local;
+    const xdc_ir_id source = p->ast.expressions[base].source;
+    if (source >= p->graph->node_count) return SIZE_MAX;
+    for (size_t i = 0; i < p->options->local_count; i++) {
+        const xdc_source_local_object *object = p->options->local_objects + i;
+        if (!object->ended || xdc_ir_resolve(p->graph, source) != xdc_ir_resolve(p->graph, object->base) || (((uint64_t)offset - object->offset) & xdc_pc_width_mask(p->graph->nodes[source].type.bits)) != object->size) continue;
+        *delta = object->size;
+        return i;
+    }
+    return SIZE_MAX;
+}
 static bool local_stack_base(const source_printer *p, xdc_ir_id id)
 {
     for (size_t i = 0; i < p->options->local_count; i++)
@@ -2825,7 +2842,7 @@ static bool lvalue(source_printer *p, xdc_ast_id address, xdc_ir_type t, unsigne
         p->used_globals |= UINT64_C(1) << global;
         bool ok = xdc_append(&p->text, "*(") && type(p, t) && pointer_declarator(p) && xdc_append(&p->text, ")");
         if (!object_offset) return ok && xdc_append(&p->text, "&") && source_identity(p, p->options->globals[global].name);
-        return ok && xdc_append(&p->text, "((uint1 *)&") && source_identity(p, p->options->globals[global].name) &&
+        return ok && xdc_append(&p->text, p->options->terminate_labels ? "((uint8_t *)&" : "((uint1 *)&") && source_identity(p, p->options->globals[global].name) &&
                xdc_printf(&p->text, " + %" PRIu64 ")", object_offset);
     }
     xdc_ast_id base;
@@ -4511,7 +4528,7 @@ static void address_sum(source_printer *p, xdc_ast_id id, bool negative, size_t 
     id = window_address(p, id);
     const xdc_ast_expression *e = p->ast.expressions + id;
     uint64_t delta;
-    const size_t local = local_address(p, id, &delta);
+    const size_t local = given_address(p, id, &delta);
     if (local != SIZE_MAX) {
         if (!negative && scalar_local(p, local)) *scalar = local, *constant += delta;
         else *varies = true;
@@ -4732,7 +4749,7 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
         member = aggregate_member_expression(p, id, parent);
         if (member) return member > 0;
         uint64_t delta;
-        size_t local = local_address(p, id, &delta);
+        size_t local = given_address(p, id, &delta);
         if (local != SIZE_MAX) {
             const char *name = local_name(p, local);
             if (local < 64) p->used_locals |= UINT64_C(1) << local;
@@ -4759,7 +4776,7 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
                 return !delta || (xdc_append(&p->text, " + ") && small_count(p, delta / element->size));
             }
             if (!delta) return xdc_append(&p->text, "&") && source_identity(p, name);
-            return xdc_append(&p->text, "(void *)((uint1 *)&") && source_identity(p, name) && xdc_printf(&p->text, " + %" PRIu64 ")", delta);
+            return xdc_append(&p->text, p->options->terminate_labels ? "(void *)((uint8_t *)&" : "(void *)((uint1 *)&") && source_identity(p, name) && xdc_printf(&p->text, " + %" PRIu64 ")", delta);
         }
     } else if (e.op == XDC_AST_LEAF && e.source < p->graph->node_count && p->graph->nodes[e.source].op == XDC_IR_STACK_ADDRESS && local_stack_base(p, e.source)) {
         return xdc_printf(&p->text, "(xdc_frame_base + UINT64_C(%" PRIu64 "))", p->options->frame_bytes);
@@ -5531,7 +5548,7 @@ static bool mark_expression(source_printer *p, xdc_ast_id id, xdc_ir_type demand
     xdc_ast_expression e = p->ast.expressions[id];
     if (display(p)) {
         uint64_t delta;
-        if (local_address(p, id, &delta) != SIZE_MAX) return true;
+        if (given_address(p, id, &delta) != SIZE_MAX) return true;
         /* An address in the frame but in no object: relative to another
          * object it would be a different place. */
         xdc_ast_id base;
@@ -6397,10 +6414,11 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
                 ok = callee != XDC_IR_NONE && xdc_append(&p->text, "(*");
                 if (ok && p->options->terminate_labels) {
                     /* C calls through a pointer to function, not an integer. */
-                    bool registers = false;
+                    bool registers = false, removes = false;
+                    for (size_t k = 0; k < p->options->removing_site_count; k++) removes = removes || p->options->removing_sites[k] == n->origin.address;
                     for (size_t k = 0; k < p->options->register_site_count; k++) registers = registers || p->options->register_sites[k] == n->origin.address;
                     ok = xdc_append(&p->text, "(") && (n->type.bits && n->type.kind != XDC_IR_MEMORY ? type(p, n->type) : xdc_append(&p->text, "void")) &&
-                         xdc_append(&p->text, " (") && (!registers || (xdc_append(&p->text, p->options->register_site_convention) && xdc_append(&p->text, " "))) && xdc_append(&p->text, "*)(");
+                         xdc_append(&p->text, " (") && (!registers || (xdc_append(&p->text, p->options->register_site_convention) && xdc_append(&p->text, " "))) && (registers || !removes || xdc_append(&p->text, "__stdcall ")) && xdc_append(&p->text, "*)(");
                     for (unsigned arg = 1; ok && arg < arguments; arg++)
                         ok = (arg == 1 || xdc_append(&p->text, ", ")) && type(p, p->graph->nodes[n->inputs[arg]].type);
                     ok = ok && (arguments > 1 || xdc_append(&p->text, "void")) && xdc_append(&p->text, "))");

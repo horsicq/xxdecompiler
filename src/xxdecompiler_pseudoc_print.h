@@ -39,6 +39,7 @@ typedef struct xdc_source_local_object {
     /* Nonzero: a synthesized array of count `type` elements (Ghidra-style
      * character buffer typed from a callee prototype); size = count*element. */
     uint64_t count;
+    bool ended; /* An array: the address right behind it is its end where it is handed out. */
 } xdc_source_local_object;
 typedef struct xdc_source_callee_binding {
     uint64_t address;
@@ -121,6 +122,8 @@ typedef struct xdc_source_print_options {
     uint64_t register_sites[64]; /* Indirect calls of functions of this convention. */
     const char *register_site_convention;
     size_t register_site_count;
+    uint64_t removing_sites[64]; /* x86-32: indirect calls whose callee removes its stack arguments. */
+    size_t removing_site_count;
     bool esi_first; /* As in xdc_source_callee_binding, of the function itself. */
     bool terminate_labels; /* A label that ends a block gets the statement C requires. */
     bool exact_negation; /* !(a < b) stays so: b <= a differs for a NaN. */

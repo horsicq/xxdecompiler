@@ -46,6 +46,8 @@ typedef struct xdc_risc_effect {
     int64_t offset;
     unsigned bytes;
     bool conditional; /* May also do nothing and go on. */
+    uint8_t condition; /* 32-bit ARM: that of the instruction or the branch, plus one; its opposite differs in the lowest bit of the code. */
+    bool flags;        /* 32-bit ARM: the flags are not what they were. */
     /* 32-bit ARM: registers a PUSH saves (they are not in `read`: a pushed
      * argument register may be mere room), or a POP takes back. */
     uint16_t rest; /* Registers written with `bits` 0 that have a second result: no leftovers. */

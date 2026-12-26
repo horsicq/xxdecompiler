@@ -1555,6 +1555,58 @@ bool xdc_memory_address_stride(xdc_memory *m, xdc_ir_id value, xdc_memory_addres
     *stride = g;
     return true;
 }
+static bool mem_foreign(mem_query *q, xdc_ir_id id, xdc_ir_id *seen, unsigned *count)
+{
+    enum { MOST = 32 };
+    const xdc_ir_graph *g = q->owner->graph;
+    if (id >= g->node_count) return false;
+    id = xdc_ir_resolve(g, id);
+    for (unsigned i = 0; i < *count; i++)
+        if (seen[i] == id) return true;
+    if (*count == MOST) return false;
+    seen[(*count)++] = id;
+    const xdc_ir_node *n = g->nodes + id;
+    if (!mem_stack_value(q, id)) return true;
+    switch (n->op) {
+        case XDC_IR_CALL: return true;
+        case XDC_IR_LOAD: {
+            /* What this function put there itself is looked at instead. */
+            xdc_memory_proof p;
+            if ((n->effects & XDC_IR_EFFECT_VOLATILE) || !n->type.bits || n->type.bits % 8) return false;
+            const bool proven = mem_range(q, n->inputs[0], n->inputs[1], n->type.bits / 8, &p);
+            if (proven && p.forwarded_value != XDC_IR_NONE && p.forwarded_value != id) return !p.forwarded_bit_offset && mem_foreign(q, p.forwarded_value, seen, count);
+            /* Others have been able to fill the slot. */
+            return (proven && !p.private_frame) || q->owner->stack_escaped || mem_exposed(q->owner, mem_address(q, n->inputs[1]), n->type.bits / 8);
+        }
+        case XDC_IR_TRUNC:
+        case XDC_IR_COPY: return mem_foreign(q, n->inputs[0], seen, count);
+        case XDC_IR_ADD:
+            for (unsigned side = 0; side < 2; side++)
+                if (!mem_stack_value(q, n->inputs[side ^ 1])) return mem_foreign(q, n->inputs[side], seen, count);
+            return false;
+        case XDC_IR_SUB: return !mem_stack_value(q, n->inputs[1]) && mem_foreign(q, n->inputs[0], seen, count);
+        case XDC_IR_PHI:
+            for (size_t i = 0; i < n->input_count; i++)
+                if (!mem_foreign(q, n->inputs[i], seen, count)) return false;
+            return true;
+        default: return false;
+    }
+}
+bool xdc_memory_foreign_pointer(xdc_memory *m, xdc_ir_id value)
+{
+    if (!m || m->error || !m->graph || value >= m->graph->node_count || !m->graph->external_objects) return false;
+    mem_query q;
+    bool ok, exact = false;
+    do {
+        xdc_ir_id seen[32];
+        unsigned count = 0;
+        mem_query_begin(&q, m);
+        q.exact = exact;
+        ok = mem_foreign(&q, value, seen, &count);
+        mem_query_end(&q);
+    } while (mem_query_again(&q, &exact));
+    return ok && !m->error;
+}
 bool xdc_memory_frame_anchor(xdc_memory *m, xdc_ir_id value, xdc_memory_address *anchor)
 {
     if (anchor) *anchor = mem_unknown(0);

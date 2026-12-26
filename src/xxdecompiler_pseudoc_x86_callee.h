@@ -41,6 +41,10 @@ typedef struct xdc_x86_callee_contract {
     bool cut;               /* A call back into a body still being read was left out, and with it what that body writes. */
     uint32_t open_gpr;      /* Bit r: something the scan did not see (a call it cannot follow, a lost path) may read the incoming value of r. */
     bool stack_open;        /* So may something the incoming stack slots: a lost path, or an access at an unknown depth. */
+    uint32_t gpr_seen;      /* AArch64, AArch32: the registers an instruction that was read writes, */
+    bool guessed;           /* AArch64, AArch32: gpr_written holds what a body that was not read might write. */
+    uint32_t read_gpr;      /* AArch64, AArch32: bit r of gpr_bits is a read by this body or one it calls, not only what a call through a pointer may find there. */
+    bool calls_away;        /* x86-32, x64, AArch64, AArch32: some path calls, or ends in a jump to, a function through a pointer that is not followed: every volatile register is lost there. */
     bool path_lost;         /* A path could not be followed (rather than an effect described). */
     bool jumps_on;          /* AArch64, RISC-V, MIPS: a path ends in a jump through a pointer, which takes the arguments along, the ones on the stack too. */
     bool returns;           /* Some path returns. */
@@ -50,6 +54,7 @@ typedef struct xdc_x86_callee_contract {
      * A value also stored counts as left; one compared or addressed through
      * does not. */
     unsigned result_bits;   /* RAX: 32 or 64 (on x86-32, 64 is EDX:EAX); 0 for none. */
+    bool half_result; /* x86-32: some return leaves a 64-bit result in EDX:EAX, another what a call through a pointer left in EAX. */
     bool two_results; /* x64: some return leaves RAX as one call left it and XMM0 as a later one did. */
     unsigned float_beside;  /* What float_bits would be without result_bits. */
     unsigned float_bits;    /* x64 XMM0: 32 or 64; 0 for none. */
@@ -114,6 +119,16 @@ enum {
     XDC_X86_HELPER_WATCOM_ASHR
 };
 unsigned xdc_x86_runtime_helper(const xdc_x86_image *, uint64_t address);
+/* The routine that touches the pages of a large frame, by its exact bytes: EAX
+ * is the size. It either changes nothing but the flags, and its caller moves
+ * the stack pointer, or takes EAX from ESP itself and loses EAX. 0: neither. */
+enum { XDC_X86_PROBE_KEEPS = 1, XDC_X86_PROBE_MOVES };
+unsigned xdc_x86_stack_probe(const xdc_x86_image *, uint64_t address);
+/* Microsoft's report of a failed /GS check on x86-32: it writes every register
+ * to a context record of its own and ends the program. What it reads is no
+ * argument, whatever its caller has there. 1: called without arguments;
+ * 2: the inner one, which takes a code on the stack. 0: no such report. */
+unsigned xdc_x86_security_report(const xdc_x86_image *, uint64_t address);
 unsigned xdc_x86_watcom_helper(const xdc_x86_image *, uint64_t address);
 /* 32-bit Watcom: the register pushed just before `at`, `before` bytes under
  * the return address, is popped back from that slot on every path to every
@@ -212,6 +227,8 @@ typedef struct xdc_x86_leftovers {
     bool complete;
     uint32_t gpr, xmm;
     uint32_t gpr_cycle; /* Registers that every path from the site's own return back to the site leaves as the call left them. */
+    uint32_t gpr_own;  /* Registers this body writes on some path to the site, with no call since. */
+    uint32_t gpr_some; /* Registers this body puts nothing in on any path to the site, and an earlier call left something in on some path: no argument is there. */
     uint32_t own_xmm; /* Registers that may still hold what the body's caller put there. */
 } xdc_x86_leftovers;
 bool xdc_x86_leftovers_at(const xdc_x86_image *, uint64_t entry, uint64_t site, xdc_x86_leftovers *);

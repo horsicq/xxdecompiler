@@ -446,6 +446,35 @@ static uint64_t entry_garbage(signature_context *p, xdc_ir_id value, unsigned de
         default: return 0;
     }
 }
+/* Bits that come from a register a call destroyed, seen through moves and
+ * joins alone; 0 where the search is given up. */
+static uint64_t destroyed_bits(signature_context *p, xdc_ir_id value, unsigned depth)
+{
+    value = xdc_ir_resolve(p->g, value);
+    if (!depth) p->view_work = 100000;
+    if (value >= p->g->node_count || depth > 24 || !p->view_work) return 0;
+    p->view_work--;
+    const xdc_ir_node *n = p->g->nodes + value;
+    const uint64_t mask = xdc_pc_width_mask(n->type.bits);
+    const xdc_ir_id *a = n->inputs;
+    uint64_t bits = 0;
+    switch (n->op) {
+        case XDC_IR_UNDEFINED: return incoming_register(p, value) < 0 ? mask : 0;
+        case XDC_IR_COPY:
+        case XDC_IR_TRUNC:
+        case XDC_IR_ZEXT: return destroyed_bits(p, a[0], depth + 1) & mask;
+        case XDC_IR_INSERT: {
+            const uint64_t inside = xdc_pc_width_mask(p->g->nodes[a[1]].type.bits) << n->immediate;
+            return ((destroyed_bits(p, a[0], depth + 1) & ~inside) | (destroyed_bits(p, a[1], depth + 1) << n->immediate)) & mask;
+        }
+        case XDC_IR_PHI:
+        case XDC_IR_SELECT:
+            for (size_t i = n->op == XDC_IR_SELECT; i < n->input_count; i++)
+                if (xdc_ir_resolve(p->g, a[i]) != value) bits |= destroyed_bits(p, a[i], depth + 1);
+            return bits & mask;
+        default: return 0;
+    }
+}
 static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type, unsigned depth)
 {
     if (!depth && p->contract->keep_result && p->g->variable_bits[p->contract->return_register] <= 64) {
@@ -1033,6 +1062,21 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
             if (forced) type = *forced;
             ok = (forced || result_type(&p, value, &type, 0)) && merge_return(&p, value, type, &result->return_type, &have_return);
         }
+    /* A result of 32 bits leaves the upper half of RAX as the call it came
+     * from left it. Where one return does so, no other returns more. */
+    if (ok && have_return && !forced && !c->settled && !c->return_high && result->return_type.kind == XDC_IR_INTEGER && result->return_type.bits == 64 && g->variable_bits[c->return_register] == 64) {
+        uint64_t destroyed = 0;
+        bool sign = true;
+        for (size_t b = 0; b < g->block_count; b++)
+            if (g->blocks[b].reachable && g->blocks[b].terminator == XDC_IR_RETURN) {
+                destroyed |= destroyed_bits(&p, g->blocks[b].output[c->return_register], 0);
+                sign = sign && value_signedness(&p, g->blocks[b].output[c->return_register], 0) == 1;
+            }
+        if (destroyed == UINT64_C(0xffffffff00000000)) {
+            result->return_type = integer(32);
+            result->return_type.is_signed = sign;
+        }
+    }
     /* A function with no reachable return (every path loops or does not
      * return) produces no ABI result: its signature is void. */
     if (ok && !have_return) {
@@ -1172,4 +1216,67 @@ bool xdc_signature_infer_fp_return(const xdc_ir_graph *g, const xdc_signature_co
 bool xdc_signature_infer_fp_chosen(const xdc_ir_graph *g, const xdc_signature_contract *c, xdc_ir_type type, xdc_signature *result)
 {
     return signature_infer(g, c, &type, true, result);
+}
+bool xdc_value_destroyed(const xdc_ir_graph *g, xdc_memory *memory, xdc_ir_id value, bool *destroyed)
+{
+    enum { MOST = 512 };
+    struct {
+        xdc_ir_id id;
+        uint64_t bits;
+    } queue[MOST];
+    size_t count = 0;
+    *destroyed = false;
+    value = xdc_ir_resolve(g, value);
+    if (value >= g->node_count) return false;
+    queue[count].id = value;
+    queue[count++].bits = xdc_pc_width_mask(g->nodes[value].type.bits);
+    for (size_t head = 0; head < count; head++) {
+        const xdc_ir_id at = queue[head].id;
+        const xdc_ir_node *n = g->nodes + at;
+        const uint64_t bits = queue[head].bits & ~n->facts.known;
+        struct {
+            xdc_ir_id id;
+            uint64_t bits;
+        } from[8];
+        size_t from_count = 0, plain = n->input_count;
+        if (!bits || n->op == XDC_IR_CALL) continue;
+        if (n->op == XDC_IR_UNDEFINED) {
+            bool incoming = false;
+            for (size_t v = 0; !incoming && v < g->variable_count; v++) incoming = g->initial[v] == at;
+            if (incoming) continue;
+            *destroyed = true;
+            return true;
+        }
+        if (n->op == XDC_IR_LOAD) {
+            xdc_memory_proof proof;
+            plain = 0;
+            if (!xdc_memory_load(memory, at, &proof)) return false;
+            if (proof.forwarded_value != XDC_IR_NONE) from[from_count].id = proof.forwarded_value, from[from_count++].bits = bits << proof.forwarded_bit_offset;
+            else
+                for (unsigned i = 0; i < n->type.bits / 8 && i < 8; i++)
+                    if (proof.bytes[i].source != XDC_IR_NONE && (bits >> 8 * i & 255)) from[from_count].id = proof.bytes[i].source, from[from_count++].bits = (bits >> 8 * i & 255) << 8 * proof.bytes[i].byte_offset;
+        } else if (n->op == XDC_IR_COPY || n->op == XDC_IR_TRUNC || n->op == XDC_IR_ZEXT || (n->op == XDC_IR_EXTRACT && n->immediate < 64)) {
+            plain = 0;
+            from[from_count].id = n->inputs[0], from[from_count++].bits = n->op == XDC_IR_EXTRACT ? bits << n->immediate : bits;
+        } else if (n->op == XDC_IR_INSERT && n->immediate < 64) {
+            const uint64_t inside = xdc_pc_width_mask(g->nodes[n->inputs[1]].type.bits) << n->immediate;
+            plain = 0;
+            from[from_count].id = n->inputs[0], from[from_count++].bits = bits & ~inside;
+            from[from_count].id = n->inputs[1], from[from_count++].bits = (bits & inside) >> n->immediate;
+        }
+        for (size_t i = 0; i < from_count + plain; i++) {
+            const xdc_ir_id next = xdc_ir_resolve(g, plain ? n->inputs[i] : from[i].id);
+            if (next >= g->node_count) return false;
+            if (g->nodes[next].type.kind == XDC_IR_MEMORY) continue;
+            const uint64_t wanted = (plain ? n->op == XDC_IR_PHI ? bits : UINT64_MAX : from[i].bits) & xdc_pc_width_mask(g->nodes[next].type.bits);
+            uint64_t known = 0;
+            for (size_t k = 0; k < count; k++)
+                if (queue[k].id == next) known |= queue[k].bits;
+            if (!(wanted & ~known)) continue;
+            if (count == MOST) return false;
+            queue[count].id = next;
+            queue[count++].bits = wanted & ~known;
+        }
+    }
+    return true;
 }

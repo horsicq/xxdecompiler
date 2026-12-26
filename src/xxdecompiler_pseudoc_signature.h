@@ -36,6 +36,10 @@ typedef struct xdc_signature_contract {
     unsigned return_high;     /* Holds the high half of a result of two registers, or 0. */
     bool mixed_arguments;     /* An argument demanded as two kinds is a plain integer, as with `settled`. */
 } xdc_signature_contract;
+/* Some bit of the value may come from a register that a call destroyed: no C
+ * value. What a register held at the entry is not meant. False when the search
+ * is given up. */
+bool xdc_value_destroyed(const xdc_ir_graph *, xdc_memory *, xdc_ir_id, bool *destroyed);
 typedef struct xdc_signature_parameter {
     unsigned reg;
     xdc_ir_type type;

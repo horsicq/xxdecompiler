@@ -1091,6 +1091,8 @@ static bool a32_effect(const xdc_arm32_code *c, const xdc_a32_op *o, xdc_risc_ef
 {
     e->size = o->size;
     e->conditional = o->condition != 14 && o->kind != XDC_A32_JUMP;
+    e->condition = o->condition < 14 ? (uint8_t)(o->condition + 1) : 0;
+    e->flags = o->flags || o->kind == XDC_A32_CALL || o->kind == XDC_A32_CALL_REGISTER || o->kind == XDC_A32_VECTOR || o->kind == XDC_A32_UNKNOWN;
     switch (o->kind) {
         case XDC_A32_NOTHING: return true;
         case XDC_A32_DATA:
@@ -1222,6 +1224,42 @@ static bool a32_effect(const xdc_arm32_code *c, const xdc_a32_op *o, xdc_risc_ef
         case XDC_A32_TRAP: e->kind = XDC_RISC_STOP; return true;
         case XDC_A32_VECTOR:
             if (a32_vector_effect(o->word, e)) return true;
+            break;
+        case XDC_A32_UNKNOWN:
+            /* Not lifted, but it is known which registers they leave alone. */
+            if (!c->thumb || o->size != 4) break;
+            if ((o->word & 0xffffffc0u) == 0xf3bf8f40u && (o->word >> 4 & 3)) { /* DSB, DMB, ISB */
+                e->flags = false;
+                return true;
+            }
+            if ((o->word & 0xffff0fffu) == 0xee1d0f50u && (o->word >> 12 & 15) < 13) { /* MRC p15, 0, Rt, c13, c0, 2: the thread's block. */
+                e->flags = false;
+                a32_writes(e, o->word >> 12 & 15, 32);
+                return true;
+            }
+            {
+                /* Exclusive and ordered loads and stores; in a store `status` is the register that tells whether it was done. */
+                const uint32_t w = o->word;
+                const unsigned rt = w >> 12 & 15, second = w >> 8 & 15, status = (w & 0xfff00000u) == 0xe8400000u ? second : w & 15;
+                const bool word = (w & 0xfff00f00u) == 0xe8500f00u || (w & 0xfff00000u) == 0xe8400000u;
+                const bool narrow = (w & 0xffe00fefu) == 0xe8c00f4fu && (w & 0x100000u), pair = (w & 0xfff000ffu) == 0xe8d0007fu;
+                const bool narrow_store = (w & 0xfff00fe0u) == 0xe8c00f40u, pair_store = (w & 0xfff000f0u) == 0xe8c00070u;
+                const bool ordered = (w & 0xffe00fcfu) == 0xe8c00f8fu && (w >> 4 & 3) != 3;
+                if ((!word && !narrow && !pair && !narrow_store && !pair_store && !ordered) || rt > 12 || (w >> 16 & 15) == 11 || (w >> 16 & 15) == 13 || (w >> 16 & 15) == 15) break;
+                const bool load = w >> 20 & 1, both = pair || pair_store, tells = !load && !ordered;
+                if ((both && second > 12) || (tells && status > 12)) break;
+                e->flags = false;
+                a32_reads(e, w >> 16 & 15, 32, false);
+                for (unsigned i = 0; i <= (unsigned)both; i++) {
+                    /* Of an exchange nobody asked the old value of, that is no second result. */
+                    const unsigned reg = i ? second : rt;
+                    if (!load) a32_reads(e, reg, 32, true);
+                    else if (reg) a32_writes(e, reg, 0), e->rest |= (uint16_t)(1u << reg);
+                    else a32_writes(e, reg, 32);
+                }
+                if (tells) a32_writes(e, status, 32);
+                return true;
+            }
             break;
         default: break;
     }
@@ -1588,6 +1626,7 @@ bool xdc_arm32_callee_scan(const xdc_arm32_code *c, uint32_t entry, xdc_x86_call
         contract->complete = contract->returns = contract->stack_pop_known = true;
         contract->result_bits = 32;
         contract->gpr_bits[0] = contract->gpr_bits[1] = contract->gpr_bits[2] = 32;
+        contract->read_gpr = 7;
         contract->gpr_written = 0x500f;
         contract->xmm_written = 0xffff;
         return true;

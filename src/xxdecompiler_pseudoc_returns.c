@@ -18,58 +18,63 @@ typedef struct return_links {
 /* C object model: the store that last wrote exactly this frame slot on every
  * path. Calls and stores without stack provenance reach C objects only, never
  * a register save; frame stores must not overlap it. */
-#define SAVE_CYCLE (XDC_IR_NONE - 1)
-static xdc_ir_id save_writer(return_links *p, xdc_ir_id token, const xdc_memory_address *slot, unsigned bytes, unsigned char *active, unsigned depth)
+static xdc_ir_id save_writer(return_links *p, xdc_ir_id token, const xdc_memory_address *slot, unsigned bytes)
 {
     const xdc_ir_graph *g = p->graph;
-    if (depth > 256 || !p->work || token >= g->node_count) return XDC_IR_NONE;
-    /* Back at a state already being followed: this path adds no writer. */
-    if (active[token]) return SAVE_CYCLE;
-    p->work--;
-    const xdc_ir_node *n = g->nodes + token;
     xdc_ir_id writer = XDC_IR_NONE;
-    if (n->type.kind != XDC_IR_MEMORY) return XDC_IR_NONE;
-    active[token] = 1;
-    if (n->op == XDC_IR_COPY) writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
-    else if (n->op == XDC_IR_PHI && n->block < g->block_count && n->block) {
-        const xdc_ir_block *block = g->blocks + n->block;
-        bool found = false, cycle = false, failed = false;
-        if (n->input_count == block->predecessor_count)
-            for (size_t i = 0; i < n->input_count; i++)
-                if (g->blocks[block->predecessors[i]].reachable) {
-                    xdc_ir_id incoming = save_writer(p, n->inputs[i], slot, bytes, active, depth + 1);
-                    if (incoming == SAVE_CYCLE) {
-                        cycle = true;
-                        continue;
-                    }
-                    if (incoming == XDC_IR_NONE || (found && incoming != writer)) {
-                        writer = XDC_IR_NONE;
-                        found = false;
-                        failed = true;
-                        break;
-                    }
-                    writer = incoming;
-                    found = true;
+    unsigned char *seen = calloc(g->node_count, 1);
+    xdc_ir_id *queue = malloc(g->node_count * sizeof(*queue));
+    size_t count = 0;
+    /* Every state of memory reaching the load, each once: one already seen
+     * adds no writer. All ways must come to the same one. */
+    bool ok = seen && queue && token < g->node_count;
+    if (ok) seen[token] = 1, queue[count++] = token;
+    for (size_t head = 0; ok && head < count; head++) {
+        const xdc_ir_id at_token = queue[head];
+        const xdc_ir_node *n = g->nodes + at_token;
+        bool through = false;
+        if (!p->work || n->type.kind != XDC_IR_MEMORY) {
+            ok = false;
+            break;
+        }
+        p->work--;
+        if (n->op == XDC_IR_PHI && n->block < g->block_count && n->block) {
+            const xdc_ir_block *block = g->blocks + n->block;
+            if (n->input_count != block->predecessor_count) ok = false;
+            for (size_t i = 0; ok && i < n->input_count; i++) {
+                const xdc_ir_id next = n->inputs[i];
+                if (!g->blocks[block->predecessors[i]].reachable) continue;
+                if (next >= g->node_count) ok = false;
+                else if (!seen[next]) seen[next] = 1, queue[count++] = next;
+            }
+            continue;
+        }
+        if (n->op == XDC_IR_COPY || n->op == XDC_IR_MEMORY_CLOBBER || n->op == XDC_IR_CALL) through = true;
+        else if (n->op == XDC_IR_STORE && !(n->effects & ~XDC_IR_EFFECT_WRITE)) {
+            xdc_memory_address at;
+            unsigned written = g->nodes[n->inputs[2]].type.bits / 8;
+            bool stack_value = true;
+            if (xdc_memory_resolve_address(&p->memory, n->inputs[1], &at) && at.kind == XDC_MEMORY_STACK_RELATIVE &&
+                xdc_ir_resolve(g, at.base) == xdc_ir_resolve(g, slot->base)) {
+                uint64_t mask = xdc_pc_width_mask(at.bits ? at.bits : 64);
+                if (at.offset == slot->offset && written == bytes) {
+                    ok = writer == XDC_IR_NONE || writer == at_token;
+                    writer = at_token;
+                    continue;
                 }
-        if (!found) writer = cycle && writer == XDC_IR_NONE && !failed ? SAVE_CYCLE : XDC_IR_NONE;
-    } else if (n->op == XDC_IR_STORE && !(n->effects & ~XDC_IR_EFFECT_WRITE)) {
-        xdc_memory_address at;
-        unsigned written = g->nodes[n->inputs[2]].type.bits / 8;
-        bool stack_value = true;
-        if (xdc_memory_resolve_address(&p->memory, n->inputs[1], &at) && at.kind == XDC_MEMORY_STACK_RELATIVE &&
-            xdc_ir_resolve(g, at.base) == xdc_ir_resolve(g, slot->base)) {
-            uint64_t mask = xdc_pc_width_mask(at.bits ? at.bits : 64);
-            if (at.offset == slot->offset && written == bytes) writer = token;
-            else if (((at.offset - slot->offset) & mask) >= bytes && ((slot->offset - at.offset) & mask) >= written)
-                writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
-        } else if (g->fold_stack) {
-            /* Microsoft C: an address that is no constant displacement is an
-             * element of a C object, and no object holds a register save. */
-            writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
-        } else if (xdc_memory_may_be_stack(&p->memory, n->inputs[1], &stack_value) && !stack_value) writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
-    } else if (n->op == XDC_IR_MEMORY_CLOBBER || n->op == XDC_IR_CALL) writer = save_writer(p, n->inputs[0], slot, bytes, active, depth + 1);
-    active[token] = 0;
-    return writer;
+                through = ((at.offset - slot->offset) & mask) >= bytes && ((slot->offset - at.offset) & mask) >= written;
+            } else if (g->fold_stack) {
+                /* Microsoft C: an address that is no constant displacement is an
+                 * element of a C object, and no object holds a register save. */
+                through = true;
+            } else through = (xdc_memory_may_be_stack(&p->memory, n->inputs[1], &stack_value) && !stack_value) || (at.kind != XDC_MEMORY_STACK_RELATIVE && xdc_memory_foreign_pointer(&p->memory, n->inputs[1]));
+        }
+        if (!through || !n->input_count || n->inputs[0] >= g->node_count) ok = false;
+        else if (!seen[n->inputs[0]]) seen[n->inputs[0]] = 1, queue[count++] = n->inputs[0];
+    }
+    free(seen);
+    free(queue);
+    return ok ? writer : XDC_IR_NONE;
 }
 static bool link_value(return_links *p, xdc_ir_id value, unsigned depth)
 {
@@ -109,10 +114,8 @@ static bool link_value(return_links *p, xdc_ir_id value, unsigned depth)
                  g->nodes[proof.forwarded_value].type.bits == p->bits)
             valid = link_value(p, proof.forwarded_value, depth + 1);
         else if (g->external_objects && proof.address.kind == XDC_MEMORY_STACK_RELATIVE) {
-            unsigned char *active = calloc(g->node_count, 1);
-            xdc_ir_id store = active ? save_writer(p, n->inputs[0], &proof.address, p->bits / 8, active, 0) : XDC_IR_NONE;
-            free(active);
-            if (store != XDC_IR_NONE && store != SAVE_CYCLE && g->nodes[store].input_count > 2) valid = link_value(p, g->nodes[store].inputs[2], depth + 1);
+            const xdc_ir_id store = save_writer(p, n->inputs[0], &proof.address, p->bits / 8);
+            if (store != XDC_IR_NONE && g->nodes[store].input_count > 2) valid = link_value(p, g->nodes[store].inputs[2], depth + 1);
         }
     }
     p->state[value] = valid ? 2 : 3;

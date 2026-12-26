@@ -15,7 +15,8 @@ typedef struct private_rewrite {
 typedef struct private_read {
     xdc_memory_address address;
     unsigned bytes;
-    bool anchored; /* C object model: derived from a frame object, never a spill. */
+    bool anchored; /* C object model: derived from a frame object or not made here, never a spill. */
+    xdc_ir_id load; /* Of exactly these bytes, or none. */
 } private_read;
 void xdc_private_lowering_free(xdc_private_lowering *p)
 {
@@ -207,6 +208,19 @@ static xdc_ir_id object_model_writer(xdc_memory *memory, xdc_ir_id token, const 
     } else if (n->op == XDC_IR_MEMORY_CLOBBER || n->op == XDC_IR_CALL) writer = object_model_writer(memory, n->inputs[0], slot, bytes, active, work, depth + 1);
     active[token] = 0;
     return writer;
+}
+/* A slot is used again once the register saved in it is back: where the last
+ * write of all its bytes, on every path to the read, is another store, the
+ * read does not see this one. */
+static bool reads_another(xdc_memory *memory, const private_read *read, xdc_ir_id store)
+{
+    if (read->load == XDC_IR_NONE || !memory->graph->external_objects || read->address.kind != XDC_MEMORY_STACK_RELATIVE) return false;
+    unsigned char *active = calloc(memory->graph->node_count, 1);
+    if (!active) return false;
+    size_t walk = 100000;
+    const xdc_ir_id writer = object_model_writer(memory, memory->graph->nodes[read->load].inputs[0], &read->address, read->bytes, active, &walk, 0);
+    free(active);
+    return writer != XDC_IR_NONE && writer != store;
 }
 /* Ghidra's adjacent-load concatenation: a frame slot written from two 8-byte
  * reads of contiguous memory (low part first in address order) and read back
@@ -592,7 +606,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
             } else if (!rewrites[i].active && !external && stack->accesses[i].indexed) {
                 /* A dynamic index addresses only its declared object. */
                 xdc_memory_address object = {XDC_MEMORY_STACK_RELATIVE, stack->address_bits, stack->root, SIZE_MAX, stack->accesses[i].object_offset};
-                reads[read_count++] = (private_read){object, (unsigned)stack->accesses[i].object_size, false};
+                reads[read_count++] = (private_read){object, (unsigned)stack->accesses[i].object_size, false, XDC_IR_NONE};
             } else if (!rewrites[i].active && !external) {
                 xdc_memory_address anchor = {0};
                 bool anchored = g->external_objects && proof.address.kind != XDC_MEMORY_STACK_RELATIVE && xdc_memory_frame_anchor(&memory, n->inputs[1], &anchor);
@@ -604,8 +618,8 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
                         object = k;
                 if (object != SIZE_MAX) {
                     xdc_memory_address extent = {XDC_MEMORY_STACK_RELATIVE, stack->address_bits, stack->root, SIZE_MAX, g->objects[object].offset};
-                    reads[read_count++] = (private_read){extent, (unsigned)g->objects[object].size, false};
-                } else reads[read_count++] = (private_read){proof.address, n->type.bits / 8, anchored};
+                    reads[read_count++] = (private_read){extent, (unsigned)g->objects[object].size, false, XDC_IR_NONE};
+                } else reads[read_count++] = (private_read){proof.address, n->type.bits / 8, anchored || (proof.address.kind != XDC_MEMORY_STACK_RELATIVE && xdc_memory_foreign_pointer(&memory, n->inputs[1])), (xdc_ir_id)i};
             }
         } else if (n->op == XDC_IR_STORE && stack->accesses[i].allocated && !(n->effects & ~XDC_IR_EFFECT_WRITE)) {
             unsigned bits = g->nodes[n->inputs[2]].type.bits;
@@ -659,7 +673,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
                         break;
                     }
                     if (spill && reads[j].anchored) continue;
-                    if (!reads[j].bytes || !disjoint_from_frame(&memory, &range, &reads[j].address, reads[j].bytes)) {
+                    if (!reads[j].bytes || (!disjoint_from_frame(&memory, &range, &reads[j].address, reads[j].bytes) && !reads_another(&memory, reads + j, (xdc_ir_id)i))) {
                         out->private_store[i] = 0;
                         break;
                     }

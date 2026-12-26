@@ -191,6 +191,10 @@ typedef struct xdc_x64_input {
     const struct xxdecompiler_source_import_slot *import_slots;
     size_t import_slot_count;
     uint64_t *tail;
+    /* Or NULL, x86-32: what the callee of a tail jump removes of this
+     * function's own stack arguments, plus one; UINT32_MAX when two of them
+     * remove different amounts. */
+    uint32_t *tail_pop;
 } xdc_x64_input;
 
 /* XMM variables represent only their low 64 raw bits. Supported scalar SSE

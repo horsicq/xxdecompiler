@@ -94,6 +94,11 @@ bool xdc_memory_may_be_stack(xdc_memory *, xdc_ir_id, bool *result);
 /* C object model only: true when value addresses the frame object containing
  * anchor (frame address plus integer index terms; frame-allocated anchor). */
 bool xdc_memory_frame_anchor(xdc_memory *, xdc_ir_id value, xdc_memory_address *anchor);
+/* Whether an address is one another function made or memory held, moved by
+ * integers perhaps: under the C object model it designates an object, so
+ * nothing written through it reaches the return address. An address this
+ * function computes from its own stack pointer is none. */
+bool xdc_memory_foreign_pointer(xdc_memory *, xdc_ir_id value);
 /* Address as frame root + constant + integer terms (through exactly forwarded
  * loads): the constant part as anchor and the gcd of term coefficients. */
 bool xdc_memory_address_stride(xdc_memory *, xdc_ir_id value, xdc_memory_address *anchor, uint64_t *stride);

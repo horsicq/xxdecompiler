@@ -169,6 +169,7 @@ typedef struct x64_lifter {
         bool truncating;
         bool storing; /* The store being lifted writes one of these words. */
     } control;
+    uint32_t call_pop; /* Bytes the last call lifted removes. */
 } x64_lifter;
 static xdc_ir_type integer(unsigned bits)
 {
@@ -1942,6 +1943,19 @@ static bool call(x64_lifter *l)
             return adjust_sp(l, 8);
         }
     }
+    if (l->gpr != 16 && !override && !l->machine && direct && l->original->image_code) {
+        const xdc_x64_input *o = l->original;
+        const xdc_x86_image image = {o->image_code, o->image_valid, o->image_size, o->image_address, l->gpr, false, false, false, 0};
+        const unsigned probe = xdc_x86_stack_probe(&image, target);
+        if (probe && d->name_id != CDISASM_X86_NAME_CALL) return error_at(l, XXDECOMPILER_UNSUPPORTED, "unknown-callee", "a jump to the stack probe", d->address);
+        if (probe) {
+            for (unsigned i = XDC_X64_CF; i <= XDC_X64_PF; i++)
+                if (!xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 1, NULL, 0, 0, i))) return false;
+            if (probe == XDC_X86_PROBE_KEEPS) return true;
+            return xdc_ir_write(l->graph, XDC_X64_SP, binary(l, XDC_IR_SUB, l->gpr, xdc_ir_read(l->graph, XDC_X64_SP), xdc_ir_read(l->graph, 0))) &&
+                   xdc_ir_write(l->graph, 0, make(l, XDC_IR_UNDEFINED, l->gpr, NULL, 0, 0, 0));
+        }
+    }
     const unsigned helper = l->gpr != 32 || override || l->machine ? 0 : dispatcher ? dispatcher->runtime_helper : helper_call(l, d);
     if (helper == 4) return true;
     if (helper >= XDC_X86_HELPER_FTOL && helper <= XDC_X86_HELPER_FTOL_ECX) return truncation(l, helper);
@@ -2137,6 +2151,7 @@ static bool call(x64_lifter *l)
     } else if (l->gpr == 16 && callee && callee->stack_pop) l->dirty_slots = callee->stack_pop >= 64 ? 0 : l->dirty_slots >> (callee->stack_pop / 2);
     /* A callee that removes its own stack arguments leaves ESP above them. */
     if (!callee && probed) callee = probed;
+    if (callee) l->call_pop = callee->stack_pop;
     if (callee && callee->stack_pop && l->gpr != 64 &&
         !xdc_ir_write(l->graph, XDC_X64_SP, binary(l, XDC_IR_ADD, l->gpr, xdc_ir_read(l->graph, XDC_X64_SP), xdc_ir_constant(l->graph, l->gpr, callee->stack_pop))))
         return false;
@@ -3974,8 +3989,18 @@ static bool plain_instruction(x64_lifter *l)
     if (call_return_at(l, d->address)) {
         /* Flow override: a direct call (or tail jump) that then returns. */
         if (d->name_id != CDISASM_X86_NAME_CALL && d->name_id != CDISASM_X86_NAME_JMP) return false;
+        const bool jumped = d->name_id == CDISASM_X86_NAME_JMP && l->gpr == 32 && !l->machine;
+        const xdc_ir_id entered = jumped ? xdc_ir_read(l->graph, XDC_X64_SP) : XDC_IR_NONE;
+        l->call_pop = 0;
         if (!call(l)) return false;
         if (l->graph->blocks[l->graph->current_block].terminator != XDC_IR_OPEN) return true;
+        if (jumped && l->original->tail_pop) {
+            /* What it removes are the arguments of this function, which its
+             * return would have removed: nothing here moves ESP. */
+            uint32_t *pop = l->original->tail_pop;
+            *pop = *pop && *pop != l->call_pop + 1 ? UINT32_MAX : l->call_pop + 1;
+            if (l->call_pop && !xdc_ir_write(l->graph, XDC_X64_SP, entered)) return false;
+        }
         return return_value(l);
     }
     if (d->name_id == CDISASM_X86_NAME_RET) {
@@ -5861,7 +5886,8 @@ bool xdc_x64_returns_validate_abi(const xdc_ir_graph *g, const xdc_stack_proof *
             indexed = xdc_memory_frame_anchor(&memory, n->inputs[1], &anchor);
         if (n->op == XDC_IR_STORE && n->block != XDC_IR_NONE && g->blocks[n->block].reachable && !xdc_stack_get_access(stack, (xdc_ir_id)i) && !indexed && !(g->external_objects && xdc_ir_window_pointer(g, n->inputs[1])) &&
             !(xdc_memory_resolve_address(&memory, n->inputs[1], &dest) && dest.kind == XDC_MEMORY_ABSOLUTE) &&
-            !(g->external_objects && dest.kind != XDC_MEMORY_STACK_RELATIVE && xdc_memory_may_be_stack(&memory, n->inputs[1], &stack_value) && !stack_value)) {
+            !(g->external_objects && dest.kind != XDC_MEMORY_STACK_RELATIVE && xdc_memory_may_be_stack(&memory, n->inputs[1], &stack_value) && !stack_value) &&
+            !(dest.kind != XDC_MEMORY_STACK_RELATIVE && xdc_memory_foreign_pointer(&memory, n->inputs[1]))) {
             ok = false;
             problem = "write is not proven disjoint from the return continuation";
             address = n->origin.address;

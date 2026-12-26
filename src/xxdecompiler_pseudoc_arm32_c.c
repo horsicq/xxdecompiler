@@ -765,7 +765,11 @@ static bool c32_forget(c32 *l, uint32_t registers)
 {
     const xdc_ir_id link = c32_get(l, 14);
     for (unsigned i = 0; i < 15; i++)
-        if (registers >> i & 1 && !c32_put(l, i, c32_undefined(l, 32, i == 14 ? &link : NULL))) return false;
+        if (registers >> i & 1) {
+            const xdc_ir_id left = c32_undefined(l, 32, i == 14 ? &link : NULL);
+            if (left != XDC_IR_NONE) l->g->nodes[left].origin.operand = (uint16_t)i;
+            if (!c32_put(l, i, left)) return false;
+        }
     for (unsigned i = 0; i < 4; i++)
         if (!c32_put(l, XDC_A32_N + i, c32_undefined(l, 1, NULL))) return false;
     return true;

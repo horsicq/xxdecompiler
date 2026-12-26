@@ -351,14 +351,15 @@ done:
  * below the incoming SP (byte d covers address SP - d - 1). A union at joins;
  * a read of such a byte has no value of this function's own. */
 enum {
-    STACK_REUSE_LIMIT = 4096
+    STACK_REUSE_LIMIT = 1 << 20,     /* Of one frame, */
+    STACK_REUSE_BYTES = 32 * 1024 * 1024 /* and over all blocks. */
 };
 static bool stack_reuse(stack_analysis *a, bool calls)
 {
     const xdc_ir_graph *g = a->graph;
     const xdc_stack_proof *p = a->proof;
     const size_t peak = (size_t)p->peak_bytes;
-    if (p->peak_bytes > STACK_REUSE_LIMIT || p->uses_redzone || g->block_count > SIZE_MAX / (peak + 1)) return stack_error(a, "reused frame storage exceeds the proof limit");
+    if (p->peak_bytes > STACK_REUSE_LIMIT || p->uses_redzone || (peak > 4096 && g->block_count > STACK_REUSE_BYTES / (peak + 1))) return stack_error(a, "reused frame storage exceeds the proof limit");
     const uint64_t mask = xdc_pc_width_mask(a->contract.address_bits), sign = UINT64_C(1) << (a->contract.address_bits - 1);
     /* Memory nodes per block, so that one visit costs only its own nodes. */
     uint32_t *first = (uint32_t *)malloc(g->block_count * sizeof(*first)), *next = (uint32_t *)malloc(g->node_count * sizeof(*next));
@@ -552,17 +553,22 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
     if (ok) ok = stack_values(&a) && stack_blocks(&a) && stack_lifetime(&a, &reused) && (!reused || stack_reuse(&a, false));
     /* The frame ends where the shallowest call may write. Calls whose arguments
      * are left for one later cleanup are made ever deeper: what lies below is
-     * the function's own too when it is always written after such a call. */
-    if (ok && a.contract.reuse_storage && p->call_count > 1 && !a.contract.home_bytes && p->has_frame) {
+     * the function's own too when it is always written after such a call. The
+     * same goes for PUSH 8; POP ECX below every call, and where a call is made
+     * with nothing on the stack at all. */
+    if (ok && a.contract.reuse_storage && p->call_count && !a.contract.home_bytes) {
         uint64_t deepest = 0;
         for (size_t i = 0; i < g->node_count; i++)
             if (g->nodes[i].op == XDC_IR_CALL && !g->nodes[i].intrinsic && g->nodes[i].block != XDC_IR_NONE && g->blocks[g->nodes[i].block].reachable && p->entry_bytes[g->nodes[i].block] > deepest)
                 deepest = p->entry_bytes[g->nodes[i].block];
         /* One object of all the frame's bytes has those pushed below every call too. */
         const uint64_t mask = xdc_pc_width_mask(a.contract.address_bits), sign = UINT64_C(1) << (a.contract.address_bits - 1);
-        for (size_t i = 0; g->window16 && i < g->node_count; i++)
+        for (size_t i = 0; i < g->node_count; i++)
             if (p->accesses[i].allocated && (p->accesses[i].offset & sign) && ((0 - p->accesses[i].offset) & mask) > deepest) deepest = (0 - p->accesses[i].offset) & mask;
-        if (deepest > p->frame.size && stack_reuse(&a, true)) p->frame = (xdc_memory_frame){p->root, (0 - deepest) & xdc_pc_width_mask(a.contract.address_bits), deepest};
+        if (deepest > (p->has_frame ? p->frame.size : 0) && stack_reuse(&a, true)) {
+            p->frame = (xdc_memory_frame){p->root, (0 - deepest) & xdc_pc_width_mask(a.contract.address_bits), deepest};
+            p->has_frame = true;
+        }
         a.error = NULL;
     }
     free(a.values);
