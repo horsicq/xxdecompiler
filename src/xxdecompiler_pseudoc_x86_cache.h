@@ -1,0 +1,47 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#ifndef XXDECOMPILER_PSEUDOC_X86_CACHE_H
+#define XXDECOMPILER_PSEUDOC_X86_CACHE_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <cdisasm/cdisasm_x86.h>
+
+/* Work on x86 code that is asked for again and again while one function, or
+ * one image, is decompiled. Everything kept is found by its content (the
+ * bytes, their address and the mode), never by where the bytes lie, so nothing
+ * goes stale: one cache may serve any number of images, and copies of one with
+ * bytes changed. One thread at a time. Wherever a cache is taken, NULL works
+ * and means that nothing is kept. */
+typedef struct xxdecompiler_code_cache xdc_x86_cache;
+
+/* xdc_x86_decode() with every decoder flag of the mode, or for mode 16
+ * xdc_x86_decode_real() with the given segment. */
+uint32_t xdc_x86_cached_decode(xdc_x86_cache *, unsigned mode, uint64_t segment, const uint8_t *code, size_t size, uint64_t address, cdisasm_instruction *);
+
+/* A function's instructions, as the call scans read them. */
+typedef struct xdc_x86_body {
+    uint8_t *code, *valid; /* Copies: what was decoded; valid may be NULL. */
+    uint64_t *call_returns;
+    size_t size, call_return_count;
+    uint64_t address, segment;
+    unsigned mode;
+    cdisasm_instruction *instructions; /* Indexed by byte offset; opcode_size 0 when absent. */
+    unsigned char *target;             /* A branch other than fallthrough enters here. */
+} xdc_x86_body;
+void xdc_x86_body_clear(xdc_x86_body *);
+/* Two places, the one used last first; NULL without a cache. */
+xdc_x86_body *xdc_x86_cached_bodies(xdc_x86_cache *);
+
+/* Buffers of one callee scan: `states` has `span` elements of `element` bytes
+ * and, like `marks`, is all zero when taken. Whoever clears what he set gives
+ * them back with `clean`. */
+typedef struct xdc_x86_scan_room {
+    void *states;
+    uint32_t *queue, *touched; /* span + 1 elements. */
+    unsigned char *marks;
+    size_t span;
+} xdc_x86_scan_room;
+bool xdc_x86_scan_take(xdc_x86_cache *, size_t span, size_t element, xdc_x86_scan_room *);
+void xdc_x86_scan_give(xdc_x86_cache *, xdc_x86_scan_room *, bool clean);
+#endif

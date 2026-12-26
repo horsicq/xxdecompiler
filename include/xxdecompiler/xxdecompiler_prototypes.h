@@ -1,0 +1,94 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#ifndef XXDECOMPILER_PROTOTYPES_H
+#define XXDECOMPILER_PROTOTYPES_H
+#include <xxdecompiler/xxdecompiler_source.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+/* Prototypes of functions whose code the image does not hold: the C runtime,
+ * Windows, POSIX, and those a person states as C text.
+ *
+ * A prototype is a list of letters, one a parameter, after the result's:
+ *   v void       i, u int and unsigned    l, L long and unsigned long
+ *   q, Q 64-bit  h, H 16-bit  b, B 8-bit  n, z ssize_t and size_t
+ *   w wchar_t    p any pointer            f, d float and double
+ * How wide l, n, z, w and p are is the target's to say. */
+enum { XXDECOMPILER_PROTOTYPE_PARAMETERS = 16, XXDECOMPILER_PROTOTYPE_ARGUMENTS = 31 };
+typedef enum xxdecompiler_prototype_set {
+    XXDECOMPILER_PROTOTYPES_POSIX = 0,  /* ELF and Mach-O. */
+    XXDECOMPILER_PROTOTYPES_WINDOWS = 1 /* PE. */
+} xxdecompiler_prototype_set;
+/* What says which variable arguments a call passes. */
+typedef enum xxdecompiler_format_kind {
+    XXDECOMPILER_FORMAT_NONE = 0,
+    XXDECOMPILER_FORMAT_PRINTF = 1,
+    XXDECOMPILER_FORMAT_SCANF = 2,
+    XXDECOMPILER_FORMAT_WSPRINTF = 3, /* Windows' own: no '*' and no floating conversion. */
+    XXDECOMPILER_FORMAT_OPEN = 4      /* The flags of open(): a mode follows O_CREAT. */
+} xxdecompiler_format_kind;
+typedef struct xxdecompiler_prototype {
+    char name[128];
+    char result;
+    char parameters[XXDECOMPILER_PROTOTYPE_PARAMETERS + 1]; /* The fixed ones. */
+    char convention; /* x86-32: 'c' __cdecl, 's' __stdcall; 0: not stated, __cdecl. */
+    bool variadic;
+    bool does_not_return;
+    bool pointer;                 /* Parsed text: `T (*)(...)`, a call through a pointer. */
+    xxdecompiler_format_kind format;
+    unsigned char format_parameter; /* Counted from 1. */
+    bool format_wide;               /* A wchar_t text. */
+    bool has_address;               /* Parsed text: `@ADDRESS` followed. */
+    char problem[160];              /* Parsed text: room for its message. */
+    uint64_t address;
+} xxdecompiler_prototype;
+/* The machine and the system a prototype is placed for. */
+typedef struct xxdecompiler_prototype_target {
+    xxdecompiler_family family;
+    uint32_t mode;
+    xxdecompiler_source_abi abi;
+    bool windows, apple;
+    bool hard_float; /* ARM_32 and THUMB: floating arguments in VFP registers. */
+} xxdecompiler_prototype_target;
+/* By its exact name, the file format's decoration removed. */
+bool xxdecompiler_prototype_find(xxdecompiler_prototype_set set, const char *name, xxdecompiler_prototype *found);
+/* `double name(int, const char *, ...)`, `int (*)(double)@0x401020`: one C
+ * declaration at *text, which is moved past it. The names of parameters are
+ * optional. __attribute__((format(printf, N, M))) says how a function reads
+ * its variable arguments. NULL, or why it was not understood. */
+const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototype *parsed);
+/* The next declaration of a list (xxdecompiler_options.prototypes): *text is
+ * moved past it. False at the end, and with *problem set, parsed->problem
+ * holding the words, for one that was not understood. */
+bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem);
+/* The machine and the system of a function. */
+void xxdecompiler_prototype_target_of(const xxdecompiler_source_function *function, xxdecompiler_prototype_target *target);
+xxdecompiler_source_type xxdecompiler_prototype_type(char letter, const xxdecompiler_prototype_target *target);
+/* Where the calling convention passes these: the fixed parameters, followed
+ * by variable ones (letters after the default promotions; NULL: none). False
+ * when it is a place this library cannot name. */
+bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const char *variable, const xxdecompiler_prototype_target *target,
+                                  xxdecompiler_source_parameter *parameters, size_t capacity, size_t *count);
+/* The descriptor of a call of it. parameters must outlive callee. */
+bool xxdecompiler_prototype_describe(const xxdecompiler_prototype *prototype, const xxdecompiler_prototype_target *target, uint64_t address,
+                                     xxdecompiler_source_parameter *parameters, size_t capacity, xxdecompiler_source_callee *callee);
+/* A function of the image that only hands its variable arguments to one of the
+ * vprintf family, with a format among its own parameters: its prototype, its
+ * name left empty. image gives the image's code, its machine and its system;
+ * lookup says which prototype the function at an address has (an import, whose
+ * calls the code makes directly). x86-32 and x64 of Windows. */
+typedef bool (*xxdecompiler_prototype_lookup)(void *user, uint64_t address, xxdecompiler_prototype *known);
+bool xxdecompiler_prototype_of_wrapper(const xxdecompiler_source_function *image, uint64_t address, xxdecompiler_prototype_lookup lookup, void *user, xxdecompiler_prototype *found);
+/* Does the body at address read its own variable arguments? image as above; no
+ * where it cannot be told. */
+bool xxdecompiler_prototype_body_is_variadic(const xxdecompiler_source_function *image, uint64_t address);
+/* The variable arguments a constant format asks for: the letters into
+ * arguments. False for text that does not settle it (an unknown conversion,
+ * numbered arguments, no terminator inside size bytes). unit is the size of a
+ * character: 1, 2 or 4. */
+bool xxdecompiler_format_arguments(xxdecompiler_format_kind kind, bool windows, const uint8_t *text, size_t size, unsigned unit,
+                                   char arguments[XXDECOMPILER_PROTOTYPE_ARGUMENTS + 1]);
+#ifdef __cplusplus
+}
+#endif
+#endif

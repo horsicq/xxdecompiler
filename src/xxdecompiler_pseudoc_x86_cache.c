@@ -1,0 +1,161 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#include <xxdecompiler/xxdecompiler_source.h>
+#if !XXDECOMPILER_ENABLE_X86
+xxdecompiler_code_cache *xxdecompiler_code_cache_create(void)
+{
+    return NULL;
+}
+void xxdecompiler_code_cache_free(xxdecompiler_code_cache *c)
+{
+    (void)c;
+}
+#else
+#include "xxdecompiler_x86_decode.h"
+#include "xxdecompiler_pseudoc_x86_cache.h"
+#include <stdlib.h>
+#include <string.h>
+
+#define DECODED_BITS 13u /* Places at first, */
+#define DECODED_MOST 16u /* and at most (17 MB). */
+#define ROOMS 6u
+#define ROOM_SPAN 69632u /* What the largest scan asks for (xxdecompiler_pseudoc_x86_callee.c). */
+
+typedef struct decoded {
+    uint64_t address, segment;
+    uint8_t code[15], size; /* size 0: free. */
+    uint8_t mode;
+    uint32_t length;
+    cdisasm_instruction instruction;
+} decoded;
+struct xxdecompiler_code_cache {
+    decoded *instructions; /* 1 << decoded_bits places; the last one of a place stays. */
+    unsigned decoded_bits;
+    size_t replaced; /* Since the table has this size. */
+    cdisasm_x86_decode_flags flags[3];
+    bool flags_known[3];
+    xdc_x86_body bodies[2];
+    xdc_x86_scan_room rooms[ROOMS]; /* Free ones, states NULL where there is none. */
+};
+
+xxdecompiler_code_cache *xxdecompiler_code_cache_create(void)
+{
+    return (xxdecompiler_code_cache *)calloc(1, sizeof(xxdecompiler_code_cache));
+}
+static void room_free(xdc_x86_scan_room *r)
+{
+    free(r->states);
+    free(r->queue);
+    free(r->touched);
+    free(r->marks);
+    memset(r, 0, sizeof(*r));
+}
+void xxdecompiler_code_cache_free(xxdecompiler_code_cache *c)
+{
+    if (!c) return;
+    free(c->instructions);
+    for (unsigned i = 0; i < 2; i++) xdc_x86_body_clear(c->bodies + i);
+    for (unsigned i = 0; i < ROOMS; i++) room_free(c->rooms + i);
+    free(c);
+}
+static uint32_t decode(unsigned mode, uint64_t segment, const uint8_t *code, size_t size, uint64_t address, const cdisasm_x86_decode_flags *flags, cdisasm_instruction *d)
+{
+    return mode == 16 ? xdc_x86_decode_real(code, size, address, segment, flags, d) : xdc_x86_decode(mode, code, size, address, flags, d);
+}
+static decoded *place(const xdc_x86_cache *c, uint64_t address, uint64_t segment)
+{
+    return c->instructions + (size_t)(((address ^ segment << 7) * UINT64_C(0x9e3779b97f4a7c15)) >> (64 - c->decoded_bits));
+}
+/* Without memory for more the table stays as it is. */
+static void grow(xdc_x86_cache *c)
+{
+    xdc_x86_cache larger = *c;
+    c->replaced = 0;
+    larger.decoded_bits = c->instructions ? c->decoded_bits + 1 : DECODED_BITS;
+    if (larger.decoded_bits > DECODED_MOST) return;
+    larger.instructions = (decoded *)calloc((size_t)1 << larger.decoded_bits, sizeof(*larger.instructions));
+    if (!larger.instructions) return;
+    for (size_t i = 0; c->instructions && i < (size_t)1 << c->decoded_bits; i++)
+        if (c->instructions[i].size) *place(&larger, c->instructions[i].address, c->instructions[i].segment) = c->instructions[i];
+    free(c->instructions);
+    c->instructions = larger.instructions;
+    c->decoded_bits = larger.decoded_bits;
+}
+uint32_t xdc_x86_cached_decode(xdc_x86_cache *c, unsigned mode, uint64_t segment, const uint8_t *code, size_t size, uint64_t address, cdisasm_instruction *d)
+{
+    cdisasm_x86_decode_flags own;
+    const unsigned which = mode == 64 ? 2 : mode == 32 ? 1 : 0;
+    if (mode != 16) segment = 0;
+    if (!c) {
+        if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, mode, &own) != CDISASM_STATUS_OK) return 0;
+        return decode(mode, segment, code, size, address, &own, d);
+    }
+    if (!c->flags_known[which]) {
+        if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, mode, c->flags + which) != CDISASM_STATUS_OK) return 0;
+        c->flags_known[which] = true;
+    }
+    if (!c->instructions) grow(c);
+    if (!c->instructions || !size || size > 15) return decode(mode, segment, code, size, address, c->flags + which, d);
+    decoded *e = place(c, address, segment);
+    if (e->size == size && e->address == address && e->mode == mode && e->segment == segment && !memcmp(e->code, code, size)) {
+        *d = e->instruction;
+        return e->length;
+    }
+    const uint32_t length = decode(mode, segment, code, size, address, c->flags + which, d);
+    if (length && !d->last_error_id) { /* What a failure leaves in *d is not stated. */
+        if (e->size && ++c->replaced > (size_t)1 << (c->decoded_bits - 2)) {
+            grow(c);
+            e = place(c, address, segment);
+        }
+        e->address = address;
+        e->segment = segment;
+        memcpy(e->code, code, size);
+        e->size = (uint8_t)size;
+        e->mode = (uint8_t)mode;
+        e->length = length;
+        e->instruction = *d;
+    }
+    return length;
+}
+void xdc_x86_body_clear(xdc_x86_body *b)
+{
+    free(b->code);
+    free(b->valid);
+    free(b->call_returns);
+    free(b->instructions);
+    free(b->target);
+    memset(b, 0, sizeof(*b));
+}
+xdc_x86_body *xdc_x86_cached_bodies(xdc_x86_cache *c)
+{
+    return c ? c->bodies : NULL;
+}
+bool xdc_x86_scan_take(xdc_x86_cache *c, size_t span, size_t element, xdc_x86_scan_room *out)
+{
+    for (unsigned i = 0; c && i < ROOMS; i++)
+        if (c->rooms[i].states && c->rooms[i].span >= span) {
+            *out = c->rooms[i];
+            memset(c->rooms + i, 0, sizeof(c->rooms[i]));
+            return true;
+        }
+    if (c && span < ROOM_SPAN) span = ROOM_SPAN; /* Serves every later one too. */
+    out->span = span;
+    out->states = calloc(span, element);
+    out->queue = (uint32_t *)malloc((span + 1) * sizeof(*out->queue));
+    out->touched = (uint32_t *)malloc((span + 1) * sizeof(*out->touched));
+    out->marks = (unsigned char *)calloc(span, 1);
+    if (out->states && out->queue && out->touched && out->marks) return true;
+    room_free(out);
+    return false;
+}
+void xdc_x86_scan_give(xdc_x86_cache *c, xdc_x86_scan_room *r, bool clean)
+{
+    for (unsigned i = 0; c && clean && i < ROOMS; i++)
+        if (!c->rooms[i].states) {
+            c->rooms[i] = *r;
+            memset(r, 0, sizeof(*r));
+            return;
+        }
+    room_free(r);
+}
+#endif

@@ -1,0 +1,656 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#include <xxdecompiler/xxdecompiler_prototypes.h>
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "xxdecompiler_prototypes_windows.h"
+
+/* Functions of the C library, POSIX and the Linux and Darwin runtimes, in
+ * strcmp order. None that may come back twice (setjmp, vfork), and none that
+ * takes or returns a structure by value. */
+static const char *const posix_functions[] = {
+    "_Exit c!:i", "__assert_fail c!:ppup", "__assert_rtn c!:ppip", "__bzero cv:pz", "__ctype_b_loc cp:", "__ctype_get_mb_cur_max cz:", "__ctype_tolower_loc cp:",
+    "__ctype_toupper_loc cp:", "__cxa_atexit ci:ppp", "__cxa_finalize cv:p", "__errno_location cp:", "__error cp:", "__fdelt_chk cl:l", "__fgets_chk cp:pzip",
+    "__fprintf_chk ci:pip.P3", "__fread_chk cz:pzzzp", "__fwprintf_chk ci:pip.W3", "__isoc23_fscanf ci:pp.S2", "__isoc23_scanf ci:p.S1", "__isoc23_sscanf ci:pp.S2",
+    "__isoc23_strtol cl:ppi", "__isoc23_strtoll cq:ppi", "__isoc23_strtoul cL:ppi", "__isoc23_strtoull cQ:ppi", "__isoc99_fscanf ci:pp.S2", "__isoc99_scanf ci:p.S1",
+    "__isoc99_sscanf ci:pp.S2", "__isoc99_vfscanf ci:ppp", "__isoc99_vscanf ci:pp", "__isoc99_vsscanf ci:ppp", "__longjmp_chk c!:pi", "__maskrune ci:iL", "__memcpy_chk cp:ppzz",
+    "__memmove_chk cp:ppzz", "__memset_chk cp:pizz", "__printf_chk ci:ip.P2", "__read_chk cn:ipzz", "__snprintf_chk ci:pzizp.P5", "__sprintf_chk ci:pizp.P4",
+    "__stack_chk_fail c!:", "__stpcpy_chk cp:ppz", "__strcat_chk cp:ppz", "__strcpy_chk cp:ppz", "__strncat_chk cp:ppzz", "__strncpy_chk cp:ppzz", "__strtok_r cp:ppp",
+    "__syslog_chk cv:iip.P3", "__tolower ci:i", "__toupper ci:i", "__vfprintf_chk ci:pipp", "__vprintf_chk ci:ipp", "__vsnprintf_chk ci:pzizpp", "__vsprintf_chk ci:pizpp",
+    "_exit c!:i", "abort c!:", "abs ci:i", "accept ci:ipp", "access ci:pi", "acos cd:d", "acosf cf:f", "acosh cd:d", "alarm cu:u", "asctime cp:p", "asin cd:d", "asinf cf:f",
+    "asinh cd:d", "asprintf ci:pp.P2", "atan cd:d", "atan2 cd:dd", "atan2f cf:ff", "atanf cf:f", "atanh cd:d", "atexit ci:p", "atof cd:p", "atoi ci:p", "atol cl:p", "atoll cq:p",
+    "basename cp:p", "bcmp ci:ppz", "bcopy cv:ppz", "bind ci:ipu", "bsearch cp:ppzzp", "bzero cv:pz", "calloc cp:zz", "cbrt cd:d", "ceil cd:d", "ceilf cf:f", "chdir ci:p",
+    "chmod ci:pu", "chown ci:puu", "clearerr cv:p", "clock cl:", "close ci:i", "closedir ci:p", "connect ci:ipu", "copysign cd:dd", "copysignf cf:ff", "cos cd:d", "cosf cf:f",
+    "cosh cd:d", "coshf cf:f", "ctime cp:p", "difftime cd:ll", "dirname cp:p", "dlclose ci:p", "dlerror cp:", "dlopen cp:pi", "dlsym cp:pp", "dprintf ci:ip.P2", "dup ci:i",
+    "dup2 ci:ii", "endpwent cv:", "erf cd:d", "err c!:ip.P2", "errx c!:ip.P2", "execv ci:pp", "execve ci:ppp", "execvp ci:pp", "exit c!:i", "exp cd:d", "exp2 cd:d", "expf cf:f",
+    "expm1 cd:d", "fabs cd:d", "fabsf cf:f", "fchdir ci:i", "fchmod ci:iu", "fclose ci:p", "fdopen cp:ip", "feof ci:p", "ferror ci:p", "fflush ci:p", "fgetc ci:p", "fgets cp:pip",
+    "fgetwc cu:p", "fgetws cp:pip", "fileno ci:p", "flock ci:ii", "floor cd:d", "floorf cf:f", "fmax cd:dd", "fmaxf cf:ff", "fmin cd:dd", "fminf cf:ff", "fmod cd:dd",
+    "fmodf cf:ff", "fopen cp:pp", "fork ci:", "fprintf ci:pp.P2", "fputc ci:ip", "fputs ci:pp", "fputwc cu:wp", "fputws ci:pp", "fread cz:pzzp", "free cv:p", "freeaddrinfo cv:p",
+    "freopen cp:ppp", "frexp cd:dp", "fscanf ci:pp.S2", "fseek ci:pli", "fstat ci:ip", "fsync ci:i", "ftell cl:p", "ftruncate ci:il", "fwprintf ci:pp.W2", "fwrite cz:pzzp",
+    "gai_strerror cp:i", "getaddrinfo ci:pppp", "getc ci:p", "getchar ci:", "getcwd cp:pz", "getegid cu:", "getenv cp:p", "geteuid cu:", "getgid cu:", "gethostbyname cp:p",
+    "gethostname ci:pz", "getline cn:ppp", "getopt ci:ipp", "getopt_long ci:ipppp", "getpagesize ci:", "getpeername ci:ipp", "getpgrp ci:", "getpid ci:", "getppid ci:",
+    "getpwnam cp:p", "getpwuid cp:u", "getrlimit ci:ip", "getrusage ci:ip", "gets cp:p", "getsockname ci:ipp", "getsockopt ci:iiipp", "gettimeofday ci:pp", "getuid cu:",
+    "gmtime cp:p", "gmtime_r cp:pp", "hypot cd:dd", "inet_addr cu:p", "inet_ntop cp:ippu", "inet_pton ci:ipp", "isalnum ci:i", "isalpha ci:i", "isascii ci:i", "isatty ci:i",
+    "iscntrl ci:i", "isdigit ci:i", "isgraph ci:i", "islower ci:i", "isprint ci:i", "ispunct ci:i", "isspace ci:i", "isupper ci:i", "iswalpha ci:u", "iswdigit ci:u",
+    "iswspace ci:u", "isxdigit ci:i", "kill ci:ii", "labs cl:l", "ldexp cd:di", "link ci:pp", "listen ci:ii", "llabs cq:q", "localtime cp:p", "localtime_r cp:pp", "log cd:d",
+    "log10 cd:d", "log10f cf:f", "log1p cd:d", "log2 cd:d", "logf cf:f", "longjmp c!:pi", "lrint cl:d", "lround cl:d", "lseek cl:ili", "lstat ci:pp", "malloc cp:z", "mblen ci:pz",
+    "mbrtowc cz:ppzp", "mbstowcs cz:ppz", "mbtowc ci:ppz", "memalign cp:zz", "memccpy cp:ppiz", "memchr cp:piz", "memcmp ci:ppz", "memcpy cp:ppz", "memmem cp:pzpz",
+    "memmove cp:ppz", "mempcpy cp:ppz", "memrchr cp:piz", "memset cp:piz", "mkdir ci:pu", "mkstemp ci:p", "mktime cl:p", "mmap cp:pziiil", "modf cd:dp", "modff cf:fp",
+    "mprotect ci:pzi", "munmap ci:pz", "nanosleep ci:pp", "nearbyint cd:d", "open ci:pi.O2", "open64 ci:pi.O2", "opendir cp:p", "pause ci:", "pclose ci:p", "perror cv:p", "pipe ci:p", "poll ci:pLi", "popen cp:pp",
+    "posix_memalign ci:pzz", "pow cd:dd", "powf cf:ff", "printf ci:p.P1", "pthread_attr_destroy ci:p", "pthread_attr_init ci:p", "pthread_cond_broadcast ci:p",
+    "pthread_cond_destroy ci:p", "pthread_cond_init ci:pp", "pthread_cond_signal ci:p", "pthread_cond_wait ci:pp", "pthread_create ci:pppp", "pthread_exit c!:p",
+    "pthread_join ci:Lp", "pthread_mutex_destroy ci:p", "pthread_mutex_init ci:pp", "pthread_mutex_lock ci:p", "pthread_mutex_trylock ci:p", "pthread_mutex_unlock ci:p",
+    "pthread_once ci:pp", "pthread_self cL:", "putc ci:ip", "putchar ci:i", "putenv ci:p", "puts ci:p", "putwchar cu:w", "qsort cv:pzzp", "raise ci:i", "rand ci:", "rand_r ci:p",
+    "random cl:", "read cn:ipz", "readdir cp:p", "readlink cn:ppz", "realloc cp:pz", "reallocarray cp:pzz", "realpath cp:pp", "recv cn:ipzi", "recvfrom cn:ipzipp",
+    "regcomp ci:ppi", "regexec ci:ppzpi", "regfree cv:p", "remove ci:p", "rename ci:pp", "rewind cv:p", "rint cd:d", "rmdir ci:p", "round cd:d", "roundf cf:f", "scanf ci:p.S1",
+    "select ci:ipppp", "send cn:ipzi", "sendto cn:ipzipu", "setbuf cv:pp", "setenv ci:ppi", "setgid ci:u", "setlocale cp:ip", "setpgid ci:ii", "setrlimit ci:ip", "setsid ci:",
+    "setsockopt ci:iiipu", "setuid ci:u", "setvbuf ci:ppiz", "shutdown ci:ii", "sigaction ci:ipp", "sigaddset ci:pi", "sigemptyset ci:p", "sigfillset ci:p", "signal cp:ip",
+    "sigprocmask ci:ipp", "sin cd:d", "sincos cv:dpp", "sinf cf:f", "sinh cd:d", "sinhf cf:f", "sleep cu:u", "snprintf ci:pzp.P3", "socket ci:iii", "socketpair ci:iiip",
+    "sprintf ci:pp.P2", "sqrt cd:d", "sqrtf cf:f", "srand cv:u", "srandom cv:u", "sscanf ci:pp.S2", "stat ci:pp", "stpcpy cp:pp", "stpncpy cp:ppz", "strcasecmp ci:pp",
+    "strcasestr cp:pp", "strcat cp:pp", "strchr cp:pi", "strchrnul cp:pi", "strcmp ci:pp", "strcoll ci:pp", "strcpy cp:pp", "strcspn cz:pp", "strdup cp:p", "strerror cp:i",
+    "strftime cz:pzpp", "strlcat cz:ppz", "strlcpy cz:ppz", "strlen cz:p", "strncasecmp ci:ppz", "strncat cp:ppz", "strncmp ci:ppz", "strncpy cp:ppz", "strndup cp:pz",
+    "strnlen cz:pz", "strpbrk cp:pp", "strrchr cp:pi", "strsep cp:pp", "strsignal cp:i", "strspn cz:pp", "strstr cp:pp", "strtod cd:pp", "strtof cf:pp", "strtok cp:pp",
+    "strtok_r cp:ppp", "strtol cl:ppi", "strtoll cq:ppi", "strtoul cL:ppi", "strtoull cQ:ppi", "strxfrm cz:ppz", "swprintf ci:pzp.W3", "symlink ci:pp", "sysconf cl:i",
+    "syslog cv:ip.P2", "system ci:p", "tan cd:d", "tanf cf:f", "tanh cd:d", "tanhf cf:f", "time cl:p", "times cl:p", "tmpfile cp:", "toascii ci:i", "tolower ci:i", "toupper ci:i",
+    "towlower cu:u", "towupper cu:u", "trunc cd:d", "truncate ci:pl", "truncf cf:f", "umask cu:u", "uname ci:p", "ungetc ci:ip", "unlink ci:p", "unsetenv ci:p", "usleep ci:u",
+    "utime ci:pp", "utimes ci:pp", "vasprintf ci:ppp", "vfprintf ci:ppp", "vprintf ci:pp", "vsnprintf ci:pzpp", "vsprintf ci:ppp", "vsscanf ci:ppp", "wait ci:p", "waitpid ci:ipi",
+    "warn cv:p.P1", "warnx cv:p.P1", "wcscat cp:pp", "wcschr cp:pw", "wcscmp ci:pp", "wcscpy cp:pp", "wcslen cz:p", "wcsncmp ci:ppz", "wcsncpy cp:ppz", "wcsrchr cp:pw",
+    "wcsstr cp:pp", "wcstombs cz:ppz", "wctomb ci:pw", "wmemcpy cp:ppz", "wmemset cp:pwz", "wprintf ci:p.W1", "write cn:ipz",
+};
+
+/* Of a table row "name ct:tt.FN": c the x86-32 convention, t the letters, F
+ * what reads the variable arguments (P printf, W wprintf, U wsprintfA,
+ * V wsprintfW, S scanf, T wscanf, O open) and N which parameter it is. */
+static bool row_read(const char *row, xxdecompiler_prototype *found)
+{
+    const char *at = strchr(row, ' ');
+    size_t count = 0;
+    memset(found, 0, sizeof(*found));
+    if (!at || (size_t)(at - row) >= sizeof(found->name)) return false;
+    memcpy(found->name, row, (size_t)(at - row));
+    found->convention = at[1];
+    found->does_not_return = at[2] == '!';
+    found->result = at[2] == '!' ? 'v' : at[2];
+    for (at += 4; *at && *at != '.'; ++at) {
+        if (count == XXDECOMPILER_PROTOTYPE_PARAMETERS) return false;
+        found->parameters[count++] = *at;
+    }
+    if (*at == '.') {
+        const char kind = at[1];
+        found->variadic = true;
+        found->format = kind == 'P' || kind == 'W' ? XXDECOMPILER_FORMAT_PRINTF : kind == 'S' || kind == 'T' ? XXDECOMPILER_FORMAT_SCANF
+                        : kind == 'U' || kind == 'V' ? XXDECOMPILER_FORMAT_WSPRINTF : kind == 'O' ? XXDECOMPILER_FORMAT_OPEN : XXDECOMPILER_FORMAT_NONE;
+        found->format_wide = kind == 'W' || kind == 'T' || kind == 'V';
+        if (kind) found->format_parameter = (unsigned char)(at[2] - '0');
+    }
+    return true;
+}
+bool xxdecompiler_prototype_find(xxdecompiler_prototype_set set, const char *name, xxdecompiler_prototype *found)
+{
+    const char *const *rows = set == XXDECOMPILER_PROTOTYPES_WINDOWS ? windows_functions : posix_functions;
+    size_t low = 0, high = set == XXDECOMPILER_PROTOTYPES_WINDOWS ? sizeof(windows_functions) / sizeof(*windows_functions) : sizeof(posix_functions) / sizeof(*posix_functions);
+    const size_t length = name ? strlen(name) : 0;
+    while (length && low < high) {
+        const size_t middle = low + (high - low) / 2;
+        int order = strncmp(name, rows[middle], length);
+        if (!order) order = rows[middle][length] == ' ' ? 0 : -1;
+        if (!order) return row_read(rows[middle], found);
+        if (order < 0) high = middle;
+        else low = middle + 1;
+    }
+    return false;
+}
+
+/* ---- Types and places ---------------------------------------------------- */
+
+xxdecompiler_source_type xxdecompiler_prototype_type(char letter, const xxdecompiler_prototype_target *target)
+{
+    const bool wide = target->family == XXDECOMPILER_FAMILY_X86 ? target->mode == XXDECOMPILER_X86_64 : target->mode == 64;
+    const bool long_wide = wide && !target->windows;
+    xxdecompiler_source_type t = {0};
+    switch (letter) {
+        case 'b': t.kind = XXDECOMPILER_TYPE_I1; break;
+        case 'B': t.kind = XXDECOMPILER_TYPE_U1; break;
+        case 'h': t.kind = XXDECOMPILER_TYPE_I2; break;
+        case 'H': t.kind = XXDECOMPILER_TYPE_U2; break;
+        case 'w': t.kind = target->windows ? XXDECOMPILER_TYPE_U2 : XXDECOMPILER_TYPE_I4; break;
+        case 'i': t.kind = XXDECOMPILER_TYPE_I4; break;
+        case 'u': t.kind = XXDECOMPILER_TYPE_U4; break;
+        case 'l': t.kind = long_wide ? XXDECOMPILER_TYPE_I8 : XXDECOMPILER_TYPE_I4; break;
+        case 'L': t.kind = long_wide ? XXDECOMPILER_TYPE_U8 : XXDECOMPILER_TYPE_U4; break;
+        case 'n': t.kind = wide ? XXDECOMPILER_TYPE_I8 : XXDECOMPILER_TYPE_I4; break;
+        case 'z': t.kind = wide ? XXDECOMPILER_TYPE_U8 : XXDECOMPILER_TYPE_U4; break;
+        case 'q': t.kind = XXDECOMPILER_TYPE_I8; break;
+        case 'Q': t.kind = XXDECOMPILER_TYPE_U8; break;
+        case 'f': t.kind = XXDECOMPILER_TYPE_F4; break;
+        case 'd': t.kind = XXDECOMPILER_TYPE_F8; break;
+        case 'p': t.is_pointer = true, t.pointee_kind = XXDECOMPILER_TYPE_VOID; break;
+        default: break;
+    }
+    return t;
+}
+static bool eight_bytes(xxdecompiler_source_type t)
+{
+    return !t.is_pointer && (t.kind == XXDECOMPILER_TYPE_I8 || t.kind == XXDECOMPILER_TYPE_U8 || t.kind == XXDECOMPILER_TYPE_F8);
+}
+bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const char *variable, const xxdecompiler_prototype_target *target,
+                                  xxdecompiler_source_parameter *parameters, size_t capacity, size_t *count)
+{
+    static const unsigned sysv[6] = {7, 6, 2, 1, 8, 9}, microsoft[4] = {1, 2, 8, 9};
+    const bool x86 = target->family == XXDECOMPILER_FAMILY_X86, arm = target->family == XXDECOMPILER_FAMILY_ARM, riscv = target->family == XXDECOMPILER_FAMILY_RISCV;
+    const bool x64 = x86 && target->mode == XXDECOMPILER_X86_64, x32 = x86 && target->mode == XXDECOMPILER_X86_32;
+    const bool a64 = arm && target->mode == XXDECOMPILER_ARM_64, a32 = arm && !a64, rv64 = riscv && target->mode == 64;
+    const bool win64 = x64 && target->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
+    const size_t fixed = strlen(prototype->parameters), total = fixed + (variable ? strlen(variable) : 0);
+    unsigned integers = 0, floats = 0, slots = 0;
+    uint32_t vfp = 0;
+    if (total > capacity || (!x64 && !x32 && !arm && !rv64)) return false;
+    for (size_t i = 0; i < total; ++i) {
+        const char letter = i < fixed ? prototype->parameters[i] : variable[i - fixed];
+        const xxdecompiler_source_type type = xxdecompiler_prototype_type(letter, target);
+        const bool floating = letter == 'd' || letter == 'f', eight = eight_bytes(type);
+        unsigned at;
+        if (x32) at = XXDECOMPILER_SOURCE_X64_STACK0 + slots, slots += eight ? 2 : 1;
+        else if (win64) at = i >= 4 ? XXDECOMPILER_SOURCE_X64_STACK0 + (unsigned)i : floating ? XXDECOMPILER_SOURCE_X64_XMM0 + (unsigned)i : microsoft[i];
+        else if (x64) at = floating ? floats < 8 ? XXDECOMPILER_SOURCE_X64_XMM0 + floats++ : XXDECOMPILER_SOURCE_X64_STACK0 + slots++
+                                    : integers < 6 ? sysv[integers++] : XXDECOMPILER_SOURCE_X64_STACK0 + slots++;
+        else if (a64) {
+            /* Apple puts every variable argument on the stack, one word each,
+             * and packs the fixed ones there; Windows gives a variadic
+             * function no floating register. */
+            if (target->apple && i >= fixed) at = XXDECOMPILER_SOURCE_X64_STACK0 + slots++;
+            else if (floating && !(target->windows && prototype->variadic)) {
+                if (floats == 8 && target->apple) return false;
+                at = floats < 8 ? XXDECOMPILER_SOURCE_X64_XMM0 + floats++ : XXDECOMPILER_SOURCE_X64_STACK0 + slots++;
+            } else if (integers < 8) at = integers++;
+            else if (target->apple) return false;
+            else at = XXDECOMPILER_SOURCE_X64_STACK0 + slots++;
+        } else if (rv64) {
+            if (floating && i < fixed && !prototype->variadic && floats < 8) at = XXDECOMPILER_SOURCE_X64_XMM0 + floats++;
+            else if (integers < 8 && !(floating && i < fixed)) at = integers++;
+            else return false;
+        } else if (a32) {
+            if (floating && target->hard_float && !prototype->variadic) {
+                const unsigned width = letter == 'd' ? 2 : 1, mask = width == 2 ? 3 : 1;
+                for (at = 0; at < 16 && (vfp >> at & mask); at += width) {
+                }
+                if (at >= 16) return false;
+                vfp |= mask << at;
+                at += XXDECOMPILER_SOURCE_X64_XMM0;
+            } else if (floating || eight) return false; /* A pair of registers. */
+            else at = integers < 4 ? integers++ : XXDECOMPILER_SOURCE_X64_STACK0 + slots++;
+        } else return false;
+        if (at > XXDECOMPILER_SOURCE_X64_STACK15 || slots > 16) return false;
+        memset(parameters + i, 0, sizeof(parameters[i]));
+        parameters[i].register_index = at;
+        parameters[i].type = type;
+    }
+    *count = total;
+    return true;
+}
+bool xxdecompiler_prototype_describe(const xxdecompiler_prototype *prototype, const xxdecompiler_prototype_target *target, uint64_t address,
+                                     xxdecompiler_source_parameter *parameters, size_t capacity, xxdecompiler_source_callee *callee)
+{
+    const bool x86 = target->family == XXDECOMPILER_FAMILY_X86, arm = target->family == XXDECOMPILER_FAMILY_ARM;
+    size_t count = 0;
+    memset(callee, 0, sizeof(*callee));
+    if (!xxdecompiler_prototype_place(prototype, NULL, target, parameters, capacity, &count)) return false;
+    /* RISC-V gives back a floating result in fa0, ARM's soft convention in R0. */
+    if (arm && target->mode != XXDECOMPILER_ARM_64 && !target->hard_float && (prototype->result == 'd' || prototype->result == 'f')) return false;
+    callee->address = address;
+    callee->name = prototype->name;
+    callee->parameters = count ? parameters : NULL;
+    callee->parameter_count = count;
+    callee->return_type = xxdecompiler_prototype_type(prototype->result, target);
+    callee->does_not_return = prototype->does_not_return;
+    callee->variadic = prototype->variadic;
+    callee->format = prototype->format;
+    callee->format_parameter = prototype->format_parameter;
+    callee->format_wide = prototype->format_wide;
+    callee->clobbered_registers = !x86 ? arm ? target->mode == XXDECOMPILER_ARM_64 ? UINT64_C(0x4007ffff) : UINT64_C(0x500f) : UINT64_C(0x4000feff)
+                                  : target->mode == XXDECOMPILER_X86_32 ? UINT64_C(7)
+                                  : target->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? UINT64_C(0xf07) : UINT64_C(0xfc7);
+    callee->memory_effects = XXDECOMPILER_SOURCE_MEMORY_READ | XXDECOMPILER_SOURCE_MEMORY_WRITE | XXDECOMPILER_SOURCE_MEMORY_UNKNOWN;
+    if (x86 && target->mode == XXDECOMPILER_X86_32 && prototype->convention == 's' && !prototype->variadic)
+        for (size_t i = 0; i < count; ++i) callee->stack_pop += eight_bytes(parameters[i].type) ? 8 : 4;
+    return true;
+}
+
+/* ---- Formats ------------------------------------------------------------- */
+
+static uint32_t unit_at(const uint8_t *text, size_t size, unsigned unit, size_t index)
+{
+    uint32_t c = 0;
+    if (size / unit <= index) return UINT32_MAX;
+    for (unsigned i = 0; i < unit; ++i) c |= (uint32_t)text[index * unit + i] << (8 * i);
+    return c;
+}
+bool xxdecompiler_format_arguments(xxdecompiler_format_kind kind, bool windows, const uint8_t *text, size_t size, unsigned unit,
+                                   char arguments[XXDECOMPILER_PROTOTYPE_ARGUMENTS + 1])
+{
+    const bool scan = kind == XXDECOMPILER_FORMAT_SCANF, small = kind == XXDECOMPILER_FORMAT_WSPRINTF;
+    size_t count = 0, at = 0;
+    arguments[0] = 0;
+#define NEXT unit_at(text, size, unit, at)
+#define TAKE(letter) do { if (count == XXDECOMPILER_PROTOTYPE_ARGUMENTS) return false; arguments[count++] = (letter); arguments[count] = 0; } while (0)
+    if ((unit != 1 && unit != 2 && unit != 4) || (kind != XXDECOMPILER_FORMAT_PRINTF && !scan && !small)) return false;
+    for (;;) {
+        uint32_t c = NEXT;
+        char width = 0; /* 'q' 64-bit, 'z' of a pointer, 'l' long, 'i' int. */
+        bool skipped = false;
+        if (c == UINT32_MAX) return false; /* No terminator. */
+        ++at;
+        if (!c) return true;
+        if (c != '%') continue;
+        if (NEXT == '%') {
+            ++at;
+            continue;
+        }
+        if (scan && NEXT == '*') skipped = true, ++at;
+        while (!scan && (NEXT == '-' || NEXT == '+' || NEXT == ' ' || NEXT == '#' || NEXT == '0' || (NEXT == '\'' && !windows))) ++at;
+        if (!scan && NEXT == '*') {
+            if (small) return false;
+            ++at;
+            TAKE('i');
+        } else while (NEXT >= '0' && NEXT <= '9') ++at;
+        if (NEXT == '$') return false; /* Numbered arguments. */
+        if (!scan && NEXT == '.') {
+            ++at;
+            if (NEXT == '*') {
+                if (small) return false;
+                ++at;
+                TAKE('i');
+            } else while (NEXT >= '0' && NEXT <= '9') ++at;
+        }
+        for (bool more = true; more;) {
+            c = NEXT;
+            if (c == 'h') ++at;
+            else if (c == 'l') {
+                ++at;
+                if (NEXT == 'l') ++at, width = 'q';
+                else width = 'l';
+                more = false;
+            } else if (c == 'j') ++at, width = 'q', more = false;
+            else if (c == 'z' || c == 't') ++at, width = 'z', more = false;
+            else if (c == 'q' && !windows) ++at, width = 'q', more = false;
+            else if (c == 'w' && windows) ++at, more = false; /* A wide character or string. */
+            else if (c == 'I' && windows) {
+                ++at;
+                width = 'z';
+                if (NEXT == '6' && unit_at(text, size, unit, at + 1) == '4') at += 2, width = 'q';
+                else if (NEXT == '3' && unit_at(text, size, unit, at + 1) == '2') at += 2, width = 'i';
+                more = false;
+            } else more = false;
+        }
+        if (scan && NEXT == 'L') ++at;
+        c = NEXT;
+        ++at;
+        if (scan) {
+            if (c == '[') {
+                /* The set: a ']' that comes first is a member of it. */
+                if (NEXT == '^') ++at;
+                if (NEXT == ']') ++at;
+                while (NEXT != ']') {
+                    if (NEXT == UINT32_MAX || !NEXT) return false;
+                    ++at;
+                }
+                ++at;
+            } else if (c >= 128 || !c || !strchr("diouxXeEfFgGaAcsCSpn", (int)c)) return false;
+            if (!skipped) TAKE('p');
+            continue;
+        }
+        switch (c) {
+            case 'd':
+            case 'i': TAKE(width == 'q' ? 'q' : width == 'z' ? 'n' : width == 'l' ? 'l' : 'i'); break;
+            case 'o':
+            case 'u':
+            case 'x':
+            case 'X': TAKE(width == 'q' ? 'Q' : width == 'z' ? 'z' : width == 'l' ? 'L' : 'u'); break;
+            case 'c':
+            case 'C': TAKE('i'); break; /* wint_t is no wider. */
+            case 's':
+            case 'S':
+            case 'p': TAKE('p'); break;
+            case 'n':
+                if (small) return false;
+                TAKE('p');
+                break;
+            case 'Z':
+                if (!windows) return false;
+                TAKE('p');
+                break;
+            case 'e':
+            case 'E':
+            case 'f':
+            case 'F':
+            case 'g':
+            case 'G':
+            case 'a':
+            case 'A':
+                if (small || width == 'q' || width == 'z') return false;
+                TAKE('d');
+                break;
+            case 'm':
+                if (windows) return false;
+                break;
+            default: return false; /* 'L' as well: a long double. */
+        }
+    }
+#undef NEXT
+#undef TAKE
+}
+
+/* ---- C text -------------------------------------------------------------- */
+
+typedef struct reader {
+    const char *at;
+    const char *error;
+} reader;
+static void blanks(reader *r)
+{
+    while (*r->at == ' ' || *r->at == '\t' || *r->at == '\r' || *r->at == '\n') ++r->at;
+}
+static bool symbol(reader *r, char c)
+{
+    blanks(r);
+    if (*r->at != c) return false;
+    ++r->at;
+    return true;
+}
+static bool identifier(reader *r, char word[128])
+{
+    size_t n = 0;
+    blanks(r);
+    if (!isalpha((unsigned char)*r->at) && *r->at != '_') return false;
+    while (isalnum((unsigned char)r->at[n]) || r->at[n] == '_') ++n;
+    if (n >= 128) return false;
+    memcpy(word, r->at, n);
+    word[n] = 0;
+    r->at += n;
+    return true;
+}
+static bool among(const char *word, const char *list)
+{
+    const size_t n = strlen(word);
+    for (const char *at = list; (at = strstr(at, word)) != NULL; at += n)
+        if ((at == list || at[-1] == ' ') && (at[n] == ' ' || !at[n])) return true;
+    return false;
+}
+/* An attribute after `__attribute__` or `__declspec`, its brackets included. */
+static bool attribute(reader *r, xxdecompiler_prototype *p)
+{
+    int depth = 0;
+    char word[128];
+    if (!symbol(r, '(')) return false;
+    for (depth = 1; depth;) {
+        if (identifier(r, word)) {
+            if (!strcmp(word, "noreturn") || !strcmp(word, "__noreturn__")) p->does_not_return = true;
+            else if (!strcmp(word, "format") || !strcmp(word, "__format__")) {
+                char kind[128];
+                if (!symbol(r, '(') || !identifier(r, kind) || !symbol(r, ',')) return false;
+                p->format = among(kind, "printf __printf__ gnu_printf ms_printf wprintf") ? XXDECOMPILER_FORMAT_PRINTF : among(kind, "scanf __scanf__ gnu_scanf ms_scanf wscanf") ? XXDECOMPILER_FORMAT_SCANF : XXDECOMPILER_FORMAT_NONE;
+                p->format_wide = kind[0] == 'w';
+                p->format_parameter = (unsigned char)strtoul(r->at, (char **)&r->at, 10);
+                if (symbol(r, ',')) (void)strtoul(r->at, (char **)&r->at, 10);
+                if (!symbol(r, ')')) return false;
+            }
+        } else if (symbol(r, '(')) ++depth;
+        else if (symbol(r, ')')) --depth;
+        else if (!*r->at) return false;
+        else ++r->at;
+    }
+    return true;
+}
+/* The conventions and attributes that may stand before a declarator. */
+static bool decoration(reader *r, const char *word, xxdecompiler_prototype *p)
+{
+    if (among(word, "__stdcall _stdcall WINAPI CALLBACK APIENTRY PASCAL NTAPI WSAAPI")) p->convention = 's';
+    else if (among(word, "__cdecl _cdecl cdecl WINAPIV CDECL")) p->convention = 'c';
+    else if (among(word, "_Noreturn __noreturn noreturn")) p->does_not_return = true;
+    else if (!strcmp(word, "__attribute__") || !strcmp(word, "__declspec")) {
+        if (!attribute(r, p)) r->error = "an attribute that does not end";
+    } else if (among(word, "__fastcall _fastcall __vectorcall __thiscall __watcall __pascal")) r->error = "only __cdecl and __stdcall can be stated";
+    else return false;
+    return true;
+}
+/* The letter of a type name, 0 for one that is not known. */
+static char named_type(const char *word)
+{
+    static const struct {
+        char letter;
+        const char *names;
+    } types[] = {
+        {'v', "VOID"},
+        {'b', "int8_t INT8 CCHAR"},
+        {'B', "uint8_t bool _Bool BYTE UCHAR BOOLEAN UINT8"},
+        {'h', "int16_t SHORT INT16 VARIANT_BOOL"},
+        {'H', "uint16_t WORD USHORT UINT16 ATOM LANGID char16_t"},
+        {'w', "wchar_t WCHAR OLECHAR"},
+        {'i', "int32_t BOOL INT INT32 LONG32 pid_t"},
+        {'u', "uint32_t UINT UINT32 ULONG32 DWORD32 COLORREF LCID uid_t gid_t mode_t socklen_t useconds_t char32_t"},
+        {'l', "LONG HRESULT NTSTATUS LSTATUS SCODE clock_t off_t"},
+        {'L', "ULONG DWORD LCTYPE ACCESS_MASK"},
+        {'q', "int64_t LONGLONG INT64 LONG64 intmax_t __int64"},
+        {'Q', "uint64_t ULONGLONG UINT64 ULONG64 DWORD64 DWORDLONG uintmax_t"},
+        {'n', "ssize_t ptrdiff_t intptr_t INT_PTR LONG_PTR SSIZE_T LRESULT LPARAM time_t"},
+        {'z', "size_t uintptr_t UINT_PTR ULONG_PTR DWORD_PTR SIZE_T WPARAM SOCKET"},
+        {'d', "DOUBLE"},
+        {'f', "FLOAT"},
+        {'p', "HANDLE HWND HMODULE HINSTANCE HDC HKEY HICON HCURSOR HMENU HBRUSH HPEN HFONT HBITMAP HGDIOBJ HGLOBAL HLOCAL HRSRC HHOOK HDROP HACCEL HPALETTE HRGN HMONITOR SC_HANDLE HDESK HWINSTA PVOID LPVOID "
+              "LPCVOID LPSTR LPCSTR PSTR PCSTR LPWSTR LPCWSTR PWSTR PCWSTR LPTSTR LPCTSTR BSTR LPDWORD PDWORD LPBOOL PBOOL LPBYTE PBYTE LPWORD PWORD LPINT PINT LPLONG PLONG PULONG PHANDLE LPHANDLE PHKEY FARPROC "
+              "WNDPROC DLGPROC LPUNKNOWN LPMSG LPRECT LPOVERLAPPED LPSECURITY_ATTRIBUTES va_list __builtin_va_list"},
+    };
+    for (size_t i = 0; i < sizeof(types) / sizeof(*types); ++i)
+        if (among(word, types[i].names)) return types[i].letter;
+    return 0;
+}
+/* The specifiers and stars of a type: its letter. *unknown is the name of one
+ * that is only usable behind a pointer. */
+static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *decorated)
+{
+    unsigned longs = 0, shorts = 0, chars = 0, ints = 0, unsigneds = 0, signeds = 0, named = 0;
+    char letter = 0;
+    unknown[0] = 0;
+    for (;;) {
+        char word[128];
+        const char *const before = r->at;
+        if (!identifier(r, word)) break;
+        if (among(word, "const volatile restrict __restrict __restrict__ register extern static IN OUT CONST")) continue;
+        if (!strcmp(word, "unsigned")) ++unsigneds;
+        else if (!strcmp(word, "signed")) ++signeds;
+        else if (!strcmp(word, "long")) ++longs;
+        else if (!strcmp(word, "short")) ++shorts;
+        else if (!strcmp(word, "char")) ++chars;
+        else if (!strcmp(word, "int")) ++ints;
+        else if (among(word, "void float double") && !named && !(unsigneds + signeds + shorts + chars + ints)) letter = word[0], ++named;
+        else if (among(word, "struct union enum") && !named) {
+            if (!identifier(r, unknown)) {
+                r->error = "a structure without a name";
+                return 0;
+            }
+            letter = !strcmp(word, "enum") ? 'i' : 0;
+            if (letter) unknown[0] = 0;
+            ++named;
+        } else if (decoration(r, word, decorated)) {
+            if (r->error) return 0;
+        } else if (named || longs + shorts + chars + ints + unsigneds + signeds) {
+            r->at = before; /* The declared name. */
+            break;
+        } else {
+            letter = named_type(word);
+            if (!letter) snprintf(unknown, 128, "%s", word);
+            ++named;
+        }
+    }
+    if (named > 1 || (named && (letter == 'd' ? longs > 0 || unsigneds + signeds + shorts + chars + ints : longs + unsigneds + signeds + shorts + chars + ints))) {
+        r->error = letter == 'd' ? "long double is not supported" : "a type that is not understood";
+        return 0;
+    }
+    if (!named) {
+        if (!(longs + shorts + chars + ints + unsigneds + signeds) || longs > 2 || shorts > 1 || chars > 1 || ints > 1 || unsigneds + signeds > 1 || (chars && longs + shorts + ints) || (longs && shorts)) {
+            r->error = "a type is missing";
+            return 0;
+        }
+        letter = chars ? unsigneds ? 'B' : 'b' : shorts ? unsigneds ? 'H' : 'h' : longs == 2 ? unsigneds ? 'Q' : 'q' : longs ? unsigneds ? 'L' : 'l' : unsigneds ? 'u' : 'i';
+    }
+    while (symbol(r, '*')) {
+        char word[128];
+        letter = 'p';
+        unknown[0] = 0;
+        for (;;) {
+            const char *const before = r->at;
+            if (identifier(r, word) && among(word, "const volatile restrict __restrict __restrict__ CONST")) continue;
+            r->at = before;
+            break;
+        }
+    }
+    return letter;
+}
+static bool skip_brackets(reader *r)
+{
+    int depth = 1;
+    while (depth) {
+        if (!*r->at) return false;
+        depth += *r->at == '(' ? 1 : *r->at == ')' ? -1 : 0;
+        ++r->at;
+    }
+    return true;
+}
+const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototype *parsed)
+{
+    char *const message = parsed->problem;
+    reader r = {*text, NULL};
+    char unknown[128], word[128];
+    size_t count = 0;
+    memset(parsed, 0, sizeof(*parsed));
+    parsed->result = type_read(&r, unknown, parsed);
+    if (r.error) return r.error;
+    if (unknown[0]) {
+        snprintf(message, sizeof(parsed->problem), "the type %.100s is not known", unknown);
+        return message;
+    }
+    while (identifier(&r, word))
+        if (!decoration(&r, word, parsed)) {
+            snprintf(parsed->name, sizeof(parsed->name), "%s", word);
+            break;
+        }
+    if (r.error) return r.error;
+    if (!parsed->name[0]) {
+        /* (*)(...), (WINAPI *name)(...). */
+        if (!symbol(&r, '(')) return "a function's name is missing";
+        while (identifier(&r, word))
+            if (!decoration(&r, word, parsed)) return "a * is missing before the name";
+        if (r.error) return r.error;
+        if (!symbol(&r, '*')) return "a * is missing in a pointer to a function";
+        if (identifier(&r, word)) snprintf(parsed->name, sizeof(parsed->name), "%s", word);
+        if (!symbol(&r, ')')) return "a ) is missing after the pointer";
+        parsed->pointer = true;
+    }
+    if (!symbol(&r, '(')) return "the list of parameters is missing";
+    if (!symbol(&r, ')'))
+        for (;;) {
+            char letter;
+            blanks(&r);
+            if (!strncmp(r.at, "...", 3)) {
+                r.at += 3;
+                parsed->variadic = true;
+                if (!symbol(&r, ')')) return "a ) is missing after ...";
+                break;
+            }
+            letter = type_read(&r, unknown, parsed);
+            if (r.error) return r.error;
+            if (symbol(&r, '(')) { /* A pointer to a function. */
+                if (!skip_brackets(&r) || !symbol(&r, '(') || !skip_brackets(&r)) return "a parameter that is not understood";
+                letter = 'p', unknown[0] = 0;
+            } else {
+                (void)identifier(&r, word);
+                while (symbol(&r, '[')) {
+                    while (*r.at && *r.at != ']') ++r.at;
+                    if (!symbol(&r, ']')) return "a ] is missing";
+                    letter = 'p', unknown[0] = 0;
+                }
+            }
+            if (unknown[0]) {
+                snprintf(message, sizeof(parsed->problem), "the type %.100s is not known", unknown);
+                return message;
+            }
+            if (letter == 'v') {
+                if (count || !symbol(&r, ')')) return "a parameter of type void";
+                break;
+            }
+            if (count == XXDECOMPILER_PROTOTYPE_PARAMETERS) return "more than sixteen parameters";
+            parsed->parameters[count++] = letter;
+            if (symbol(&r, ',')) continue;
+            if (!symbol(&r, ')')) return "a ) is missing after the parameters";
+            break;
+        }
+    while (identifier(&r, word))
+        if (!decoration(&r, word, parsed)) return "text after the parameters";
+    if (r.error) return r.error;
+    if (symbol(&r, '@')) {
+        const char *const from = r.at;
+        blanks(&r);
+        if (!isxdigit((unsigned char)*r.at)) return "an address is missing after @";
+        parsed->address = strtoull(r.at, (char **)&r.at, *from == '0' && (from[1] == 'x' || from[1] == 'X') ? 0 : 16);
+        parsed->has_address = true;
+    }
+    if (parsed->pointer && !parsed->has_address) return "the address of the call is missing: (*)(...)@ADDRESS";
+    if (parsed->format && (!parsed->variadic || !parsed->format_parameter || parsed->format_parameter > count || parsed->parameters[parsed->format_parameter - 1] != 'p'))
+        return "a format attribute that names no text parameter";
+    /* printf by its own name reads its arguments as printf does. */
+    if (parsed->variadic && !parsed->pointer && !parsed->format)
+        for (unsigned set = 0; set < 2 && !parsed->format; ++set) {
+            xxdecompiler_prototype known;
+            if (!xxdecompiler_prototype_find((xxdecompiler_prototype_set)set, parsed->name, &known) || !known.variadic || strlen(known.parameters) != count || known.format_parameter > count ||
+                !known.format || (known.format != XXDECOMPILER_FORMAT_OPEN && parsed->parameters[known.format_parameter - 1] != 'p'))
+                continue;
+            parsed->format = known.format;
+            parsed->format_wide = known.format_wide;
+            parsed->format_parameter = known.format_parameter;
+        }
+    if (parsed->variadic && parsed->convention == 's') return "a __stdcall function takes no variable arguments";
+    blanks(&r);
+    if (*r.at && *r.at != ';') return "text after the declaration";
+    while (*r.at == ';' || *r.at == ' ' || *r.at == '\t' || *r.at == '\r' || *r.at == '\n') ++r.at;
+    *text = r.at;
+    return NULL;
+}
+bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem)
+{
+    const char *at = *text;
+    *problem = NULL;
+    while (at && *at) {
+        char line[1024];
+        const size_t whole = strcspn(at, "\n;");
+        size_t size = 0;
+        const char *from = line;
+        while (size < whole && at[size] != '#' && !(at[size] == '/' && at[size + 1] == '/')) ++size;
+        /* A comment goes to the end of its line. */
+        *text = size < whole ? at + strcspn(at, "\n") : at + whole;
+        if (**text) ++*text;
+        while (size && isspace((unsigned char)*at)) ++at, --size;
+        while (size && isspace((unsigned char)at[size - 1])) --size;
+        if (size) {
+            if (size >= sizeof(line)) *problem = "a declaration longer than 1023 characters";
+            else {
+                memcpy(line, at, size);
+                line[size] = 0;
+                *problem = xxdecompiler_prototype_parse(&from, parsed);
+            }
+            return !*problem;
+        }
+        at = *text;
+    }
+    return false;
+}
+void xxdecompiler_prototype_target_of(const xxdecompiler_source_function *f, xxdecompiler_prototype_target *target)
+{
+    memset(target, 0, sizeof(*target));
+    target->family = f->family;
+    target->mode = f->mode;
+    target->abi = f->abi;
+    target->windows = f->system == XXDECOMPILER_SOURCE_SYSTEM_WINDOWS || f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS || f->abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC;
+    target->apple = f->system == XXDECOMPILER_SOURCE_SYSTEM_DARWIN;
+}
