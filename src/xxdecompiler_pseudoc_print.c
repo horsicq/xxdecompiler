@@ -2814,7 +2814,7 @@ static bool lvalue(source_printer *p, xdc_ast_id address, xdc_ir_type t, unsigne
             /* C: some bytes of an integer slot, read or written where they
              * are in the variable's memory, whatever the byte order. */
             if (p->options->exact_negation && object->scalar.kind == XDC_IR_INTEGER && t.bits && t.bits % 8 == 0 && delta + t.bits / 8 <= object->size) {
-                if (!xdc_append(&p->text, "*(") || !type(p, integer_type(t.bits, t.is_signed))) return false;
+                if (!xdc_append(&p->text, "*(") || !type(p, t.kind == XDC_IR_FLOAT ? t : integer_type(t.bits, t.is_signed))) return false;
                 if (!delta) return xdc_append(&p->text, " *)&") && source_identity(p, local_name(p, local));
                 return xdc_append(&p->text, " *)((") && type(p, integer_type(8, false)) && xdc_append(&p->text, " *)&") && source_identity(p, local_name(p, local)) &&
                        xdc_printf(&p->text, " + %" PRIu64 ")", delta);
@@ -2829,7 +2829,14 @@ static bool lvalue(source_printer *p, xdc_ast_id address, xdc_ir_type t, unsigne
             /* Where the first byte in memory is the highest, the last ones are the low part. */
             const uint64_t up = p->graph->big_endian ? whole->size - delta - t.bits / 8 : delta;
             /* The macros stand for a memory in the other byte order than the variables': an address into one would reach the wrong end. */
-            if (p->lvalue_store && p->options->byte_swap_macros) return fail(p, "part of a stack variable written", p->ast.expressions[address].source);
+            const bool number = p->options->exact_negation && t.kind == XDC_IR_FLOAT; /* Its bits, not the integer they make. */
+            if ((p->lvalue_store || number) && p->options->byte_swap_macros) return fail(p, "part of a stack variable written", p->ast.expressions[address].source);
+            if (number) {
+                if (!xdc_append(&p->text, "*(") || !type(p, t)) return false;
+                if (!delta) return xdc_append(&p->text, " *)&") && source_identity(p, object->name);
+                return xdc_append(&p->text, " *)((") && type(p, integer_type(8, false)) && xdc_append(&p->text, " *)&") && source_identity(p, object->name) &&
+                       xdc_printf(&p->text, " + %" PRIu64 ")", delta);
+            }
             if (!up && !p->lvalue_store)
                 return xdc_append(&p->text, "(") && type(p, integer_type(t.bits, !p->options->exact_negation || t.is_signed)) && xdc_append(&p->text, ")") && source_identity(p, object->name);
             /* C has no name for the part: shift it down. */
@@ -6321,7 +6328,10 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
             if (stored_e && stored_e->op == XDC_IR_BITCAST && t.kind != XDC_IR_FLOAT && p->ast.expressions[stored_e->inputs[0]].type.kind == XDC_IR_FLOAT &&
                 memory_type(p, value_ast(p, n->inputs[1]), float_view).kind == XDC_IR_FLOAT) {
                 /* IEEE bits written to a floating member (union selection). */
-                if (!lvalue(p, value_ast(p, n->inputs[1]), float_view, 0) || !xdc_append(&p->text, " = ") || !expression(p, stored_e->inputs[0], 0, float_view, 0))
+                p->lvalue_store = true;
+                const bool place = lvalue(p, value_ast(p, n->inputs[1]), float_view, 0);
+                p->lvalue_store = false;
+                if (!place || !xdc_append(&p->text, " = ") || !expression(p, stored_e->inputs[0], 0, float_view, 0))
                     return false;
             } else if (display(p)) {
                 xdc_ir_type carried = t;
