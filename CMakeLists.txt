@@ -96,7 +96,7 @@ if(NOT TARGET xxbyte::xxbyte)
     set(XXBYTE_INSTALL ${XXDECOMPILER_INSTALL} CACHE BOOL "" FORCE)
     add_subdirectory("${XXDECOMPILER_XXBYTE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/xxbyte")
 endif()
-add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c src/xxdecompiler_source_cpp.c src/xxdecompiler_assembly.c src/xxdecompiler_prototypes.c src/xxdecompiler_call_arguments.c src/xxdecompiler_format_wrapper.c src/xxdecompiler_variadic_body.c
+add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c src/xxdecompiler_source_cpp.c src/xxdecompiler_eh.c src/xxdecompiler_assembly.c src/xxdecompiler_prototypes.c src/xxdecompiler_call_arguments.c src/xxdecompiler_format_wrapper.c src/xxdecompiler_variadic_body.c
     src/xxdecompiler_arena.c src/xxdecompiler_writer.c src/xxdecompiler_graph.c
     src/xxdecompiler_python_policy.c
     src/xxdecompiler_x64_runner.c

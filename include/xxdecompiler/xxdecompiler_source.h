@@ -518,6 +518,11 @@ typedef struct xxdecompiler_source_function {
      * names say (constructors and destructors on Apple's systems); ascending. */
     const uint64_t *this_functions;
     size_t this_function_count;
+    /* With cplusplus: what an exception does in the function (completed, see
+     * xxdecompiler_eh.h), or NULL where the file has nothing about it. One that
+     * catches is refused; of one that only cleans up the normal path is written,
+     * under a comment that says so (result.source_is_partial). */
+    const struct xxdecompiler_eh_function *eh;
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

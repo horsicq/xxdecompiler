@@ -343,6 +343,8 @@ typedef struct xxdecompiler_result {
     uint64_t source_label_used_mask;   /* Source API: rendered goto labels by input index, success only. */
     uint64_t source_facet_used_mask;   /* Source API: applied union facets by input index, success only. */
     bool source_is_assembly;           /* options.assembly_fallback: source is inline assembly; diagnostic says why. */
+    bool source_is_partial;            /* Source API, with function.eh: the text leaves out what the function does when an
+                                        * exception passes through it; a comment at its top says so and what. */
 } xxdecompiler_result;
 
 const char *xxdecompiler_version(void);

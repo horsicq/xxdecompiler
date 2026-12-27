@@ -15,6 +15,7 @@
 #include "xxdecompiler_assembly.h"
 #include "xxdecompiler_internal.h"
 #include "xxdecompiler_call_arguments.h"
+#include "xxdecompiler_eh.h"
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -451,6 +452,28 @@ done:
 }
 #endif
 
+/* Says in the text itself that it is not all of the function. */
+static xxdecompiler_status mark_partial(const xxdecompiler_eh_function *eh, xxdecompiler_result *result)
+{
+    char *note = xdc_eh_note(eh), *whole;
+    const size_t size = note ? strlen(note) : 0;
+    whole = note ? (char *)malloc(size + result->source_size + 1) : NULL;
+    if (!whole) {
+        free(note);
+        xxdecompiler_result_free(result);
+        return result->status = XXDECOMPILER_OUT_OF_MEMORY;
+    }
+    memcpy(whole, note, size);
+    memcpy(whole + size, result->source, result->source_size);
+    whole[size + result->source_size] = 0;
+    free(note);
+    free(result->source);
+    result->source = whole;
+    result->source_size += size;
+    result->source_is_partial = true;
+    return result->status;
+}
+
 xxdecompiler_status xxdecompiler_decompile_source_function(const xxdecompiler_source_function *function, const xxdecompiler_options *options, xxdecompiler_result *result)
 {
     xxdecompiler_status status;
@@ -458,6 +481,13 @@ xxdecompiler_status xxdecompiler_decompile_source_function(const xxdecompiler_so
         memset(result, 0, sizeof(*result));
         result->status = status = XXDECOMPILER_UNSUPPORTED;
         snprintf(result->diagnostic, sizeof(result->diagnostic), "%s", function->left_out);
+    } else if (result && function && function->msvc_c && function->eh && function->eh->what != XXDECOMPILER_EH_NOTHING) {
+        if (function->eh->what == XXDECOMPILER_EH_PARTIAL) status = xdc_decompile_with_prototypes(function, options, result); /* Its normal path. */
+        else {
+            memset(result, 0, sizeof(*result));
+            result->status = status = XXDECOMPILER_UNSUPPORTED;
+            xdc_eh_reason(function->eh, result->diagnostic, sizeof(result->diagnostic));
+        }
     } else status = xdc_decompile_with_prototypes(function, options, result);
 #if XXDECOMPILER_ENABLE_X86
     if (result && function && options && options->assembly_fallback && options->syntax != XXDECOMPILER_SYNTAX_RAW_PCODE &&
@@ -473,5 +503,6 @@ xxdecompiler_status xxdecompiler_decompile_source_function(const xxdecompiler_so
         }
     }
 #endif
+    if (status == XXDECOMPILER_OK && function->msvc_c && function->eh && function->eh->what == XXDECOMPILER_EH_PARTIAL && result->source && options->syntax != XXDECOMPILER_SYNTAX_RAW_PCODE) status = mark_partial(function->eh, result);
     return status;
 }
