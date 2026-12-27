@@ -1,0 +1,15 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * MSVC C++ modes, in the form of the C ones: XDM_MSVC(id, name, arch,
+ * optimization, convention, extra, version). Append only: a row's position is
+ * its public mode value. */
+XDM_MSVC(X64_MSVC_CPP_O2_1444, "x64_msvc_cpp_o2_1444", X64, O2, GD, NONE, 1444)
+XDM_MSVC(X64_MSVC_CPP_O2_1429, "x64_msvc_cpp_o2_1429", X64, O2, GD, NONE, 1429)
+XDM_MSVC(X64_MSVC_CPP_O2_1416, "x64_msvc_cpp_o2_1416", X64, O2, GD, NONE, 1416)
+XDM_MSVC(X86_MSVC_CPP_O2_1444, "x86_msvc_cpp_o2_1444", X86, O2, GD, NONE, 1444)
+XDM_MSVC(X86_MSVC_CPP_O2_1429, "x86_msvc_cpp_o2_1429", X86, O2, GD, NONE, 1429)
+XDM_MSVC(X86_MSVC_CPP_O2_1416, "x86_msvc_cpp_o2_1416", X86, O2, GD, NONE, 1416)
+XDM_MSVC(X64_MSVC_CPP_OD_1444, "x64_msvc_cpp_od_1444", X64, OD, GD, NONE, 1444)
+XDM_MSVC(X64_MSVC_CPP_O1_1444, "x64_msvc_cpp_o1_1444", X64, O1, GD, NONE, 1444)
+XDM_MSVC(X86_MSVC_CPP_OD_1444, "x86_msvc_cpp_od_1444", X86, OD, GD, NONE, 1444)
+XDM_MSVC(X86_MSVC_CPP_O1_1444, "x86_msvc_cpp_o1_1444", X86, O1, GD, NONE, 1444)

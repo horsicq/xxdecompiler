@@ -1,0 +1,9 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * C++ modes of the other compilers: XDM_CPP(id, name, arch, compiler,
+ * optimization, version, system). Append only: a row's position is its public
+ * mode value. */
+XDM_CPP(X64_GCC_CPP_O2_1310, "x64_gcc_cpp_o2_1310", X64, GCC, O2, 1310, WINDOWS)
+XDM_CPP(X86_GCC_CPP_O2_1530, "x86_gcc_cpp_o2_1530", X86, GCC, O2, 1530, WINDOWS)
+XDM_CPP(X64_LINUX_CLANG_CPP_O2_2210, "x64_linux_clang_cpp_o2_2210", X64, CLANG, O2, 2210, LINUX)
+XDM_CPP(ARM64_MACOS_CLANG_CPP_O2_2210, "arm64_macos_clang_cpp_o2_2210", ARM64, CLANG, O2, 2210, MACOS)
