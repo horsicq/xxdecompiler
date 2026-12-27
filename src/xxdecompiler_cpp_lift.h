@@ -68,6 +68,7 @@ typedef struct cpp_class_use {
     bool sizing;
     /* The layout, by the printer. */
     bool laid, laying, unfit;
+    bool packed; /* Nothing in it is aligned to 8. */
     uint64_t end, align, room; /* Where its data ends; what the next base leaves it. */
     uint64_t limit; /* A derived class has data from here on. */
     const char *text;

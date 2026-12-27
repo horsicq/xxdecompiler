@@ -1014,7 +1014,7 @@ static void a64_cplusplus(const xdc_arm64_code *image, uint64_t entry, xdc_x86_c
             continue;
         }
         const bool memory = (word & 0x0a000000u) == 0x08000000u, pair = memory && (word & 0x3a000000u) == 0x28000000u;
-        const bool store = memory && !(word >> 22 & 1) && (!(word >> 23 & 1) || pair || word >> 26 & 1);
+        const bool store = memory && (word & 0x3b000000u) != 0x18000000u /* A literal. */ && !(word >> 22 & 1) && (!(word >> 23 & 1) || pair || word >> 26 & 1);
         if (store && n == 8 && !eighth) c->gpr_bits[8] = 64;
         if (memory && word >> 26 & 1) continue; /* Vector registers. */
         if (store) continue;

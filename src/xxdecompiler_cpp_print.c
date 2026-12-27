@@ -390,13 +390,17 @@ static bool block(cpp_lifter *l, xdc_buffer *o, const cpp_node *s, unsigned dept
     if (!xdc_append(o, "{\n")) return false;
     if (s->kind != CPP_BLOCK) {
         if (!statement(l, o, s, depth + 1)) return false;
-    } else
+    } else {
+        bool labelled = false;
         for (size_t i = 0; i < s->count; ++i) {
+            const cpp_node_kind kind = s->items[i]->kind;
             if (i && ends_control(s->items[i - 1]) && is_unreachable(s->items[i])) continue;
             if (!statement(l, o, s->items[i], depth + 1)) return false;
-            /* A label needs something behind it. */
-            if (i + 1 == s->count && (s->items[i]->kind == CPP_LABEL || s->items[i]->kind == CPP_CASE || s->items[i]->kind == CPP_DEFAULT) && !(indent(o, depth + 1) && xdc_append(o, ";\n"))) return false;
+            if (kind != CPP_COMMENT && kind != CPP_EMPTY) labelled = kind == CPP_LABEL || kind == CPP_CASE || kind == CPP_DEFAULT;
         }
+        /* A label needs something behind it. */
+        if (labelled && !(indent(o, depth + 1) && xdc_append(o, ";\n"))) return false;
+    }
     return indent(o, depth) && xdc_append(o, "}");
 }
 static bool statement(cpp_lifter *l, xdc_buffer *o, const cpp_node *s, unsigned depth)
@@ -530,6 +534,14 @@ static bool lay(cpp_lifter *l, cpp_class_use *use)
     }
     /* The fields, by offset. */
     const bool skip_start = !l->p->itanium && l->pointer == 4 && own_end && primary == CPP_NONE && at == 4;
+    /* It would move the table pointer's neighbour too: with data at 4, eight bytes behind it are two fields written at once. */
+    if (skip_start) {
+        bool at_start = false, wide = false;
+        for (const cpp_field *f = use->fields; f; f = f->next)
+            if (f->chosen && f->offset >= 4 && f->offset < 8) at_start = true;
+            else if (f->chosen && f->type->size == 8) wide = true;
+        use->packed = at_start && wide;
+    }
     for (int64_t past = -1; good;) {
         const cpp_field *next = NULL;
         for (const cpp_field *f = use->fields; f; f = f->next)
@@ -540,11 +552,11 @@ static bool lay(cpp_lifter *l, cpp_class_use *use)
             good = false;
             break;
         }
-        const uint64_t natural = up(at, next->type->size);
+        const uint64_t unit = use->packed && next->type->size > 4 ? 4 : next->type->size, natural = up(at, unit);
         /* Microsoft's compiler aligns what follows its table pointer by itself. */
-        if (natural != (uint64_t)next->offset && !(skip_start && next->type->size == 8 && next->offset == 8)) good = pad(&o, at, (uint64_t)next->offset);
+        if (natural != (uint64_t)next->offset && !(skip_start && !use->packed && next->type->size == 8 && next->offset == 8)) good = pad(&o, at, (uint64_t)next->offset);
         at = (uint64_t)next->offset + next->type->size;
-        if (next->type->size > align) align = next->type->size;
+        if (unit > align) align = unit;
         good = good && xdc_append(&o, "    ") && print_type(&o, next->type, next->name) && xdc_append(&o, ";\n");
     }
     if (good && use->size) {
@@ -614,10 +626,12 @@ static bool print_class(cpp_lifter *l, xdc_buffer *o, cpp_class_use *use)
     } else if (!xdc_printf(o, "%s: %s.", use->name, use->note ? use->note : "only its name is known")) return false;
     if (use->size && !xdc_printf(o, " Size %llu: %s.", (unsigned long long)use->size, use->why ? use->why : "stated")) return false;
     if (!xdc_append(o, use->size ? " */\n" : " Its size is not known. */\n")) return false;
+    if (use->packed && !xdc_append(o, "#pragma pack(push, 4)\n")) return false;
     if ((use->scope && !xdc_printf(o, "namespace %s {\n", use->scope)) || !xdc_printf(o, "%s %s", key, use->last)) return false;
     for (size_t i = 0; k && i < k->base_count; ++i)
         if (!xdc_printf(o, "%s public %s", i ? "," : " :", cpp_use_class(l, k->bases[i].type)->name)) return false;
     if (!xdc_append(o, " {\n") || (!strcmp(key, "class") && !xdc_append(o, "public:\n")) || !xdc_append(o, use->text) || !xdc_append(o, use->scope ? "};\n}\n" : "};\n")) return false;
+    if (use->packed && !xdc_append(o, "#pragma pack(pop)\n")) return false;
     if (use->size && !xdc_printf(o, "static_assert(sizeof(%s) == %llu, \"the size of %s\");\n", use->name, (unsigned long long)use->size, use->name)) return false;
     for (const cpp_field *f = use->fields; f; f = f->next)
         if (f->chosen && !xdc_printf(o, "static_assert(offsetof(%s, %s) == %lld, \"%s\");\n", use->name, f->name, (long long)f->offset, f->name)) return false;
