@@ -52,6 +52,7 @@ typedef struct xdc_risc_effect {
      * argument register may be mere room), or a POP takes back. */
     uint16_t rest; /* Registers written with `bits` 0 that have a second result: no leftovers. */
     bool carries;  /* 32-bit ARM: adds or subtracts with the carry. */
+    bool sign;     /* 32-bit ARM: the register after the result's gets the sign of the result's. */
     uint16_t homes;
     bool restores;
     bool variable; /* The mark of a function of variable arguments (xxdecompiler_source.h). */
@@ -103,6 +104,9 @@ typedef struct xdc_risc_site {
     uint32_t floats;     /* Floating argument registers holding an unused computed value. */
     uint32_t own_floats; /* Those still holding the caller's own value. */
     uint8_t bits[16];    /* Width of what the body put there; 0 for the caller's own value. */
+    uint32_t half;       /* The register after the result's, where it may hold the other half of what a call returned: in none of these. */
+    uint32_t open; /* The same register, where a call through a pointer, whose result nobody knows, was the last to change it. */
+    uint32_t some; /* Some path leaves here what the body computed and nothing has read. */
 } xdc_risc_site;
 bool xdc_risc_callee_scan(const xdc_risc_machine *, const void *context, uint64_t entry, xdc_x86_callee_contract *);
 /* `site`: a call instruction, or a callee for all the direct calls of it. */

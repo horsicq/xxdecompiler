@@ -444,7 +444,7 @@ static bool ppc_extended(const xdc_risc_image *image, xdc_risc_instruction *d, u
         case 538:
         case 570: /* popcntw, popcntd, popcntb, cnttzw, cnttzd */
             if (b || record) return false;
-            ppc_add(d, XDC_ROP_UNKNOWN, 0, whole, xa, XDC_ROP_ZERO, XDC_ROP_ZERO);
+            ppc_add(d, XDC_ROP_UNKNOWN, 0, whole, xa, xt, XDC_ROP_ZERO);
             return true;
         case 954:
         case 922:

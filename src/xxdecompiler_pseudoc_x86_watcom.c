@@ -320,7 +320,10 @@ uint32_t xdc_x86_watcom_live(const xdc_x86_image *image, uint64_t at)
             const int r = o->type == CDISASM_OPERAND_REGISTER && (o->access & CDISASM_OPERAND_ACCESS_READ) ? part_of(o->reg) : -1;
             const int base = o->type == CDISASM_OPERAND_MEMORY ? whole(o->base_reg) : -1, index = o->type == CDISASM_OPERAND_MEMORY ? whole(o->index_reg) : -1;
             if (r >= 0 && r < 4 && !(written >> r & 1)) live |= UINT32_C(1) << r;
-            if (base >= 0 && base < 4 && !(written >> base & 1)) live |= UINT32_C(1) << base;
+            if (base >= 0 && base < 4 && !(written >> base & 1)) live |= UINT32_C(0x101) << base;
+            /* Counted on alone, which half of a wider value never is. */
+            if (r >= 0 && r < 4 && !i && !(written >> r & 1) && (d.name_id == CDISASM_X86_NAME_INC || d.name_id == CDISASM_X86_NAME_DEC || (d.name_id == CDISASM_X86_NAME_ADD && d.operand_count == 2 && d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE)))
+                live |= UINT32_C(0x100) << r;
             if (index >= 0 && index < 4 && !(written >> index & 1)) live |= UINT32_C(1) << index;
         }
         for (unsigned i = 0; i < d.operand_count; i++) {

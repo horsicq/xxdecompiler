@@ -129,6 +129,7 @@ typedef struct xxdecompiler_source_callee {
                                    * indirect prototype (an unknown target prints as in_REG). */
     uint32_t stack_pop;           /* x86-32: bytes of stack arguments the callee removes (RET n). */
     bool xmm_result;              /* x86-32 __vectorcall: a floating result comes back in XMM0. */
+    bool upper_zero;              /* x64, ARM64: a 32-bit result leaves the upper half of RAX (X0) zero. */
     uint32_t runtime_helper;        /* x86-32: the runtime helper shifting EDX:EAX by CL: 1 left,
                                    * 2 logical right, 3 arithmetic right; 4 the /RTC1
                                    * stack check, which changes nothing.

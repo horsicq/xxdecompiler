@@ -231,7 +231,8 @@ static int home_store(const body *b, size_t id)
     const xdc_ir_graph *g = b->g;
     const xdc_ir_node *n = g->nodes + id;
     const int64_t bytes = b->v->width / 8;
-    if (n->op != XDC_IR_STORE || !reached(g, n) || b->at[n->inputs[1]].state != AT_KNOWN || g->nodes[n->inputs[2]].type.bits != b->v->width) return -1;
+    /* An address made since the places were found is one of the area. */
+    if (n->op != XDC_IR_STORE || !reached(g, n) || n->inputs[1] >= b->count || b->at[n->inputs[1]].state != AT_KNOWN || g->nodes[n->inputs[2]].type.bits != b->v->width) return -1;
     const int64_t offset = b->at[n->inputs[1]].offset - b->v->home;
     if (offset < 0 || offset % bytes || offset / bytes >= b->v->register_count) return -1;
     const unsigned k = (unsigned)(offset / bytes);
@@ -255,7 +256,7 @@ static bool saves_register(const body *b, size_t id, int64_t *within)
     const xdc_ir_graph *g = b->g;
     const xdc_ir_node *n = g->nodes + id;
     const int64_t vectors = b->v->kind == XDC_VARIADIC_X64 ? 48 : VECTOR_AREA;
-    if (n->op != XDC_IR_STORE || !b->live[id] || !reached(g, n) || b->at[n->inputs[1]].state != AT_KNOWN || g->nodes[n->inputs[2]].type.bits != 64) return false;
+    if (n->op != XDC_IR_STORE || !b->live[id] || !reached(g, n) || n->inputs[1] >= b->count || b->at[n->inputs[1]].state != AT_KNOWN || g->nodes[n->inputs[2]].type.bits != 64) return false;
     for (unsigned k = 0; k < b->v->register_count; k++)
         if (incoming(g, n->inputs[2], b->v->registers[k])) return *within = 8 * k, true;
     for (unsigned k = 0; k < 8; k++) {

@@ -52,10 +52,10 @@ static const struct {
                {"wvsprintfA", 2, 3, 'w'},
                {"wvsprintfW", 2, 3, 'x'}};
 
-enum { FRAME_WORDS = 256, AREA_WORDS = 32, STEPS = 96, DEPTH = 4, UNKNOWN = 0, ENTRY = 1, PLACE = 2, IMPORT = 3 };
+enum { FRAME_WORDS = 256, AREA_WORDS = 32, STEPS = 96, DEPTH = 4, UNKNOWN = 0, ENTRY = 1, PLACE = 2, IMPORT = 3, HANDED = 4 };
 /* What a register or a word of the stack holds. */
 typedef struct held {
-    unsigned char is; /* ENTRY: argument `value`; PLACE: the address `value` bytes from the entry's stack pointer; IMPORT: the import at `value`. */
+    unsigned char is; /* ENTRY: argument `value`; PLACE: the address `value` bytes from the entry's stack pointer; IMPORT: the import at `value`; HANDED: what the caller left in a register that x86-32 has no name for. */
     int64_t value;
 } held;
 typedef struct walk {
@@ -94,7 +94,7 @@ static held *word_at(walk *w, int64_t offset)
  * of the frame's own would be a way into it that is not followed. */
 static bool use(walk *w, held v)
 {
-    if (v.is == PLACE) return false;
+    if (v.is == PLACE || v.is == HANDED) return false;
     if (v.is == ENTRY && v.value < AREA_WORDS) w->used |= UINT32_C(1) << v.value;
     return true;
 }
@@ -227,7 +227,7 @@ static bool known_call(walk *w, const xxdecompiler_prototype *p, unsigned format
         const bool wide = w->word == 4 && strchr("qQd", p->parameters[i]) != NULL;
         for (unsigned part = 0; part <= wide; ++part) {
             held v;
-            if (!passed(w, places[i].register_index + part, &v)) return false;
+            if (!passed(w, places[i].register_index + part, &v) || v.is == HANDED) return false; /* An argument in a register: a static function's own convention. */
             if (list_at && i + 1 == list_at) {
                 if (v.is == ENTRY && w->depth) {
                     w->list = (int)v.value + 1;
@@ -440,7 +440,10 @@ static bool step(walk *w, const cdisasm_instruction *d, bool *done)
             if (d->operand_count != 1) return false;
             if (o[0].type == CDISASM_OPERAND_IMMEDIATE && (o[0].flags & CDISASM_OPERAND_FLAG_PC_RELATIVE)) return call(w, o[0].imm);
             return bytes == word && read(w, o, word, &a) && a.is == IMPORT && call(w, (uint64_t)a.value);
-        case CDISASM_X86_NAME_RET: *done = true; return !d->operand_count && w->reg[4].is == PLACE && !w->reg[4].value;
+        case CDISASM_X86_NAME_RET:
+            *done = true;
+            if (w->reg[0].is == ENTRY && !use(w, w->reg[0])) return false; /* return va_arg(ap, int); */
+            return !d->operand_count && w->reg[4].is == PLACE && !w->reg[4].value;
         default: return false;
     }
 }
@@ -497,6 +500,7 @@ static bool follow(walk *w, uint64_t address)
     w->image = (xdc_x86_image){f->image_code, f->image_valid, f->image_size, f->image_address, w->word * 8, .cache = f->code_cache};
     w->image.eax_free = true;
     if (!xdc_x86_cookie(&w->image, address, &variable, &w->check)) return false;
+    for (int i = 0; w->word == 4 && i < 8; ++i) w->reg[i].is = HANDED;
     w->reg[4].is = PLACE;
     if (w->word == 8) w->reg[1] = (held){ENTRY, 0}, w->reg[2] = (held){ENTRY, 1}, w->reg[8] = (held){ENTRY, 2}, w->reg[9] = (held){ENTRY, 3};
     for (int i = w->word == 8 ? 4 : 0; i < AREA_WORDS - 1; ++i) w->memory[FRAME_WORDS + 1 + i] = (held){ENTRY, i};

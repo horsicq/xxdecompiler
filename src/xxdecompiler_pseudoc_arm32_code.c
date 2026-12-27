@@ -1104,6 +1104,7 @@ static bool a32_effect(const xdc_arm32_code *c, const xdc_a32_op *o, xdc_risc_ef
                 return true;
             }
             a32_writes(e, o->rd, 32);
+            e->sign = o->op == XDC_A32_MOV && !o->immediate && !o->by_register && !o->rm && o->rd == 1 && o->shift == 2 && o->amount >= 31;
             e->carries = o->op == XDC_A32_ADC || o->op == XDC_A32_SBC || o->op == XDC_A32_RSC;
             if (o->immediate ? o->op == XDC_A32_ADD || o->op == XDC_A32_SUB : o->op == XDC_A32_MOV && !o->by_register && !o->amount) {
                 e->moves = true, e->to = o->rd, e->from = o->op == XDC_A32_MOV ? o->rm : o->rn;

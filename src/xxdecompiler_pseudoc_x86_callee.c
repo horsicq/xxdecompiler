@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_x86_decode.h"
 #include "xxdecompiler_pseudoc_x86_callee.h"
+#include "xxdecompiler_pseudoc_x86_handler.h"
 #include <xxdecompiler/xxdecompiler_source.h>
 #include <cdisasm/cdisasm_x86.h>
 #include <stdlib.h>
@@ -45,8 +46,13 @@ typedef struct scan_state {
      * return it. What a call left there is not one. */
     unsigned char fresh;
     bool high_fresh; /* The same of EDX, on some path. */
+    bool product;    /* On every such path the high half a multiplication left there, whose low half EAX still holds. */
     bool open_pair;  /* x86-32: on some path EAX is what a call through a pointer left there: EDX may be its other half. */
     bool known_pair; /* x86-32: on some path EDX:EAX is what a call that returns 64 bits left there. */
+    bool second;     /* On some path RDX is what a body left there that computed it and did not use it. */
+    bool zeroed;     /* x64: on every path the upper half of RAX is zero: EAX was written last. */
+    bool sign_pair;  /* x86-32: on some path EDX is what CDQ left there. */
+    bool one_word;   /* x86-32: on every path EDX:EAX is what a call left there whose body, read whole, returns 32 bits. */
     uint64_t unsure; /* What the last call left in RAX and XMM0 is that of this one, too deep to be read; UINT64_MAX: of several; 0: known. */
     bool two;        /* A call's RAX is still there behind another call that left XMM0. */
     /* x86-32: EAX and EDX hold the two words at the same address, or the
@@ -57,6 +63,8 @@ typedef struct scan_state {
     bool high_junk; /* x86-32: on every path EDX is what a call left that returns nothing in it. */
     bool high_half; /* 32-bit Watcom: on some path here EDX holds an ADC or SBB, or what came in ECX or EBX, that nothing has read. */
     uint32_t size; /* The constant EAX holds, for a stack probe; or 0. */
+    bool argument_copy; /* x64: RAX is a whole argument register's entry value, put there by a MOV. */
+    bool helped;        /* x86-32: a helper that links an exception handler in has set the frame up. */
     bool seen;
 } scan_state;
 /* What one question may cost, and the bodies read for it: many callees call
@@ -91,6 +99,7 @@ enum { LEFT_ENTRY, LEFT_JUNK, LEFT_USED, LEFT_VALUE };
 typedef struct scan {
     const xdc_x86_image *image;
     uint64_t base;   /* First address of the window. */
+    uint64_t entry;  /* The body's. */
     size_t span;
     scan_state *states;
     uint32_t *queue;
@@ -108,6 +117,8 @@ typedef struct scan {
     unsigned char fresh;       /* scan_state.fresh of every return, an XMM0 that still is the argument aside. */
     bool high_fresh;           /* x86-32: some return leaves EDX fresh. */
     bool open_pair, known_pair; /* scan_state's at some return; known_pair with high_fresh. */
+    bool upper_kept;            /* x64: some return without scan_state.zeroed. */
+    bool one_word;              /* The same: no result has an upper half. */
     bool unpaired;             /* x86-32: some return without scan_state.paired. */
     bool missing[3], value[3]; /* Per return register, over all returns. */
     bool moved;                /* 32-bit Watcom: the argument in EAX goes to a register saved for it, to free EAX. */
@@ -115,6 +126,8 @@ typedef struct scan {
     bool computed;             /* Some return leaves in EAX (RAX) what the body worked out itself and nothing read. */
     bool argument_kept;        /* x86-32: some return leaves the entry value of EAX. */
     bool float_kept;           /* x64: some return leaves the entry value of XMM0. */
+    bool straight;             /* Nothing before the instruction at hand has left the straight line. */
+    bool copyless;             /* Some return is without scan_state.argument_copy. */
     bool far_body;             /* Real mode: the body returns with RETF. */
     int32_t saved_dx;          /* Real mode: the depth at which the caller's DX was saved, or 0. */
     unsigned widest[3];
@@ -201,6 +214,7 @@ static int xmm_index(unsigned r, bool *wide)
     if (*wide) return (int)(r - CDISASM_X86_REG_YMM0);
     return r >= CDISASM_X86_REG_XMM0 && r < CDISASM_X86_REG_XMM0 + 16 ? (int)(r - CDISASM_X86_REG_XMM0) : -1;
 }
+static void enqueue(scan *s, uint64_t address, const scan_state *from);
 /* x86-32: the cases of JMP [table + register * 4], the register below a bound:
  * every word must be readable and lead into the window. */
 static bool table_cases(const scan *s, const scan_state *state, const cdisasm_opcode *o, uint32_t *count)
@@ -216,7 +230,7 @@ static bool table_cases(const scan *s, const scan_state *state, const cdisasm_op
             if (!s->image->valid[at + j]) return false;
         const uint8_t *b = s->image->code + at;
         const uint64_t to = b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
-        if (to < s->base || to - s->base >= s->span) return false;
+        if (to < s->base || to - s->base >= s->span || to < s->entry) return false; /* Before the body: a table of functions. */
     }
     *count = state->bound;
     return true;
@@ -266,6 +280,7 @@ static void read_xmm(scan *s, const scan_state *state, int r, unsigned bits)
 /* A call left these registers without a value. */
 static void dies(scan_state *state, uint32_t which)
 {
+    if (which & 1) state->zeroed = false;
     state->dead_gpr |= which;
     state->spent_gpr |= which;
     state->own_gpr &= ~which;
@@ -273,6 +288,7 @@ static void dies(scan_state *state, uint32_t which)
 static void write_gpr(scan *s, scan_state *state, int r, unsigned bits)
 {
     if (r < 0) return;
+    if (!r && bits >= 32) state->zeroed = bits == 32 && s->image->mode == 64;
     if (bits == 32 && s->image->mode == 64) bits = 64;
     if (s->out) s->out->gpr_written |= UINT32_C(1) << r & ~state->kept;
     if (s->out && !(state->saved >> r & 1)) s->out->gpr_changed |= UINT32_C(1) << r;
@@ -285,6 +301,71 @@ static void write_gpr(scan *s, scan_state *state, int r, unsigned bits)
     if (r == 3) state->base = DEPTH_UNKNOWN;
     if (r == 2) state->high_junk = false;
     if (state->held == r + 1) state->held = 0;
+}
+/* x86-32: memcpy and memmove of Microsoft's library, by their first bytes: the
+ * three arguments, the end of the source, and the test for an overlap. Its
+ * body goes on through tables and leaves counts in EDX, so what it takes and
+ * returns is said here. */
+static bool microsoft_copy(const xdc_x86_image *image, uint64_t address)
+{
+    static const uint8_t framed[] = {0x55, 0x8b, 0xec, 0x57, 0x56, 0x8b, 0x75, 0x0c, 0x8b, 0x4d, 0x10, 0x8b, 0x7d, 0x08},
+                         plain[] = {0x57, 0x56, 0x8b, 0x74, 0x24, 0x10, 0x8b, 0x4c, 0x24, 0x14, 0x8b, 0x7c, 0x24, 0x0c},
+                         rest[] = {0x8b, 0xc1, 0x8b, 0xd1, 0x03, 0xc6, 0x3b, 0xfe, 0x76, 0x08, 0x3b, 0xf8, 0x0f, 0x82};
+    if (image->mode != 32 || image->sysv || address < image->address || address - image->address >= image->size) return false;
+    const size_t at = (size_t)(address - image->address);
+    if (image->size - at < sizeof(framed) + sizeof(rest)) return false;
+    for (size_t i = 0; image->valid && i < sizeof(framed) + sizeof(rest); i++)
+        if (!image->valid[at + i]) return false;
+    return (!memcmp(image->code + at, framed, sizeof(framed)) || !memcmp(image->code + at, plain, sizeof(plain))) && !memcmp(image->code + at + sizeof(framed), rest, sizeof(rest));
+}
+/* x86-32: a word of the image that leads into the window. */
+static bool window_word(const scan *s, uint64_t at, uint64_t *to)
+{
+    if (at < s->image->address || at - s->image->address >= s->image->size || s->image->size - (at - s->image->address) < 4) return false;
+    const size_t offset = (size_t)(at - s->image->address);
+    for (unsigned j = 0; s->image->valid && j < 4; j++)
+        if (!s->image->valid[offset + j]) return false;
+    const uint8_t *b = s->image->code + offset;
+    *to = b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+    return *to >= s->base && *to - s->base < s->span;
+}
+/* x86-32: MOV r, [table + i * 4]; JMP r, the index without a bound (memcpy's
+ * tail): all the words of the table, which ends where one leads elsewhere.
+ * The table starts at its address: the word before leads elsewhere too. */
+static bool open_table(scan *s, const scan_state *state, uint64_t address, const cdisasm_opcode *jump)
+{
+    unsigned bits;
+    const int r = jump->type == CDISASM_OPERAND_REGISTER ? gpr_index(jump->reg, &bits) : -1;
+    if (s->image->mode == 32 && jump->type == CDISASM_OPERAND_MEMORY && jump->index_reg && !jump->base_reg && jump->scale == 4 && !jump->segment_reg) {
+        /* JMP [table + i * 4], the index counted up or down from it: every
+         * word on both sides, as far as they lead into the window. */
+        uint64_t first = (uint32_t)jump->imm, to;
+        uint32_t count = 0, before = 0;
+        while (before <= 64 && first >= 4 && window_word(s, first - 4, &to)) first -= 4, before++;
+        while (count <= 128 && window_word(s, first + count * 4u, &to)) count++;
+        if (before > 64 || count < 2 || count > 128) return false;
+        /* One away in the data that leads before the body as well is a table of functions. */
+        for (uint32_t i = 0; i < count; i++)
+            if (window_word(s, first + i * 4u, &to) && to < s->entry && (to > first ? to - first : first - to) > 0x400) return false;
+        for (uint32_t i = 0; i < count; i++)
+            if (window_word(s, first + i * 4u, &to)) enqueue(s, to, state);
+        return true;
+    }
+    if (s->image->mode != 32 || r < 0 || address < s->image->address + 7) return false;
+    const size_t at = (size_t)(address - s->image->address) - 7;
+    const uint8_t *b = s->image->code + at;
+    for (unsigned j = 0; s->image->valid && j < 7; j++)
+        if (!s->image->valid[at + j]) return false;
+    if (b[0] != 0x8b || b[1] != (0x04 | r << 3) || (b[2] & 0xc7) != 0x85 || (b[2] & 0x38) == 0x20) return false;
+    const uint64_t table = b[3] | (uint32_t)b[4] << 8 | (uint32_t)b[5] << 16 | (uint32_t)b[6] << 24;
+    uint64_t to;
+    uint32_t count = 0;
+    if (table < 4 || window_word(s, table - 4, &to)) return false;
+    while (count <= 64 && window_word(s, table + count * 4u, &to)) count++;
+    if (count < 2 || count > 64) return false;
+    for (uint32_t i = 0; i < count; i++)
+        if (window_word(s, table + i * 4u, &to)) enqueue(s, to, state);
+    return true;
 }
 /* From here something reads registers the scan does not see. */
 static void open_registers(scan *s, const scan_state *state, uint32_t which)
@@ -325,10 +406,15 @@ static void enqueue(scan *s, uint64_t address, const scan_state *from)
         if (to->dead_xmm & ~from->dead_xmm) to->dead_xmm &= from->dead_xmm, changed = true;
         if (!from->passing && to->passing) to->passing = false, changed = true;
         if (to->fresh & ~from->fresh) to->fresh &= from->fresh, changed = true;
-        if (from->high_fresh && !to->high_fresh) to->high_fresh = changed = true;
+        if (from->high_fresh && to->product && !from->product) to->product = false, changed = true;
+        if (from->high_fresh && !to->high_fresh) to->high_fresh = changed = true, to->product = from->product;
+        if (from->second && !to->second) to->second = changed = true;
+        if (to->zeroed && !from->zeroed) to->zeroed = false, changed = true;
         if (from->two && !to->two) to->two = changed = true;
         if (from->open_pair && !to->open_pair) to->open_pair = changed = true;
         if (from->known_pair && !to->known_pair) to->known_pair = changed = true;
+        if (to->one_word && !from->one_word) to->one_word = false, changed = true;
+        if (from->sign_pair && !to->sign_pair) to->sign_pair = changed = true;
         if (from->unsure && to->unsure != from->unsure && to->unsure != UINT64_MAX) to->unsure = to->unsure ? UINT64_MAX : from->unsure, changed = true;
         if (to->paired && !from->paired) to->paired = false, changed = true;
         for (unsigned i = 0; i < 2; i++)
@@ -345,6 +431,8 @@ static void enqueue(scan *s, uint64_t address, const scan_state *from)
             if (to->compared) to->compared = 0, changed = true;
         if (to->leaving != from->leaving && to->leaving) to->leaving = 0, changed = true;
         if (to->size != from->size && to->size) to->size = 0, changed = true;
+        if (to->argument_copy && !from->argument_copy) to->argument_copy = false, changed = true;
+        if (to->helped && !from->helped) to->helped = false, changed = true;
         for (unsigned i = 0; i < 3; i++) {
             /* The high half counts only where every path leaves one. */
             if (i == 1 ? from->left[i] < to->left[i] : from->left[i] > to->left[i]) to->left[i] = from->left[i], changed = true;
@@ -368,10 +456,10 @@ static void leave(scan_state *state, unsigned which, unsigned kind, unsigned bit
 {
     if (which == 1) state->high_half = false;
     state->fresh &= (unsigned char)~(1u << (which ? 3 - which : 0));
-    if (which == 1) state->high_fresh = false;
+    if (which == 1) state->high_fresh = state->sign_pair = state->second = false;
     if (which != 1) state->two = false;
-    if (which < 2) state->open_pair = state->known_pair = false;
-    if (!which) state->unsure = 0;
+    if (which < 2) state->open_pair = state->known_pair = state->one_word = false;
+    if (!which) state->unsure = 0, state->argument_copy = false;
     if (which < 2) state->paired = false, state->word_base[which] = 0;
     state->left[which] = (unsigned char)kind;
     state->width[which] = (unsigned char)(bits / 4);
@@ -380,7 +468,7 @@ static void used(scan_state *state, int r)
 {
     if (r == 0 && state->left[0] == LEFT_VALUE) state->left[0] = LEFT_USED;
     if (r == 2 && state->left[1] == LEFT_VALUE) state->left[1] = LEFT_USED;
-    if (r == 2) state->high_half = false;
+    if (r == 2) state->high_half = state->sign_pair = state->second = false;
 }
 static void unsure_result(scan *s, uint64_t target)
 {
@@ -391,10 +479,14 @@ static void unsure_result(scan *s, uint64_t target)
 static void returned(scan *s, const scan_state *state)
 {
     s->fresh &= state->fresh;
+    if (!state->zeroed) s->upper_kept = true;
     if (state->high_fresh) s->high_fresh = true;
-    if (state->open_pair) s->open_pair = true;
-    if (state->known_pair || state->high_fresh) s->known_pair = true;
+    if (s->out && (state->high_fresh || state->second)) s->out->second_left = true;
+    if (state->open_pair || state->second) s->open_pair = true;
+    if (state->known_pair || state->high_fresh || state->sign_pair) s->known_pair = true;
+    if (state->one_word) s->one_word = true;
     if (state->two && s->out) s->out->two_results = true;
+    if (!state->argument_copy) s->copyless = true;
     if (state->unsure && state->left[2] != LEFT_VALUE) unsure_result(s, state->unsure);
     else if (state->left[0] <= LEFT_JUNK && state->left[2] != LEFT_VALUE && state->x87 != 1) s->nothing = true;
     if (state->left[0] == LEFT_VALUE && (state->fresh & 1)) s->computed = true;
@@ -467,6 +559,23 @@ static bool passing_vector(const cdisasm_instruction *d)
 static bool integer_vector(const cdisasm_instruction *d)
 {
     switch (d->name_id) {
+        case CDISASM_X86_NAME_PADDB:
+        case CDISASM_X86_NAME_PADDW:
+        case CDISASM_X86_NAME_PADDD:
+        case CDISASM_X86_NAME_PSUBB:
+        case CDISASM_X86_NAME_PSUBW:
+        case CDISASM_X86_NAME_PSUBD:
+        case CDISASM_X86_NAME_PMULLW:
+        case CDISASM_X86_NAME_PMULLD:
+        case CDISASM_X86_NAME_PMULUDQ:
+        case CDISASM_X86_NAME_PMAXSW:
+        case CDISASM_X86_NAME_PMINSW:
+        case CDISASM_X86_NAME_PMAXUB:
+        case CDISASM_X86_NAME_PMINUB:
+        case CDISASM_X86_NAME_PMAXSD:
+        case CDISASM_X86_NAME_PMINSD:
+        case CDISASM_X86_NAME_PMAXUD:
+        case CDISASM_X86_NAME_PMINUD:
         case CDISASM_X86_NAME_PUNPCKLDQ:
         case CDISASM_X86_NAME_PINSRD:
         case CDISASM_X86_NAME_PINSRQ:
@@ -953,6 +1062,22 @@ static bool nested(scan *s, scan_state *state, uint64_t target, bool tail, bool 
         leave(state, 0, LEFT_VALUE, 32), leave(state, 1, LEFT_VALUE, 32);
         return true;
     }
+    /* __SEH_prolog4, __EH_prolog3 and their kin, called in front of anything
+     * else: they save EBX, ESI and EDI, make room and leave EBP where PUSH EBP
+     * right after the return address would have. Their epilogue undoes it. */
+    if (s->image->mode == 32 && !tail && s->straight && state->frame == DEPTH_UNKNOWN && state->depth != DEPTH_UNKNOWN && state->depth >= 0 && state->depth <= 8 &&
+        xdc_x86_handler_helper(s->image, target)) {
+        write_gpr(s, state, 0, 32), leave(state, 0, LEFT_JUNK, 32);
+        state->saved |= UINT32_C(0xe8);
+        write_gpr(s, state, 5, 32);
+        state->frame = 4, state->depth = DEPTH_UNKNOWN, state->helped = true;
+        return true;
+    }
+    if (s->image->mode == 32 && !tail && state->helped && state->frame == 4 && state->depth == DEPTH_UNKNOWN && xdc_x86_handler_helper(s->image, target)) {
+        write_gpr(s, state, 1, 32);
+        state->frame = DEPTH_UNKNOWN, state->depth = 0, state->helped = false;
+        return true;
+    }
     bool recursive = false;
     for (unsigned i = 0; i <= s->depth; i++) recursive |= s->active[i] == target;
     record_target(s, target);
@@ -1019,20 +1144,26 @@ static bool nested(scan *s, scan_state *state, uint64_t target, bool tail, bool 
         *ends = true;
         return true;
     }
-    if (recursive) leave(state, 0, LEFT_VALUE, 32), leave(state, 1, LEFT_JUNK, 32);
+    if (recursive) leave(state, 0, LEFT_VALUE, 32), leave(state, 1, LEFT_JUNK, 32), state->zeroed = target == s->active[s->depth]; /* What the other returns do, this one does. */
     else {
         /* A compiler that knows the body leaves RAX alone computes the result before the call. */
         const bool mine = !tail && s->image->mode != 16 && (state->fresh & 1) && scanned && inner.complete && !inner.cut && !inner.result_bits && !(inner.gpr_written & 1);
         const bool kept_call = !tail && s->image->mode == 64 && state->left[0] == LEFT_VALUE && !(state->fresh & 1) && scanned && inner.complete && !inner.cut && !inner.result_bits && inner.float_bits && !(inner.gpr_written & 1);
-        if (!mine) leave(state, 0, inner.result_bits ? LEFT_VALUE : LEFT_JUNK, inner.result_bits);
+        if (!mine) leave(state, 0, inner.result_bits ? LEFT_VALUE : LEFT_JUNK, inner.result_bits), state->zeroed = scanned && inner.upper_zero;
         leave(state, 1, s->image->mode != 64 && inner.result_bits == 2 * s->image->mode ? LEFT_VALUE : LEFT_JUNK, 32);
         leave(state, 2, inner.float_bits ? LEFT_VALUE : LEFT_JUNK, inner.float_bits);
+        state->second = s->image->mode != 16 && scanned && inner.second_left;
         if (kept_call) state->two = true;
         if (!mine && s->image->mode != 16) {
             if (!scanned && s->depth + s->budget->skip + 1 >= CALLEE_DEPTH_LIMIT) state->unsure = target;
             else if (inner.result_unsure) state->unsure = inner.unsure_call;
         }
+        /* A body that only jumps on through a pointer: what it returned, if
+         * anything, is still there, as after a call through one. */
+        if (!mine && !tail && s->image->mode != 16 && scanned && !inner.returns && inner.path_lost && !inner.result_bits && !inner.float_bits && !inner.x87_result)
+            leave(state, 0, LEFT_VALUE, s->image->mode), state->zeroed = false, state->open_pair = s->image->mode == 32;
         if (s->image->mode == 32 && inner.result_bits == 64) state->width[0] = 8, state->known_pair = true;
+        if (s->image->mode == 32 && !mine && scanned && inner.complete && !inner.cut && inner.result_bits == 32 && !inner.second_left && !inner.half_result) state->one_word = true;
         if (s->image->mode == 16 && inner.result_bits == 32) state->width[0] = 4;
     }
     if (tail) {
@@ -1110,7 +1241,10 @@ static void incoming_slot(scan *s, const scan_state *state, const cdisasm_instru
     int base = gpr_index(o->base_reg, &bits);
     int32_t depth = base == 4 ? state->depth : base == 5 ? state->frame : base == 3 && s->image->mode == 16 && !o->index_reg ? state->base : state->held && base == state->held - 1 ? state->held_at : DEPTH_UNKNOWN;
     if (depth == DEPTH_UNKNOWN) {
-        if (base == 4 || (base == 5 && state->gpr[5])) s->out->stack_open = true;
+        if (base == 4 || (base == 5 && state->gpr[5])) {
+            if ((o->access & CDISASM_OPERAND_ACCESS_WRITE) && !(o->access & CDISASM_OPERAND_ACCESS_READ) && !(o->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY)) s->out->stack_stored = true;
+            else s->out->stack_open = true;
+        }
         return;
     }
     int64_t at = (int64_t)(s->image->mode == 64 ? (int64_t)o->imm : s->image->mode == 16 ? (int64_t)(int16_t)o->imm : (int64_t)(int32_t)o->imm) - depth;
@@ -1352,17 +1486,35 @@ static bool returns_far(const xdc_x86_image *image, uint64_t at)
     }
     return false;
 }
+/* It computes in a register and touches of the stack only what lies above `above` words and one more. */
+static bool leaves_word(const cdisasm_instruction *d, unsigned above)
+{
+    static const uint32_t names[] = {CDISASM_X86_NAME_MOV, CDISASM_X86_NAME_ADD, CDISASM_X86_NAME_SUB, CDISASM_X86_NAME_IMUL, CDISASM_X86_NAME_XOR, CDISASM_X86_NAME_AND, CDISASM_X86_NAME_OR};
+    bool known = false;
+    for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) known = known || d->name_id == names[i];
+    if (!known || d->operand_count < 2 || d->opcode[0].type != CDISASM_OPERAND_REGISTER) return false;
+    for (unsigned i = 0; i < d->operand_count; i++) {
+        const cdisasm_opcode *const o = d->opcode + i;
+        if (o->type == CDISASM_OPERAND_REGISTER && o->reg == CDISASM_X86_REG_ESP) return false;
+        if (o->type == CDISASM_OPERAND_MEMORY && (o->index_reg == CDISASM_X86_REG_ESP || (o->base_reg == CDISASM_X86_REG_ESP && (int64_t)o->imm < ((int64_t)above + 1) * 4))) return false;
+    }
+    return true;
+}
 /* x86-32: whether the slot pushed just before `at` is an argument of a call,
  * and not storage a later instruction fills. */
-static bool pushed_argument(scan *s, uint64_t at)
+static bool pushed_argument(scan *s, uint64_t at, int32_t depth)
 {
     const xdc_x86_image *image = s->image;
     unsigned above = 0; /* Slots pushed on top of it. */
-    bool jumped = false;
+    bool jumped = false, filled = false; /* filled: perhaps written since. */
+    bool topmost = false; /* A call through a pointer found it on top of the stack. */
+    bool through = false; /* There was one with the word somewhere on it. */
     for (unsigned steps = 0; steps < 64; steps++) {
         cdisasm_instruction d;
         uint64_t target;
         uint32_t length = xdc_x86_decode_at(image, at, &d);
+        /* Back at the caller with the word never taken off here: what was called through a pointer took it. */
+        if (length && d.name_id == CDISASM_X86_NAME_RET && !jumped && through) return true;
         if (!length || d.name_id == CDISASM_X86_NAME_RET || d.name_id == CDISASM_X86_NAME_JMP || (jumped && d.name_id == CDISASM_X86_NAME_CALL)) return false;
         if (d.opcode_groups & CDISASM_GROUP_JUMP) jumped = true;
         /* Read before anything wrote it: the pushed value is meant. */
@@ -1370,7 +1522,17 @@ static bool pushed_argument(scan *s, uint64_t at)
             if (d.opcode[i].type == CDISASM_OPERAND_MEMORY && d.opcode[i].base_reg == CDISASM_X86_REG_ESP && !d.opcode[i].index_reg && (int64_t)d.opcode[i].imm == (int64_t)above * 4 &&
                 (d.opcode[i].access & CDISASM_OPERAND_ACCESS_READ) && !(d.opcode[i].flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY))
                 return true;
+        for (unsigned i = 0; i < d.operand_count; i++) {
+            const cdisasm_opcode *const o = d.opcode + i;
+            if (i && d.name_id == CDISASM_X86_NAME_MOV && o->type == CDISASM_OPERAND_REGISTER && o->reg == CDISASM_X86_REG_ESP) filled = true;
+            if (o->type != CDISASM_OPERAND_MEMORY || o->base_reg != CDISASM_X86_REG_ESP || d.name_id == CDISASM_X86_NAME_PUSH) continue;
+            if (d.name_id == CDISASM_X86_NAME_LEA ? (int64_t)o->imm <= (int64_t)above * 4 : (o->access & CDISASM_OPERAND_ACCESS_WRITE) && (int64_t)o->imm < (int64_t)above * 4 + 4 && (int64_t)o->imm + (int64_t)o->size > (int64_t)above * 4) filled = true;
+        }
         at += length;
+        /* Nobody removes it but the end of the frame: that call took it. */
+        if (topmost && (d.name_id == CDISASM_X86_NAME_LEAVE ||
+                        (d.name_id == CDISASM_X86_NAME_LEA && d.operand_count == 2 && d.opcode[0].reg == CDISASM_X86_REG_ESP && d.opcode[1].base_reg == CDISASM_X86_REG_EBP)))
+            return true;
         if (d.name_id == CDISASM_X86_NAME_PUSH) above++;
         else if (d.name_id == CDISASM_X86_NAME_POP) {
             if (!above) return false;
@@ -1380,10 +1542,24 @@ static bool pushed_argument(scan *s, uint64_t at)
             unsigned removed = direct_target(&d, &target) ? callee_removes(image, target) / 4 : 0;
             if (above < removed) return true;
             above -= removed;
+            topmost = !above && !jumped && !direct_target(&d, &target);
+            through = through || !direct_target(&d, &target);
+            /* A word that only aligns the stack to 16 bytes at the call (GCC, Clang for Linux) looks the same. */
+            const bool aligns = depth == DEPTH_UNKNOWN || !((depth + 8 + (int32_t)above * 4) & 15);
             uint32_t size = !removed ? xdc_x86_decode_at(image, at, &after) : 0;
             /* A call through an import's slot is read as a direct one and a NOP. */
             if (size && after.name_id == CDISASM_X86_NAME_NOP) size = xdc_x86_decode_at(image, at + size, &after);
+            /* The result is often put away first. */
+            bool computed = false; /* More than that happens: the word may be a local variable's place. */
+            for (uint64_t behind = at + size; size && behind < at + 24 && ((after.name_id == CDISASM_X86_NAME_MOV && after.operand_count == 2 && after.opcode[0].type == CDISASM_OPERAND_REGISTER &&
+                                              after.opcode[0].reg != CDISASM_X86_REG_ESP && after.opcode[1].type == CDISASM_OPERAND_REGISTER && after.opcode[1].reg != CDISASM_X86_REG_ESP) ||
+                                              (!aligns && leaves_word(&after, above) && (computed = true)));
+                 behind += size)
+                size = xdc_x86_decode_at(image, behind, &after);
             if (size) {
+                /* On top of the stack at a call through a pointer, and the
+                 * frame ends behind it: nothing else was wanted there. */
+                if (!above && after.name_id == CDISASM_X86_NAME_LEAVE && !direct_target(&d, &target)) return true;
                 if (after.name_id == CDISASM_X86_NAME_ADD && after.operand_count == 2 && after.opcode[0].type == CDISASM_OPERAND_REGISTER &&
                     after.opcode[0].reg == CDISASM_X86_REG_ESP && after.opcode[1].type == CDISASM_OPERAND_IMMEDIATE) {
                     if (above >= after.opcode[1].imm / 4) return false;
@@ -1397,10 +1573,24 @@ static bool pushed_argument(scan *s, uint64_t at)
                     record_child(s, target, image->segment);
                     return !inner.returns || inner.stack_open || inner.frame_address || above < inner.stack_slots;
                 }
-                if (after.name_id == CDISASM_X86_NAME_POP && after.opcode[0].type == CDISASM_OPERAND_REGISTER && after.opcode[0].reg == CDISASM_X86_REG_ECX && !above)
+                if (after.name_id == CDISASM_X86_NAME_POP && after.opcode[0].type == CDISASM_OPERAND_REGISTER && after.opcode[0].reg == CDISASM_X86_REG_ECX && !above && !(computed && direct_target(&d, &target)))
                     return true;
+                /* The words come off later, together with others: whether the
+                 * callee reads this one says its body. */
+                if (!filled && direct_target(&d, &target) && s->depth + s->budget->skip + 1 < CALLEE_DEPTH_LIMIT) {
+                    xdc_x86_callee_contract inner = {0};
+                    bool active = false;
+                    for (unsigned i = 0; !active && i <= s->depth; i++) active = s->active[i] == target;
+                    record_target(s, target);
+                    if (!active && scan_body(image, target, &inner, 0, NULL, s->active, s->depth + 1, s->budget)) {
+                        record_child(s, target, image->segment);
+                        if (inner.returns && above < inner.stack_slots) return true;
+                    }
+                }
             }
-        } else if (d.operand_count && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == CDISASM_X86_REG_ESP) return false;
+        } else if (d.operand_count && d.opcode[0].type == CDISASM_OPERAND_REGISTER && d.opcode[0].reg == CDISASM_X86_REG_ESP)
+            /* Taken off with what a call through a pointer had, and nothing wrote there: it was that call's. */
+            return through && !filled && d.name_id == CDISASM_X86_NAME_ADD && d.operand_count == 2 && d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE && d.opcode[1].imm / 4 > above;
         else if (d.operand_count && d.opcode[0].type == CDISASM_OPERAND_MEMORY && d.opcode[0].base_reg == CDISASM_X86_REG_ESP && !d.opcode[0].index_reg &&
                  (d.name_id == CDISASM_X86_NAME_MOV || d.name_id == CDISASM_X86_NAME_MOVSS || d.name_id == CDISASM_X86_NAME_MOVD || d.name_id == CDISASM_X86_NAME_FSTP) &&
                  (int64_t)d.opcode[0].imm == (int64_t)above * 4)
@@ -1817,17 +2007,21 @@ static bool tail_result(scan *s, scan_state *state, uint64_t target)
     xdc_x86_callee_contract inner = {0};
     if (!s->out || word == 16) return true;
     record_target(s, target);
+    if (s->depth) s->upper_kept = true;
     if (target == s->active[0]) return true;
     if (s->depth + s->budget->skip + 1 >= CALLEE_DEPTH_LIMIT) {
-        s->out->tail_unknown = true;
+        s->out->tail_unknown = s->upper_kept = true;
         unsure_result(s, target);
         return true;
     }
     if (!scan_body(&body, target, &inner, 0, NULL, s->active, s->depth + 1, s->budget)) return false;
     record_child(s, target, body.segment);
-    if (!inner.returns) return true;
-    leave(state, 0, inner.result_bits ? LEFT_VALUE : LEFT_JUNK, inner.result_bits > word ? word : inner.result_bits);
-    leave(state, 1, word == 32 && inner.result_bits == 64 ? LEFT_VALUE : LEFT_JUNK, word == 32 && inner.result_bits == 64 ? 32 : 0);
+    if (!inner.returns) {
+        if (inner.path_lost || inner.unread || inner.cut) s->upper_kept = true;
+        return true;
+    }
+    leave(state, 0, inner.result_bits ? LEFT_VALUE : LEFT_JUNK, inner.result_bits > word ? word : inner.result_bits), state->zeroed = inner.upper_zero;
+    leave(state, 1, word == 32 && inner.result_bits == 64 ? LEFT_VALUE : LEFT_JUNK, word == 32 && inner.result_bits == 64 ? 32 : 0), state->second = inner.second_left;
     leave(state, 2, inner.float_bits ? LEFT_VALUE : LEFT_JUNK, inner.float_bits);
     if (inner.result_unsure) state->unsure = inner.unsure_call, s->out->tail_unknown = true;
     else if (inner.x87_result) state->x87 = 1;
@@ -1933,12 +2127,12 @@ static bool step(scan *s, size_t at)
         if (o->type == CDISASM_OPERAND_REGISTER && (o->access & CDISASM_OPERAND_ACCESS_READ)) {
             const int g = gpr_index(o->reg, &size);
             if (!g) state.fresh &= (unsigned char)~1u;
-            if (g == 2) state.fresh &= (unsigned char)~4u, state.high_fresh = false;
+            if (g == 2) state.fresh &= (unsigned char)~4u, state.high_fresh = state.sign_pair = false;
             if (!xmm_index(o->reg, &wide)) state.fresh &= (unsigned char)~2u;
         } else if (o->type == CDISASM_OPERAND_MEMORY) {
             const int b = gpr_index(o->base_reg, &size), x = gpr_index(o->index_reg, &size);
             if (!b || !x) state.fresh &= (unsigned char)~1u;
-            if (b == 2 || x == 2) state.fresh &= (unsigned char)~4u, state.high_fresh = false;
+            if (b == 2 || x == 2) state.fresh &= (unsigned char)~4u, state.high_fresh = state.sign_pair = false;
         }
     }
     if (state.passing && d.operand_count == 2 && d.opcode[0].type == CDISASM_OPERAND_MEMORY && (d.opcode[0].access & CDISASM_OPERAND_ACCESS_WRITE) &&
@@ -1977,9 +2171,9 @@ static bool step(scan *s, size_t at)
         /* Under the other conventions the same holds of a body that calls
          * nothing (32-bit Watcom's strcmp for them). */
         const bool leaf = word == 32 && !s->image->saves && (r == 1 || r == 2) && !state.gpr[r] && xdc_x86_watcom_saved(s->image, next, r, state.depth, NULL);
-        const bool passed = word == 32 && r == 1 && !state.gpr[1] && !watcom && pushed_argument(s, next);
+        const bool passed = word == 32 && (r == 1 || r == 2) && !state.gpr[r] && !watcom && pushed_argument(s, next, state.depth);
         /* Real mode: the helpers of Microsoft C keep BX, CX and more so. */
-        const bool kept = watcom || (s->image->saves && word == 32 && r >= 0 && r <= 3 && !state.gpr[r] && !(state.saved >> r & 1) && !passed && !pushed_argument(s, next) &&
+        const bool kept = watcom || (s->image->saves && word == 32 && r >= 0 && r <= 3 && !state.gpr[r] && !(state.saved >> r & 1) && !passed && !pushed_argument(s, next, state.depth) &&
                                      restored_all(s->image, next, r, !state.branched));
         const bool saved = kept || leaf || (word == 16 && !state.branched && r >= 0 && r <= 3 && !state.gpr[r] && restored(s->image, next, r));
         if (leaf) state.kept |= UINT32_C(1) << r;
@@ -1989,8 +2183,8 @@ static bool step(scan *s, size_t at)
             if (!state.branched) s->prologue |= UINT32_C(1) << r;
             if (s->out) s->out->saved |= UINT32_C(1) << r;
         }
-        const bool empty = !r && s->image->eax_free && !state.gpr[0] && !(word == 32 && pushed_argument(s, next));
-        if (r >= 0 && !saved && !empty && !callee_saved(s, r) && (passed || !(word == 32 && r == 1 && !state.gpr[1]))) {
+        const bool empty = !r && s->image->eax_free && !state.gpr[0] && !(word == 32 && pushed_argument(s, next, state.depth));
+        if (r >= 0 && !saved && !empty && !callee_saved(s, r) && (passed || s->image->saves || !(word == 32 && r == 1 && !state.gpr[1]))) { /* Watcom's fourth argument is in ECX. */
             s->weak = true;
             read_gpr(s, &state, r, bits, false);
             s->weak = false;
@@ -2120,6 +2314,7 @@ static bool step(scan *s, size_t at)
         }
         return true;
     }
+    s->straight = !state.branched;
     if ((d.opcode_groups & CDISASM_GROUP_JUMP) || d.name_id == CDISASM_X86_NAME_CALL) state.branched = true;
     if (d.name_id == CDISASM_X86_NAME_CALL) state.bounded = 0;
     if (d.name_id == CDISASM_X86_NAME_CALL && state.held && !callee_saved(s, state.held - 1)) state.held = 0;
@@ -2141,7 +2336,9 @@ static bool step(scan *s, size_t at)
             if (s->out) s->out->complete = false, s->out->calls_away = true;
             open_registers(s, &state, UINT32_MAX);
             static const unsigned char clobbered[] = {0, 1, 2, 8, 9, 10, 11};
-            for (unsigned i = 0; i < sizeof(clobbered); i++) state.gpr[clobbered[i]] = (unsigned char)(word / 4);
+            /* Watcom: the callee keeps what is no argument of its own. EDX or ECX read afterwards is this body's. */
+            for (unsigned i = 0; i < sizeof(clobbered); i++)
+                if (!(s->image->saves && word == 32 && (clobbered[i] == 1 || clobbered[i] == 2) && !state.gpr[clobbered[i]])) state.gpr[clobbered[i]] = (unsigned char)(word / 4);
             for (unsigned i = 0; i < (s->image->sysv ? 16u : 6u); i++) state.xmm[i] = 32, state.copy[i] = 0;
             state.high_junk = false;
             dies(&state, 0xf07), state.dead_xmm |= s->image->sysv ? 0xffff : 0x3f;
@@ -2179,7 +2376,7 @@ static bool step(scan *s, size_t at)
                 return true;
             }
             xdc_x86_switch table;
-            if (word != 16 && !s->image->edge_count && xdc_x86_switch_at(s->image->cache, word, &d, s->base, s->base + s->span, scan_met, s, &table)) {
+            if (word != 16 && !s->image->edge_count && xdc_x86_switch_at(s->image->cache, word, &d, word == 32 ? s->entry : s->base, s->base + s->span, scan_met, s, &table)) {
                 state.bounded = 0;
                 for (uint32_t i = 0; i < table.count; i++)
                     if (xdc_x86_switch_case(s->image->cache, &table, i, &target)) enqueue(s, target, &state);
@@ -2220,6 +2417,7 @@ static bool step(scan *s, size_t at)
                 if (real && word == 64) leave(&state, 2, LEFT_VALUE, result.kind == XXDECOMPILER_TYPE_F4 ? 32 : 64);
                 else if (!real && (result.is_pointer || result.kind != XXDECOMPILER_TYPE_VOID)) leave(&state, 0, LEFT_VALUE, word);
                 returned(s, &state);
+                s->upper_kept = true;
                 if (!s->out->returns) {
                     s->out->stack_pop = s->image->sites[i].stack_pop;
                     s->out->stack_pop_known = true;
@@ -2231,7 +2429,9 @@ static bool step(scan *s, size_t at)
                 s->out->returns = true;
                 return true;
             }
-            if (s->out) s->out->complete = false, s->out->path_lost = s->out->stack_open = true, s->out->calls_away |= jumps_away(s, address, &d);
+            /* The table's cases show what they do with the stack; that these are all is not proven. */
+            const bool cases_seen = d.operand_count && open_table(s, &state, address, d.opcode);
+            if (s->out) s->out->complete = false, s->out->path_lost = true, s->out->stack_open |= !cases_seen, s->out->calls_away |= jumps_away(s, address, &d);
             open_registers(s, &state, UINT32_MAX);
             return true;
         }
@@ -2239,6 +2439,7 @@ static bool step(scan *s, size_t at)
             /* A jump with nothing left on the stack to a lower address or far
              * ahead leaves this body: a tail call. Inside it, the same rules
              * apply to either reading, so following it is always correct. */
+            if (!state.depth && !s->image->saves && microsoft_copy(s->image, target)) return nested(s, &state, target, true, false, &over);
             for (size_t i = 0; i < s->image->tail_count; i++)
                 if (s->image->tails[i].address == address) {
                     if (s->at_site) return true; /* It does not come back to the site. */
@@ -2518,6 +2719,7 @@ static bool step(scan *s, size_t at)
                 continue;
             }
             write_gpr(s, &state, r, bits == 8 && r < 4 && (state.high >> r & 1) ? 16 : bits);
+            if (!r && (d.name_id == CDISASM_X86_NAME_BSF || d.name_id == CDISASM_X86_NAME_BSR || d.name_id == CDISASM_X86_NAME_CMPXCHG)) state.zeroed = false; /* Not always written. */
             const int from = d.name_id == CDISASM_X86_NAME_MOV && d.opcode[1].type == CDISASM_OPERAND_REGISTER ? gpr_index(d.opcode[1].reg, &bits) : -1;
             const bool argument = (from == 1 || from == 3) && !state.gpr[from];
             if (gpr_index(o->reg, &bits) != r) continue;
@@ -2526,7 +2728,12 @@ static bool step(scan *s, size_t at)
             if (r == 0 || r == 2) {
                 leave(&state, r ? 1u : 0u, LEFT_VALUE, bits == 64 ? 64 : 32);
                 if (bits >= 32) state.fresh |= r ? 4u : 1u;
-                if (bits >= 32 && r) state.high_fresh = true;
+                if (!r && word == 64 && bits == 64 && from >= 0 && !state.gpr[from] && (from == 1 || from == 2 || from == 8 || from == 9 || (s->image->sysv && (from == 6 || from == 7)))) state.argument_copy = true;
+                if (bits >= 32 && r) state.high_fresh = true, state.product = false;
+                if (!r && state.high_fresh && state.product &&
+                    (d.name_id == CDISASM_X86_NAME_MOV || d.name_id == CDISASM_X86_NAME_LEA || d.name_id == CDISASM_X86_NAME_INC || d.name_id == CDISASM_X86_NAME_DEC || d.name_id == CDISASM_X86_NAME_ADD ||
+                     d.name_id == CDISASM_X86_NAME_SUB || d.name_id == CDISASM_X86_NAME_NEG || d.name_id == CDISASM_X86_NAME_IMUL || d.name_id == CDISASM_X86_NAME_POP))
+                    state.high_fresh = state.product = false, state.fresh &= (unsigned char)~4u; /* The carry went nowhere: only the low half was wanted. */
                 const cdisasm_opcode *o1 = d.opcode + 1;
                 if (word == 32 && bits == 32 && d.name_id == CDISASM_X86_NAME_MOV && o1->type == CDISASM_OPERAND_MEMORY && o1->base_reg && !o1->index_reg) {
                     const unsigned k = r ? 1u : 0u;
@@ -2567,6 +2774,7 @@ static bool step(scan *s, size_t at)
         case CDISASM_X86_NAME_CQO:
             write_gpr(s, &state, 2, word);
             leave(&state, 1, LEFT_VALUE, word);
+            state.sign_pair = word == 32; /* The upper half of a number widened to 64 bits, or of a dividend. */
             break;
         case CDISASM_X86_NAME_CDQE:
         case CDISASM_X86_NAME_CWDE:
@@ -2591,16 +2799,18 @@ static bool step(scan *s, size_t at)
                 write_gpr(s, &state, 0, word), write_gpr(s, &state, 2, word);
                 leave(&state, 0, LEFT_VALUE, size == 64 ? 64 : 32);
                 leave(&state, 1, divide ? LEFT_JUNK : LEFT_VALUE, size == 64 ? 64 : 32);
+                if (!divide && word == 32 && size == 32) state.high_fresh = state.product = true, state.fresh |= 5;
             }
             break;
         case CDISASM_X86_NAME_CMPXCHG:
-            if (swaps) write_gpr(s, &state, 0, d.opcode[0].size * 8u), leave(&state, 0, LEFT_VALUE, d.opcode[0].size == 8 ? 64 : 32);
+            if (swaps) write_gpr(s, &state, 0, d.opcode[0].size * 8u), state.zeroed = false, leave(&state, 0, LEFT_VALUE, d.opcode[0].size == 8 ? 64 : 32);
             break;
         case CDISASM_X86_NAME_CMPXCHG8B:
         case CDISASM_X86_NAME_RDTSC:
         case CDISASM_X86_NAME_XGETBV:
             if (!wide_swap && !pair) break;
             write_gpr(s, &state, 0, 32), write_gpr(s, &state, 2, 32);
+            state.zeroed = false;
             leave(&state, 0, LEFT_VALUE, 32), leave(&state, 1, LEFT_VALUE, 32);
             break;
         default: break;
@@ -2697,6 +2907,12 @@ static bool scan_body_from(const xdc_x86_image *image, uint64_t target, xdc_x86_
     if (out) *out = (xdc_x86_callee_contract){0};
     if (target < image->address || target - image->address >= image->size) return true;
     budget->last = NULL;
+    if (out && !site && !initial && !image->saves && microsoft_copy(image, target)) {
+        *out = (xdc_x86_callee_contract){.complete = true, .effects_known = true, .returns = true, .stack_pop_known = true, .stack_slots = 3, .integer_slots = 7, .result_bits = 32, .result_made = true};
+        out->stack_bits[0] = out->stack_bits[1] = out->stack_bits[2] = 32;
+        out->gpr_written = 7, out->xmm_written = 0xff;
+        return true;
+    }
     const bool keeps = out && !site && !initial && depth;
     if (keeps && !known_at(budget, target, image->segment, depth)) {
         const unsigned count = budget->count;
@@ -2731,6 +2947,7 @@ static bool scan_body_from(const xdc_x86_image *image, uint64_t target, xdc_x86_
     size_t offset = (size_t)(target - image->address), back = offset < 4096 ? offset : 4096;
     s.far_body = image->mode == 16 && returns_far(image, target);
     s.base = target - back;
+    s.entry = target;
     s.span = image->size - offset < CALLEE_SPAN ? image->size - offset + back : CALLEE_SPAN + back;
     xdc_x86_scan_room room;
     bool ok = xdc_x86_scan_take(image->cache, s.span, sizeof(*s.states), &room);
@@ -2765,6 +2982,7 @@ static bool scan_body_from(const xdc_x86_image *image, uint64_t target, xdc_x86_
         if (out) out->home_address = s.home_address;
         for (unsigned i = 0; out && i < 4; i++)
             if ((s.home_address >> i & 1) && (s.homed | ((1u << i) - 1)) == 0xf) out->frame_address = s.partial = true;
+        if (out && out->stack_stored) out->stack_stored = !out->stack_open, out->stack_open = true;
         if (out) out->effects_known = out->complete, out->complete = out->complete && !s.partial;
         for (unsigned i = 0; out && i < 16; i++)
             if (s.other_use[i]) out->home_only[i] = false;
@@ -2792,7 +3010,9 @@ static bool scan_body_from(const xdc_x86_image *image, uint64_t target, xdc_x86_
                 if (s.argument_kept) out->gpr_bits[0] = image->mode;
             }
             if (s.value[0] && !s.missing[0]) out->result_bits = s.widest[0];
-            out->half_result = image->mode == 32 && s.open_pair && s.known_pair && out->result_bits;
+            out->upper_zero = image->mode == 64 && !s.upper_kept && !out->path_lost && !out->unread;
+            out->result_made = image->mode == 32 && out->complete && s.value[0] && !s.missing[0] && !s.argument_kept && !s.value_used;
+            out->half_result = image->mode == 32 && s.open_pair && s.known_pair && !s.one_word && out->result_bits;
             if (image->mode == 32 && out->result_bits && s.value[1] && !s.missing[1]) out->result_bits = 64;
             /* The high word was compared on its way: it still is one where some
              * return leaves an EDX nothing read, or every one the word above
@@ -2806,6 +3026,9 @@ static bool scan_body_from(const xdc_x86_image *image, uint64_t target, xdc_x86_
              * was stored, or what a call left. */
             if (image->mode == 64 && out->result_bits && out->float_beside && (s.fresh & 3) == 2) out->result_bits = 0;
             if (image->mode == 64 && !out->result_bits && out->float_beside) out->float_bits = out->float_beside;
+            /* Every return leaves in RAX the argument a MOV put there for it,
+             * even where the body then used that copy as an address. */
+            if (image->mode == 64 && !out->result_bits && !out->float_bits && out->returns && !s.copyless) out->result_bits = 64;
             if (image->mode == 16 && out->result_bits) out->result_bits = s.value[1] && !s.missing[1] ? 32 : 16;
             /* A return that surely leaves nothing: there is no result at all.
              * Unless another one has a value made for it: then the first may
@@ -2954,6 +3177,7 @@ bool xdc_x86_callee_scan(const xdc_x86_image *image, uint64_t target, xdc_x86_ca
 /* xdc_x86_words_at: bit k of `words`: [ESP + 4k] may be an argument of the next call. */
 typedef struct words_state {
     uint32_t words, written; /* written: registers that no longer hold what the function got. */
+    unsigned char top; /* The register that holds ESP's value as well (Clang without optimization), plus one. */
     bool reached, lost;
 } words_state;
 /* What the walks of the two functions below have met, by byte offset. */
@@ -3135,6 +3359,7 @@ bool xdc_x86_words_at(const xdc_x86_image *image, uint64_t entry, uint64_t size,
                 state.words = pop / 4 >= 32 ? 0 : state.words >> pop / 4;
             }
             state.written |= 7;
+            state.top = 0;
         } else if (d.name_id == CDISASM_X86_NAME_RET || d.name_id == CDISASM_X86_NAME_INT3 || d.name_id == CDISASM_X86_NAME_UD2) ways = 0;
         else if (d.opcode_groups & CDISASM_GROUP_JUMP) {
             if (!direct) {
@@ -3165,15 +3390,32 @@ bool xdc_x86_words_at(const xdc_x86_image *image, uint64_t entry, uint64_t size,
                 else if (d.name_id != CDISASM_X86_NAME_CMP && d.name_id != CDISASM_X86_NAME_TEST) state.lost = true;
             }
             /* A second name for ESP: what is written through it does not show. */
-            else if (second == 4 && first != 5 && d.name_id == CDISASM_X86_NAME_MOV) state.lost = true;
+            else if (second == 4 && first != 5 && d.name_id == CDISASM_X86_NAME_MOV) {
+                if (first < 0) state.lost = true;
+            }
+            if (d.name_id == CDISASM_X86_NAME_PUSH || d.name_id == CDISASM_X86_NAME_POP || d.name_id == CDISASM_X86_NAME_LEAVE || first == 4) state.top = 0;
             for (unsigned k = 0; k < d.operand_count; ++k) {
                 const cdisasm_opcode *const o = d.opcode + k;
                 if (o->type == CDISASM_OPERAND_REGISTER && (o->access & CDISASM_OPERAND_ACCESS_WRITE) && gpr_index(o->reg, &bits) >= 0 && !(d.name_id == CDISASM_X86_NAME_MOV && first == second)) state.written |= UINT32_C(1) << (gpr_index(o->reg, &bits) & 15);
                 if (d.name_id == CDISASM_X86_NAME_PUSH || o->type != CDISASM_OPERAND_MEMORY || !(o->access & CDISASM_OPERAND_ACCESS_WRITE) || (o->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY) ||
-                    gpr_index(o->base_reg, &bits) != 4) continue;
+                    (gpr_index(o->base_reg, &bits) != 4 && !(state.top && gpr_index(o->base_reg, &bits) == (int)state.top - 1))) continue;
                 if (o->index_reg) state.lost = true;
                 for (int64_t byte = (int32_t)o->imm; byte < (int64_t)(int32_t)o->imm + (int64_t)o->size; ++byte)
                     if (byte >= 0 && byte < 32 * 4) state.words |= UINT32_C(1) << (byte / 4);
+            }
+            /* What is computed from that copy, or stored somewhere, is lost. */
+            for (unsigned k = 1; k < d.operand_count && state.top; ++k)
+                if (d.name_id != CDISASM_X86_NAME_CMP && d.name_id != CDISASM_X86_NAME_TEST &&
+                    ((d.opcode[k].type == CDISASM_OPERAND_REGISTER && gpr_index(d.opcode[k].reg, &bits) == (int)state.top - 1) ||
+                     (d.name_id == CDISASM_X86_NAME_LEA && d.opcode[k].type == CDISASM_OPERAND_MEMORY && (gpr_index(d.opcode[k].base_reg, &bits) == (int)state.top - 1 || gpr_index(d.opcode[k].index_reg, &bits) == (int)state.top - 1))))
+                    state.lost = true;
+            if (state.top && first == (int)state.top - 1 && (d.opcode[0].access & CDISASM_OPERAND_ACCESS_WRITE)) {
+                if (d.name_id != CDISASM_X86_NAME_MOV && d.name_id != CDISASM_X86_NAME_LEA) state.lost = true; /* ADD EAX, 4 */
+                state.top = 0;
+            }
+            if (second == 4 && first >= 0 && first != 5 && first != 4 && d.name_id == CDISASM_X86_NAME_MOV) {
+                if (state.top) state.lost = true;
+                state.top = (unsigned char)(first + 1);
             }
         }
         for (unsigned k = 0; k < ways + table.count; ++k) {
@@ -3182,7 +3424,9 @@ bool xdc_x86_words_at(const xdc_x86_image *image, uint64_t entry, uint64_t size,
             if (goal < entry || goal - entry >= size) continue;
             const size_t there = (size_t)(goal - entry);
             words_state *const old = in + there;
-            if (old->reached && (old->words | state.words) == old->words && (old->written | state.written) == old->written && old->lost >= state.lost) continue;
+            if (old->reached && old->top != state.top) state.top = 0, state.lost = true;
+            if (old->reached && (old->words | state.words) == old->words && (old->written | state.written) == old->written && old->lost >= state.lost && old->top == state.top) continue;
+            old->top = state.top;
             old->reached = true, old->lost = old->lost || state.lost, old->words |= state.words, old->written |= state.written;
             if (!queued[there]) work[depth++] = (uint32_t)there, queued[there] = 1;
         }
@@ -3227,7 +3471,13 @@ static bool leftovers_at(const xdc_x86_image *image, uint64_t entry, uint64_t si
     if (ok && at.seen && !contract.path_lost) *out = (xdc_x86_leftovers){true, at.dead_gpr, at.dead_xmm};
     for (unsigned i = 0; out->complete && i < 8; i++)
         if (!at.xmm[i] && !(at.dead_xmm >> i & 1)) out->own_xmm |= UINT32_C(1) << i;
-    if (out->complete) out->gpr_some = at.spent_gpr & ~at.own_gpr, out->gpr_own = at.own_gpr;
+    if (out->complete) out->gpr_some = at.spent_gpr & ~at.own_gpr, out->gpr_own = at.own_gpr, out->gpr_left = at.spent_gpr;
+    for (unsigned i = 0; out->complete && i < 16; i++)
+        if (!at.gpr[i]) out->gpr_entry |= UINT32_C(1) << i;
+    /* RDX, or EDX, is the second register of a result: what the body called
+     * last left there may be half of what it returned. */
+    if (at.second && (image->sysv || image->mode == 32)) out->gpr &= ~UINT32_C(4), out->gpr_some &= ~UINT32_C(4);
+    out->second = at.second && image->mode == 32;
     out->high_junk = out->complete && (at.dead_gpr >> 2 & 1) && at.high_junk;
     /* Round a loop: every path from this call's own return back to it leaves a
      * register as the call left it. The second time round it holds nothing, and
@@ -3242,6 +3492,8 @@ static bool leftovers_at(const xdc_x86_image *image, uint64_t entry, uint64_t si
         ok = scan_body_from(image, site + length, &contract, site, &again, NULL, 0, &budget, &after);
         forget(&budget);
         if (ok && again.seen && !contract.path_lost) out->gpr_cycle = again.dead_gpr;
+        /* But where the body puts something in RDX on the way in, each round may take it from the call before. */
+        if (image->sysv || image->mode == 32) out->gpr_cycle &= ~(at.own_gpr & UINT32_C(4));
     }
     return ok;
 }

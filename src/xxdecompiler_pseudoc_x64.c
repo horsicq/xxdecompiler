@@ -80,6 +80,12 @@ typedef struct x64_lifter {
         xdc_ir_id value;
     } imports[64];
     size_t import_count;
+    /* x86-32: the stack pointer at each RET (the first 64). */
+    struct {
+        uint64_t address;
+        xdc_ir_id value;
+    } returns[64];
+    size_t return_count;
     x64_divide_site *divides;
     size_t divide_count;
     x64_string_site *strings;
@@ -1045,7 +1051,7 @@ static int small_lanes(x64_lifter *l)
         if (width == 32) split_lanes(l, b, lb);
         for (unsigned k = 0; k < count; k++) {
             if (k && caller_high(l, p + 1, d->address)) {
-                while (k < count) lanes[k++] = make(l, XDC_IR_UNDEFINED, 32, NULL, 0, 0, k);
+                for (; k < count; k++) lanes[k] = make(l, XDC_IR_UNDEFINED, 32, NULL, 0, 0, k + 1);
                 break;
             }
             xdc_ir_id state = xdc_ir_read(l->graph, XDC_X64_FP_STATE), args[] = {state, bitcast(l, width == 32 ? lb[k] : b[k], float_type(width))};
@@ -1839,6 +1845,10 @@ static bool call_ends_at(const x64_lifter *l, const cdisasm_instruction *d)
 static bool return_value(x64_lifter *l)
 {
     xdc_ir_type type = l->input->return_type;
+    if (l->gpr == 32 && l->return_count < 64 && l->instruction->name_id == CDISASM_X86_NAME_RET) {
+        l->returns[l->return_count].address = l->instruction->address;
+        l->returns[l->return_count++].value = xdc_ir_read(l->graph, XDC_X64_SP);
+    }
     if (l->gpr == 32 && type.kind == XDC_IR_FLOAT && !l->input->xmm_result) {
         /* The caller reads ST0. The register holds the 80-bit value; the C
          * result type narrows it, which the narrowing's own rounding states. */
@@ -1985,6 +1995,9 @@ static bool call(x64_lifter *l)
         const xdc_x86_image image = {l->input->image_code, l->input->image_valid, l->input->image_size, l->input->image_address, 32, false, false, false, 0, .cache = l->input->cache};
         const unsigned kind = xdc_x86_watcom_helper(&image, target);
         if (kind) return watcom_helper(l, kind);
+    }
+    if (direct && !override && l->gpr == 32 && l->input->image_code && !l->machine && d->name_id == CDISASM_X86_NAME_CALL) {
+        const xdc_x86_image image = {l->input->image_code, l->input->image_valid, l->input->image_size, l->input->image_address, 32, false, false, false, 0, .cache = l->input->cache};
         /* Watcom's stack check in such a tail: it removes its one word. */
         if (xdc_x86_is_stack_check(&image, target)) {
             for (unsigned i = XDC_X64_CF; i <= XDC_X64_PF; i++)
@@ -2062,6 +2075,7 @@ static bool call(x64_lifter *l)
             typed = NULL;
         } else {
             bool resolved = false;
+            if (site) site->value = value;
             if (site && site->resolved) {
                 const xdc_x64_callee *next = callee_at(l, site->target);
                 if (next && next->dispatch_register) value = xdc_ir_read(l->graph, next->dispatch_register - 1);
@@ -2245,8 +2259,12 @@ static bool call(x64_lifter *l)
             return !final || xdc_ir_noreturn(l->graph);
         }
         if (type.bits < l->gpr) {
-            xdc_ir_id in[] = {make(l, XDC_IR_UNDEFINED, l->gpr, NULL, 0, 0, 0), value};
-            value = make(l, XDC_IR_INSERT, l->gpr, in, 2, 0, 0);
+            if (l->gpr == 64 && type.bits == 32 && callee && callee->upper_zero) value = resize(l, value, 32, 64, false);
+            else {
+                const bool declared = l->gpr == 64 && type.bits == 32 && callee && (!direct || callee->imported);
+                xdc_ir_id in[] = {make(l, XDC_IR_UNDEFINED, l->gpr, NULL, 0, declared ? XDC_X64_DECLARED_HALF : 0, 0), value};
+                value = make(l, XDC_IR_INSERT, l->gpr, in, 2, 0, 0);
+            }
         }
         if (!xdc_ir_write(l->graph, 0, value)) return false;
     }
@@ -4972,6 +4990,7 @@ static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
     unsigned widths[XDC_X64_VARIABLES + 8];
     const unsigned variables = XDC_X64_VARIABLES + (l->x87_joined ? 8u : 0u);
     l->divide_count = 0;
+    l->return_count = 0;
     l->sequence = 0;
     l->instruction = NULL;
     /* The proven string counts belong to the pass that lowers them, so the
@@ -5321,6 +5340,27 @@ static bool sp_below_entry(const xdc_ir_graph *g, xdc_ir_id value, unsigned dept
         if (right >= g->node_count || g->nodes[right].op != XDC_IR_CONSTANT) return false;
         const int16_t by = (int16_t)g->nodes[right].immediate;
         delta += n->op == XDC_IR_ADD ? by : -by;
+        value = n->inputs[0];
+    }
+    return false;
+}
+/* Whether SP is surely not its value at entry on some path to here. */
+static bool sp_off_entry(const xdc_ir_graph *g, xdc_ir_id value, uint32_t delta, unsigned depth, unsigned *work)
+{
+    while (*work && (*work)--) {
+        value = xdc_ir_resolve(g, value);
+        if (value >= g->node_count) return false;
+        const xdc_ir_node *n = g->nodes + value;
+        if (n->op == XDC_IR_STACK_ADDRESS) return delta + (uint32_t)n->immediate != 0;
+        if (n->op == XDC_IR_PHI) {
+            for (size_t i = 0; depth < 4 && i < n->input_count; i++)
+                if (sp_off_entry(g, n->inputs[i], delta, depth + 1, work)) return true;
+            return false;
+        }
+        if ((n->op != XDC_IR_ADD && n->op != XDC_IR_SUB) || n->input_count != 2) return false;
+        const xdc_ir_id right = xdc_ir_resolve(g, n->inputs[1]);
+        if (right >= g->node_count || g->nodes[right].op != XDC_IR_CONSTANT) return false;
+        delta += n->op == XDC_IR_ADD ? (uint32_t)g->nodes[right].immediate : 0u - (uint32_t)g->nodes[right].immediate;
         value = n->inputs[0];
     }
     return false;
@@ -5805,6 +5845,7 @@ bool xdc_x64_lift(const xdc_x64_input *input, const xxdecompiler_options *option
     /* Behind a jump table they are met only when it is proven. */
     if (ok && !l.jump_count) ok = overrides_met(&l);
     bool imports = false;
+    uint64_t off_entry = 0; /* A return where SP is not what it was at entry. */
     for (size_t i = 0; ok && i < input->dest_override_count && input->import_slot_count; i++) {
         const size_t place = (size_t)(input->dest_overrides[i].address - input->address);
         if (place >= input->code_size || l.map[place] == XDC_IR_NONE) continue; /* Behind a table. */
@@ -5823,6 +5864,13 @@ bool xdc_x64_lift(const xdc_x64_input *input, const xxdecompiler_options *option
         }
         if (ok && !closed) ok = error_at(&l, XXDECOMPILER_LIMIT_REACHED, "resource-limit", "jump-table closure limit", input->address);
         if (ok && l.jump_count) ok = overrides_met(&l);
+        /* A body returns with SP as it was at entry. Where it is not, an
+         * indirect call's callee removed words that its prototype does not
+         * have (PUSH ECX, no room but a __stdcall argument). */
+        for (size_t i = 0; ok && !off_entry && l.site_count && i < l.return_count; i++) {
+            unsigned work = 4096;
+            if (sp_off_entry(g, l.returns[i].value, 0, 0, &work)) off_entry = l.returns[i].address;
+        }
         /* Indirect calls use conservative clobbers throughout table closure. */
         /* Real mode names no immutable region. */
         if (ok && l.site_count && l.gpr != 16) ok = xdc_readonly_apply(g, input->readonly_regions, input->readonly_count, l.gpr, 0, &problem);
@@ -5850,6 +5898,21 @@ bool xdc_x64_lift(const xdc_x64_input *input, const xxdecompiler_options *option
         l.probe = false;
         l.instruction = NULL;
         l.sequence = 0;
+    }
+    if (ok && off_entry) {
+        /* Not where a pointer turns out to be an import's: the function is
+         * read again with its prototype. A register that holds it across
+         * another call shows it only in the graph that is not a probe. */
+        bool again = false;
+        for (size_t i = 0; i < l.site_count; i++) l.sites[i].value = XDC_IR_NONE;
+        ok = build(&l, limit, block_limit) && xdc_ir_finalize(g) && xdc_ir_analyze(g, 0);
+        for (size_t i = 0; ok && !again && i < l.site_count && input->dest_override_count < 64; i++) {
+            const uint64_t called = l.sites[i].value == XDC_IR_NONE ? 0 : xdc_import_called(g, l.sites[i].value, input->import_slots, input->import_slot_count);
+            for (size_t k = 0; called && k < input->callee_count; k++) again = again || input->callees[k].address == called;
+        }
+        if (ok && !again) ok = error_at(&l, XXDECOMPILER_UNSUPPORTED, "unknown-callee", "an indirect call whose callee removes arguments that are not known", off_entry);
+        xdc_ir_graph_free(g);
+        l.instruction = NULL;
     }
     if (ok) ok = build(&l, limit, block_limit);
     if (ok && (l.jump_count || l.divide_count || l.string_count || l.scan_count)) {

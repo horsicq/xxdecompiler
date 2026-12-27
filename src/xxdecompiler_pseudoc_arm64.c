@@ -301,8 +301,13 @@ static bool a64_call_to(a64_lifter *l, uint64_t target, bool tail, xdc_ir_id ind
         if (result_type.kind == XDC_IR_FLOAT) value = a64_make(l, XDC_IR_BITCAST, result_type.bits, &value, 1, 0, 0);
         if (result_type.bits == 1) value = a64_make(l, XDC_IR_ZEXT, 8, &value, 1, 0, 0);
         if (result_type.bits < 64) {
-            xdc_ir_id undefined = a64_make(l, XDC_IR_UNDEFINED, 64, NULL, 0, 0, 0), parts[] = {undefined, value};
-            value = a64_make(l, XDC_IR_INSERT, 64, parts, 2, 0, 0);
+            const bool half = result_type.kind == XDC_IR_INTEGER && result_type.bits == 32 && callee;
+            if (half && callee->upper_zero) value = a64_make(l, XDC_IR_ZEXT, 64, &value, 1, 0, 0);
+            else {
+                const uint64_t declared = half && (indirect_target != XDC_IR_NONE || callee->imported) ? XDC_X64_DECLARED_HALF : 0;
+                xdc_ir_id undefined = a64_make(l, XDC_IR_UNDEFINED, 64, NULL, 0, declared, 0), parts[] = {undefined, value};
+                value = a64_make(l, XDC_IR_INSERT, 64, parts, 2, 0, 0);
+            }
         }
         if (!xdc_ir_write(l->graph, result_type.kind == XDC_IR_FLOAT ? XDC_A64_V0 : 0, value)) return false;
     }

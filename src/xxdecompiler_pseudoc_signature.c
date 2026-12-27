@@ -22,6 +22,7 @@ typedef struct signature_context {
     bool preservation_observed, explicit_hint;
     /* A return path leaves the result register as it arrived: that path has
      * no result, and it is not the nothing a void call leaves either. */
+    bool declared_half, other_half; /* destroyed_bits met XDC_X64_DECLARED_HALF, or another undefined value. */
     bool untouched_result;
     bool entry_argument; /* The result register arrives with an argument. */
     unsigned narrow;     /* The bits of the result some path leaves no garbage above, 0 for all. */
@@ -459,7 +460,10 @@ static uint64_t destroyed_bits(signature_context *p, xdc_ir_id value, unsigned d
     const xdc_ir_id *a = n->inputs;
     uint64_t bits = 0;
     switch (n->op) {
-        case XDC_IR_UNDEFINED: return incoming_register(p, value) < 0 ? mask : 0;
+        case XDC_IR_UNDEFINED:
+            if (n->immediate == XDC_X64_DECLARED_HALF) p->declared_half = true;
+            else if (mask && incoming_register(p, value) < 0) p->other_half = true;
+            return incoming_register(p, value) < 0 ? mask : 0;
         case XDC_IR_COPY:
         case XDC_IR_TRUNC:
         case XDC_IR_ZEXT: return destroyed_bits(p, a[0], depth + 1) & mask;
@@ -473,6 +477,48 @@ static uint64_t destroyed_bits(signature_context *p, xdc_ir_id value, unsigned d
                 if (xdc_ir_resolve(p->g, a[i]) != value) bits |= destroyed_bits(p, a[i], depth + 1);
             return bits & mask;
         default: return 0;
+    }
+}
+/* Whether anything takes more than 32 bits of a value: not what only hands it on. */
+static bool read_whole(const xdc_ir_graph *g, xdc_ir_id value)
+{
+    for (size_t i = 0; i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        if (n->op == XDC_IR_PHI || n->op == XDC_IR_COPY || n->op == XDC_IR_SELECT || n->op == XDC_IR_UNDEFINED || (n->op == XDC_IR_TRUNC && n->type.bits <= 32)) continue;
+        for (size_t k = 0; k < n->input_count; k++)
+            if (n->inputs[k] < g->node_count && xdc_ir_resolve(g, n->inputs[k]) == value) return true;
+    }
+    return false;
+}
+/* Bits that may be set by something else than a destroyed register: those a
+ * result that is taken for a narrower one would lose. */
+static uint64_t stated_bits(signature_context *p, xdc_ir_id value, unsigned depth)
+{
+    value = xdc_ir_resolve(p->g, value);
+    if (!depth) p->view_work = 100000;
+    if (value >= p->g->node_count) return UINT64_MAX;
+    const xdc_ir_node *n = p->g->nodes + value;
+    const uint64_t mask = xdc_pc_width_mask(n->type.bits);
+    const xdc_ir_id *a = n->inputs;
+    if (depth > 24 || !p->view_work) return mask;
+    p->view_work--;
+    uint64_t bits = 0;
+    switch (n->op) {
+        /* An argument handed back in the register it came in is as wide as the body reads it. */
+        case XDC_IR_UNDEFINED: return incoming_register(p, value) < 0 || (value == p->g->initial[p->contract->return_register] && !read_whole(p->g, value)) ? 0 : mask;
+        case XDC_IR_COPY:
+        case XDC_IR_TRUNC:
+        case XDC_IR_ZEXT: return stated_bits(p, a[0], depth + 1) & mask;
+        case XDC_IR_INSERT: {
+            const uint64_t inside = xdc_pc_width_mask(p->g->nodes[a[1]].type.bits) << n->immediate;
+            return ((stated_bits(p, a[0], depth + 1) & ~inside) | (stated_bits(p, a[1], depth + 1) << n->immediate)) & mask;
+        }
+        case XDC_IR_PHI:
+        case XDC_IR_SELECT:
+            for (size_t i = n->op == XDC_IR_SELECT; i < n->input_count; i++)
+                if (xdc_ir_resolve(p->g, a[i]) != value) bits |= stated_bits(p, a[i], depth + 1);
+            return bits & mask;
+        default: return n->facts_reached ? mask & ~(n->facts.known & ~n->facts.value) : mask;
     }
 }
 static bool result_type(signature_context *p, xdc_ir_id value, xdc_ir_type *type, unsigned depth)
@@ -1063,16 +1109,22 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
             ok = (forced || result_type(&p, value, &type, 0)) && merge_return(&p, value, type, &result->return_type, &have_return);
         }
     /* A result of 32 bits leaves the upper half of RAX as the call it came
-     * from left it. Where one return does so, no other returns more. */
+     * from left it. Where one return does so, no other returns more, if the
+     * others say so as well: a callee that ends in a 32-bit write clears that
+     * half, and one that sees it does may return all of the register. Not so
+     * behind a function of another file: this one would have widened it. */
     if (ok && have_return && !forced && !c->settled && !c->return_high && result->return_type.kind == XDC_IR_INTEGER && result->return_type.bits == 64 && g->variable_bits[c->return_register] == 64) {
-        uint64_t destroyed = 0;
+        uint64_t destroyed = 0, stated = 0;
+        p.declared_half = p.other_half = false;
         bool sign = true;
         for (size_t b = 0; b < g->block_count; b++)
             if (g->blocks[b].reachable && g->blocks[b].terminator == XDC_IR_RETURN) {
                 destroyed |= destroyed_bits(&p, g->blocks[b].output[c->return_register], 0);
+                stated |= stated_bits(&p, g->blocks[b].output[c->return_register], 0);
                 sign = sign && value_signedness(&p, g->blocks[b].output[c->return_register], 0) == 1;
             }
-        if (destroyed == UINT64_C(0xffffffff00000000)) {
+        if (destroyed == UINT64_C(0xffffffff00000000) && stated >> 32 && (!p.declared_half || p.other_half)) ok = fail(&p, XDC_IR_NONE, "a 64-bit result beside that of a call whose upper half is not proven");
+        else if (destroyed == UINT64_C(0xffffffff00000000)) {
             result->return_type = integer(32);
             result->return_type.is_signed = sign;
         }

@@ -46,6 +46,7 @@ typedef struct xdc_x86_callee_contract {
     bool cut;               /* A call back into a body still being read was left out, and with it what that body writes. */
     uint32_t open_gpr;      /* Bit r: something the scan did not see (a call it cannot follow, a lost path) may read the incoming value of r. */
     bool stack_open;        /* So may something the incoming stack slots: a lost path, or an access at an unknown depth. */
+    bool stack_stored;      /* stack_open, but only since it stores at an unknown depth: it takes no argument there. */
     uint32_t gpr_seen;      /* AArch64, AArch32: the registers an instruction that was read writes, */
     bool guessed;           /* AArch64, AArch32: gpr_written holds what a body that was not read might write. */
     uint32_t read_gpr;      /* AArch64, AArch32: bit r of gpr_bits is a read by this body or one it calls, not only what a call through a pointer may find there. */
@@ -59,7 +60,9 @@ typedef struct xdc_x86_callee_contract {
      * A value also stored counts as left; one compared or addressed through
      * does not. */
     unsigned result_bits;   /* RAX: 32 or 64 (on x86-32, 64 is EDX:EAX); 0 for none. */
-    bool half_result; /* x86-32: some return leaves a 64-bit result in EDX:EAX, another what a call through a pointer left in EAX. */
+    bool result_made;       /* x86-32: every return leaves in EAX what the body put there; none leaves it as it came. */
+    bool open_left;   /* 32-bit RISC: some return hands back what a call through a pointer left: perhaps two registers. */
+    bool half_result; /* x86-32, and the same for AArch32: some return leaves a 64-bit result in EDX:EAX, another what a call through a pointer left in EAX. */
     bool no_result;         /* Some return surely leaves nothing computed: there is none. */
     bool two_results; /* x64: some return leaves RAX as one call left it and XMM0 as a later one did. */
     unsigned float_beside;  /* What float_bits would be without result_bits. */
@@ -75,7 +78,10 @@ typedef struct xdc_x86_callee_contract {
     uint32_t saved;         /* x86-32 Watcom: registers every path hands back as it got them. */
     bool passes_variable;   /* It ends in a function of variable arguments, which may take more of the caller's than shows. */
     unsigned stack_written; /* Bit i: the body writes its incoming stack slot i (a parameter it changes in place). */
+    bool upper_zero;        /* x64, ARM64: every return leaves the upper half of RAX (X0) zero, as the 32-bit instruction that wrote EAX (W0) last did. */
     bool wide_result;       /* SPARC: a return leaves a computed value nothing read in a register after the result's: a structure in registers. */
+    bool second_left;       /* x86-32, x64, AArch64, AArch32: some return leaves in the register after the result's (RDX, X1) what the body
+                               computed and nothing read, or what a call left that may do the same: half of a structure or of a wide integer. */
     uint32_t patched;       /* AH..BH of these registers is written over the incoming value, whose other bytes stay. */
 } xdc_x86_callee_contract;
 
@@ -164,7 +170,7 @@ unsigned xdc_x86_watcom_helper(const xdc_x86_image *, uint64_t address);
  * return, unchanged from there on, and nothing else reads or writes the slot.
  * Without `removes` a body that calls anything has no such proof. */
 bool xdc_x86_watcom_saved(const xdc_x86_image *, uint64_t at, int r, int32_t before, unsigned (*removes)(const xdc_x86_image *, uint64_t callee));
-uint32_t xdc_x86_watcom_live(const xdc_x86_image *, uint64_t at);
+uint32_t xdc_x86_watcom_live(const xdc_x86_image *, uint64_t at); /* Bit r + 8: r is used as an address or a counter. */
 /* Real mode (image mode 16): the long-arithmetic routines of the 16-bit
  * compilers' libraries, recognized by their exact bytes as well. The low byte
  * is the operation; bits 8..15 are the registers (variables 0..7) it leaves
@@ -276,9 +282,12 @@ typedef struct xdc_x86_leftovers {
     uint32_t gpr, xmm;
     uint32_t gpr_cycle; /* Registers that every path from the site's own return back to the site leaves as the call left them. */
     uint32_t gpr_own;  /* Registers this body writes on some path to the site, with no call since. */
+    uint32_t gpr_entry; /* Registers that on some path still hold what the body's caller left there. */
     uint32_t gpr_some; /* Registers this body puts nothing in on any path to the site, and an earlier call left something in on some path: no argument is there. */
+    uint32_t gpr_left; /* Registers an earlier call left something in on some path. */
     uint32_t own_xmm; /* Registers that may still hold what the body's caller put there. */
     bool high_junk;   /* x86-32: EDX holds what a call left there that returns nothing in it. */
+    bool second;      /* x86-32: EDX may hold the upper half of what the last call returned. */
 } xdc_x86_leftovers;
 bool xdc_x86_leftovers_at(const xdc_x86_image *, uint64_t entry, uint64_t site, xdc_x86_leftovers *);
 #endif

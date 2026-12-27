@@ -3620,6 +3620,8 @@ static bool string_runs(source_printer *p)
         if (n->op != XDC_IR_STORE || p->string_store[i] || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable || private_store(p, i)) continue;
         address_terms base;
         string_base where;
+        p->block = n->block; /* What is known where the store stands, not behind a loop's exit. */
+        p->on_edge = false;
         xdc_ast_id value = value_ast(p, n->inputs[2]);
         if (value == XDC_IR_NONE || p->ast.expressions[value].op != XDC_IR_CONSTANT || !string_address(p, (xdc_ir_id)i, &base, &where)) continue;
         xdc_ast_id pointer = where.pointer;
@@ -3836,6 +3838,8 @@ static bool split_plans(source_printer *p)
         xdc_ir_id value = xdc_ir_resolve(g, n->inputs[2]);
         unsigned bits = g->nodes[value].type.bits;
         if (bits < 16 || bits > 64 || bits % 8 || g->nodes[value].type.kind == XDC_IR_FLOAT) continue;
+        p->block = n->block; /* As in string_runs(). */
+        p->on_edge = false;
         /* Value-preserving register carriers of the loaded value. */
         for (unsigned steps = 0; steps < 4; steps++) {
             const xdc_ir_node *v = g->nodes + value;
@@ -6790,6 +6794,7 @@ static bool switch_selector_valid(source_printer *p, xdc_ast_id id, size_t *work
         if (!switch_selector_valid(p, e.inputs[i], work, depth + 1)) return false;
     return true;
 }
+static bool merges_still_held(source_printer *, xdc_ast_id, uint32_t, size_t *, unsigned);
 static bool switch_path_block(source_printer *p, uint32_t from, uint32_t to)
 {
     const xdc_ir_graph *g = p->graph;
@@ -7093,7 +7098,8 @@ static int pure_terminal_switch(source_printer *p, uint32_t root, const source_s
     for (size_t i = 0; i < count; i++) {
         uint32_t *path = paths + 513 * i, terminal = path[lengths[i] - 1];
         values[i] = xdc_ast_value_on_linear_path(&p->ast, &p->flow, root, path, lengths[i], g->blocks[terminal].result, 100000);
-        if (values[i] == XDC_IR_NONE) goto done;
+        size_t left = 4096;
+        if (values[i] == XDC_IR_NONE || !merges_still_held(p, values[i], root, &left, 0)) goto done;
         if (p->ast.expressions[values[i]].type.kind != XDC_IR_INTEGER) goto done;
         if (p->ast.expressions[values[i]].type.bits > p->options->return_type.bits) values[i] = xdc_ast_narrow(&p->ast, values[i], p->options->return_type.bits);
         if (values[i] == XDC_IR_NONE) goto done;
@@ -8039,6 +8045,46 @@ static int structured_chain(source_printer *p, uint32_t block, uint32_t stop, un
     } else if (!edge(p, yes_from, yes, level) || !structured(p, yes, join, level, depth + 1)) return -1;
     return structured(p, join, stop, level, depth + 1) ? 1 : -1;
 }
+/* Whether each merged value the expression reads is still in its variable at
+ * the end of `root`. Several of them share a variable where the reads known
+ * then allowed it; an expression put together afterwards may read one that
+ * another has replaced since. */
+static bool merges_still_held(source_printer *p, xdc_ast_id ast, uint32_t root, size_t *work, unsigned depth)
+{
+    const xdc_ir_graph *g = p->graph;
+    if (!*work || depth > 512 || ast >= p->ast.count) return false;
+    --*work;
+    const xdc_ast_expression e = p->ast.expressions[ast];
+    if (e.op != XDC_AST_LEAF) {
+        if (e.op == XDC_IR_LOAD && !p->inline_load[e.source]) return true;
+        for (unsigned i = 0; i < e.input_count; i++)
+            if (!merges_still_held(p, e.inputs[i], root, work, depth + 1)) return false;
+        return true;
+    }
+    if (!p->phi_group || e.source >= g->node_count || g->nodes[e.source].op != XDC_IR_PHI) return true;
+    const xdc_ir_id group = p->phi_group[e.source];
+    const uint32_t from = g->nodes[e.source].block;
+    bool shared = false;
+    for (size_t i = 0; !shared && i < g->node_count; i++) shared = i != e.source && g->nodes[i].op == XDC_IR_PHI && p->needed[i] && p->phi_group[i] == group;
+    if (!shared || from == root) return true;
+    uint32_t *queue = malloc(g->block_count * sizeof(*queue));
+    unsigned char *seen = calloc(g->block_count, 1);
+    bool held = queue && seen;
+    size_t head = 0, tail = 0;
+    if (held) queue[tail++] = root, seen[root] = 1;
+    while (held && head < tail) {
+        const uint32_t b = queue[head++];
+        if (b == from) continue;
+        for (size_t v = p->phi_begin[b]; held && v < p->phi_begin[b + 1]; v++) held = !p->needed[p->phis[v]] || p->phi_group[p->phis[v]] != group;
+        for (size_t i = 0; i < g->blocks[b].predecessor_count; i++) {
+            const uint32_t before = g->blocks[b].predecessors[i];
+            if (before < g->block_count && g->blocks[before].reachable && !seen[before]) seen[before] = 1, queue[tail++] = before;
+        }
+    }
+    free(queue);
+    free(seen);
+    return held;
+}
 /* An arm reaching a shared return block through pure jump blocks, with its
  * path-specialized result (NONE for void): Ghidra splits such returns, so
  * the shared block itself is not emitted for this arm.
@@ -8082,6 +8128,8 @@ static bool pure_return_arm(source_printer *p, uint32_t root, uint32_t to, xdc_a
     if (v == XDC_IR_NONE || (p->ast.expressions[v].type.kind != XDC_IR_INTEGER && p->ast.expressions[v].type.kind != XDC_IR_POINTER)) return false;
     if (p->ast.expressions[v].type.bits > p->options->return_type.bits) v = xdc_ast_narrow(&p->ast, v, p->options->return_type.bits);
     if (v == XDC_IR_NONE) return false;
+    size_t work = 4096;
+    if (!merges_still_held(p, v, root, &work, 0)) return false;
     p->block = block;
     p->on_edge = false;
     if (!mark_expression(p, v, p->options->return_type, 0)) return false;
@@ -11647,6 +11695,14 @@ static bool touches_local(source_printer *p, xdc_ir_id id, size_t local)
     p->on_edge = false;
     return local_address(p, value_ast(p, n->inputs[1]), &delta) == local;
 }
+/* The node is printed as a variable of its own, which hides what it is made
+ * of from the text of whatever uses it: one of several addresses, say. */
+static bool hides_operands(const source_printer *p, size_t i)
+{
+    const xdc_ir_node *n = p->graph->nodes + i;
+    if (n->type.kind == XDC_IR_MEMORY || n->op == XDC_IR_LOAD || n->op == XDC_IR_STORE || n->op == XDC_IR_CALL) return false;
+    return n->op == XDC_IR_PHI ? p->needed[i] : p->materialized[i];
+}
 /* No call argument, stored value, condition or result takes the local's address. */
 static bool local_unaddressed(source_printer *p, size_t local)
 {
@@ -11661,8 +11717,8 @@ static bool local_unaddressed(source_printer *p, size_t local)
             if (ast_reads_address(p, value_ast(p, n->inputs[a]), local, 0)) return false;
         if (!p->options->exact_negation) continue;
         /* It may be one of several that are chosen from before the access. */
-        for (size_t a = 0; n->op == XDC_IR_PHI && n->type.kind != XDC_IR_MEMORY && p->needed[i] && a < n->input_count; a++)
-            if (ast_reads_address(p, value_ast(p, n->inputs[a]), local, 0)) return false;
+        for (size_t a = 0; hides_operands(p, i) && a < n->input_count; a++)
+            if (g->nodes[n->inputs[a]].type.kind != XDC_IR_MEMORY && ast_reads_address(p, value_ast(p, n->inputs[a]), local, 0)) return false;
         uint64_t delta = 0;
         if ((n->op == XDC_IR_LOAD || n->op == XDC_IR_STORE) && local_address(p, value_ast(p, n->inputs[1]), &delta) == SIZE_MAX && ast_reads_address(p, value_ast(p, n->inputs[1]), local, 0)) return false;
     }
@@ -11715,9 +11771,10 @@ static void unaddressed_all(source_printer *p, unaddressed_answers *kept)
         if (n->block >= g->block_count || !g->blocks[n->block].reachable) continue;
         p->block = n->block;
         p->on_edge = false;
-        const bool merged = p->options->exact_negation && n->op == XDC_IR_PHI && n->type.kind != XDC_IR_MEMORY && p->needed[i];
+        const bool merged = p->options->exact_negation && hides_operands(p, i);
         const size_t first = n->op == XDC_IR_CALL ? 1 : n->op == XDC_IR_STORE ? 2 : merged ? 0 : n->input_count;
         for (size_t a = first; open && a < n->input_count; a++) {
+            if (merged && g->nodes[n->inputs[a]].type.kind == XDC_IR_MEMORY) continue;
             const xdc_ast_id value = value_ast(p, n->inputs[a]);
             for (size_t k = 0; k < count; k++)
                 if (kept->locals[k].answer && ast_reads_address(p, value, k, 0)) kept->locals[k].answer = false, kept->locals[k].block = n->block, open--;

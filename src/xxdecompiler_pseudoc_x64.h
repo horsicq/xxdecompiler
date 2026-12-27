@@ -65,6 +65,8 @@ typedef struct xdc_x64_callee {
     uint32_t preserved_xmm; /* Bit n: the callee never writes XMMn. */
     unsigned runtime_helper; /* x86-32 runtime shift of EDX:EAX by CL: 1 left, 2 logical, 3 arithmetic right. */
     bool xmm_result; /* x86-32 __vectorcall: a floating result is in XMM0, not ST0. */
+    bool upper_zero; /* x64: a 32-bit result leaves the upper half of RAX zero. */
+    bool imported; /* A function of another file. */
     bool by_format; /* With variadic: a call passes what xdc_x64_input.call_sites
                      * states for it, else the fixed parameters alone. */
 } xdc_x64_callee;

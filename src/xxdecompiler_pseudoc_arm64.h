@@ -37,6 +37,8 @@ typedef struct xdc_arm64_callee {
     bool does_not_return;
     const struct xdc_summary *summary; /* Checked owned body proof, borrowed. */
     uint32_t preserved_vectors; /* V registers the body is known not to change. */
+    bool upper_zero; /* A 32-bit result leaves the upper half of X0 zero. */
+    bool imported;   /* A function of another file. */
 } xdc_arm64_callee;
 typedef enum xdc_arm64_flow_kind {
     XDC_A64_CALL_RETURN = 1

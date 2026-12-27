@@ -7,6 +7,8 @@
 /* Immediate of an undefined value that a function leaves in (R)AX as the last
  * thing before it returns: stack room given back, never a result. */
 #define XDC_X64_NO_RESULT UINT64_C(0x4e4f524553)
+/* The upper half of RAX behind a function of another file whose prototype says 32 bits. */
+#define XDC_X64_DECLARED_HALF UINT64_C(0x4445434c)
 
 /* Architecture-independent scalar facts. A defined bit has a valid runtime
  * value; a known bit additionally has a proven compile-time value. Unknown
