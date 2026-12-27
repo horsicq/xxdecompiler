@@ -1404,6 +1404,8 @@ static bool a64_lift(const xdc_arm64_input *input, const xxdecompiler_options *o
     }
     for (size_t i = 0; ok && i < input->flow_override_count; i++) {
         const xdc_arm64_flow_override *override = input->flow_overrides + i;
+        const uint64_t away = override->address - input->address;
+        if (override->optional && (away >= input->code_size || (!(away & 3) && l.map[away / 4] == XDC_IR_NONE))) continue;
         if (override->kind != XDC_A64_CALL_RETURN || override->address < input->address || override->address - input->address >= input->code_size ||
             ((override->address - input->address) & 3) || l.map[(override->address - input->address) / 4] == XDC_IR_NONE) {
             ok = a64_error(&l, XXDECOMPILER_INVALID_ARGUMENT, "metadata", "unresolved flow override", input->address);

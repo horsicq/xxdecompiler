@@ -8252,7 +8252,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
     }
     if (a64_path)
         for (size_t i = 0; ok && i < f->flow_override_count; i++)
-            bindings->a64.overrides[i] = (xdc_arm64_flow_override){f->flow_overrides[i].address, (xdc_arm64_flow_kind)f->flow_overrides[i].kind};
+            bindings->a64.overrides[i] = (xdc_arm64_flow_override){f->flow_overrides[i].address, (xdc_arm64_flow_kind)f->flow_overrides[i].kind, f->flow_overrides[i].optional};
 #if XXDECOMPILER_ENABLE_ARM
     xdc_risc_image risc_image = {0};
 #endif

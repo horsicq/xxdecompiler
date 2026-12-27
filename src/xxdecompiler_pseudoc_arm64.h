@@ -46,6 +46,7 @@ typedef enum xdc_arm64_flow_kind {
 typedef struct xdc_arm64_flow_override {
     uint64_t address;
     xdc_arm64_flow_kind kind;
+    bool optional; /* Says nothing about a jump that is not reached. */
 } xdc_arm64_flow_override;
 typedef struct xdc_arm64_input {
     const uint8_t *code;
