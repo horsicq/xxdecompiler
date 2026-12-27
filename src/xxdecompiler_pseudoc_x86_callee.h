@@ -61,6 +61,7 @@ typedef struct xdc_x86_callee_contract {
      * does not. */
     unsigned result_bits;   /* RAX: 32 or 64 (on x86-32, 64 is EDX:EAX); 0 for none. */
     bool result_made;       /* x86-32: every return leaves in EAX what the body put there; none leaves it as it came. */
+    bool second_float; /* AArch64: some return leaves in V1 what the body computed and nothing has read: a class of two or more floating members. */
     bool open_left;   /* 32-bit RISC: some return hands back what a call through a pointer left: perhaps two registers. */
     bool half_result; /* x86-32, and the same for AArch32: some return leaves a 64-bit result in EDX:EAX, another what a call through a pointer left in EAX. */
     bool no_result;         /* Some return surely leaves nothing computed: there is none. */
@@ -128,6 +129,7 @@ typedef struct xdc_x86_image {
     /* Calls through pointers whose prototype is stated: their results. */
     const struct xxdecompiler_source_indirect_call *sites;
     size_t site_count;
+    bool site_pairs; /* x86-32: a result of 64 bits stated there is one, in EDX:EAX (C++, where the virtual functions say so). */
     /* Direct jumps stated to be calls whose result the body returns: what
      * they reach is another function, not more of this body. */
     const struct xxdecompiler_source_dest_override *dests; /* Where a tail in `tails` through a slot goes. */

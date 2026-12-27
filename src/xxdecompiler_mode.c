@@ -256,6 +256,13 @@ static const xdm_mode_entry xdm_modes[XXDECOMPILER_MODE_COUNT] = {
 #define XDM_LINUX(id, name, arch, compiler, optimization, version) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
 #include "xxdecompiler/xxdecompiler_mode_ppcsparc.def"
 #undef XDM_LINUX
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
+    [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_msvc_cpp.def"
+#undef XDM_MSVC
+#define XDM_CPP(id, name, arch, compiler, optimization, version, system) [XXDECOMPILER_MODE_##id] = {name, XDM_MSVC_FAMILY_##arch, XXDECOMPILER_MODE_INPUT_NATIVE},
+#include "xxdecompiler/xxdecompiler_mode_cc_cpp.def"
+#undef XDM_CPP
 };
 
 #define XDM_MSVC_X86 XXDECOMPILER_FAMILY_X86, XXDECOMPILER_X86_32
@@ -283,7 +290,13 @@ static const xxdecompiler_msvc_profile xdm_msvc_profiles[] = {
     {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra, XXDECOMPILER_SYSTEM_WINDOWS},
 #include "xxdecompiler/xxdecompiler_mode_msvc_old.def"
 #undef XDM_MSVC
+}, xdm_msvc_cpp_profiles[] = {
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) \
+    {XDM_MSVC_##arch, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_##convention, XXDECOMPILER_MSVC_##extra, XXDECOMPILER_SYSTEM_WINDOWS, .cplusplus = true},
+#include "xxdecompiler/xxdecompiler_mode_msvc_cpp.def"
+#undef XDM_MSVC
 };
+enum { XDM_MSVC_CPP_COUNT = sizeof(xdm_msvc_cpp_profiles) / sizeof(xdm_msvc_cpp_profiles[0]), XDM_MSVC_CPP_FIRST = XXDECOMPILER_MODE_X64_MSVC_CPP_O2_1444 };
 enum { XDM_MSVC_COUNT = sizeof(xdm_msvc_profiles) / sizeof(xdm_msvc_profiles[0]), XDM_MSVC_FIRST = XXDECOMPILER_MODE_X86_MSVC_C_OD_GD_1444 };
 enum { XDM_MSVC_OLD_COUNT = sizeof(xdm_msvc_old_profiles) / sizeof(xdm_msvc_old_profiles[0]), XDM_MSVC_OLD_FIRST = XXDECOMPILER_MODE_X86_MSVC_C_OD_GD_0600 };
 
@@ -291,6 +304,10 @@ bool xxdecompiler_mode_msvc_profile(xxdecompiler_mode mode, xxdecompiler_msvc_pr
 {
     if (profile && (unsigned)mode >= (unsigned)XDM_MSVC_OLD_FIRST && (unsigned)mode - (unsigned)XDM_MSVC_OLD_FIRST < (unsigned)XDM_MSVC_OLD_COUNT) {
         *profile = xdm_msvc_old_profiles[(unsigned)mode - (unsigned)XDM_MSVC_OLD_FIRST];
+        return true;
+    }
+    if (profile && (unsigned)mode >= (unsigned)XDM_MSVC_CPP_FIRST && (unsigned)mode - (unsigned)XDM_MSVC_CPP_FIRST < (unsigned)XDM_MSVC_CPP_COUNT) {
+        *profile = xdm_msvc_cpp_profiles[(unsigned)mode - (unsigned)XDM_MSVC_CPP_FIRST];
         return true;
     }
     if ((unsigned)mode < (unsigned)XDM_MSVC_FIRST || (unsigned)mode - (unsigned)XDM_MSVC_FIRST >= (unsigned)XDM_MSVC_COUNT || !profile)
@@ -355,7 +372,13 @@ static const xxdecompiler_cc_profile xdm_cc_profiles[] = {
     {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_LINUX},
 #include "xxdecompiler/xxdecompiler_mode_ppcsparc.def"
 #undef XDM_LINUX
+}, xdm_cc_cpp_profiles[] = {
+#define XDM_CPP(id, name, arch, compiler, optimization, version, system) \
+    {XDM_MSVC_##arch, XXDECOMPILER_CC_##compiler, version, XXDECOMPILER_MSVC_##optimization, XXDECOMPILER_MSVC_GD, XXDECOMPILER_SYSTEM_##system, .cplusplus = true},
+#include "xxdecompiler/xxdecompiler_mode_cc_cpp.def"
+#undef XDM_CPP
 };
+enum { XDM_CC_CPP_COUNT = sizeof(xdm_cc_cpp_profiles) / sizeof(xdm_cc_cpp_profiles[0]), XDM_CC_CPP_FIRST = XXDECOMPILER_MODE_X64_GCC_CPP_O2_1310 };
 enum { XDM_WIN16_COUNT = sizeof(xdm_win16_profiles) / sizeof(xdm_win16_profiles[0]), XDM_WIN16_FIRST = XXDECOMPILER_MODE_X86_16_WATCOM_C_OD_WIN_S_0200 };
 enum { XDM_MACOS_COUNT = sizeof(xdm_macos_profiles) / sizeof(xdm_macos_profiles[0]), XDM_MACOS_FIRST = XXDECOMPILER_MODE_X64_MACOS_CLANG_C_O0_2210 };
 enum { XDM_FLAT32_COUNT = sizeof(xdm_flat32_profiles) / sizeof(xdm_flat32_profiles[0]), XDM_FLAT32_FIRST = XXDECOMPILER_MODE_X86_DJGPP_C_O0_1220 };
@@ -385,6 +408,10 @@ bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profil
     }
     if (profile && (unsigned)mode >= (unsigned)XDM_PPCSPARC_FIRST && (unsigned)mode - (unsigned)XDM_PPCSPARC_FIRST < (unsigned)XDM_PPCSPARC_COUNT) {
         *profile = xdm_ppcsparc_profiles[(unsigned)mode - (unsigned)XDM_PPCSPARC_FIRST];
+        return true;
+    }
+    if (profile && (unsigned)mode >= (unsigned)XDM_CC_CPP_FIRST && (unsigned)mode - (unsigned)XDM_CC_CPP_FIRST < (unsigned)XDM_CC_CPP_COUNT) {
+        *profile = xdm_cc_cpp_profiles[(unsigned)mode - (unsigned)XDM_CC_CPP_FIRST];
         return true;
     }
     if (profile && (unsigned)mode >= (unsigned)XDM_RISC_FIRST && (unsigned)mode - (unsigned)XDM_RISC_FIRST < (unsigned)XDM_RISC_COUNT) {
@@ -471,6 +498,7 @@ bool xxdecompiler_mode_c_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profi
         profile->convention = cc.convention;
         profile->system = cc.system;
         profile->model = cc.model;
+        profile->cplusplus = cc.cplusplus;
         return true;
     }
     if (!xxdecompiler_mode_tcc_profile(mode, &tcc)) return false;

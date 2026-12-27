@@ -2356,6 +2356,10 @@ static bool step(scan *s, size_t at)
                 const bool real = result == XXDECOMPILER_TYPE_F4 || result == XXDECOMPILER_TYPE_F8;
                 if (known->address != address || known->return_type.type_ref) continue;
                 if (word == 32 && known->stack_pop && depth != DEPTH_UNKNOWN) state.depth = depth - (int32_t)known->stack_pop;
+                if (word == 32 && s->image->site_pairs && !known->return_type.is_pointer && (result == XXDECOMPILER_TYPE_U8 || result == XXDECOMPILER_TYPE_I8)) {
+                    leave(&state, 0, LEFT_VALUE, 32), leave(&state, 1, LEFT_VALUE, 32);
+                    state.width[0] = 8, state.known_pair = true;
+                }
                 if (!real && (result != XXDECOMPILER_TYPE_VOID || known->return_type.is_pointer)) continue;
                 leave(&state, 0, LEFT_JUNK, 0);
                 if (real && word == 64) leave(&state, 2, LEFT_VALUE, result == XXDECOMPILER_TYPE_F4 ? 32 : 64);
@@ -2416,6 +2420,7 @@ static bool step(scan *s, size_t at)
                 for (unsigned k = 0; k < 3; k++) leave(&state, k, LEFT_JUNK, 0);
                 if (real && word == 64) leave(&state, 2, LEFT_VALUE, result.kind == XXDECOMPILER_TYPE_F4 ? 32 : 64);
                 else if (!real && (result.is_pointer || result.kind != XXDECOMPILER_TYPE_VOID)) leave(&state, 0, LEFT_VALUE, word);
+                if (word == 32 && s->image->site_pairs && !result.is_pointer && (result.kind == XXDECOMPILER_TYPE_U8 || result.kind == XXDECOMPILER_TYPE_I8)) leave(&state, 1, LEFT_VALUE, 32), state.width[0] = 8, state.known_pair = true;
                 returned(s, &state);
                 s->upper_kept = true;
                 if (!s->out->returns) {

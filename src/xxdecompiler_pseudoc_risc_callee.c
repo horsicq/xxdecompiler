@@ -25,6 +25,7 @@ typedef struct risc_state {
     uint64_t made;       /* Every path left what an instruction of the body computed, not a call. */
     uint64_t carried;    /* Every path left what was computed with a carry. */
     uint64_t mine;       /* Some path left what an instruction of the body computed and nothing has read. */
+    bool second_float;   /* ARM64: the same of V1. */
     bool second;         /* Some path left in the register after the result's what a call did that may return something there. */
     bool zeroed;         /* ARM64: every path left the upper half of the result register zero. */
     bool halved;         /* Some path left there what a body did that returns one half or both. */
@@ -139,6 +140,7 @@ static bool risc_reach(risc_body *b, uint64_t address, const risc_state *state)
         merged.carried &= state->carried;
         merged.mine |= state->mine;
         merged.second |= state->second;
+        merged.second_float |= state->second_float;
         merged.zeroed &= state->zeroed;
         merged.sign |= state->sign;
         merged.open |= state->open;
@@ -192,6 +194,7 @@ static void risc_read(const risc_scan *s, risc_state *state, xdc_x86_callee_cont
         if (!stored) *computed_with |= UINT64_C(1) << reg;
     }
     if (state->value[reg] || state->written[reg]) state->solid &= ~(UINT64_C(1) << reg), state->mine &= ~(UINT64_C(1) << reg);
+    if (reg == s->m->float_result + 1u) state->second_float = false;
     if (reg == s->m->result + 1u) state->second = state->sign = state->open = state->halved = false;
     state->idle &= ~(UINT64_C(1) << reg);
     if (!stored) state->fresh &= ~(UINT64_C(1) << reg);
@@ -236,6 +239,7 @@ static void risc_call(risc_scan *s, risc_state *state, xdc_x86_callee_contract *
             if (m->rules == XDC_RISC_RULES_SLOTS) slots_spoiled(state, i);
             risc_note(c, i);
         }
+    if (m->rules == XDC_RISC_RULES_ARM64 && changed >> (m->float_result + 1) & 1) state->second_float = callee && callee->second_float;
     if (changed >> (m->result + 1) & 1) state->second = callee && callee->second_left, state->open = !callee || callee->open_left || (callee->path_lost && !callee->returns), state->halved = callee && callee->half_result;
     if (changed >> m->result & 3) state->sign = false;
     if (changed >> m->result & 1) state->zeroed = callee && callee->complete && callee->result_bits == 32 && callee->upper_zero;
@@ -761,6 +765,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             if (reg == m->stack || reg == m->frame) state.at[reg == m->frame] = e.moves && e.to == reg ? moved : e.saves && reg == m->frame ? before : RISC_UNKNOWN;
             /* A narrow write clears the rest of the register. */
             state.written[reg] = 128;
+            if (reg == m->float_result + 1u) state.second_float = false;
             if (reg == m->result + 1u) state.second = state.open = state.halved = false;
             if (reg == m->result || reg == m->result + 1u) state.sign = false;
             if (e.write[i].bits) state.touched |= bit;
@@ -860,6 +865,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             } else results &= slots_rules ? slots_return(m, &state, &slots) : state.computed | risc_float_maybe(m, &state, &slots);
             if (risc_wide(m, &state)) c->wide_result = true;
             if (state.second || state.mine >> (m->result + 1) & 1) c->second_left = true;
+            if (m->rules == XDC_RISC_RULES_ARM64 && (state.second_float || state.mine >> (m->float_result + 1) & 1)) c->second_float = true;
             sign_left |= state.sign;
             made_left |= state.mine >> (m->result + 1) & 1;
             call_left |= state.open;
@@ -974,6 +980,21 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
     }
     return s->memory;
 }
+/* Its name says that it hands back the first argument, which it leaves in X0. */
+static void a64_returns_this(const xdc_arm64_code *image, uint64_t entry, xdc_x86_callee_contract *c)
+{
+    size_t low = 0, high = image->this_function_count;
+    while (low < high) {
+        const size_t middle = low + (high - low) / 2;
+        if (image->this_functions[middle] < entry) low = middle + 1;
+        else high = middle;
+    }
+    if (low == image->this_function_count || image->this_functions[low] != entry) return;
+    c->float_bits = c->float_beside = 0; /* What is left in V0 is no result. */
+    c->result_bits = 64;
+    c->second_left = c->result_unsure = false;
+    if (c->gpr_bits[0] < 64) c->gpr_bits[0] = 64;
+}
 static const xdc_x86_callee_contract *risc_function(risc_scan *s, uint64_t entry, unsigned depth)
 {
     for (size_t i = 0; i < s->memo_count; i++)
@@ -1013,6 +1034,7 @@ static const xdc_x86_callee_contract *risc_function(risc_scan *s, uint64_t entry
         return &memo->contract;
     }
     if (!risc_walk(s, entry, depth, &memo->contract)) return NULL;
+    if (s->m->rules == XDC_RISC_RULES_ARM64) a64_returns_this((const xdc_arm64_code *)s->context, entry, &memo->contract);
     memo->busy = false;
     return &memo->contract;
 }

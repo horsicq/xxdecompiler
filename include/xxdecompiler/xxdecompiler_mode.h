@@ -152,6 +152,14 @@ typedef enum xxdecompiler_mode {
 #define XDM_LINUX(id, name, arch, compiler, optimization, version) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_ppcsparc.def"
 #undef XDM_LINUX
+    /* C++ compiled by these compilers, shown as C with "this" written out:
+     * XXDECOMPILER_MODE_X64_MSVC_CPP_O2_1444; output language C. */
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_msvc_cpp.def"
+#undef XDM_MSVC
+#define XDM_CPP(id, name, arch, compiler, optimization, version, system) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_cc_cpp.def"
+#undef XDM_CPP
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -237,6 +245,7 @@ typedef struct xxdecompiler_msvc_profile {
     xxdecompiler_msvc_extra extra;
     xxdecompiler_mode_system system;
     xxdecompiler_memory_model model; /* 16-bit modes only. */
+    bool cplusplus; /* The source is C++: member functions, virtual calls. */
 } xxdecompiler_msvc_profile;
 
 /* False, leaving *profile unchanged, for a mode that is not an MSVC C mode. */
@@ -287,6 +296,7 @@ typedef struct xxdecompiler_cc_profile {
     xxdecompiler_msvc_convention convention;
     xxdecompiler_mode_system system;
     xxdecompiler_memory_model model; /* 16-bit modes only. */
+    bool cplusplus;
 } xxdecompiler_cc_profile;
 /* False, leaving *profile unchanged, for a mode of none of these compilers. */
 bool xxdecompiler_mode_cc_profile(xxdecompiler_mode mode, xxdecompiler_cc_profile *profile);

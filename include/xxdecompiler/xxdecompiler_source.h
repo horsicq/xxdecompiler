@@ -216,6 +216,13 @@ typedef struct xxdecompiler_source_indirect_call {
     uint32_t stack_pop; /* x86-32: bytes of stack arguments the callee removes. */
     bool stack_unproven; /* It may pass more on the stack: refused, unless the call turns out to be a direct one. */
 } xxdecompiler_source_indirect_call;
+/* A function in a C++ table of virtual functions. Tables whose functions at the
+ * same place override one another are of one family. */
+typedef struct xxdecompiler_source_virtual_function {
+    uint64_t address;
+    uint32_t slot; /* Its place in the table, from 0. */
+    uint32_t family;
+} xxdecompiler_source_virtual_function;
 /* A Ghidra varnode symbol (`type varnode %REG(pc) TYPE NAME`): the value the
  * instruction at address writes to register_index (x64/x86 GPR order) is a
  * variable of an integer type and name. x64/x86 DISPLAY: the value, or the
@@ -498,6 +505,19 @@ typedef struct xxdecompiler_source_function {
      * known from the file and not from the code (a handler of exceptions).
      * Not NULL: the function is refused with this text. */
     const char *left_out;
+    /* With msvc_c: the source is C++. What a register of "this" holds at a call
+     * through a pointer is then passed, a constructor's own result is stated,
+     * and so are the places a class result is written to. */
+    bool cplusplus;
+    /* With cplusplus: the functions of the program's tables of virtual
+     * functions, by slot and then by family. */
+    const xxdecompiler_source_virtual_function *virtual_functions;
+    size_t virtual_function_count;
+    bool cplusplus_itanium; /* The tables of virtual functions are laid out by the Itanium C++ ABI, not Microsoft's. */
+    /* AArch64: functions that hand back their first argument, by what their
+     * names say (constructors and destructors on Apple's systems); ascending. */
+    const uint64_t *this_functions;
+    size_t this_function_count;
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

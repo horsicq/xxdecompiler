@@ -32,7 +32,7 @@ typedef struct xxdecompiler_prototype {
     char name[128];
     char result;
     char parameters[XXDECOMPILER_PROTOTYPE_PARAMETERS + 1]; /* The fixed ones. */
-    char convention; /* x86-32: 'c' __cdecl, 's' __stdcall; 0: not stated, __cdecl. */
+    char convention; /* x86-32: 'c' __cdecl, 's' __stdcall, 't' __thiscall; 0: not stated, __cdecl. */
     bool variadic;
     bool does_not_return;
     bool pointer;                 /* Parsed text: `T (*)(...)`, a call through a pointer. */

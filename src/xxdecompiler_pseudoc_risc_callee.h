@@ -126,6 +126,8 @@ typedef struct xdc_arm64_code {
      * not walked into. */
     const struct xxdecompiler_source_callee *callees;
     size_t callee_count;
+    const uint64_t *this_functions; /* xxdecompiler_source_function.this_functions */
+    size_t this_function_count;
 } xdc_arm64_code;
 /* A switch: BR through a table of offsets, guarded by an unsigned comparison
  * in the same straight line. */

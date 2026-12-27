@@ -146,13 +146,18 @@ bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const
     const size_t fixed = strlen(prototype->parameters), total = fixed + (variable ? strlen(variable) : 0);
     unsigned integers = 0, floats = 0, slots = 0;
     uint32_t vfp = 0;
-    if (total > capacity || (!x64 && !x32 && !arm && !rv64)) return false;
+    /* A member function of x86-32: in C a __fastcall one, whose second register
+     * nobody reads. */
+    const bool member = x32 && prototype->convention == 't' && fixed;
+    const size_t skipped = member && total > 1 ? 1 : 0;
+    if (total + skipped > capacity || (!x64 && !x32 && !arm && !rv64)) return false;
     for (size_t i = 0; i < total; ++i) {
         const char letter = i < fixed ? prototype->parameters[i] : variable[i - fixed];
         const xxdecompiler_source_type type = xxdecompiler_prototype_type(letter, target);
         const bool floating = letter == 'd' || letter == 'f', eight = eight_bytes(type);
         unsigned at;
-        if (x32) at = XXDECOMPILER_SOURCE_X64_STACK0 + slots, slots += eight ? 2 : 1;
+        if (x32 && member && !i) at = 1; /* ECX */
+        else if (x32) at = XXDECOMPILER_SOURCE_X64_STACK0 + slots, slots += eight ? 2 : 1;
         else if (win64) at = i >= 4 ? XXDECOMPILER_SOURCE_X64_STACK0 + (unsigned)i : floating ? XXDECOMPILER_SOURCE_X64_XMM0 + (unsigned)i : microsoft[i];
         else if (x64) at = floating ? floats < 8 ? XXDECOMPILER_SOURCE_X64_XMM0 + floats++ : XXDECOMPILER_SOURCE_X64_STACK0 + slots++
                                     : integers < 6 ? sysv[integers++] : XXDECOMPILER_SOURCE_X64_STACK0 + slots++;
@@ -183,11 +188,18 @@ bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const
             else at = integers < 4 ? integers++ : XXDECOMPILER_SOURCE_X64_STACK0 + slots++;
         } else return false;
         if (at > XXDECOMPILER_SOURCE_X64_STACK15 || slots > 16) return false;
-        memset(parameters + i, 0, sizeof(parameters[i]));
-        parameters[i].register_index = at;
-        parameters[i].type = type;
+        const size_t place = i ? i + skipped : 0;
+        memset(parameters + place, 0, sizeof(parameters[place]));
+        parameters[place].register_index = at;
+        parameters[place].type = type;
     }
-    *count = total;
+    if (skipped) {
+        memset(parameters + 1, 0, sizeof(parameters[1]));
+        parameters[1].register_index = 2;
+        parameters[1].type.kind = XXDECOMPILER_TYPE_U4;
+        parameters[1].unread = true;
+    }
+    *count = total + skipped;
     return true;
 }
 bool xxdecompiler_prototype_describe(const xxdecompiler_prototype *prototype, const xxdecompiler_prototype_target *target, uint64_t address,
@@ -213,8 +225,9 @@ bool xxdecompiler_prototype_describe(const xxdecompiler_prototype *prototype, co
                                   : target->mode == XXDECOMPILER_X86_32 ? UINT64_C(7)
                                   : target->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? UINT64_C(0xf07) : UINT64_C(0xfc7);
     callee->memory_effects = XXDECOMPILER_SOURCE_MEMORY_READ | XXDECOMPILER_SOURCE_MEMORY_WRITE | XXDECOMPILER_SOURCE_MEMORY_UNKNOWN;
-    if (x86 && target->mode == XXDECOMPILER_X86_32 && prototype->convention == 's' && !prototype->variadic)
-        for (size_t i = 0; i < count; ++i) callee->stack_pop += eight_bytes(parameters[i].type) ? 8 : 4;
+    if (x86 && target->mode == XXDECOMPILER_X86_32 && (prototype->convention == 's' || prototype->convention == 't') && !prototype->variadic)
+        for (size_t i = 0; i < count; ++i)
+            if (parameters[i].register_index >= XXDECOMPILER_SOURCE_X64_STACK0) callee->stack_pop += eight_bytes(parameters[i].type) ? 8 : 4;
     return true;
 }
 
