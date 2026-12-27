@@ -1,0 +1,20 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * C++ of compilers with an ABI of their own (Borland, Watcom) or nearly
+ * Microsoft's (Digital Mars). Append only: a row's position is its public mode
+ * value. */
+XDM_CC(X86_BORLAND_CPP_OD_0520, "x86_borland_cpp_od_0520", X86, BORLAND, OD, GD, 520)
+XDM_CC(X86_BORLAND_CPP_O1_0520, "x86_borland_cpp_o1_0520", X86, BORLAND, O1, GD, 520)
+XDM_CC(X86_BORLAND_CPP_O2_0520, "x86_borland_cpp_o2_0520", X86, BORLAND, O2, GD, 520)
+XDM_CC(X86_BORLAND_CPP_OD_0530, "x86_borland_cpp_od_0530", X86, BORLAND, OD, GD, 530)
+XDM_CC(X86_BORLAND_CPP_O1_0530, "x86_borland_cpp_o1_0530", X86, BORLAND, O1, GD, 530)
+XDM_CC(X86_BORLAND_CPP_O2_0530, "x86_borland_cpp_o2_0530", X86, BORLAND, O2, GD, 530)
+XDM_CC(X86_WATCOM_CPP_OD_3R_0200, "x86_watcom_cpp_od_3r_0200", X86, WATCOM, OD, WATCOM, 200)
+XDM_CC(X86_WATCOM_CPP_OS_3R_0200, "x86_watcom_cpp_os_3r_0200", X86, WATCOM, O2, WATCOM, 200)
+XDM_CC(X86_WATCOM_CPP_OX_3R_0200, "x86_watcom_cpp_ox_3r_0200", X86, WATCOM, O2, WATCOM, 200)
+XDM_CC(X86_WATCOM_CPP_OD_3R_0190, "x86_watcom_cpp_od_3r_0190", X86, WATCOM, OD, WATCOM, 190)
+XDM_CC(X86_WATCOM_CPP_OS_3R_0190, "x86_watcom_cpp_os_3r_0190", X86, WATCOM, O2, WATCOM, 190)
+XDM_CC(X86_WATCOM_CPP_OX_3R_0190, "x86_watcom_cpp_ox_3r_0190", X86, WATCOM, O2, WATCOM, 190)
+XDM_CC(X86_DMC_CPP_OD_857, "x86_dmc_cpp_od_857", X86, DMC, OD, GD, 857)
+XDM_CC(X86_DMC_CPP_O1_857, "x86_dmc_cpp_o1_857", X86, DMC, O1, GD, 857)
+XDM_CC(X86_DMC_CPP_O2_857, "x86_dmc_cpp_o2_857", X86, DMC, O2, GD, 857)
