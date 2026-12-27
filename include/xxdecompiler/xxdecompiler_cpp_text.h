@@ -1,0 +1,108 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT */
+#ifndef XXDECOMPILER_CPP_TEXT_H
+#define XXDECOMPILER_CPP_TEXT_H
+#include <xxdecompiler/xxdecompiler.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* C++ text of a function of a C++ program.
+ *
+ * It is made from the C text this library prints for the function and from
+ * what the program states about its classes and names. Everything the C++ text
+ * says that the C text does not follows from those statements; what is only
+ * inferred is marked as such in a comment, and names nobody states are neutral
+ * (field_8, slot_2, class_1). What cannot be said in C++ stays in its C form,
+ * inside extern "C", with a comment that gives the reason. */
+
+/* What a name (or the ABI) states of a function. */
+typedef enum xxdecompiler_cpp_role {
+    XXDECOMPILER_CPP_ROLE_UNKNOWN = 0,
+    XXDECOMPILER_CPP_ROLE_FREE,   /* A C++ function outside any class. */
+    XXDECOMPILER_CPP_ROLE_SCOPED, /* In a class or a namespace; whether it has a `this` is not stated. */
+    XXDECOMPILER_CPP_ROLE_MEMBER, /* Has a `this`. */
+    XXDECOMPILER_CPP_ROLE_STATIC,
+    XXDECOMPILER_CPP_ROLE_CONSTRUCTOR,
+    XXDECOMPILER_CPP_ROLE_DESTRUCTOR,
+    XXDECOMPILER_CPP_ROLE_DELETING_DESTRUCTOR,
+    XXDECOMPILER_CPP_ROLE_THUNK,
+    XXDECOMPILER_CPP_ROLE_PURE_VIRTUAL, /* What an unfilled slot leads to. */
+    XXDECOMPILER_CPP_ROLE_NEW,
+    XXDECOMPILER_CPP_ROLE_DELETE,
+    XXDECOMPILER_CPP_ROLE_NEW_ARRAY,
+    XXDECOMPILER_CPP_ROLE_DELETE_ARRAY,
+    XXDECOMPILER_CPP_ROLE_DYNAMIC_CAST, /* __RTDynamicCast, __dynamic_cast */
+    XXDECOMPILER_CPP_ROLE_TYPEID,       /* __RTtypeid */
+    XXDECOMPILER_CPP_ROLE_C             /* Its name is a C one. */
+} xxdecompiler_cpp_role;
+
+typedef struct xxdecompiler_cpp_parameter {
+    char letter;            /* As in xxdecompiler_prototypes.h; 0: no scalar, or one of unknown size. */
+    const char *class_name; /* It is a pointer or a reference to this class, or NULL. */
+    bool is_reference, is_const;
+} xxdecompiler_cpp_parameter;
+
+typedef struct xxdecompiler_cpp_known {
+    xxdecompiler_cpp_role role;
+    const char *text;       /* As C++ writes it: "Shape::area(int) const"; NULL: it has no name. */
+    const char *class_name; /* The scope, or NULL. */
+    bool scope_is_class;    /* The scope is known to be a class, not a namespace. */
+    const char *member;     /* The name without its scope. */
+    bool is_const;
+    bool has_parameters; /* They are all there, and none is a class by value. */
+    const xxdecompiler_cpp_parameter *parameters; /* As written: without `this`. */
+    size_t parameter_count;
+    bool result_stated, result_in_memory; /* Only Microsoft's names state the result. */
+} xxdecompiler_cpp_known;
+
+typedef struct xxdecompiler_cpp_base {
+    size_t type;
+    int64_t offset;
+    bool is_virtual;
+} xxdecompiler_cpp_base;
+typedef struct xxdecompiler_cpp_table {
+    uint64_t address;
+    int64_t offset;     /* Of the part of the object that points to it. */
+    const uint64_t *slots;
+    size_t slot_count;
+} xxdecompiler_cpp_table;
+typedef struct xxdecompiler_cpp_class {
+    const char *name;  /* As C++ writes it. */
+    const char *key;   /* "struct" or "class" where it is stated, or NULL. */
+    uint64_t type_info; /* The address of its type_info object. */
+    const xxdecompiler_cpp_base *bases; /* The direct ones, by offset. */
+    size_t base_count;
+    const xxdecompiler_cpp_table *tables; /* By offset. */
+    size_t table_count;
+} xxdecompiler_cpp_class;
+
+typedef struct xxdecompiler_cpp_program {
+    bool itanium;          /* Whose C++ ABI: Itanium's or Microsoft's. */
+    bool x86_32;           /* `this` in ECX, the callee removes the arguments. */
+    bool returns_this;     /* Constructors and destructors return `this` (Apple ARM64; Microsoft: constructors always do). */
+    bool partial;          /* Other classes exist that the program says nothing about. */
+    unsigned pointer_size; /* 4 or 8. */
+    const xxdecompiler_cpp_class *classes;
+    size_t class_count;
+    void *context;
+    /* What is stated of the function at an address, or (address 0) of the one
+     * the C text calls by this name. False: nothing. Strings live as long as
+     * the program. */
+    bool (*known)(void *context, uint64_t address, const char *name, xxdecompiler_cpp_known *found);
+    /* The C text of the function at an address, or NULL. It lives as long as
+     * the program. May be NULL itself: less is recognised then. */
+    const char *(*body)(void *context, uint64_t address);
+} xxdecompiler_cpp_program;
+
+/* The C++ text of the function at `address` whose C text is `c_text`. Not OK:
+ * *text is NULL and message says why. Free *text with xxdecompiler_cpp_text_free. */
+xxdecompiler_status xxdecompiler_cpp_text(const xxdecompiler_cpp_program *program, uint64_t address, const char *c_text, char **text, char *message, size_t message_size);
+/* Declarations of every class of the program, bases first. */
+xxdecompiler_status xxdecompiler_cpp_classes_text(const xxdecompiler_cpp_program *program, char **text, char *message, size_t message_size);
+void xxdecompiler_cpp_text_free(char *text);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
