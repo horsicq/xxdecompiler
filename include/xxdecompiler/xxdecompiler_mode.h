@@ -160,6 +160,17 @@ typedef enum xxdecompiler_mode {
 #define XDM_CPP(id, name, arch, compiler, optimization, version, system) XXDECOMPILER_MODE_##id,
 #include "xxdecompiler_mode_cc_cpp.def"
 #undef XDM_CPP
+    /* More of both: XXDECOMPILER_MODE_X86_MSVC_CPP_O2_0600. */
+#define XDM_MSVC(id, name, arch, optimization, convention, extra, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_msvc_cpp2.def"
+#undef XDM_MSVC
+#define XDM_CPP(id, name, arch, compiler, optimization, version, system) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_cc_cpp2.def"
+#undef XDM_CPP
+    /* Borland's, Watcom's and Digital Mars C++: XXDECOMPILER_MODE_X86_BORLAND_CPP_O2_0520. */
+#define XDM_CC(id, name, arch, compiler, optimization, convention, version) XXDECOMPILER_MODE_##id,
+#include "xxdecompiler_mode_old_cpp.def"
+#undef XDM_CC
     XXDECOMPILER_MODE_COUNT
 } xxdecompiler_mode;
 
@@ -212,7 +223,8 @@ typedef enum xxdecompiler_msvc_extra {
     XXDECOMPILER_MSVC_OYOFF,  /* /Oy- */
     XXDECOMPILER_MSVC_IA32,   /* /arch:IA32 */
     XXDECOMPILER_MSVC_RTC1,   /* /RTC1 */
-    XXDECOMPILER_MSVC_SSE2    /* /arch:SSE2, before it was the default */
+    XXDECOMPILER_MSVC_SSE2,   /* /arch:SSE2, before it was the default */
+    XXDECOMPILER_MSVC_GROFF   /* /GR-: C++ without type information */
 } xxdecompiler_msvc_extra;
 
 /* The system whose conventions and image format the code has. */
@@ -246,6 +258,9 @@ typedef struct xxdecompiler_msvc_profile {
     xxdecompiler_mode_system system;
     xxdecompiler_memory_model model; /* 16-bit modes only. */
     bool cplusplus; /* The source is C++: member functions, virtual calls. */
+    bool this_is_argument; /* With cplusplus: `this` is passed like any first argument (Borland, Watcom). */
+    bool gnu_windows; /* With cplusplus: GCC for Windows, whose C++ ABI is not Microsoft's. */
+    bool own_classes; /* With cplusplus: neither ABI (Borland, Watcom, Digital Mars). */
 } xxdecompiler_msvc_profile;
 
 /* False, leaving *profile unchanged, for a mode that is not an MSVC C mode. */

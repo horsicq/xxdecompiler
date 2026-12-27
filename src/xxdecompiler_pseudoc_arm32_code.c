@@ -1610,7 +1610,8 @@ static unsigned walk_frame(const xdc_arm32_code *c, uint32_t entry)
 }
 static xdc_risc_machine walk_machine(const xdc_arm32_code *c, uint32_t entry)
 {
-    const xdc_risc_machine m = {walk_effect, walk_targets, 32, 13, walk_frame(c, entry), 0, 4, 0, 32, 16, 32, UINT64_C(0x0000ffff0000500f), 4, XDC_RISC_RULES_ARM32, 1};
+    xdc_risc_machine m = {walk_effect, walk_targets, 32, 13, walk_frame(c, entry), 0, 4, 0, 32, 16, 32, UINT64_C(0x0000ffff0000500f), 4, XDC_RISC_RULES_ARM32, 1};
+    if (c->image.this_function_count) m.named = &c->image;
     return m;
 }
 static void walk_narrow(xdc_x86_callee_contract *contract)

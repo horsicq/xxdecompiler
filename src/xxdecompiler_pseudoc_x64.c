@@ -3729,6 +3729,26 @@ static int double_halves(x64_lifter *l)
     l->pair_at = second->address;
     return l->pair_value != XDC_IR_NONE ? 1 : -1;
 }
+/* The next store of the register with the cookie, before it is written again. */
+static void find_cookie_store(x64_lifter *l, uint64_t next, uint32_t reg)
+{
+    for (unsigned steps = 0; steps < 24 && !l->cookie_store; steps++) {
+        const cdisasm_instruction *q = NULL;
+        for (size_t i = 0; i < l->instruction_count && !q; i++)
+            if (l->instructions[i].address == next) q = l->instructions + i;
+        if (!q || (q->opcode_groups & CDISASM_GROUP_JUMP) || q->name_id == CDISASM_X86_NAME_CALL || q->name_id == CDISASM_X86_NAME_RET) break;
+        if (q->name_id == CDISASM_X86_NAME_MOV && q->operand_count == 2 && q->opcode[0].type == CDISASM_OPERAND_MEMORY &&
+            q->opcode[1].type == CDISASM_OPERAND_REGISTER && q->opcode[1].reg == reg &&
+            (q->opcode[0].base_reg == CDISASM_X86_REG_RSP || q->opcode[0].base_reg == CDISASM_X86_REG_ESP || q->opcode[0].base_reg == CDISASM_X86_REG_RBP ||
+             q->opcode[0].base_reg == CDISASM_X86_REG_EBP))
+            l->cookie_store = q->address;
+        if (q->name_id == CDISASM_X86_NAME_PUSH && q->opcode[0].type == CDISASM_OPERAND_REGISTER && q->opcode[0].reg == reg) break;
+        if (!l->cookie_store && q->operand_count && q->opcode[0].type == CDISASM_OPERAND_REGISTER && q->opcode[0].reg == reg &&
+            (q->opcode[0].access & CDISASM_OPERAND_ACCESS_WRITE))
+            break;
+        next += q->opcode_size;
+    }
+}
 static bool plain_instruction(x64_lifter *l)
 {
     const cdisasm_instruction *d = l->instruction;
@@ -3776,30 +3796,15 @@ static bool plain_instruction(x64_lifter *l)
         if (d->name_id == CDISASM_X86_NAME_CALL && direct_target(d, &target) && target == l->input->cookie_check) return true;
         if (d->name_id == CDISASM_X86_NAME_MOV && d->operand_count == 2 && p[1].type == CDISASM_OPERAND_MEMORY && !p[1].index_reg && !p[1].segment_reg &&
             p[0].type == CDISASM_OPERAND_REGISTER && (!p[1].base_reg || p[1].base_reg == CDISASM_X86_REG_RIP) &&
-            p[1].imm + (p[1].base_reg ? d->address + d->opcode_size : 0) == l->input->cookie_address)
+            p[1].imm + (p[1].base_reg ? d->address + d->opcode_size : 0) == l->input->cookie_address) {
+            if (l->input->plain_cookie) find_cookie_store(l, d->address + d->opcode_size, p[0].reg);
             return write_register(l, p[0].reg, make(l, XDC_IR_UNDEFINED, l->gpr, NULL, 0, 0, 0));
+        }
         /* XOR of the cookie with the frame: still nothing but the cookie. */
         if (d->name_id == CDISASM_X86_NAME_XOR && d->operand_count == 2 && p[0].type == CDISASM_OPERAND_REGISTER && p[1].type == CDISASM_OPERAND_REGISTER &&
             (p[1].reg == CDISASM_X86_REG_RSP || p[1].reg == CDISASM_X86_REG_ESP || p[1].reg == CDISASM_X86_REG_EBP))
         {
-            /* The next store of that register, before it is written again. */
-            uint64_t next = d->address + d->opcode_size;
-            for (unsigned steps = 0; steps < 24 && !l->cookie_store; steps++) {
-                const cdisasm_instruction *q = NULL;
-                for (size_t i = 0; i < l->instruction_count && !q; i++)
-                    if (l->instructions[i].address == next) q = l->instructions + i;
-                if (!q || (q->opcode_groups & CDISASM_GROUP_JUMP) || q->name_id == CDISASM_X86_NAME_CALL || q->name_id == CDISASM_X86_NAME_RET) break;
-                if (q->name_id == CDISASM_X86_NAME_MOV && q->operand_count == 2 && q->opcode[0].type == CDISASM_OPERAND_MEMORY &&
-                    q->opcode[1].type == CDISASM_OPERAND_REGISTER && q->opcode[1].reg == p[0].reg &&
-                    (q->opcode[0].base_reg == CDISASM_X86_REG_RSP || q->opcode[0].base_reg == CDISASM_X86_REG_ESP || q->opcode[0].base_reg == CDISASM_X86_REG_RBP ||
-                     q->opcode[0].base_reg == CDISASM_X86_REG_EBP))
-                    l->cookie_store = q->address;
-                if (q->name_id == CDISASM_X86_NAME_PUSH && q->opcode[0].type == CDISASM_OPERAND_REGISTER && q->opcode[0].reg == p[0].reg) break;
-                if (!l->cookie_store && q->operand_count && q->opcode[0].type == CDISASM_OPERAND_REGISTER && q->opcode[0].reg == p[0].reg &&
-                    (q->opcode[0].access & CDISASM_OPERAND_ACCESS_WRITE))
-                    break;
-                next += q->opcode_size;
-            }
+            find_cookie_store(l, d->address + d->opcode_size, p[0].reg);
             return write_register(l, p[0].reg, make(l, XDC_IR_UNDEFINED, l->gpr, NULL, 0, 0, 0));
         }
         /* The slot that keeps it is no variable of the source; it holds a

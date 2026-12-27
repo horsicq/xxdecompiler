@@ -1251,6 +1251,14 @@ static void incoming_slot(scan *s, const scan_state *state, const cdisasm_instru
     if (!s->out || !o->base_reg) return;
     int base = gpr_index(o->base_reg, &bits);
     int32_t depth = base == 4 ? state->depth : base == 5 ? state->frame : base == 3 && s->image->mode == 16 && !o->index_reg ? state->base : state->held && base == state->held - 1 ? state->held_at : DEPTH_UNKNOWN;
+    if (s->image->plain_cookie && o->index_reg && s->image->mode == 64 && s->image->sysv) {
+        /* C++ passes a class by value there, and its elements are read with an
+         * index, the frame's register in either place. No C text says so. */
+        const int index = gpr_index(o->index_reg, &bits);
+        const int32_t area = depth != DEPTH_UNKNOWN ? depth : o->scale > 1 ? DEPTH_UNKNOWN : index == 5 ? state->frame : state->held && index == state->held - 1 ? state->held_at : DEPTH_UNKNOWN;
+        const int64_t from = (int64_t)o->imm - area;
+        if (area != DEPTH_UNKNOWN && from >= 8 && from < 17 * 8) s->out->frame_address = true;
+    }
     if (depth == DEPTH_UNKNOWN) {
         if (base == 4 || (base == 5 && state->gpr[5])) {
             if ((o->access & CDISASM_OPERAND_ACCESS_WRITE) && !(o->access & CDISASM_OPERAND_ACCESS_READ) && !(o->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY)) s->out->stack_stored = true;
@@ -3782,7 +3790,7 @@ bool xdc_x86_cookie(const xdc_x86_image *image, uint64_t entry, uint64_t *variab
     *variable = *check = 0;
     uint64_t loaded[16], at = entry;
     size_t count = 0;
-    bool framed = false; /* XORed with the frame, as only the cookie is. */
+    bool framed = image->plain_cookie && image->mode != 16; /* XORed with the frame, as only the cookie is. */
     cdisasm_instruction d;
     /* The load is in the prologue and the call before a return, both in the
      * body's own linear extent. */

@@ -91,6 +91,7 @@ typedef struct xdc_risc_machine {
     bool flags;           /* Sums carry in a flag: the low half of a wide result is not read again. */
     unsigned results;     /* SPARC: registers after the result's that a structure result may fill. */
     unsigned window;      /* SPARC: a call takes its arguments from the registers this many after the argument ones, where its result comes too; the callee keeps the argument ones. 0 for none. */
+    const struct xdc_arm64_code *named; /* AArch32: the functions whose name says they hand back "this"; or NULL. */
 } xdc_risc_machine;
 /* False only on allocation failure. */
 /* What the argument registers hold at a call instruction. */
@@ -128,6 +129,7 @@ typedef struct xdc_arm64_code {
     size_t callee_count;
     const uint64_t *this_functions; /* xxdecompiler_source_function.this_functions */
     size_t this_function_count;
+    bool cplusplus; /* A function may do no more with a pointer to a base class than return it, and return a class in memory. */
 } xdc_arm64_code;
 /* A switch: BR through a table of offsets, guarded by an unsigned comparison
  * in the same straight line. */

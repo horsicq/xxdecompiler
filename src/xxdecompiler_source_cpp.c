@@ -109,7 +109,7 @@ typedef struct walk {
     bool framed;        /* x86-32: EBP is the frame's register, by which the body reaches its variables. */
     xdc_x86_callee_contract own; /* x86 */
     bool takes_register; /* x86-32: the body reads ECX as it got it. */
-    bool returns, other_result; /* x86-32: it returns; with something else in EAX than its first argument. */
+    bool returns, other_result; /* x86: it returns; with something else in (R)AX than its first argument. */
     bool no_memory, gave_up, wrong; /* wrong: the stack does not come out even. */
 } walk;
 
@@ -340,7 +340,11 @@ static bool called(walk *w, state *s, size_t at, uint64_t target)
 /* MOV [ESP+k],x: an argument, where the variables are reached otherwise. */
 static void mark_written(const walk *w, state *s, const cdisasm_opcode *o)
 {
-    for (unsigned i = 0; !w->x64 && o->base_reg == CDISASM_X86_REG_ESP && !o->index_reg && i < (o->size + 3u) / 4 && i < 4; i++) {
+    unsigned bits = 0;
+    const int r = general(o->base_reg, &bits);
+    /* Clang without optimisation copies ESP first. */
+    const bool top = o->base_reg == CDISASM_X86_REG_ESP || (r >= 0 && r != (int)w->bp && bits == 32 && s->registers[r] == s->registers[w->sp]);
+    for (unsigned i = 0; !w->x64 && top && !o->index_reg && i < (o->size + 3u) / 4 && i < 4; i++) {
         word *x = word_of(w, s, (int64_t)(int32_t)(uint32_t)o->imm + i * 4);
         if (x) x->written = true;
     }
@@ -392,6 +396,9 @@ static void step_x86(walk *w, state *s, const cdisasm_instruction *d, size_t at)
                 word *x = word_of(w, s, 0);
                 const value *v = n ? value_of(w, n) : NULL;
                 if (x) x->pushed = v && !(v->kind == MADE_BY_ENTRY && (at < w->prologue || v->a == 3 || v->a == 5 || v->a == 6 || v->a == 7));
+                /* Takes back what a callee removed from the area for arguments (GCC -Os). */
+                const value *b = x ? value_of(w, x->base) : NULL;
+                if (b && w->f->cplusplus_itanium && b->kind == MADE_BY_ENTRY && b->a == w->sp && at >= w->prologue && x->at >= w->level) x->pushed = false;
             }
             return;
         }
@@ -404,6 +411,13 @@ static void step_x86(walk *w, state *s, const cdisasm_instruction *d, size_t at)
             }
             r[w->sp] = moved(w, r[w->sp], w->width);
             break;
+        case CDISASM_X86_NAME_ENTER: /* PUSH EBP; MOV EBP,ESP; SUB ESP,n */
+            if (d->operand_count != 2 || to->type != CDISASM_OPERAND_IMMEDIATE || from->type != CDISASM_OPERAND_IMMEDIATE || from->imm) break;
+            r[w->sp] = moved(w, r[w->sp], -(int64_t)w->width);
+            store(w, s, at, r[w->sp], w->width, r[w->bp]);
+            r[w->bp] = r[w->sp];
+            r[w->sp] = moved(w, r[w->sp], -(int64_t)(uint16_t)to->imm);
+            return;
         case CDISASM_X86_NAME_LEAVE:
             r[w->sp] = r[w->bp];
             r[w->bp] = load(w, s, r[w->sp]);
@@ -737,6 +751,13 @@ static void find_level(walk *w)
         const int r = d->operand_count ? whole(w, d->opcode) : -1;
         if (at == w->prologue && ((d->name_id == CDISASM_X86_NAME_PUSH && r >= 0) || (d->name_id == CDISASM_X86_NAME_SUB && r == 4) || (d->name_id == CDISASM_X86_NAME_MOV && (r == 5 || r == 7) && whole(w, d->opcode + 1) == (r == 5 ? 4 : 7))))
             w->prologue = at + x.length;
+        if (d->name_id == CDISASM_X86_NAME_ENTER && !at && d->operand_count == 2 && !d->opcode[1].imm) {
+            at_stack = w->level = -4 - (int64_t)(uint16_t)d->opcode[0].imm;
+            w->prologue = x.length;
+            w->framed = true;
+            plain = false;
+            continue;
+        }
         if (d->name_id == CDISASM_X86_NAME_PUSH) {
             at_stack -= 4;
             if (r >= 0 && saved[r] && !(written >> r & 1) && (r != 1 || !w->takes_register)) w->level = at_stack;
@@ -765,14 +786,27 @@ static void find_level(walk *w)
 }
 /* GCC's calls keep the arguments' room: behind a function that removes its
  * own arguments it takes the same number of bytes again. -1: that is not seen. */
-static int taken_back(const walk *w, uint64_t site_address)
+static int taken_back(const walk *w, uint64_t site_address, unsigned *pushes)
 {
     way x;
     size_t at = (size_t)(site_address - w->f->address);
+    *pushes = 0;
     if (!w->f->cplusplus_itanium || !way_at(w, at, &x)) return -1;
     for (unsigned n = 0; n < 8; n++) {
         at += x.length;
         if (!way_at(w, at, &x) || !x.next || x.call || x.branch || x.indirect || releases(&x.d)) return -1;
+        /* GCC -Os takes four bytes back with a PUSH of any register the call left. */
+        const int pushed = x.d.name_id == CDISASM_X86_NAME_PUSH ? whole(w, x.d.opcode) : -1;
+        if (pushed >= 0 && pushed < 3) {
+            ++*pushes;
+            continue;
+        }
+        if (*pushes) {
+            for (unsigned i = 0; i < x.d.operand_count; i++)
+                if (whole(w, x.d.opcode + i) == 4 || (x.d.opcode[i].type == CDISASM_OPERAND_MEMORY && x.d.opcode[i].base_reg == CDISASM_X86_REG_ESP)) return -1;
+            if (x.d.name_id == CDISASM_X86_NAME_PUSH || x.d.name_id == CDISASM_X86_NAME_POP) *pushes = 9;
+            continue;
+        }
         if (x.d.name_id == CDISASM_X86_NAME_SUB && whole(w, x.d.opcode) == 4 && x.d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE)
             return x.d.opcode[1].imm <= 60 && !(x.d.opcode[1].imm & 3) ? (int)x.d.opcode[1].imm : -1;
         /* Nothing uses the stack pointer before it is right again. */
@@ -815,6 +849,11 @@ static void follow(walk *w, size_t at, bool last, state *at_site)
             const uint32_t base = split(w, s.registers[w->sp], &by);
             if (stack_value(w, base) && by && value_of(w, base)->kind == MADE_BY_ENTRY && !(x.indirect && table_case(w, &x.d, 0))) w->wrong = true;
         }
+        if (last && w->x64 && x.d.name_id == CDISASM_X86_NAME_RET) {
+            const value *const result = value_of(w, s.registers[0]);
+            w->returns = true;
+            if (result->kind != MADE_BY_ENTRY || result->a != (w->windows ? 1u : 7u)) w->other_result = true;
+        }
         if (last && w->x86 && !w->x64 && x.d.name_id == CDISASM_X86_NAME_RET) {
             static const unsigned char kept[4] = {3, 5, 6, 7};
             int64_t by;
@@ -823,7 +862,9 @@ static void follow(walk *w, size_t at, bool last, state *at_site)
             const value *result = value_of(w, s.registers[0]);
             const value *from = result->kind == LOADED && result->a ? value_of(w, result->a) : NULL;
             w->returns = true;
-            if (!(result->kind == MADE_BY_ENTRY && result->a == 1) && !(from && from->kind == MADE_BY_ENTRY && from->a == w->sp && result->by == 4)) w->other_result = true;
+            /* Watcom has the object's address in EAX, coming and going. */
+            const bool same = result->kind == MADE_BY_ENTRY && (result->a == 1 || (!result->a && w->f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && w->own.gpr_bits[0]));
+            if (!same && !(from && from->kind == MADE_BY_ENTRY && from->a == w->sp && result->by == 4)) w->other_result = true;
             for (unsigned i = 0; i < 4; i++) {
                 const value *v = value_of(w, s.registers[kept[i]]);
                 if (v->kind == MADE_BY_JOIN || v->kind == LOADED || (v->kind == MADE_BY_ENTRY && v->a == kept[i])) continue;
@@ -1131,32 +1172,40 @@ static unsigned kind_of(unsigned result)
 {
     return result == RESULT_FLOAT32 || result == RESULT_FLOAT64 ? RESULT_FLOAT64 : result == RESULT_UNKNOWN ? RESULT_UNKNOWN : RESULT_INT32;
 }
-/* The call at a site, as far as it is one of a virtual function: the slot and
- * where `this` is. */
-static bool virtual_site(walk *w, const site *t, const state *s, uint32_t *slot, bool *second)
+/* The place in a table of functions that the call at a site takes its target
+ * from; returns where the table's address was read, or NULL. */
+static const value *table_slot(walk *w, const site *t, const state *s, uint32_t *slot)
 {
     const size_t at = (size_t)(t->address - w->f->address);
     way x;
     int64_t in_table;
-    if (!way_at(w, at, &x)) return false;
+    if (!way_at(w, at, &x)) return NULL;
     uint32_t table;
     if (x.through == 64) {
         const uint32_t a = address_of(w, s, &x.d, x.d.opcode);
-        if (!a || x.d.opcode[0].size != w->width) return false;
+        if (!a || x.d.opcode[0].size != w->width) return NULL;
         table = split(w, a, &in_table);
     } else {
         const value *v = value_of(w, s->registers[x.through]);
-        if (v->kind != LOADED) return false;
+        if (v->kind != LOADED) return NULL;
         table = v->a, in_table = v->by;
     }
-    if (in_table < 0 || in_table % w->width || in_table / w->width > 4095) return false;
+    if (in_table < 0 || in_table % w->width || in_table / w->width > 4095) return NULL;
     const value *v = value_of(w, table);
-    if (v->kind != LOADED || !v->a) return false;
+    if (v->kind != LOADED || !v->a) return NULL;
+    *slot = (uint32_t)(in_table / w->width);
+    return v;
+}
+/* The call at a site, as far as it is one of a virtual function: the slot and
+ * where `this` is. */
+static bool virtual_site(walk *w, const site *t, const state *s, uint32_t *slot, bool *second)
+{
+    const value *const v = table_slot(w, t, s, slot);
+    if (!v) return false;
     const uint32_t object = moved(w, v->a, v->by);
     /* The table comes from the object itself, wherever its part is. */
     static const unsigned char windows[2] = {1, 2}, sysv[2] = {7, 6};
     uint32_t n;
-    *slot = (uint32_t)(in_table / w->width);
     *second = false;
     if (w->a64) return s->registers[0] == object;
     if (w->x64) {
@@ -1255,7 +1304,15 @@ static int removed_by(walk *w, const site *t, state *s, unsigned *ready, bool *o
         *open = true;
         return w->own_pop;
     }
-    const int back = taken_back(w, t->address);
+    unsigned pushes;
+    const int back = taken_back(w, t->address, &pushes);
+    if (pushes && pushes <= *ready) {
+        /* Arguments that MOV stored: this body does not push any. */
+        unsigned n = 0;
+        for (const word *x; n < pushes && (x = word_of(w, s, (int64_t)n * 4)) && x->written && !x->pushed;) n++;
+        if (n == pushes) return (int)pushes * 4;
+    }
+    if (pushes) return -1;
     return back >= 0 ? back : !*ready && !*open ? 0 : -1;
 }
 /* x86-32: words were passed on the stack, and the function removes none: one
@@ -1561,7 +1618,7 @@ static bool walk_begin(walk *w, const xxdecompiler_source_function *f, unsigned 
     w->size = f->code_size < SPAN ? f->code_size : SPAN;
     w->image = (xdc_x86_image){f->image_code, f->image_valid, f->image_size, f->image_address, w->x64 ? 64u : 32u, .eax_free = w->x64 || (f->abi >= XXDECOMPILER_SOURCE_ABI_X86_CDECL && f->abi <= XXDECOMPILER_SOURCE_ABI_X86_VECTORCALL),
                                .sysv = w->x64 && !w->windows, .cache = f->code_cache};
-    w->arm = (xdc_arm64_code){f->image_code, f->image_valid, f->image_size, f->image_address, f->readonly_regions, f->readonly_count, .this_functions = f->this_functions, .this_function_count = f->this_function_count};
+    w->arm = (xdc_arm64_code){f->image_code, f->image_valid, f->image_size, f->image_address, f->readonly_regions, f->readonly_count, .this_functions = f->this_functions, .this_function_count = f->this_function_count, .cplusplus = f->cplusplus};
     w->flags = calloc(w->size + 1, 1);
     w->queue = malloc((w->size + 1) * sizeof(*w->queue));
     if (!w->flags || !w->queue) return false;
@@ -1614,6 +1671,23 @@ static bool loses_float(const walk *w, const site *t)
         if (t->floating[i] || (t->made >> i & 1)) return true; /* The second: maybe ahead of a branch, for this call or for something else. */
     return t->jump;
 }
+/* System V x64: something pushed for the call at `site`, an argument the
+ * registers do not show. A PUSH that only saves a register comes before the
+ * room for the frame. */
+static bool pushed_for(const walk *w, uint64_t site)
+{
+    bool made = false, pushed = false;
+    for (size_t at = 0; at < w->size && w->f->address + at < site;) {
+        way x;
+        if (!way_at(w, at, &x) || !x.length) return false;
+        const cdisasm_instruction *const d = &x.d;
+        if (x.call) made = true, pushed = false;
+        else if (d->name_id == CDISASM_X86_NAME_SUB && d->operand_count == 2 && d->opcode[0].type == CDISASM_OPERAND_REGISTER && d->opcode[0].reg == CDISASM_X86_REG_RSP) made = true;
+        else if (d->name_id == CDISASM_X86_NAME_PUSH) pushed = pushed || made || d->opcode[0].type != CDISASM_OPERAND_REGISTER;
+        at += x.length;
+    }
+    return pushed;
+}
 /* AArch64: X8 is where a class the callee returns goes: an address in this
  * frame, or what this function got there itself, which compilers use as an
  * ordinary register once it is of no more use. */
@@ -1625,6 +1699,37 @@ static bool place_in_x8(const walk *w, const state *s)
     const value *v = value_of(w, base);
     return stack_value(w, base) || (v->kind == MADE_BY_ENTRY && v->a == 8);
 }
+/* `this` is an argument like the others: a call through a table is one through
+ * a pointer, whose result is taken for an integer. Where the body does not show
+ * what it is, because it hands it on, the program's tables may say otherwise. */
+static bool results_stated(const xxdecompiler_source_function *f, unsigned depth, xdc_cpp_sites *out)
+{
+    walk w;
+    bool any = false;
+    state *at_site = calloc(XDC_CPP_SITES, sizeof(*at_site));
+    bool ok = walk_begin(&w, f, depth, false, &any) && at_site;
+    if (ok && any && !w.gave_up) {
+        run(&w, false, NULL);
+        if (!w.no_memory && !w.gave_up) run(&w, true, at_site);
+        ok = !w.no_memory;
+        for (size_t i = 0; ok && !out->problem && i < w.site_count; i++) {
+            taken families[FAMILIES];
+            size_t count = 0;
+            uint32_t slot;
+            const site *const t = w.sites + i;
+            if ((!t->jump && result_used(&w, t->address) != RESULT_UNKNOWN) || (!w.gave_up && !table_slot(&w, t, at_site + i, &slot))) continue;
+            ok = w.gave_up || families_at(&w, slot, families, &count);
+            if (ok && !count) out->problem = "a virtual call: what the function returns is not known", out->problem_address = t->address;
+            for (size_t k = 0; ok && k < count; k++) {
+                const unsigned kind = kind_of(families[k].result);
+                if (kind != RESULT_INT32 || families[k].result == RESULT_INT64) out->problem = "a virtual call: what the function returns is not known", out->problem_address = t->address;
+            }
+        }
+    }
+    walk_end(&w);
+    free(at_site);
+    return ok;
+}
 static bool sites_of(const xxdecompiler_source_function *f, xdc_cpp_sites *out, unsigned depth)
 {
     const bool a64 = f->family == XXDECOMPILER_FAMILY_ARM && f->mode == XXDECOMPILER_ARM_64 && XXDECOMPILER_ENABLE_ARM;
@@ -1634,7 +1739,10 @@ static bool sites_of(const xxdecompiler_source_function *f, xdc_cpp_sites *out, 
     out->problem_address = 0;
     out->place_only = false;
     uint64_t place = 0;
-    if (!f->cplusplus || !f->image_code || !f->code || !f->code_size || (!a64 && !x86)) return true;
+    /* What passes `this` like any argument calls a virtual function like any other through a pointer. */
+    const bool plain = f->cplusplus_this_is_argument || (f->mode == XXDECOMPILER_X86_32 && x86 && f->system == XXDECOMPILER_SOURCE_SYSTEM_LINUX);
+    if (f->cplusplus && plain && f->image_code && f->code && f->code_size && x86) return results_stated(f, depth, out);
+    if (!f->cplusplus || plain || !f->image_code || !f->code || !f->code_size || (!a64 && !x86)) return true;
     walk w;
     bool any = false;
     state *at_site = calloc(XDC_CPP_SITES, sizeof(*at_site));
@@ -1645,6 +1753,7 @@ static bool sites_of(const xxdecompiler_source_function *f, xdc_cpp_sites *out, 
             const site *t = w.sites + i;
             if (t->resolved && !w.wrong) ok = describe(&w, t, out);
             else if (t->member) out->problem = "a virtual call: what the function takes is not known", out->problem_address = t->address;
+            else if (w.x64 && !w.windows && pushed_for(&w, t->address)) out->problem = "a virtual call: what the function takes is not known", out->problem_address = t->address;
             else if (loses_float(&w, t)) out->problem = "a virtual call: what the function takes is not known", out->problem_address = t->address;
             else if (a64 && !place && t->address && place_in_x8(&w, at_site + i)) place = t->address;
         }
@@ -1653,6 +1762,57 @@ static bool sites_of(const xxdecompiler_source_function *f, xdc_cpp_sites *out, 
     walk_end(&w);
     free(at_site);
     return ok;
+}
+/* GCC for x86-32: a body without calls and loops that takes its first argument
+ * into EAX and adds a number to it there, not in the address it writes to: the
+ * sum is what it returns, a pointer to a base class, unless it is NULL. */
+static bool steps_pointer(const walk *w)
+{
+    bool loaded = false, stepped = false;
+    way x;
+    if (!w->x86 || w->x64 || !w->f->cplusplus_itanium || w->f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM) return false;
+    for (size_t at = 0; at < 256 && way_at(w, at, &x); at += x.length) {
+        if (x.d.name_id == CDISASM_X86_NAME_RET) return stepped;
+        if (x.call || x.indirect || ((x.branch || !x.next) && x.target <= w->f->address + at)) return false;
+        const cdisasm_opcode *const to = x.d.opcode, *const from = x.d.opcode + 1;
+        const bool here = x.d.operand_count == 2 && whole(w, to) == 0;
+        if (here && x.d.name_id == CDISASM_X86_NAME_MOV) {
+            loaded = from->type == CDISASM_OPERAND_MEMORY && !from->index_reg && !from->segment_reg &&
+                     ((from->base_reg == CDISASM_X86_REG_EBP && w->framed && from->imm == 8) || (from->base_reg == CDISASM_X86_REG_ESP && !at && from->imm == 4));
+            stepped = false;
+        } else if (here && x.d.name_id == CDISASM_X86_NAME_ADD && loaded && !stepped && from->type == CDISASM_OPERAND_IMMEDIATE) stepped = true;
+        else if (!(here && (x.d.name_id == CDISASM_X86_NAME_TEST || x.d.name_id == CDISASM_X86_NAME_CMP)))
+            for (unsigned i = 0; i < x.d.operand_count; i++) {
+                unsigned bits;
+                if (x.d.opcode[i].type == CDISASM_OPERAND_REGISTER && general(x.d.opcode[i].reg, &bits) == 0) return false;
+            }
+    }
+    return false;
+}
+/* Watcom, which has the object's address in EAX: ADD EAX,n for a part of the
+ * object, and later SUB EAX,n. What gives it back, returns it. */
+static bool restores_pointer(const walk *w)
+{
+    unsigned added[8], count = 0, pairs = 0;
+    way x;
+    if (!w->x86 || w->x64 || w->f->abi != XXDECOMPILER_SOURCE_ABI_X86_WATCOM) return false;
+    for (size_t at = 0; at < w->size; at++) {
+        if (!(w->flags[at] & AT_CODE)) continue;
+        if (!way_at(w, at, &x)) return false;
+        const cdisasm_opcode *const o = x.d.opcode;
+        const bool number = x.d.operand_count == 2 && whole(w, o) == 0 && o[1].type == CDISASM_OPERAND_IMMEDIATE;
+        if (number && x.d.name_id == CDISASM_X86_NAME_ADD) {
+            if (count == 8) return false;
+            added[count++] = (unsigned)o[1].imm;
+        } else if (number && x.d.name_id == CDISASM_X86_NAME_SUB) {
+            if (!count || added[--count] != (unsigned)o[1].imm) return false;
+            pairs++;
+        } else if (!x.call && x.d.operand_count && (o->access & CDISASM_OPERAND_ACCESS_WRITE) && o->type == CDISASM_OPERAND_REGISTER) {
+            unsigned bits;
+            if (general(o->reg, &bits) == 0) return false; /* Something else is put there. */
+        }
+    }
+    return pairs && !count;
 }
 bool xdc_source_cpp_returns_pointer(const xxdecompiler_source_function *f, bool *yes)
 {
@@ -1665,7 +1825,7 @@ bool xdc_source_cpp_returns_pointer(const xxdecompiler_source_function *f, bool 
         run(&w, false, NULL);
         if (!w.no_memory && !w.gave_up) run(&w, true, at_site);
         ok = !w.no_memory;
-        *yes = ok && !w.gave_up && w.returns && !w.other_result;
+        *yes = ok && !w.gave_up && w.returns && (!w.other_result || steps_pointer(&w) || restores_pointer(&w));
     }
     walk_end(&w);
     free(at_site);
@@ -1742,7 +1902,7 @@ static bool floats_left(const xdc_x86_image *image, uint64_t entry, unsigned dep
 }
 bool xdc_source_cpp_floats_left(const xxdecompiler_source_function *f, unsigned *left)
 {
-    const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, 64, .eax_free = true, .sysv = true, .cache = f->code_cache};
+    const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, 64, .eax_free = true, .sysv = f->abi != XXDECOMPILER_SOURCE_ABI_X64_WINDOWS, .cache = f->code_cache};
     size_t budget = 20000;
     return floats_left(&image, f->address, 0, &budget, left);
 }

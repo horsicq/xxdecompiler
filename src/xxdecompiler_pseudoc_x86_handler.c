@@ -15,6 +15,16 @@ bool xdc_x86_stores_handler(const cdisasm_instruction *d)
     }
     return false;
 }
+/* Borland's helper has the form with 16-bit addresses: MOV fs:[0],reg. Its length, or 0. */
+static unsigned short_store(const xdc_x86_image *image, uint64_t address)
+{
+    static const uint8_t form[6] = {0x64, 0x67, 0x89, 0x06, 0, 0};
+    if (address < image->address || address - image->address >= image->size || image->size - (size_t)(address - image->address) < sizeof(form)) return 0;
+    const uint8_t *const p = image->code + (size_t)(address - image->address);
+    for (unsigned i = 0; i < sizeof(form); i++)
+        if ((image->valid && !image->valid[(size_t)(address - image->address) + i]) || (i == 3 ? p[i] & 0xc7 : p[i]) != form[i]) return 0;
+    return sizeof(form);
+}
 static bool target_of(const cdisasm_instruction *d, uint64_t *target)
 {
     if (d->operand_count != 1 || d->opcode[0].type != CDISASM_OPERAND_IMMEDIATE || !(d->opcode[0].flags & CDISASM_OPERAND_FLAG_PC_RELATIVE)) return false;
@@ -41,7 +51,7 @@ static bool leaves_handler(const xdc_x86_image *image, uint64_t address, unsigne
         if (!*work) return false;
         --*work;
         if (seen[done].at < image->address || seen[done].at - image->address >= image->size || !xdc_x86_decode_at(image, seen[done].at, &d)) continue;
-        if (xdc_x86_stores_handler(&d)) stored = !stored; /* What one path links in and out again is its own. */
+        if (short_store(image, seen[done].at) || xdc_x86_stores_handler(&d)) stored = !stored; /* What one path links in and out again is its own. */
         if (d.name_id == CDISASM_X86_NAME_RET) {
             any = any || stored;
             continue;
@@ -77,7 +87,7 @@ bool xdc_x86_installs_handler(const xdc_x86_image *image, uint64_t address)
         cdisasm_instruction d;
         uint64_t target;
         if (address < image->address || address - image->address >= image->size || !xdc_x86_decode_at(image, address, &d)) return false;
-        if (xdc_x86_stores_handler(&d)) return true;
+        if (short_store(image, address) || xdc_x86_stores_handler(&d)) return true;
         if (d.name_id == CDISASM_X86_NAME_CALL) {
             if (!target_of(&d, &target)) return false;
             if (xdc_x86_handler_helper(image, target)) return true;

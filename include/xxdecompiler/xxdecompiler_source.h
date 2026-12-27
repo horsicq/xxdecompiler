@@ -524,6 +524,7 @@ typedef struct xxdecompiler_source_function {
      * under a comment that says so (result.source_is_partial). */
     const struct xxdecompiler_eh_function *eh;
     uint64_t dynamic_cast_function; /* With cplusplus_itanium: __dynamic_cast, where the file names it; the ABI says what it takes. */
+    bool cplusplus_this_is_argument; /* `this` is passed like any first argument (Borland: on the stack, Watcom: in EAX). */
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

@@ -133,6 +133,7 @@ typedef struct xdc_source_print_options {
     int64_t variadic_offset;
     const char *variadic_member; /* The va_list member that points there, or NULL: va_list is that pointer. */
     bool arguments_at_stack; /* No return address lies between SP and the stack arguments. */
+    bool cplusplus;
 } xdc_source_print_options;
 
 /* Shared source lowering, after finalize/analyze. On failure no source escapes.

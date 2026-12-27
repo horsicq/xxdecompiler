@@ -68,6 +68,8 @@ typedef struct xdc_x86_callee_contract {
     bool two_results; /* x64: some return leaves RAX as one call left it and XMM0 as a later one did. */
     unsigned float_beside;  /* What float_bits would be without result_bits. */
     unsigned float_bits;    /* x64 XMM0: 32 or 64; 0 for none. */
+    bool stepped_result;    /* AArch64: it leaves X0 as it came or with something added to it, and has no loop in which that would be a step along memory. */
+    bool float_spent;       /* AArch32: the body has also used that value (stored it, say) on some path. */
     unsigned x87_result;    /* 1 when every return leaves exactly one x87 value. */
     bool x87_unknown;       /* The x87 stack effect is not that: a helper taking ST0, say. */
     bool far_return;        /* Real mode: the body returns with RETF, so its arguments start 4 bytes up. */
@@ -130,6 +132,7 @@ typedef struct xdc_x86_image {
     const struct xxdecompiler_source_indirect_call *sites;
     size_t site_count;
     bool site_reads; /* x64: a call stated in `sites` reads what it is stated to take, and nothing else (C++). */
+    bool plain_cookie; /* The stack cookie need not be XORed with the frame: cl 14.00.40310 for x64 and Clang before 5 store it as it is (C++, so far). */
     bool site_pairs; /* x86-32: a result of 64 bits stated there is one, in EDX:EAX (C++, where the virtual functions say so). */
     /* Direct jumps stated to be calls whose result the body returns: what
      * they reach is another function, not more of this body. */

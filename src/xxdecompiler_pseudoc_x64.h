@@ -182,6 +182,7 @@ typedef struct xdc_x64_input {
      * it. A value loaded from the variable is never used for anything but the
      * check, so both are lifted as nothing. */
     uint64_t cookie_address, cookie_check;
+    bool plain_cookie; /* It may be stored as it is, not XORed with the frame. */
     struct xxdecompiler_code_cache *cache; /* Or NULL (xxdecompiler_pseudoc_x86_cache.h). */
     /* Out, may be NULL: the edges of the jump tables proven. The caller frees them. */
     struct xdc_x86_jump_edge **jump_edges;

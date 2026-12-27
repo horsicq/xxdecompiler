@@ -625,7 +625,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
     unsigned general = 0, floating = 0;
     bool as_wide = false;
     const bool arm32 = m->rules == XDC_RISC_RULES_ARM32, slots_rules = m->rules == XDC_RISC_RULES_SLOTS;
-    bool branches = false;
+    bool branches = false, back = false; /* The same of a jump. */
     memset(c, 0, sizeof(*c));
     c->complete = true;
     c->stack_pop_known = true;
@@ -882,6 +882,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         }
         if (e.kind == XDC_RISC_STOP) continue;
         branches = branches || (e.kind == XDC_RISC_BRANCH && e.target <= n->address);
+        back = back || (e.kind == XDC_RISC_JUMP && e.target <= n->address);
         /* Past a branch on the same condition it holds, or does not. */
         risc_state gone = state, on = state;
         if (arm32 && e.kind == XDC_RISC_BRANCH && risc_same_flags(&state, &e)) risc_hold(e.condition == state.under ? &gone : &on, state.pending);
@@ -945,6 +946,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         if (sure_of.as_came & general_bit && c->gpr_bits[m->result] < 32) c->gpr_bits[m->result] = 32;
         if (sure_of.as_came >> m->pair & 1 && c->gpr_bits[m->pair] < 32) c->gpr_bits[m->pair] = 32;
     }
+    c->stepped_result = m->rules == XDC_RISC_RULES_ARM64 && c->returns && !branches && !back && !real && !integer && sure_of.every & sure_of.mine & sure_of.as_came & general_bit;
     if (as_wide && !general && !(sure_of.as_came & general_bit)) general = m->bits;
     for (unsigned i = 0; i < 16; i++)
         if ((handed_on >> i & 1) && c->gpr_bits[i] && c->gpr_bits[i] < m->bits) c->gpr_bits[i] = m->bits;
@@ -967,6 +969,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         c->gpr_bits[m->result] = m->bits;
     }
     if (arm32) {
+        c->float_spent = c->float_bits && !(sure >> m->float_result & 1);
         /* What a path hands back as it came is an argument. */
         if (c->result_bits && incoming >> m->result & 1) c->gpr_bits[m->result] = 32, c->read_gpr |= UINT32_C(1) << m->result;
         if (c->result_bits > 32 && incoming >> m->pair & 1) c->gpr_bits[m->pair] = 32, c->read_gpr |= UINT32_C(1) << m->pair;
@@ -980,8 +983,52 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
     }
     return s->memory;
 }
-/* Its name says that it hands back the first argument, which it leaves in X0. */
-static void a64_returns_this(const xdc_arm64_code *image, uint64_t entry, xdc_x86_callee_contract *c)
+/* Two things a C function has no use for. A pointer to a base class is made in
+ * X0 and, after a store through it, still there at the end: it is returned (a
+ * result too many is harmless). And X8, unwritten, is where a store goes: the
+ * place of a class the function returns, though not all of its code was read. */
+static void a64_cplusplus(const xdc_arm64_code *image, uint64_t entry, xdc_x86_callee_contract *c)
+{
+    bool made = false, came = false, eighth = false;
+    uint64_t end = entry;
+    for (uint64_t at = entry; at - entry < 4096 && at >= image->address && at + 4 <= image->address + image->size; at += 4) {
+        const uint8_t *b = image->code + (size_t)(at - image->address);
+        if (image->valid && !(image->valid[at - image->address] && image->valid[at - image->address + 3])) break;
+        const uint32_t word = b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24;
+        const unsigned d = word & 31, n = word >> 5 & 31;
+        if ((word & 0xfffffc1fu) == 0xd65f0000u) { /* RET */
+            if (at < end) continue;
+            break;
+        }
+        if ((word >> 26 & 7) == 5) { /* Branches. */
+            int64_t by = 0;
+            if ((word & 0xfc000000u) == 0x94000000u || (word & 0xfffffc1fu) == 0xd63f0000u) made = came = false, eighth = true;
+            else if ((word & 0xfc000000u) == 0x14000000u) by = (int64_t)((word & 0x3ffffffu) ^ 0x2000000u) - 0x2000000;
+            else if ((word & 0xff000010u) == 0x54000000u || (word & 0x7e000000u) == 0x34000000u) by = (int64_t)((word >> 5 & 0x7ffffu) ^ 0x40000u) - 0x40000;
+            else if ((word & 0x7e000000u) == 0x36000000u) by = (int64_t)((word >> 5 & 0x3fffu) ^ 0x2000u) - 0x2000;
+            if (by > 0 && by < 1024 && at + (uint64_t)by * 4 > end) end = at + (uint64_t)by * 4;
+            if (at >= end && ((word & 0xfc000000u) == 0x14000000u || (word & 0xfffffc1fu) == 0xd61f0000u)) {
+                if (by >= 0) made = false; /* It goes on elsewhere. */
+                break;
+            }
+            continue;
+        }
+        const bool memory = (word & 0x0a000000u) == 0x08000000u, pair = memory && (word & 0x3a000000u) == 0x28000000u;
+        const bool store = memory && !(word >> 22 & 1) && (!(word >> 23 & 1) || pair || word >> 26 & 1);
+        if (store && n == 8 && !eighth) c->gpr_bits[8] = 64;
+        if (memory && word >> 26 & 1) continue; /* Vector registers. */
+        if (store) continue;
+        if (d == 8 || (pair && (word >> 10 & 31) == 8)) eighth = true;
+        if ((word & 0xff800000u) == 0x91000000u && !d && n != 31) made = true, came = came || !n;
+        else if (!d || (pair && !(word >> 10 & 31))) made = came = false;
+    }
+    if (!made || !c->returns || c->result_bits || c->float_bits) return;
+    c->result_bits = 64;
+    c->result_unsure = false;
+    if (came) c->gpr_bits[0] = 64;
+}
+/* Its name says that it hands back the first argument, which it leaves in X0 or R0. */
+static void arm_returns_this(const xdc_arm64_code *image, uint64_t entry, unsigned bits, xdc_x86_callee_contract *c)
 {
     size_t low = 0, high = image->this_function_count;
     while (low < high) {
@@ -991,9 +1038,9 @@ static void a64_returns_this(const xdc_arm64_code *image, uint64_t entry, xdc_x8
     }
     if (low == image->this_function_count || image->this_functions[low] != entry) return;
     c->float_bits = c->float_beside = 0; /* What is left in V0 is no result. */
-    c->result_bits = 64;
+    c->result_bits = bits;
     c->second_left = c->result_unsure = false;
-    if (c->gpr_bits[0] < 64) c->gpr_bits[0] = 64;
+    if (c->gpr_bits[0] < bits) c->gpr_bits[0] = bits;
 }
 static const xdc_x86_callee_contract *risc_function(risc_scan *s, uint64_t entry, unsigned depth)
 {
@@ -1030,11 +1077,13 @@ static const xdc_x86_callee_contract *risc_function(risc_scan *s, uint64_t entry
                 break;
             }
         }
+        if (s->m->named) arm_returns_this(s->m->named, entry, 32, &memo->contract);
         memo->busy = false;
         return &memo->contract;
     }
     if (!risc_walk(s, entry, depth, &memo->contract)) return NULL;
-    if (s->m->rules == XDC_RISC_RULES_ARM64) a64_returns_this((const xdc_arm64_code *)s->context, entry, &memo->contract);
+    if (s->m->rules == XDC_RISC_RULES_ARM64) arm_returns_this((const xdc_arm64_code *)s->context, entry, 64, &memo->contract);
+    if (s->m->rules == XDC_RISC_RULES_ARM64 && ((const xdc_arm64_code *)s->context)->cplusplus) a64_cplusplus((const xdc_arm64_code *)s->context, entry, &memo->contract);
     memo->busy = false;
     return &memo->contract;
 }

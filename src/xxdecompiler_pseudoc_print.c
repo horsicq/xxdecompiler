@@ -4921,8 +4921,9 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
         /* Only an integer/pointer conversion needs the explicit integral
          * bridge; one pointer type to another is a plain conversion in C. */
         bool bridge = context.kind != e.type.kind;
-        return xdc_append(&p->text, "(") && (declared ? graph_type(p, pointer_destination, false, 0) : type(p, context)) && xdc_append(&p->text, ")") &&
-               (!bridge || xdc_append(&p->text, "(uintptr_t)")) && expression(p, id, 12, e.type, depth + 1);
+        const bool parens = parent > 12 && p->options->cplusplus; /* A subscript or a member may follow. */
+        return xdc_append(&p->text, parens ? "((" : "(") && (declared ? graph_type(p, pointer_destination, false, 0) : type(p, context)) && xdc_append(&p->text, ")") &&
+               (!bridge || xdc_append(&p->text, "(uintptr_t)")) && expression(p, id, 12, e.type, depth + 1) && (!parens || xdc_append(&p->text, ")"));
     }
     if (e.op == XDC_AST_LEAF && e.source < p->graph->node_count && fp_operation(p->graph->nodes[e.source].op) && p->inline_fp[e.source])
         return fp_expression(p, e.source, parent, depth + 1);
@@ -4989,6 +4990,8 @@ static bool expression(source_printer *p, xdc_ast_id id, unsigned parent, xdc_ir
                 return xdc_printf(&p->text, "FLOAT%u_RAW_BITS(", e.type.bits / 8) && lvalue(p, e.inputs[0], recovered, depth + 1) && xdc_append(&p->text, ")");
             bool cast = recovered.is_signed != e.type.is_signed &&
                         !(context.kind == XDC_IR_INTEGER && context.bits == recovered.bits && context.is_signed == recovered.is_signed);
+            /* A variable declared as a pointer counts elements where an address counts bytes. */
+            if (p->options->cplusplus && p->byte_addresses && !cast && parent > 0 && parent < 12 && (e.type.kind == XDC_IR_POINTER || recovered.kind == XDC_IR_POINTER) && !xdc_append(&p->text, "(uintptr_t)")) return false;
             return (!cast || (xdc_append(&p->text, "(") && type(p, e.type) && xdc_append(&p->text, ")("))) && lvalue(p, e.inputs[0], e.type, depth + 1) &&
                    (!cast || xdc_append(&p->text, ")"));
         }
@@ -6236,6 +6239,24 @@ static xdc_type_id pointer_slot_type(source_printer *p, xdc_ast_id address, xdc_
         return p->options->local_objects[local].type;
     return XDC_TYPE_NONE;
 }
+/* Whether the declaration written for the callee of this call has a pointer
+ * there: it follows the first call to it. */
+static bool declares_pointer(source_printer *p, xdc_ir_id call, unsigned arg)
+{
+    const xdc_ir_graph *const g = p->graph;
+    const xdc_ir_node *n = g->nodes + call;
+    for (size_t i = 0; i < call && !n->indirect_call; i++) {
+        const xdc_ir_node *const other = g->nodes + i;
+        if (other->op != XDC_IR_CALL || other->indirect_call || other->immediate != n->immediate || arg >= other->input_count || (other->block != XDC_IR_NONE && !g->blocks[other->block].reachable)) continue;
+        n = other;
+        break;
+    }
+    const size_t mark = p->text.size;
+    const bool pointer = value_type(p, n->inputs[arg], g->nodes[n->inputs[arg]].type) && p->text.size > mark && p->text.data[p->text.size - 1] == '*';
+    p->text.size = mark;
+    if (p->text.data) p->text.data[mark] = '\0';
+    return pointer;
+}
 static bool statements(source_printer *p, uint32_t block, unsigned level)
 {
     if (!emit_comments(p, block, level) || !emit_label(p, block, level)) return false;
@@ -6505,15 +6526,21 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
                     /* An untyped (undefined) parameter takes an object address as written in C. */
                     p->untyped_argument = display(p) && (!binding || arg - 1 >= binding->parameter_count || !binding->parameter_types ||
                                                          binding->parameter_types[arg - 1] == XDC_TYPE_NONE);
+                    uint64_t within;
+                    if (p->untyped_argument && p->options->cplusplus && !local && !n->indirect_call && local_address(p, call_argument_ast(p, (xdc_ir_id)i, arg), &within) != SIZE_MAX && !declares_pointer(p, (xdc_ir_id)i, arg)) p->untyped_argument = false;
+                    /* The type a call through a pointer states has integers there. */
+                    const bool stated = p->untyped_argument && p->options->cplusplus && p->options->terminate_labels && !local && n->indirect_call && p->graph->nodes[n->inputs[arg]].type.kind != XDC_IR_POINTER &&
+                                        local_address(p, call_argument_ast(p, (xdc_ir_id)i, arg), &within) != SIZE_MAX;
+                    if (stated) p->untyped_argument = false;
                     xdc_ast_id leaf;
                     int64_t count;
                     xdc_type_id array_type;
                     xdc_ast_id argument = local ? XDC_IR_NONE : call_argument_ast(p, (xdc_ir_id)i, arg);
-                    int object = display(p) && !local && !p->untyped_argument ? array_object_address(p, argument, binding->parameter_types[arg - 1]) : 0;
+                    int object = display(p) && !local && !stated && !p->untyped_argument ? array_object_address(p, argument, binding->parameter_types[arg - 1]) : 0;
                     if (object) {
                         ok = object > 0;
                         p->untyped_argument = false;
-                    } else if (display(p) && !local && !p->untyped_argument && array_pointer_term(p, argument, &leaf, &count, &array_type) &&
+                    } else if (display(p) && !local && !stated && !p->untyped_argument && array_pointer_term(p, argument, &leaf, &count, &array_type) &&
                                array_pointer_decays(p, array_type, binding->parameter_types[arg - 1])) {
                         /* The element array decays to the parameter's pointer: p[k], *p. */
                         p->untyped_argument = false;
@@ -11681,6 +11708,7 @@ static bool fuse_call_stores(source_printer *p)
             after = 0;
         }
         if (!found || !valid) continue;
+        if (p->for_skip && p->for_skip[store]) continue; /* A loop's own clause has it. */
         p->call_store[c] = store;
         p->fused_store[store] = 1;
     }
