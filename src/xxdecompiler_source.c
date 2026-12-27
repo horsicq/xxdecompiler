@@ -5179,6 +5179,21 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 problem = risc && risc->pairs ? source_o32_contract(&contract, &proto, vectors, &vector_count, &float_result)
                                               : source_a64_contract(&contract, &proto, vectors, &vector_count, &float_result);
                 if (problem) break;
+                if (f->cplusplus && !risc && (contract.calls_away || !contract.complete) && callees[i].address != f->address && (!f->dynamic_cast_function || callees[i].address != f->dynamic_cast_function)) {
+                    unsigned handed[8];
+                    bool unknown = false;
+                    xdc_risc_site here = {0};
+                    if (!xdc_source_cpp_floats_handed_on(f, callees[i].address, handed, &unknown) || !xdc_arm64_site_scan(&image, f->address, callees[i].address, &here)) {
+                        problem = "callee body scan allocation";
+                        break;
+                    }
+                    for (unsigned j = 0; j < 8 && here.reached; j++) {
+                        if (!((here.own_floats | here.floats) >> j & 1)) continue;
+                        if (unknown && j >= vector_count) problem = "callee may take a floating argument its readable code does not show";
+                        for (unsigned k = vector_count; handed[j] && k <= j; k++) vectors[k] = handed[k] ? handed[k] : 64, vector_count = k + 1;
+                    }
+                    if (problem) break;
+                }
                 for (unsigned j = 0; j < 8; j++) vector_read[j] = contract.xmm_bits[j] != 0, integer_read[j] = contract.gpr_bits[j] || (!contract.complete && proto.integer_bits[j] && !vector_read[j]);
                 if ((contract.jumps_on || contract.path_lost) && callees[i].address != f->address) {
                     xdc_risc_site left = {0};
@@ -5347,6 +5362,40 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         if (body && !xdc_x86_callee_scan(&image, callees[i].address, &contract)) {
             problem = "callee body scan allocation";
             break;
+        }
+        /* The Itanium ABI says what __dynamic_cast takes. */
+        const bool cast = f->dynamic_cast_function && callees[i].address == f->dynamic_cast_function;
+        if (body && f->cplusplus && !x86 && !real && !cast && !contract.complete && contract.open_gpr && callees[i].address != f->address) {
+            /* A member function hands on to a virtual one what it got itself, and so does this body, which leaves it in its register. */
+            xdc_x86_callee_contract whole = {0};
+            bool unknown = false;
+            unsigned gpr[16], xmm[16];
+            xdc_x86_leftovers left = {0};
+            if (!xdc_source_cpp_callee(f, callees[i].address, &whole, &unknown) || !xdc_x86_written_before(&image, f->address, callees[i].address, gpr, xmm) ||
+                !xdc_x86_leftovers_at(&image, f->address, callees[i].address, &left)) {
+                problem = "callee body scan allocation";
+                break;
+            }
+            const bool windows = f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
+            static const unsigned slots[2][6] = {{7, 6, 2, 1, 8, 9}, {1, 2, 8, 9, 0, 0}};
+            unsigned mine = 0; /* This body reads so many itself. */
+            xdc_x86_callee_contract own = {0};
+            if (!xdc_x86_callee_scan(&image, f->address, &own)) {
+                problem = "callee body scan allocation";
+                break;
+            }
+            for (unsigned j = 0; j < (windows ? 4u : 6u); j++)
+                if (own.gpr_bits[slots[windows][j]] || (windows && own.xmm_bits[j])) mine = j + 1;
+            for (unsigned j = 0; left.complete && j < 8; j++) {
+                if (j < (windows ? 4u : 6u)) {
+                    const unsigned at = slots[windows][j];
+                    const bool here = !gpr[at] && !((left.gpr | left.gpr_some) >> at & 1);
+                    if (here && !contract.gpr_bits[at] && !(windows && whole.xmm_bits[j]) && (whole.gpr_bits[at] || (j < mine && (whole.open_gpr >> at & 1)))) contract.gpr_bits[at] = 64;
+                    if (here && j && unknown && (whole.open_gpr >> at & 1)) problem = "callee may take a register argument its readable code does not show";
+                }
+                if (!xmm[j] && (left.own_xmm >> j & 1) && whole.xmm_bits[j] && !contract.xmm_bits[j]) contract.xmm_bits[j] = whole.xmm_bits[j];
+            }
+            if (problem) break;
         }
         callees[i].upper_zero = body && !x86 && !real && contract.upper_zero;
         /* A jump read as a call and a return tells neither what it passes nor
@@ -5625,6 +5674,11 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                     callees[i].stack_pop = contract.stack_pop;
                 } else if (contract.complete || (f->msvc_c && !real && contract.stack_pop_known && !contract.stack_open && !contract.frame_address)) proto.integer_count = contract.stack_slots;
                 else if (contract.stack_slots > proto.integer_count) proto.integer_count = contract.stack_slots;
+                /* A member function whose stack words only its RET shows: they are not in EDX. */
+                if (f->cplusplus && f->abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC && !callees[i].runtime_helper && register_total == 1 && contract.stack_pop_known && contract.stack_pop) {
+                    register_total = 2;
+                    registers[1] = slot_bytes * 8;
+                }
                 float_result = contract.returns && (contract.x87_result == 1 || callees[i].xmm_result);
                 /* EDX the body never changes is, after the call, the caller's own. */
                 if (!real && f->msvc_c && contract.effects_known && !(contract.gpr_written >> 2 & 1) && contract.result_bits < 64 && proto.return_bits > 32) proto.return_bits = 32;

@@ -376,6 +376,17 @@ static void open_registers(scan *s, const scan_state *state, uint32_t which)
     for (int r = 0; s->out && r < 16; r++)
         if ((which >> r & 1) && r != 4 && state->gpr[r] * 4u < s->image->mode) s->out->open_gpr |= UINT32_C(1) << r;
 }
+/* What a call or a tail call through a pointer is stated to take. */
+static void stated_reads(scan *s, const scan_state *state, const xxdecompiler_source_indirect_call *call)
+{
+    for (size_t i = 0; i < call->parameter_count; i++) {
+        const xxdecompiler_source_parameter *const p = call->parameters + i;
+        if (p->unread) continue;
+        if (p->register_index < 16) read_gpr(s, state, (int)p->register_index, 64, false);
+        else if (p->register_index >= XXDECOMPILER_SOURCE_X64_XMM0 && p->register_index < XXDECOMPILER_SOURCE_X64_XMM0 + 8)
+            read_xmm(s, state, (int)(p->register_index - XXDECOMPILER_SOURCE_X64_XMM0), p->type.kind == XXDECOMPILER_TYPE_F4 ? 32 : 64);
+    }
+}
 static void enqueue(scan *s, uint64_t address, const scan_state *from)
 {
     if (address < s->base || address - s->base >= s->span) {
@@ -2334,7 +2345,12 @@ static bool step(scan *s, size_t at)
             const int32_t depth = state.depth, x87 = state.x87;
             if (d.opcode[0].type == CDISASM_OPERAND_REGISTER) read_gpr(s, &state, gpr_index(d.opcode[0].reg, &bits), word, false);
             if (s->out) s->out->complete = false, s->out->calls_away = true;
-            open_registers(s, &state, UINT32_MAX);
+            const xxdecompiler_source_indirect_call *stated = NULL;
+            for (size_t i = 0; s->image->site_reads && !stated && i < s->image->site_count; i++)
+                if (s->image->sites[i].address == address) stated = s->image->sites + i;
+            if (stated) stated_reads(s, &state, stated);
+            if (!stated) open_registers(s, &state, UINT32_MAX);
+            else if (s->out) s->out->gpr_changed |= ~state.saved;
             static const unsigned char clobbered[] = {0, 1, 2, 8, 9, 10, 11};
             /* Watcom: the callee keeps what is no argument of its own. EDX or ECX read afterwards is this body's. */
             for (unsigned i = 0; i < sizeof(clobbered); i++)
@@ -2417,6 +2433,7 @@ static bool step(scan *s, size_t at)
                 const bool real = result.kind == XXDECOMPILER_TYPE_F4 || result.kind == XXDECOMPILER_TYPE_F8;
                 if (s->image->sites[i].address != address || result.type_ref || !s->out) continue;
                 s->out->complete = false;
+                if (s->image->site_reads) stated_reads(s, &state, s->image->sites + i);
                 for (unsigned k = 0; k < 3; k++) leave(&state, k, LEFT_JUNK, 0);
                 if (real && word == 64) leave(&state, 2, LEFT_VALUE, result.kind == XXDECOMPILER_TYPE_F4 ? 32 : 64);
                 else if (!real && (result.is_pointer || result.kind != XXDECOMPILER_TYPE_VOID)) leave(&state, 0, LEFT_VALUE, word);
@@ -2897,7 +2914,9 @@ static uint64_t question(const xdc_x86_image *image)
         memcpy(words, &s->return_type, sizeof(s->return_type));
         h = mix(mix(h, s->address), (uint64_t)s->stack_pop << 1 | s->stack_unproven);
         for (size_t k = 0; k < sizeof(words) / sizeof(*words); k++) h = mix(h, words[k]);
+        for (size_t k = 0; image->site_reads && k < s->parameter_count; k++) h = mix(h, (uint64_t)s->parameters[k].register_index << 8 | (uint64_t)s->parameters[k].type.kind << 1 | s->parameters[k].unread);
     }
+    h = mix(h, image->site_reads);
     h = mix(h, image->dest_count);
     for (size_t i = 0; i < image->dest_count; i++) h = mix(mix(mix(h, image->dests[i].address), image->dests[i].target), (uint64_t)image->dests[i].kind);
     h = mix(h, image->tail_count);

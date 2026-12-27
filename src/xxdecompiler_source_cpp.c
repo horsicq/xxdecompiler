@@ -894,14 +894,14 @@ static void run(walk *w, bool last, state *at_site)
 }
 /* ---- What virtual functions take ---- */
 static bool sites_of(const xxdecompiler_source_function *f, xdc_cpp_sites *out, unsigned depth);
-static bool contract_of(walk *w, uint64_t address, xdc_x86_callee_contract *c, bool *known)
+static bool contract_of(walk *w, uint64_t address, xdc_x86_callee_contract *c, bool *known, bool *unknown)
 {
     *known = address >= w->f->image_address && address - w->f->image_address < w->f->image_size;
     memset(c, 0, sizeof(*c));
     if (!*known) return true;
     if (w->a64 ? !xdc_arm64_callee_scan(&w->arm, address, c) : !xdc_x86_callee_scan(&w->image, address, c)) return false;
-    if ((!c->path_lost && !c->jumps_on) || w->depth >= DEPTH) return true;
-    /* It ends in a virtual call itself. */
+    if ((!c->path_lost && !c->jumps_on && !(w->x64 && !c->complete && c->open_gpr)) || w->depth >= DEPTH) return true;
+    /* It ends in a virtual call itself, or hands on to one what it got (x64). */
     xdc_cpp_sites *inner = malloc(sizeof(*inner));
     xxdecompiler_source_function g = *w->f;
     const size_t at = (size_t)(address - w->f->image_address);
@@ -913,6 +913,7 @@ static bool contract_of(walk *w, uint64_t address, xdc_x86_callee_contract *c, b
     g.code_size_stated = false;
     g.callee_count = 0;
     bool ok = sites_of(&g, inner, w->depth + 1);
+    if (ok && unknown) *unknown = inner->problem != NULL;
     if (ok && inner->count) {
         xdc_x86_callee_contract again = {0};
         if (w->a64) {
@@ -926,6 +927,7 @@ static bool contract_of(walk *w, uint64_t address, xdc_x86_callee_contract *c, b
             image.site_count = inner->count;
             image.tails = inner->flows;
             image.tail_count = inner->flow_count;
+            image.site_reads = w->x64;
             ok = xdc_x86_callee_scan(&image, address, &again);
         }
         if (ok) *c = again;
@@ -964,7 +966,7 @@ static bool add_function(walk *w, taken *t, uint64_t address)
 {
     xdc_x86_callee_contract c;
     bool known;
-    if (!contract_of(w, address, &c, &known)) return false;
+    if (!contract_of(w, address, &c, &known, NULL)) return false;
     if (!known || ends_far(&c)) return true; /* A pure one, or one that only throws: it says nothing. */
     const unsigned result = result_of(w, &c);
     if (!t->any) t->result = result;
@@ -1630,6 +1632,8 @@ static bool sites_of(const xxdecompiler_source_function *f, xdc_cpp_sites *out, 
     out->count = out->flow_count = 0;
     out->problem = NULL;
     out->problem_address = 0;
+    out->place_only = false;
+    uint64_t place = 0;
     if (!f->cplusplus || !f->image_code || !f->code || !f->code_size || (!a64 && !x86)) return true;
     walk w;
     bool any = false;
@@ -1642,8 +1646,9 @@ static bool sites_of(const xxdecompiler_source_function *f, xdc_cpp_sites *out, 
             if (t->resolved && !w.wrong) ok = describe(&w, t, out);
             else if (t->member) out->problem = "a virtual call: what the function takes is not known", out->problem_address = t->address;
             else if (loses_float(&w, t)) out->problem = "a virtual call: what the function takes is not known", out->problem_address = t->address;
-            else if (a64 && t->address && place_in_x8(&w, at_site + i)) out->problem = "a call through a pointer may return a class in memory", out->problem_address = t->address;
+            else if (a64 && !place && t->address && place_in_x8(&w, at_site + i)) place = t->address;
         }
+        if (!out->problem && place) out->problem = "a call through a pointer may return a class in memory", out->problem_address = place, out->place_only = true;
     }
     walk_end(&w);
     free(at_site);
@@ -1742,6 +1747,56 @@ bool xdc_source_cpp_floats_left(const xxdecompiler_source_function *f, unsigned 
     return floats_left(&image, f->address, 0, &budget, left);
 }
 bool xdc_source_cpp_sites(const xxdecompiler_source_function *function, xdc_cpp_sites *sites) { return sites_of(function, sites, 0); }
+bool xdc_source_cpp_callee(const xxdecompiler_source_function *f, uint64_t address, xdc_x86_callee_contract *contract, bool *unknown)
+{
+    bool known;
+    walk *w = calloc(1, sizeof(*w));
+    if (!w) return false;
+    w->f = f;
+    w->x86 = w->x64 = true;
+    w->windows = f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
+    w->image = (xdc_x86_image){f->image_code, f->image_valid, f->image_size, f->image_address, 64u, .eax_free = true, .sysv = !w->windows, .cache = f->code_cache};
+    const bool ok = contract_of(w, address, contract, &known, unknown);
+    free(w);
+    return ok;
+}
+bool xdc_source_cpp_floats_handed_on(const xxdecompiler_source_function *f, uint64_t address, unsigned bits[8], bool *unknown)
+{
+    memset(bits, 0, 8 * sizeof(*bits));
+    *unknown = false;
+    if (address < f->image_address || address - f->image_address >= f->image_size) return true;
+    const xdc_arm64_code code = {f->image_code, f->image_valid, f->image_size, f->image_address, f->readonly_regions, f->readonly_count, .this_functions = f->this_functions, .this_function_count = f->this_function_count};
+    const size_t at = (size_t)(address - f->image_address);
+    xdc_cpp_sites *sites = malloc(sizeof(*sites));
+    xxdecompiler_source_function g = *f;
+    if (!sites) return false;
+    g.address = address;
+    g.code = f->image_code + at;
+    g.code_valid = f->image_valid ? f->image_valid + at : NULL;
+    g.code_size = f->image_size - at;
+    g.code_size_stated = false;
+    g.callee_count = 0;
+    bool ok = sites_of(&g, sites, 1);
+    if (ok && sites->problem && !sites->place_only) {
+        /* What an earlier call destroyed is not handed on. */
+        xdc_risc_site here = {0};
+        ok = !sites->problem_address || xdc_arm64_site_scan(&code, address, sites->problem_address, &here);
+        *unknown = !here.reached || (here.own_floats & 0xff);
+    }
+    for (size_t i = 0; ok && i < sites->count; i++) {
+        xdc_risc_site here;
+        ok = xdc_arm64_site_scan(&code, address, sites->calls[i].address, &here);
+        for (size_t k = 0; ok && here.reached && k < sites->calls[i].parameter_count; k++) {
+            const xxdecompiler_source_parameter *const p = sites->calls[i].parameters + k;
+            const unsigned r = p->register_index - XXDECOMPILER_SOURCE_X64_XMM0;
+            if (p->register_index < XXDECOMPILER_SOURCE_X64_XMM0 || r >= 8 || !(here.own_floats >> r & 1)) continue;
+            const unsigned wide = p->type.kind == XXDECOMPILER_TYPE_F4 ? 32 : 64;
+            if (wide > bits[r]) bits[r] = wide;
+        }
+    }
+    free(sites);
+    return ok;
+}
 #else
 bool xdc_source_cpp_sites(const xxdecompiler_source_function *function, xdc_cpp_sites *sites)
 {
@@ -1759,6 +1814,14 @@ bool xdc_source_cpp_floats_left(const xxdecompiler_source_function *function, un
 {
     (void)function;
     *left = 0;
+    return true;
+}
+bool xdc_source_cpp_floats_handed_on(const xxdecompiler_source_function *function, uint64_t address, unsigned bits[8], bool *unknown)
+{
+    (void)function;
+    (void)address;
+    memset(bits, 0, 8 * sizeof(*bits));
+    *unknown = false;
     return true;
 }
 #endif

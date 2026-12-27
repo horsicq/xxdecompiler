@@ -30,7 +30,8 @@ typedef enum xxdecompiler_language {
     XXDECOMPILER_PASCAL = 8,
     XXDECOMPILER_SOLIDITY = 9,
     XXDECOMPILER_RUBY = 10,
-    XXDECOMPILER_ACTIONSCRIPT = 11
+    XXDECOMPILER_ACTIONSCRIPT = 11,
+    XXDECOMPILER_CPP = 12
 } xxdecompiler_language;
 /* Bytecode values 1..15 match xxbyte_family; native families follow them. */
 typedef enum xxdecompiler_family {
@@ -231,7 +232,8 @@ typedef enum xxdecompiler_output_syntax {
     XXDECOMPILER_SYNTAX_GHIDRA = 3,
     XXDECOMPILER_SYNTAX_PSEUDO_C = 4,
     XXDECOMPILER_SYNTAX_RAW_PCODE = 5,
-    XXDECOMPILER_SYNTAX_ILSPY = 6
+    XXDECOMPILER_SYNTAX_ILSPY = 6,
+    XXDECOMPILER_SYNTAX_CPP = 7 /* C++ of a C++ program: see xxdecompiler_cpp_text.h. */
 } xxdecompiler_output_syntax;
 /* Native calling convention of the source syntaxes for xxdecompiler_method:
  * DEFAULT is System V on x86-64, cdecl on x86-32 and AAPCS on ARM;

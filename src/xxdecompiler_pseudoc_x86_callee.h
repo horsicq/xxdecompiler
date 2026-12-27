@@ -129,6 +129,7 @@ typedef struct xdc_x86_image {
     /* Calls through pointers whose prototype is stated: their results. */
     const struct xxdecompiler_source_indirect_call *sites;
     size_t site_count;
+    bool site_reads; /* x64: a call stated in `sites` reads what it is stated to take, and nothing else (C++). */
     bool site_pairs; /* x86-32: a result of 64 bits stated there is one, in EDX:EAX (C++, where the virtual functions say so). */
     /* Direct jumps stated to be calls whose result the body returns: what
      * they reach is another function, not more of this body. */
