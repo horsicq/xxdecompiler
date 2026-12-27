@@ -494,7 +494,7 @@ static bool follow(walk *w, uint64_t address)
     const xxdecompiler_source_function *const f = w->image_of;
     uint64_t variable = 0;
     w->word = f->mode == XXDECOMPILER_X86_64 ? 8 : 4;
-    w->image = (xdc_x86_image){f->image_code, f->image_valid, f->image_size, f->image_address, w->word * 8};
+    w->image = (xdc_x86_image){f->image_code, f->image_valid, f->image_size, f->image_address, w->word * 8, .cache = f->code_cache};
     w->image.eax_free = true;
     if (!xdc_x86_cookie(&w->image, address, &variable, &w->check)) return false;
     w->reg[4].is = PLACE;

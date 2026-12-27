@@ -24,6 +24,7 @@ typedef struct xdc_x86_callee_contract {
     bool complete;
     unsigned gpr_bits[16];  /* Widest read of the incoming value; 0 for none. */
     uint32_t fresh_gpr;     /* Bit r: read where no part of it was written yet, so not for the leftover upper half of a narrow value, and not by a push, which may only make room. */
+    uint32_t firm_gpr;      /* Bit r: read by more than calls of variadic bodies, which store every argument register whatever they were passed. */
     bool home_only[16];     /* Only ever stored to its own home slot (Microsoft x64). */
     unsigned xmm_bits[16];  /* 32, 64, or 128 for a whole-register read. */
     unsigned stack_slots;   /* Incoming slots read: 4 bytes on x86-32, 8 on x64 past the home area. */
@@ -36,8 +37,12 @@ typedef struct xdc_x86_callee_contract {
     uint32_t gpr_changed;   /* x86-32 Watcom, EAX to EBX: written, or perhaps written, on a path that has not saved it to give it back before every return. */
     uint32_t gpr_written, xmm_written; /* Registers any path writes; complete only when `complete`. */
     unsigned float_slots, integer_slots; /* Bit i: slot i is read as a scalar IEEE value / otherwise. */
+    unsigned stack_spanned;  /* Bit i: an access that starts in a slot before it reaches into slot i. */
     unsigned wide_slots;     /* Bit i: an 8-byte access starts at slot i (x86-32). */
     bool frame_address;      /* The address of the incoming area is taken (a variadic body). */
+    unsigned char home_address; /* Windows on x64, bit i: that of home slot i is, by a variadic body or not. */
+    bool effects_known;      /* `complete`, or it would be but for the address of the incoming area: the registers written are all known. */
+    unsigned variable_slot;  /* 1 + the lowest stack slot (x64: past the home slots) whose address is; 0: none. */
     bool cut;               /* A call back into a body still being read was left out, and with it what that body writes. */
     uint32_t open_gpr;      /* Bit r: something the scan did not see (a call it cannot follow, a lost path) may read the incoming value of r. */
     bool stack_open;        /* So may something the incoming stack slots: a lost path, or an access at an unknown depth. */
@@ -48,13 +53,14 @@ typedef struct xdc_x86_callee_contract {
     bool path_lost;         /* A path could not be followed (rather than an effect described). */
     bool jumps_on;          /* AArch64, RISC-V, MIPS: a path ends in a jump through a pointer, which takes the arguments along, the ones on the stack too. */
     bool returns;           /* Some path returns. */
-    bool unread;            /* A path met bytes that are no instruction. */
+    bool unread;            /* A path met bytes that are no instruction, or ends in a function not read. */
     /* A result left for the caller: on every return the register holds a value
      * this body computed, and on some return nothing in the body has used it.
      * A value also stored counts as left; one compared or addressed through
      * does not. */
     unsigned result_bits;   /* RAX: 32 or 64 (on x86-32, 64 is EDX:EAX); 0 for none. */
     bool half_result; /* x86-32: some return leaves a 64-bit result in EDX:EAX, another what a call through a pointer left in EAX. */
+    bool no_result;         /* Some return surely leaves nothing computed: there is none. */
     bool two_results; /* x64: some return leaves RAX as one call left it and XMM0 as a later one did. */
     unsigned float_beside;  /* What float_bits would be without result_bits. */
     unsigned float_bits;    /* x64 XMM0: 32 or 64; 0 for none. */
@@ -62,6 +68,10 @@ typedef struct xdc_x86_callee_contract {
     bool x87_unknown;       /* The x87 stack effect is not that: a helper taking ST0, say. */
     bool far_return;        /* Real mode: the body returns with RETF, so its arguments start 4 bytes up. */
     bool far_mixed;         /* Real mode: some returns are far and some near. */
+    bool high_popped;       /* Borland: EDX is popped from where an ADC or SBB made it, a high half. */
+    bool result_unsure;     /* No return shows a result, but some hands on what the call of unsure_call left, which lies too deep to be read. */
+    bool tail_unknown;      /* That call is a stated tail call. */
+    uint64_t unsure_call;   /* UINT64_MAX: more than one. */
     uint32_t saved;         /* x86-32 Watcom: registers every path hands back as it got them. */
     bool passes_variable;   /* It ends in a function of variable arguments, which may take more of the caller's than shows. */
     unsigned stack_written; /* Bit i: the body writes its incoming stack slot i (a parameter it changes in place). */
@@ -72,8 +82,27 @@ typedef struct xdc_x86_callee_contract {
 typedef struct xdc_x86_jump_edge {
     uint64_t from, to;
 } xdc_x86_jump_edge;
+/* A call whose next instruction is at offset next: nothing but the padding of a
+ * function's end follows (valid as in xdc_x86_image), so it does not return. */
+/* A jump table as a compiler writes it, read from the code in front of the
+ * jump: the index compared with a bound, the word loaded, the base added. A
+ * case is base plus its word. */
+typedef struct xdc_x86_switch {
+    uint64_t table, base;
+    uint32_t count;
+    unsigned width; /* Of a word, in bytes; of 4 bytes with a base they are signed. */
+} xdc_x86_switch;
+/* Whether the walk has met an instruction there, and which. */
+typedef bool (*xdc_x86_met)(const void *user, uint64_t address, cdisasm_instruction *);
+/* low and high: the code the walk may have met, and where every case lies. */
+bool xdc_x86_switch_at(const struct xxdecompiler_code_cache *, unsigned mode, const cdisasm_instruction *jump, uint64_t low, uint64_t high, xdc_x86_met met, const void *user, xdc_x86_switch *);
+bool xdc_x86_switch_case(const struct xxdecompiler_code_cache *, const xdc_x86_switch *, uint32_t i, uint64_t *to);
+bool xdc_x86_call_ends(const uint8_t *code, const uint8_t *valid, size_t size, size_t next);
 typedef struct xdc_x86_image {
-    const uint8_t *code, *valid; /* valid: nonzero per readable byte, or NULL. Real mode: 2 for a byte of a word the loader relocates. */
+    /* valid: nonzero per readable byte, or NULL. Real mode: 2 for a byte of a
+     * word the loader relocates. x64: 3 for the last byte of a function, by the
+     * file's own tables. */
+    const uint8_t *code, *valid;
     size_t size;
     uint64_t address;
     unsigned mode; /* 64, 32, or 16 (real mode; see segment). */
@@ -214,6 +243,25 @@ bool xdc_x86_is_stack_check(const xdc_x86_image *, uint64_t callee);
 bool xdc_x86_shared_end_calls(const xdc_x86_image *, uint64_t entry, uint64_t size, uint64_t *targets, size_t capacity, size_t *count);
 /* False only on allocation failure. */
 bool xdc_x86_callee_scan(const xdc_x86_image *, uint64_t target, xdc_x86_callee_contract *);
+/* x86-32: the Microsoft library's report of a failed check, which begins by
+ * storing every register for the debugger, takes none of them as an argument
+ * and ends the program. */
+bool xdc_x86_reports_failure(const xdc_x86_image *, uint64_t target);
+/* x64 Windows: the calls of `target` in the function of `size` bytes at `entry`
+ * and, for each, the words from [RSP + 32] on that some path may have written
+ * since the last call: only those can be arguments of it. False on allocation
+ * failure; *problem says why the words are not known. */
+typedef struct xdc_x64_site_words {
+    uint64_t address;
+    unsigned words; /* Without a gap, from the first. */
+} xdc_x64_site_words;
+bool xdc_x64_words_at(const xdc_x86_image *, uint64_t entry, uint64_t size, uint64_t target, const uint64_t *call_returns, size_t call_return_count, xdc_x64_site_words *sites,
+                      size_t capacity, size_t *count, const char **problem);
+/* x86-32: the same for the words from [ESP] on, pushed or stored there and not
+ * yet taken by another call. More than the call passes may be counted, never
+ * less. `room`: pushes that only make room. */
+bool xdc_x86_words_at(const xdc_x86_image *, uint64_t entry, uint64_t size, uint64_t target, const uint64_t *call_returns, size_t call_return_count, const uint64_t *room, unsigned room_count,
+                      xdc_x64_site_words *sites, size_t capacity, size_t *count, const char **problem);
 /* The Microsoft stack cookie: a direct callee whose body begins by comparing
  * (R)CX with a variable that this body also loads. Both zero when absent. */
 bool xdc_x86_cookie(const xdc_x86_image *, uint64_t entry, uint64_t *variable, uint64_t *check);
@@ -230,6 +278,7 @@ typedef struct xdc_x86_leftovers {
     uint32_t gpr_own;  /* Registers this body writes on some path to the site, with no call since. */
     uint32_t gpr_some; /* Registers this body puts nothing in on any path to the site, and an earlier call left something in on some path: no argument is there. */
     uint32_t own_xmm; /* Registers that may still hold what the body's caller put there. */
+    bool high_junk;   /* x86-32: EDX holds what a call left there that returns nothing in it. */
 } xdc_x86_leftovers;
 bool xdc_x86_leftovers_at(const xdc_x86_image *, uint64_t entry, uint64_t site, xdc_x86_leftovers *);
 #endif

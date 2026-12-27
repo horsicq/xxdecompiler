@@ -25,7 +25,8 @@ typedef enum xxdecompiler_format_kind {
     XXDECOMPILER_FORMAT_PRINTF = 1,
     XXDECOMPILER_FORMAT_SCANF = 2,
     XXDECOMPILER_FORMAT_WSPRINTF = 3, /* Windows' own: no '*' and no floating conversion. */
-    XXDECOMPILER_FORMAT_OPEN = 4      /* The flags of open(): a mode follows O_CREAT. */
+    XXDECOMPILER_FORMAT_OPEN = 4,     /* The flags of open(): a mode follows O_CREAT. */
+    XXDECOMPILER_FORMAT_SCANF_S = 5   /* sscanf_s: a size, an unsigned int, follows the place of each text. */
 } xxdecompiler_format_kind;
 typedef struct xxdecompiler_prototype {
     char name[128];

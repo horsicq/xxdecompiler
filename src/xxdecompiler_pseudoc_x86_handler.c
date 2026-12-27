@@ -4,7 +4,7 @@
 #if XXDECOMPILER_ENABLE_X86
 #include <string.h>
 
-enum { HELPER_STEPS = 96, LINE_STEPS = 64 };
+enum { HELPER_STEPS = 96, LINE_STEPS = 64, HELPER_WORK = 2000 };
 
 bool xdc_x86_stores_handler(const cdisasm_instruction *d)
 {
@@ -21,7 +21,8 @@ static bool target_of(const cdisasm_instruction *d, uint64_t *target)
     *target = (uint32_t)d->opcode[0].imm;
     return true;
 }
-static bool leaves_handler(const xdc_x86_image *image, uint64_t address, unsigned depth)
+/* `work`: the instructions the whole search may still look at. */
+static bool leaves_handler(const xdc_x86_image *image, uint64_t address, unsigned depth, unsigned *work)
 {
     struct {
         uint64_t at;
@@ -37,6 +38,8 @@ static bool leaves_handler(const xdc_x86_image *image, uint64_t address, unsigne
         uint64_t next[2];
         unsigned follow = 0;
         bool stored = seen[done].stored;
+        if (!*work) return false;
+        --*work;
         if (seen[done].at < image->address || seen[done].at - image->address >= image->size || !xdc_x86_decode_at(image, seen[done].at, &d)) continue;
         if (xdc_x86_stores_handler(&d)) stored = !stored; /* What one path links in and out again is its own. */
         if (d.name_id == CDISASM_X86_NAME_RET) {
@@ -46,7 +49,7 @@ static bool leaves_handler(const xdc_x86_image *image, uint64_t address, unsigne
         if (d.name_id == CDISASM_X86_NAME_INT3) continue;
         if (d.name_id == CDISASM_X86_NAME_CALL) {
             if (depth == 2) return false; /* A helper calls no more than the check of a cookie and another helper. */
-            if (target_of(&d, next) && leaves_handler(image, next[0], depth + 1)) stored = !stored;
+            if (target_of(&d, next) && leaves_handler(image, next[0], depth + 1, work)) stored = !stored;
         }
         if ((d.opcode_groups & CDISASM_GROUP_JUMP) && target_of(&d, next)) follow = 1;
         if (d.name_id != CDISASM_X86_NAME_JMP) next[follow++] = seen[done].at + d.opcode_size;
@@ -63,7 +66,8 @@ static bool leaves_handler(const xdc_x86_image *image, uint64_t address, unsigne
 }
 bool xdc_x86_handler_helper(const xdc_x86_image *image, uint64_t address)
 {
-    return leaves_handler(image, address, 0);
+    unsigned work = HELPER_WORK;
+    return leaves_handler(image, address, 0, &work);
 }
 bool xdc_x86_installs_handler(const xdc_x86_image *image, uint64_t address)
 {

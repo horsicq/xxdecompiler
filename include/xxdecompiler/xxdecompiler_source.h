@@ -75,6 +75,9 @@ typedef struct xxdecompiler_source_parameter {
                               * X64 SysV DISPLAY own stack slots: 64..79. */
     xxdecompiler_source_type type;
     const char *name;
+    bool unread; /* x86 callees: the body never looks at it, so a call that leaves the register undefined passes any value. */
+    bool variadic_only; /* Windows on x64 callees: only a variadic body looks at it, past what it names. A register
+                         * that a call destroyed before is no argument there: it is passed as 0. */
 } xxdecompiler_source_parameter;
 enum {
     XXDECOMPILER_SOURCE_MEMORY_READ = 1u,
@@ -146,6 +149,7 @@ typedef enum xxdecompiler_source_flow_kind {
 typedef struct xxdecompiler_source_flow_override {
     uint64_t address;
     xxdecompiler_source_flow_kind kind;
+    bool optional; /* x86: without effect, and no error, where no path leads to it. */
 } xxdecompiler_source_flow_override;
 typedef enum xxdecompiler_source_dialect {
     XXDECOMPILER_SOURCE_EXECUTABLE = 0,
@@ -209,6 +213,7 @@ typedef struct xxdecompiler_source_indirect_call {
     size_t parameter_count;
     xxdecompiler_source_type return_type;
     uint32_t stack_pop; /* x86-32: bytes of stack arguments the callee removes. */
+    bool stack_unproven; /* It may pass more on the stack: refused, unless the call turns out to be a direct one. */
 } xxdecompiler_source_indirect_call;
 /* A Ghidra varnode symbol (`type varnode %REG(pc) TYPE NAME`): the value the
  * instruction at address writes to register_index (x64/x86 GPR order) is a
@@ -332,7 +337,7 @@ typedef struct xxdecompiler_source_function {
     xxdecompiler_family family; /* ARM or X86. No family inference. */
     uint32_t mode;              /* Explicit ARM_32/ARM_THUMB/ARM_64 or X86_64; little endian. */
     const uint8_t *code;
-    const uint8_t *code_valid; /* Optional code_size bytes; zero means absent. */
+    const uint8_t *code_valid; /* Optional code_size bytes; zero means absent. x64: 3 states the last byte of a function. */
     size_t code_size;
     uint64_t address;
     const char *name;
@@ -477,6 +482,9 @@ typedef struct xxdecompiler_source_function {
      * from one is a call of the callee described at its target, if one is. */
     const xxdecompiler_source_import_slot *import_slots;
     size_t import_slot_count;
+    /* x86: calls pass 0 for each argument the callee's body never looks at. For
+     * a function that puts nothing defined there. */
+    bool zero_unread;
     /* indirect_calls states only some of the sites: the others are read from
      * the code as if it stated none. */
     bool indirect_calls_partial;

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_x86_decode.h"
 #include "xxdecompiler_pseudoc_x64_calls.h"
+#include "xxdecompiler_pseudoc_x86_callee.h"
 #include <cdisasm/cdisasm_x86.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -116,6 +117,12 @@ static bool direct(const cdisasm_instruction *d, uint64_t *target)
     *target = d->opcode[0].imm;
     return true;
 }
+static bool decoded_met(const void *user, uint64_t address, cdisasm_instruction *d)
+{
+    const cdisasm_instruction *const met = at((const call_scan *)user, (size_t)(address - ((const call_scan *)user)->address));
+    if (met) *d = *met;
+    return met != NULL;
+}
 static bool decode_all(call_scan *s, const char **error)
 {
     size_t *queue = malloc(s->size * sizeof(*queue)), head = 0, tail = 0;
@@ -149,7 +156,20 @@ static bool decode_all(call_scan *s, const char **error)
         uint64_t target;
         bool jump = (d->opcode_groups & CDISASM_GROUP_JUMP) != 0;
         bool returns = call_return_site(s, s->address + off);
+        xdc_x86_switch table;
+        if (jump && !returns && !direct(d, &target) && xdc_x86_switch_at(s->cache, s->mode ? s->mode : 64, d, s->address, s->address + s->size, decoded_met, s, &table))
+            for (uint32_t i = 0; i < table.count; i++) {
+                if (!xdc_x86_switch_case(s->cache, &table, i, &target)) continue;
+                const size_t next = (size_t)(target - s->address);
+                if (target < s->address || next >= s->size) continue;
+                s->target[next] = 1;
+                if (!queued[next]) queued[next] = 1, queue[tail++] = next;
+            }
         bool falls = !returns && d->name_id != CDISASM_X86_NAME_RET && !(jump && d->name_id == CDISASM_X86_NAME_JMP);
+        /* As in the lifter: behind a breakpoint, and behind a call that ends a
+         * function, stands another one, whose calls are not this one's. */
+        if (d->name_id == CDISASM_X86_NAME_INT3 || (d->name_id == CDISASM_X86_NAME_INT && d->operand_count == 1 && d->opcode[0].type == CDISASM_OPERAND_IMMEDIATE && d->opcode[0].imm == 3)) falls = false;
+        if ((!s->mode || s->mode == 64) && d->name_id == CDISASM_X86_NAME_CALL && xdc_x86_call_ends(s->code, s->valid, s->size, off + length)) falls = false;
         if (!returns && jump && direct(d, &target) && target >= s->address && target - s->address < s->size) {
             size_t next = (size_t)(target - s->address);
             s->target[next] = 1;
@@ -674,16 +694,20 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
         if (!d || (d->name_id != CDISASM_X86_NAME_CALL && !tail) || !direct(d, &callee) || callee != target) continue;
         /* The bytes the caller takes off the stack after the call. */
         size_t after = off + d->opcode_size;
-        uint64_t removed = 0;
+        uint64_t removed = 0, own = 0; /* own: without the registers the function gives back. */
+        bool giving = false;
         for (const cdisasm_instruction *p; mode == 32 && after < code_size && (p = at(&s, after)) != NULL; after += p->opcode_size) {
             unsigned bits, shift;
             const bool on_esp = p->operand_count >= 1 && p->opcode[0].type == CDISASM_OPERAND_REGISTER && gpr(p->opcode[0].reg, &bits, &shift) == 4;
             if (p->name_id == CDISASM_X86_NAME_ADD && on_esp && p->operand_count == 2 && p->opcode[1].type == CDISASM_OPERAND_IMMEDIATE) {
                 removed += p->opcode[1].imm;
+                if (!giving) own += p->opcode[1].imm;
                 break;
             }
             if (p->name_id == CDISASM_X86_NAME_NOP) continue;
             if (p->name_id != CDISASM_X86_NAME_POP) break;
+            giving = giving || p->operand_count != 1 || p->opcode[0].type != CDISASM_OPERAND_REGISTER || gpr(p->opcode[0].reg, &bits, &shift) > 2;
+            if (!giving) own += 4;
             removed += 4;
         }
         /* Walk back through this segment: the instructions starting at each
@@ -745,6 +769,10 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
         if (slots >> count) out->gap = true;
         if (count > out->integer_count) out->integer_count = count;
         if (removed != count * UINT64_C(4)) out->uncounted = true;
+        if (out->sites < 64) {
+            out->site[out->sites].address = address + off;
+            out->site[out->sites].words = tail || own < count * UINT64_C(4) || own > 60 || (own & 3) ? 0 : (unsigned)(own / 4);
+        }
         use_state use = {0, false};
         memset(seen, 0, code_size);
         if (call_return_site(&s, address + off)) use.bits = caller_return_bits;

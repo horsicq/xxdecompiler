@@ -36,6 +36,26 @@ xdc_x86_body *xdc_x86_cached_bodies(xdc_x86_cache *);
  * function ends there (or behind that one NOP), so the call never returns. */
 bool xdc_x86_nothing_follows(const xdc_x86_cache *, uint64_t address, const uint8_t *next, size_t size);
 
+/* What is read besides the code while a function is worked on, for its jump
+ * tables: its image's code and the read-only data. None of it is copied. */
+typedef struct xdc_x86_tables {
+    const uint8_t *code, *valid;
+    size_t size;
+    uint64_t address;
+    const struct xxdecompiler_pseudoc_readonly *regions;
+    size_t count;
+    uint64_t round; /* Of their contents, or 0: the cache's own, stated as 0. */
+} xdc_x86_tables;
+/* States them and gives back those before; without a cache none are known. */
+xdc_x86_tables xdc_x86_cache_tables(xdc_x86_cache *, xdc_x86_tables);
+const xdc_x86_tables *xdc_x86_cached_tables(const xdc_x86_cache *);
+
+/* What a body's scan found: `key` says for which body and under which question.
+ * The code must be that of the tables stated above; like all here it is found
+ * by the contents of that code and those tables. */
+bool xdc_x86_kept_scan(xdc_x86_cache *, const uint8_t *code, const uint64_t key[4], void *out, size_t size);
+void xdc_x86_keep_scan(xdc_x86_cache *, const uint8_t *code, const uint64_t key[4], const void *found, size_t size);
+
 /* Buffers of one callee scan: `states` has `span` elements of `element` bytes
  * and, like `marks`, is all zero when taken. Whoever clears what he set gives
  * them back with `clean`. */

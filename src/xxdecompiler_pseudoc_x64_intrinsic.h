@@ -121,10 +121,10 @@ static bool bit_scan(x64_lifter *l)
     x64_scan_site *site = scan_at(l, d->address);
     if (!site && l->scan_count < sizeof(l->scans) / sizeof(l->scans[0])) {
         site = l->scans + l->scan_count++;
-        *site = (x64_scan_site){d->address, XDC_IR_NONE, false};
+        *site = (x64_scan_site){d->address, XDC_IR_NONE, XDC_IR_NONE, false, false};
     }
-    if (site) site->source = source;
-    if (!states_nothing(l, old) && !(site && site->nonzero)) {
+    if (site) site->source = source, site->old = old;
+    if (!states_nothing(l, old) && !(site && (site->nonzero || site->stale))) {
         xdc_ir_id args[] = {zero, old, value};
         value = make(l, XDC_IR_SELECT, bits, args, 3, 0, 0);
     }
@@ -220,6 +220,9 @@ static void prove_scans(x64_lifter *l)
         const size_t offset = (size_t)(at - l->input->address);
         if (l->scans[i].source < g->node_count && offset < l->input->code_size)
             l->scans[i].nonzero = nonzero_at(g, l->scans[i].source, g->nodes[l->scans[i].source].type.bits, l->blocks[offset], 0);
+        xdc_ir_id old = xdc_ir_resolve(g, l->scans[i].old);
+        while (old < g->node_count && g->nodes[old].op == XDC_IR_TRUNC) old = xdc_ir_resolve(g, g->nodes[old].inputs[0]);
+        l->scans[i].stale = l->input->c_division && (l->gpr == 64 || (l->gpr == 32 && (l->input->undefined_registers & 1))) && old < g->node_count && old == xdc_ir_resolve(g, g->initial[0]);
     }
 }
 /* A frame register, or the stack pointer itself: what it leads to no other

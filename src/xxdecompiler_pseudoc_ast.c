@@ -559,20 +559,21 @@ static uint64_t remainder_quotient(const xdc_ast *a, xdc_ast_id id, xdc_ast_id n
  * occurs at either the last complete quotient interval or INT_MAX. For
  * negative n the arithmetic shift rounds down, so subtracting its sign
  * mask adds one: exclude exact nonzero products and check INT_MIN itself.
+ * With 32 bits at most, no term here reaches 2^64: the multiplier is below 2^32,
+ * the quotient and the divisor below 2^31, the error below the multiplier.
  * This proof never infers a divisor from sampled executions. */
 static uint64_t signed_reciprocal_divisor(unsigned bits, uint64_t multiplier, unsigned exponent)
 {
-#if defined(__SIZEOF_INT128__)
     if (bits < 2 || bits > 32 || exponent < bits || exponent >= bits * 2 || !multiplier || multiplier > xdc_pc_width_mask(bits)) return 0;
-    __uint128_t power = ((__uint128_t)1) << exponent, m = multiplier;
-    __uint128_t candidate = (power + m - 1) / m;
+    uint64_t power = UINT64_C(1) << exponent, m = multiplier;
+    uint64_t candidate = (power + m - 1) / m;
     uint64_t maximum = (UINT64_C(1) << (bits - 1)) - 1;
     if (candidate < 2 || candidate > maximum) return 0;
-    uint64_t divisor = (uint64_t)candidate, q = maximum / divisor, r = maximum % divisor;
-    __uint128_t error = m * divisor - power, tail = (__uint128_t)r * m;
-    if (tail >= power || (__uint128_t)q * error >= power - tail) return 0;
-    tail = (__uint128_t)(divisor - 1) * m;
-    if (q && (tail >= power || (__uint128_t)(q - 1) * error >= power - tail)) return 0;
+    uint64_t divisor = candidate, q = maximum / divisor, r = maximum % divisor;
+    uint64_t error = m * divisor - power, tail = r * m;
+    if (tail >= power || q * error >= power - tail) return 0;
+    tail = (divisor - 1) * m;
+    if (q && (tail >= power || (q - 1) * error >= power - tail)) return 0;
     uint64_t odd = multiplier;
     unsigned zeros = 0;
     while (!(odd & 1)) {
@@ -580,15 +581,9 @@ static uint64_t signed_reciprocal_divisor(unsigned bits, uint64_t multiplier, un
         odd >>= 1;
     }
     if (exponent - zeros < bits - 1) return 0;
-    __uint128_t product = ((__uint128_t)1 << (bits - 1)) * m;
+    uint64_t product = (UINT64_C(1) << (bits - 1)) * m;
     if ((product + power - 1) / power - 1 != (UINT64_C(1) << (bits - 1)) / divisor) return 0;
     return divisor;
-#else
-    (void)bits;
-    (void)multiplier;
-    (void)exponent;
-    return 0;
-#endif
 }
 /* (low_w(ashr_2w(sext_2w(x)*m,e)) - ashr_w(x,w-1)) is a signed
  * quotient only after the full-domain proof succeeds. Both occurrences of

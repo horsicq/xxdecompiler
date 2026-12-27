@@ -62,7 +62,7 @@ static const char *const posix_functions[] = {
 
 /* Of a table row "name ct:tt.FN": c the x86-32 convention, t the letters, F
  * what reads the variable arguments (P printf, W wprintf, U wsprintfA,
- * V wsprintfW, S scanf, T wscanf, O open) and N which parameter it is. */
+ * V wsprintfW, S scanf, T wscanf, X scanf_s, Y wscanf_s, O open) and N which parameter it is. */
 static bool row_read(const char *row, xxdecompiler_prototype *found)
 {
     const char *at = strchr(row, ' ');
@@ -80,9 +80,9 @@ static bool row_read(const char *row, xxdecompiler_prototype *found)
     if (*at == '.') {
         const char kind = at[1];
         found->variadic = true;
-        found->format = kind == 'P' || kind == 'W' ? XXDECOMPILER_FORMAT_PRINTF : kind == 'S' || kind == 'T' ? XXDECOMPILER_FORMAT_SCANF
+        found->format = kind == 'P' || kind == 'W' ? XXDECOMPILER_FORMAT_PRINTF : kind == 'S' || kind == 'T' ? XXDECOMPILER_FORMAT_SCANF : kind == 'X' || kind == 'Y' ? XXDECOMPILER_FORMAT_SCANF_S
                         : kind == 'U' || kind == 'V' ? XXDECOMPILER_FORMAT_WSPRINTF : kind == 'O' ? XXDECOMPILER_FORMAT_OPEN : XXDECOMPILER_FORMAT_NONE;
-        found->format_wide = kind == 'W' || kind == 'T' || kind == 'V';
+        found->format_wide = kind == 'W' || kind == 'T' || kind == 'V' || kind == 'Y';
         if (kind) found->format_parameter = (unsigned char)(at[2] - '0');
     }
     return true;
@@ -230,7 +230,7 @@ static uint32_t unit_at(const uint8_t *text, size_t size, unsigned unit, size_t 
 bool xxdecompiler_format_arguments(xxdecompiler_format_kind kind, bool windows, const uint8_t *text, size_t size, unsigned unit,
                                    char arguments[XXDECOMPILER_PROTOTYPE_ARGUMENTS + 1])
 {
-    const bool scan = kind == XXDECOMPILER_FORMAT_SCANF, small = kind == XXDECOMPILER_FORMAT_WSPRINTF;
+    const bool sized = kind == XXDECOMPILER_FORMAT_SCANF_S, scan = sized || kind == XXDECOMPILER_FORMAT_SCANF, small = kind == XXDECOMPILER_FORMAT_WSPRINTF;
     size_t count = 0, at = 0;
     arguments[0] = 0;
 #define NEXT unit_at(text, size, unit, at)
@@ -299,6 +299,7 @@ bool xxdecompiler_format_arguments(xxdecompiler_format_kind kind, bool windows, 
                 ++at;
             } else if (c >= 128 || !c || !strchr("diouxXeEfFgGaAcsCSpn", (int)c)) return false;
             if (!skipped) TAKE('p');
+            if (sized && !skipped && strchr("[cCsS", (int)c)) TAKE('u');
             continue;
         }
         switch (c) {

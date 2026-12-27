@@ -158,6 +158,7 @@ typedef struct source_printer {
     uint64_t used_globals, used_callees, used_values, used_locals;
     xdc_ir_type *load_types;
     unsigned char *untyped_groups;
+    uint64_t given_locals; /* Frame objects whose address goes to a call or into memory, by index. */
     bool implicit_signed[64]; /* DISPLAY refinement of implicit frame slots. */
     char implicit_names[64][64];
     /* DISPLAY: an implicit frame slot that is the spill of an otherwise dead
@@ -1575,6 +1576,44 @@ static bool outside_variables(source_printer *p, xdc_ast_id id)
             return !object->count && object->type == XDC_TYPE_NONE && object->scalar.kind == XDC_IR_INTEGER && object->size <= 4;
     }
     return true;
+}
+/* Is an element of frame object `index` at `from` bytes or later read here that only a callee can have written? */
+static bool callee_filled(source_printer *p, size_t index, uint64_t element, uint64_t from)
+{
+    uint64_t read = 0, written = 0; /* By element. */
+    for (size_t i = 0; i < p->graph->node_count; i++) {
+        const xdc_ir_node *n = p->graph->nodes + i;
+        uint64_t delta = 0;
+        if ((n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE) || n->block == XDC_IR_NONE || !p->graph->blocks[n->block].reachable) continue;
+        const xdc_ast_id address = xdc_ast_value(&p->ast, n->inputs[1]);
+        if (address == XDC_IR_NONE || local_address(p, address, &delta) != index || delta < from) continue;
+        const uint64_t bit = UINT64_C(1) << (delta / element < 63 ? delta / element : 63);
+        if (n->op == XDC_IR_LOAD) read |= bit;
+        else written |= bit;
+    }
+    return (read & ~written) != 0;
+}
+/* `id` hands on the address of a variable. A lone scalar handed on, and right
+ * behind it an array of such elements that is handed on as well, both read and
+ * filled by callees alone, the array past its first element: that may be one
+ * array of which two calls get two places, and the code does not tell. */
+static bool split_array(source_printer *p, xdc_ast_id id)
+{
+    uint64_t delta = 0;
+    if (!display(p) || !p->options->exact_negation || id >= p->ast.count) return false;
+    const size_t local = local_address(p, id, &delta);
+    if (local >= 64 || delta) return false;
+    p->given_locals |= UINT64_C(1) << local;
+    for (size_t i = 0; i < p->options->local_count && i < 64; i++) {
+        const xdc_source_local_object *low = p->options->local_objects + i;
+        if (!(p->given_locals >> i & 1) || low->count || low->type != XDC_TYPE_NONE || low->scalar.kind != XDC_IR_INTEGER || low->size < 4) continue;
+        for (size_t k = 0; k < p->options->local_count && k < 64; k++) {
+            const xdc_source_local_object *high = p->options->local_objects + k;
+            if (!(p->given_locals >> k & 1) || high->count < 2 || high->size != high->count * low->size || xdc_ir_resolve(p->graph, low->base) != xdc_ir_resolve(p->graph, high->base)) continue;
+            if (((high->offset - low->offset) & xdc_pc_width_mask(p->graph->nodes[low->base].type.bits)) == low->size && callee_filled(p, i, low->size, 0) && callee_filled(p, k, low->size, low->size)) return true;
+        }
+    }
+    return false;
 }
 /* Byte address as modular linear form: constant + sum coef*atom. Atoms are
  * exact AST identities; extensions consistent with the atom's signedness are
@@ -6194,13 +6233,17 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
     int bitfield_handled = 0;
     for (size_t i, at_node = 0; next_in_block(p, block, &at_node, &i);) {
         const xdc_ir_node *n = p->graph->nodes + i;
+        if (n->op == XDC_IR_STORE && split_array(p, value_ast(p, n->inputs[2]))) return fail(p, "two places of what may be one array on the stack", (xdc_ir_id)i);
         if (private_store(p, i)) continue;
         if (p->for_skip && p->for_skip[i]) continue;
         if (p->load_forward && n->op == XDC_IR_STORE && folded_store(p, (xdc_ir_id)i)) continue;
         if (n->op == XDC_IR_STORE && p->fused_store && p->fused_store[i]) continue;
         if (n->op == XDC_IR_STORE && !private_store(p, i) && outside_variables(p, value_ast(p, n->inputs[2]))) return fail(p, "a stack address inside no variable", (xdc_ir_id)i);
         for (size_t arg = 1; n->op == XDC_IR_CALL && arg < n->input_count; arg++)
+        {
             if (outside_variables(p, call_argument_ast(p, (xdc_ir_id)i, (unsigned)arg))) return fail(p, "a stack address inside no variable", (xdc_ir_id)i);
+            if (split_array(p, call_argument_ast(p, (xdc_ir_id)i, (unsigned)arg))) return fail(p, "two places of what may be one array on the stack", (xdc_ir_id)i);
+        }
         p->current_statement = (xdc_ir_id)i;
         size_t binding_index = 0;
         const xdc_source_value_binding *named = n->op == XDC_IR_PHI ? NULL : named_value(p, (xdc_ir_id)i, &binding_index);
@@ -11639,7 +11682,56 @@ static bool reads_in_place(source_printer *p, xdc_ir_id id, unsigned depth)
         if (g->nodes[n->inputs[i]].type.kind != XDC_IR_MEMORY && reads_in_place(p, n->inputs[i], depth + 1)) return true;
     return false;
 }
-static bool fold_dead_stores(source_printer *p)
+/* What local_unaddressed() found for each local, and the block it was left in.
+ * An answer holds until something it is printed with changes: `round` counts. */
+typedef struct unaddressed_answers {
+    struct {
+        size_t round;
+        uint32_t block;
+        bool answer;
+    } *locals;
+    size_t round;
+} unaddressed_answers;
+/* local_unaddressed() for every local in one walk: what a node hands on is
+ * built once instead of once for each of them. */
+static void unaddressed_all(source_printer *p, unaddressed_answers *kept)
+{
+    const xdc_ir_graph *g = p->graph;
+    const size_t count = p->options->local_count;
+    size_t open = count;
+    for (size_t k = 0; k < count; k++) kept->locals[k].answer = true;
+    for (size_t i = 0; open && i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        if (n->block >= g->block_count || !g->blocks[n->block].reachable) continue;
+        p->block = n->block;
+        p->on_edge = false;
+        const bool merged = p->options->exact_negation && n->op == XDC_IR_PHI && n->type.kind != XDC_IR_MEMORY && p->needed[i];
+        const size_t first = n->op == XDC_IR_CALL ? 1 : n->op == XDC_IR_STORE ? 2 : merged ? 0 : n->input_count;
+        for (size_t a = first; open && a < n->input_count; a++) {
+            const xdc_ast_id value = value_ast(p, n->inputs[a]);
+            for (size_t k = 0; k < count; k++)
+                if (kept->locals[k].answer && ast_reads_address(p, value, k, 0)) kept->locals[k].answer = false, kept->locals[k].block = n->block, open--;
+        }
+        if (!open || !p->options->exact_negation || (n->op != XDC_IR_LOAD && n->op != XDC_IR_STORE)) continue;
+        uint64_t delta = 0;
+        const xdc_ast_id at = value_ast(p, n->inputs[1]);
+        if (local_address(p, at, &delta) != SIZE_MAX) continue;
+        for (size_t k = 0; k < count; k++)
+            if (kept->locals[k].answer && ast_reads_address(p, at, k, 0)) kept->locals[k].answer = false, kept->locals[k].block = n->block, open--;
+    }
+    for (size_t k = 0; k < count; k++) {
+        if (kept->locals[k].answer) kept->locals[k].block = p->block;
+        kept->locals[k].round = kept->round;
+    }
+}
+static bool kept_unaddressed(source_printer *p, unaddressed_answers *kept, size_t local)
+{
+    if (kept->locals[local].round != kept->round) unaddressed_all(p, kept);
+    p->block = kept->locals[local].block;
+    p->on_edge = false;
+    return kept->locals[local].answer;
+}
+static bool fold_dead_stores_kept(source_printer *p, unaddressed_answers *kept)
 {
     const xdc_ir_graph *g = p->graph;
     free(p->load_forward);
@@ -11657,7 +11749,7 @@ static bool fold_dead_stores(source_printer *p)
             (first->effects & XDC_IR_EFFECT_VOLATILE) || (p->for_skip && p->for_skip[s1]))
             continue;
         size_t local = whole_local(p, (xdc_ir_id)s1);
-        if (local == SIZE_MAX || (p->options->exact_negation && !local_unaddressed(p, local))) continue;
+        if (local == SIZE_MAX || (p->options->exact_negation && !kept_unaddressed(p, kept, local))) continue;
         /* Straight-line successors: the rest of this block, then single-entry jumps. */
         uint32_t block = first->block;
         size_t after = s1 + 1;
@@ -11697,6 +11789,7 @@ static bool fold_dead_stores(source_printer *p)
         p->on_edge = false;
         if (!ast_contains_load(p, value_ast(p, g->nodes[second].inputs[2]), reread, 0)) continue;
         p->load_forward[reread] = (xdc_ir_id)s1;
+        kept->round++;
     }
     /* The last store to a local nothing else addresses: every later read on
      * its straight-line path to the return is that value, and the store has
@@ -11707,7 +11800,7 @@ static bool fold_dead_stores(source_printer *p)
             (first->effects & XDC_IR_EFFECT_VOLATILE) || folded_store(p, (xdc_ir_id)s1) || (p->for_skip && p->for_skip[s1]))
             continue;
         size_t local = whole_local(p, (xdc_ir_id)s1);
-        if (local == SIZE_MAX || !local_unaddressed(p, local)) continue;
+        if (local == SIZE_MAX || !kept_unaddressed(p, kept, local)) continue;
         uint32_t block = first->block;
         size_t after = s1 + 1;
         bool valid = true, ended = false, written = false;
@@ -11744,6 +11837,7 @@ static bool fold_dead_stores(source_printer *p)
         }
         if (!valid || !ended || !count) continue;
         for (size_t k = 0; k < count; k++) p->load_forward[reads[k]] = (xdc_ir_id)s1;
+        kept->round++;
         /* A pure FP value stored only here is the variable's value at each
          * forwarded read: it prints at every read site. */
         xdc_ir_id value = xdc_ir_resolve(g, first->inputs[2]);
@@ -11766,7 +11860,7 @@ static bool fold_dead_stores(source_printer *p)
                     if (readers > 1) users += readers - 1;
                 }
         }
-        if (value < g->node_count && fp_operation(g->nodes[value].op) && users == 1 && p->inline_fp && !fp_in_variable(p, value)) p->inline_fp[value] = 1;
+        if (value < g->node_count && fp_operation(g->nodes[value].op) && users == 1 && p->inline_fp && !fp_in_variable(p, value)) p->inline_fp[value] = 1, kept->round++;
     }
     /* A store to an unaddressed local that the function writes again elsewhere.
      * Ghidra's copy propagation gives every read between this write and the
@@ -11791,7 +11885,7 @@ static bool fold_dead_stores(source_printer *p)
             (first->effects & XDC_IR_EFFECT_VOLATILE) || folded_store(p, (xdc_ir_id)s1) || p->forward_keep[s1] || (p->for_skip && p->for_skip[s1]))
             continue;
         size_t local = whole_local(p, (xdc_ir_id)s1);
-        if (local == SIZE_MAX || !local_unaddressed(p, local)) continue;
+        if (local == SIZE_MAX || !kept_unaddressed(p, kept, local)) continue;
         /* Only a plain copy is forwarded: the stored value must be a leaf -- a
          * parameter, a register input, another variable or a constant -- with
          * no operation applied to it. This is the p-code COPY the effect is
@@ -11850,7 +11944,9 @@ static bool fold_dead_stores(source_printer *p)
         }
         if (!valid || !count) continue;
         for (size_t k = 0; k < count; k++) p->load_forward[reads[k]] = (xdc_ir_id)s1;
+        kept->round++;
         p->forward_keep[s1] = 1;
+        kept->round++;
     }
     /* An exact widening of a floating constant is a literal cast: it prints
      * at each use (no rounding, no exception). */
@@ -11860,7 +11956,7 @@ static bool fold_dead_stores(source_printer *p)
         xdc_ir_id in = xdc_ir_resolve(g, n->inputs[1]);
         if (in < g->node_count && g->nodes[in].op == XDC_IR_BITCAST) in = xdc_ir_resolve(g, g->nodes[in].inputs[0]);
         /* One merged into a variable is still assigned to it. */
-        if (in < g->node_count && (g->nodes[in].op == XDC_IR_CONSTANT || (g->nodes[in].facts_reached && xdc_pc_bits_constant(g->nodes[in].facts))) && !(p->options->exact_negation && fp_in_variable(p, (xdc_ir_id)i))) p->inline_fp[i] = 1;
+        if (in < g->node_count && (g->nodes[in].op == XDC_IR_CONSTANT || (g->nodes[in].facts_reached && xdc_pc_bits_constant(g->nodes[in].facts))) && !(p->options->exact_negation && fp_in_variable(p, (xdc_ir_id)i))) p->inline_fp[i] = 1, kept->round++;
     }
     /* A local every store to which is folded never changes in the printed
      * program: its remaining reads print the variable itself. */
@@ -11870,7 +11966,7 @@ static bool fold_dead_stores(source_printer *p)
             (n->effects & XDC_IR_EFFECT_VOLATILE))
             continue;
         size_t local = whole_local(p, (xdc_ir_id)i);
-        if (local == SIZE_MAX || !local_unaddressed(p, local)) continue;
+        if (local == SIZE_MAX || !kept_unaddressed(p, kept, local)) continue;
         bool folded = false, unfolded = false;
         for (size_t k = 0; k < g->node_count; k++) {
             const xdc_ir_node *m = g->nodes + k;
@@ -11882,10 +11978,18 @@ static bool fold_dead_stores(source_printer *p)
         /* A folded store may still be printed, as the assignment of a parameter. */
         if (folded && !unfolded && (!p->options->exact_negation || reread_safe(p, (xdc_ir_id)i, xdc_ir_resolve(g, n->inputs[0]), 0))) {
             p->inline_load[i] = 1;
+            kept->round++;
             p->inline_marked = true;
         }
     }
     return true;
+}
+static bool fold_dead_stores(source_printer *p)
+{
+    unaddressed_answers kept = {calloc(p->options->local_count + 1, sizeof(*kept.locals)), 1};
+    const bool done = kept.locals ? fold_dead_stores_kept(p, &kept) : fail(p, "cannot allocate store folding", XDC_IR_NONE);
+    free(kept.locals);
+    return done;
 }
 static bool ast_reads_local(source_printer *p, xdc_ast_id id, size_t local, unsigned depth)
 {

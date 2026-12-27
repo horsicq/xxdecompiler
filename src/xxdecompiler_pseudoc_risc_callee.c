@@ -25,6 +25,7 @@ typedef struct risc_state {
     uint64_t made;       /* Every path left what an instruction of the body computed, not a call. */
     uint64_t carried;    /* Every path left what was computed with a carry. */
     uint64_t mine;       /* Some path left what an instruction of the body computed and nothing has read. */
+    uint64_t by[2];      /* The instruction, plus 1, that made the integer result register's value and the floating one's; 0 as it came, all ones for several or a call. */
     uint8_t other;       /* A register, plus one, with an address in the caller's argument words, */
     int32_t other_at;    /* and which: `at` for it. */
     uint8_t within;      /* The same for an address in the frame itself. */
@@ -69,7 +70,16 @@ typedef struct risc_body {
     uint32_t *slots, *queue; /* Address hash, and a ring of nodes. */
     size_t head, waiting;
     bool memory; /* There was none for another node. */
+    uint64_t mixed[2][16]; /* Of risc_state's `by`: those that met another one on some way. */
+    unsigned mixed_count[2];
 } risc_body;
+static void risc_mixed(risc_body *b, unsigned which, uint64_t by)
+{
+    if (!by || by == UINT64_MAX) return;
+    for (unsigned i = 0; i < b->mixed_count[which]; i++)
+        if (b->mixed[which][i] == by) return;
+    if (b->mixed_count[which] < 16) b->mixed[which][b->mixed_count[which]++] = by;
+}
 
 static risc_node *risc_at(const risc_body *b, size_t i)
 {
@@ -123,6 +133,11 @@ static bool risc_reach(risc_body *b, uint64_t address, const risc_state *state)
         merged.touched |= state->touched;
         merged.carried &= state->carried;
         merged.mine |= state->mine;
+        for (unsigned i = 0; i < 2; i++)
+            if (state->by[i] && merged.by[i] != state->by[i]) {
+                if (merged.by[i]) risc_mixed(b, i, merged.by[i]), risc_mixed(b, i, state->by[i]);
+                merged.by[i] = merged.by[i] ? UINT64_MAX : state->by[i];
+            }
         if (merged.other != state->other || merged.other_at != state->other_at) {
             if (!merged.other) merged.other = state->other;
             merged.other_at = RISC_UNKNOWN;
@@ -454,12 +469,64 @@ typedef struct risc_sure {
     uint64_t every, mine, as_came, both;
     uint32_t bases; /* Registers memory was reached through. */
     bool apart;     /* Some return has one half of a pair as it came and the other not. */
+    /* Which instructions made the integer and the floating value at the
+     * returns, and which of those made one that some path reads: that one has
+     * another use (the last step of a loop's variable). */
+    uint64_t made[2], used[2][16];
+    unsigned used_count[2];
 } risc_sure;
+static void risc_sure_used(risc_sure *r, const risc_state *state, unsigned which)
+{
+    const uint64_t by = state->by[which];
+    if (!by) return;
+    for (unsigned i = 0; i < r->used_count[which]; i++)
+        if (r->used[which][i] == by) return;
+    if (r->used_count[which] < 16) r->used[which][r->used_count[which]++] = by;
+}
+static void risc_sure_reads(const xdc_risc_machine *m, risc_sure *r, const risc_state *state, const xdc_risc_effect *e)
+{
+    for (unsigned i = 0; i < e->read_count; i++)
+        if (e->read[i].reg == m->result) risc_sure_used(r, state, 0);
+        else if (m->float_count && e->read[i].reg == m->float_result) risc_sure_used(r, state, 1);
+    if (e->kind == XDC_RISC_CALL || e->kind == XDC_RISC_CALL_REG || e->kind == XDC_RISC_JUMP_REG) risc_sure_used(r, state, 0); /* It may take it. */
+}
+static void risc_sure_writes(const xdc_risc_machine *m, risc_state *state, const xdc_risc_effect *e, uint64_t address)
+{
+    for (unsigned i = 0; i < e->write_count; i++) {
+        const uint64_t by = e->write[i].bits ? address + 1 : UINT64_MAX;
+        if (e->write[i].reg == m->result) state->by[0] = by;
+        else if (m->float_count && e->write[i].reg == m->float_result) state->by[1] = by;
+    }
+}
+/* 1 it has, 0 it has none, -1 not known. */
+static int risc_sure_has_use(const risc_sure *r, const risc_body *b, unsigned which)
+{
+    const uint64_t by = r->made[which];
+    bool several = r->used_count[which] == 16;
+    if (!by || by == UINT64_MAX) return -1;
+    for (unsigned i = 0; i < r->used_count[which]; i++)
+        if (r->used[which][i] == by) return 1;
+        else if (r->used[which][i] == UINT64_MAX) {
+            several = several || b->mixed_count[which] == 16;
+            for (unsigned k = 0; k < b->mixed_count[which]; k++) several = several || b->mixed[which][k] == by;
+        }
+    return several ? -1 : 0;
+}
+/* Every return has the integer one instruction made for nothing else, and that
+ * does not hold for the floating value (the last step of a loop's variable,
+ * several of them where the loop was unrolled): the integer is the result. */
+static bool risc_sure_integer(const xdc_risc_machine *m, const risc_sure *r, const risc_body *b)
+{
+    const uint64_t bit = UINT64_C(1) << m->result;
+    return r->every & r->mine & bit && !(r->as_came & bit) && !(r->bases >> m->result & 1) && !risc_sure_has_use(r, b, 0) && risc_sure_has_use(r, b, 1) != 0;
+}
 static void risc_sure_return(const xdc_risc_machine *m, risc_sure *r, const risc_state *state)
 {
     if (m->pair && !state->written[m->result] != !state->written[m->pair]) r->apart = true;
     r->every &= state->maybe & state->solid & ~state->stale;
     r->mine |= state->mine;
+    for (unsigned i = 0; i < 2; i++)
+        if (state->by[i] && r->made[i] != state->by[i]) r->made[i] = r->made[i] ? UINT64_MAX : state->by[i];
     r->both &= state->made & state->idle & state->placed;
     for (unsigned i = 0; i < 64; i++)
         if (!state->written[i]) r->as_came |= UINT64_C(1) << i;
@@ -519,7 +586,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
     risc_state start;
     uint64_t computed_with = 0, results = UINT64_MAX, left = 0, halves = UINT64_MAX, maybe = UINT64_MAX, kept = UINT64_MAX, some = 0, incoming = 0, sure = UINT64_MAX, unread = 0, every = UINT64_MAX, given = 0;
     slots_result slots = {0};
-    risc_sure sure_of = {UINT64_MAX, 0, 0, UINT64_MAX, 0, false};
+    risc_sure sure_of = {.every = UINT64_MAX, .both = UINT64_MAX};
     unsigned general = 0, floating = 0;
     const bool arm32 = m->rules == XDC_RISC_RULES_ARM32, slots_rules = m->rules == XDC_RISC_RULES_SLOTS;
     bool branches = false;
@@ -619,6 +686,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             written[i] = state.written[i];
             if (held >> i & 1) state.written[i] = 128;
         }
+        risc_sure_reads(m, &sure_of, &state, &e);
         for (unsigned i = 0; i < e.read_count; i++) risc_read(s, &state, c, &computed_with, e.read[i].reg, e.read[i].bits, e.read[i].stored);
         memcpy(state.written, written, sizeof(written));
         const uint16_t both = arm32 ? risc_condition(&state, &e) : 0;
@@ -682,6 +750,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             if (slots_rules) slots_written(m, &state, &e, reg);
             risc_note(c, reg);
         }
+        risc_sure_writes(m, &state, &e, n->address);
         if (within < 0) state.within = (uint8_t)(e.to + 1), state.within_at = within;
         if (taken) state.other = (uint8_t)(e.to + 1), state.other_at = moved;
         const bool windowed = m->window && (e.kind == XDC_RISC_CALL || e.kind == XDC_RISC_CALL_REG);
@@ -731,6 +800,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             }
             const bool away = c->calls_away;
             risc_call(s, &state, c, &computed_with, callee);
+            state.by[0] = state.by[1] = UINT64_MAX;
             if (e.kind == XDC_RISC_CALL && !callee) c->calls_away = away, c->guessed = true; /* What that body writes is not known. */
         }
         if (windowed) risc_trade(m, &state);
@@ -784,7 +854,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
         /* A floating value every return has and nothing read has no other use
          * than to be the result; an integer may be a counter whose flags
          * were wanted. */
-        if (m->float_count && sure >> m->float_result & 1 && results >> m->float_result & 1) results &= ~(UINT64_C(1) << m->result);
+        if (m->float_count && sure >> m->float_result & 1 && results >> m->float_result & 1) results &= ~(UINT64_C(1) << (risc_sure_integer(m, &sure_of, &b) ? m->float_result : m->result));
         left = UINT64_MAX;
         halves |= maybe & some;
         /* Every return has an upper half, and one of them leaves unread what
@@ -798,7 +868,9 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
      * one the floating one holds nothing, so it is not handed back. */
     const bool apart = m->window && m->float_count && sure_of.as_came & real_bit && c->gpr_bits[m->argument_first];
     if (apart) results &= ~real_bit;
-    const bool real = c->returns && !apart && m->float_count && risc_sure_of(m, &sure_of, m->float_result) &&
+    const bool integer = !arm32 && m->float_count && risc_sure_integer(m, &sure_of, &b);
+    if (integer) results = (results | general_bit) & ~real_bit;
+    const bool real = c->returns && !apart && !integer && m->float_count && risc_sure_of(m, &sure_of, m->float_result) &&
                       (!(sure_of.as_came & real_bit) || m->doubles || real_read == (floating == 32 ? 32u : 64u));
     if (real) {
         /* RISC-V and SPARC return a structure of both classes in both. */

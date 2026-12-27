@@ -30,6 +30,7 @@ typedef struct xdc_x64_parameter {
                    * FLOAT32/64 parameters use XMM low-lane variables22..37. */
     xdc_ir_type type;
     const char *name;
+    bool unread; /* By the callee's body: an undefined register is passed as 0. */
 } xdc_x64_parameter;
 typedef struct xdc_x64_callee {
     uint64_t address;
@@ -118,6 +119,7 @@ typedef struct xdc_x64_input {
      * followed by a return of its result. Every address must be decoded. */
     const uint64_t *call_returns;
     size_t call_return_count; /* At most 64. */
+    uint64_t optional_returns; /* Bit i: call_returns[i] may lie where no path leads. */
     /* Microsoft x64 calls: XMM6..15 survive a call; a callee parameter with
      * register 64+k is the stack argument at the call's SP + 8k; variadic
      * arguments follow RCX, RDX, R8, R9 by position. */
@@ -195,6 +197,7 @@ typedef struct xdc_x64_input {
      * function's own stack arguments, plus one; UINT32_MAX when two of them
      * remove different amounts. */
     uint32_t *tail_pop;
+    bool zero_unread; /* xxdecompiler_source_function.zero_unread */
 } xdc_x64_input;
 
 /* XMM variables represent only their low 64 raw bits. Supported scalar SSE
