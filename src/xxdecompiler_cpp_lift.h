@@ -44,6 +44,7 @@ typedef struct cpp_method {
     bool is_const, defined, unwinds_never;
 } cpp_method;
 
+struct cpp_library_class;
 /* A class the text speaks of. */
 typedef struct cpp_class_use {
     struct cpp_class_use *next;
@@ -67,6 +68,7 @@ typedef struct cpp_class_use {
     bool needs_default; /* A constructor without parameters is called implicitly. */
     bool sizing;
     /* The layout, by the printer. */
+    const struct cpp_library_class *library; /* One of the standard library: only its layout is said, and it is settled. */
     bool laid, laying, unfit;
     bool packed; /* Nothing in it is aligned to 8. */
     uint64_t end, align, room; /* Where its data ends; what the next base leaves it. */
@@ -112,7 +114,10 @@ typedef struct cpp_lifter {
     bool failed;
     char reason[200];
     cpp_mention *mentions;
-    bool uses_new, uses_typeinfo, uses_intrinsics;
+    bool uses_new, uses_typeinfo, uses_intrinsics, uses_exception, uses_runtime; /* <exception>, <cxxabi.h> */
+    bool is_noexcept; /* No exception leaves the function. */
+    bool throws_out;  /* Exceptions are known to leave it. */
+    const char *enums; /* Declarations of enumerations. */
     unsigned helpers; /* Bits of the printer's table. */
     unsigned neutral;
     /* The definition. */
@@ -132,6 +137,7 @@ typedef struct cpp_lifter {
     bool writes_this;
     /* While statements are walked. */
     struct cpp_known_value *values;
+    struct seen_body *library_bodies; /* What was found in functions the program calls. */
     unsigned lifted, left; /* Virtual calls turned into C++, and those left as C. */
 } cpp_lifter;
 
@@ -172,7 +178,13 @@ const cpp_node *cpp_split(const cpp_lifter *l, const cpp_node *x, int64_t *offse
 /* x reads or names memory: the address. */
 bool cpp_access(const cpp_lifter *l, const cpp_node *x, const cpp_node **base, int64_t *offset);
 bool cpp_same_node(const cpp_node *a, const cpp_node *b);
+/* What a variable is known to hold at this place, else x itself. */
+const cpp_node *cpp_value_of(const cpp_lifter *l, const cpp_node *x);
 
+/* The tests of code written without its handlers become try and catch. */
+bool cpp_put_tries(cpp_lifter *l);
+cpp_class_use *cpp_class_of_function(cpp_lifter *l, const cpp_name *callee, xxdecompiler_cpp_known *k, xxdecompiler_cpp_role *role);
+bool cpp_part_only(const cpp_lifter *l, const char *name, const cpp_class_use *use);
 /* Rewrites l->f into C++. False: l->reason, or no memory. */
 bool cpp_lift(cpp_lifter *l);
 /* The class declarations, bases first. */

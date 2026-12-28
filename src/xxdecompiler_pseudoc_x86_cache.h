@@ -55,6 +55,11 @@ const xdc_x86_tables *xdc_x86_cached_tables(const xdc_x86_cache *);
  * by the contents of that code and those tables. */
 bool xdc_x86_kept_scan(xdc_x86_cache *, const uint8_t *code, const uint64_t key[4], void *out, size_t size);
 void xdc_x86_keep_scan(xdc_x86_cache *, const uint8_t *code, const uint64_t key[4], const void *found, size_t size);
+/* The same for what functions that end in virtual calls take (xxdecompiler_source_cpp.c): without it each is
+ * read again for every way that leads to it. */
+bool xdc_x86_kept_contract(xdc_x86_cache *, const uint8_t *code, const uint64_t key[4], void *out, size_t size);
+void xdc_x86_keep_contract(xdc_x86_cache *, const uint8_t *code, const uint64_t key[4], const void *found, size_t size);
+uint64_t xdc_x86_digest(uint64_t before, const void *data, size_t size);
 
 /* Buffers of one callee scan: `states` has `span` elements of `element` bytes
  * and, like `marks`, is all zero when taken. Whoever clears what he set gives

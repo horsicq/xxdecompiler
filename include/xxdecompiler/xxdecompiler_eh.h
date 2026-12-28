@@ -72,6 +72,15 @@ typedef struct xxdecompiler_eh_handler {
     bool plain_destructor, by_pointer;
     const char *type;      /* CATCH: the declaration's type as C++ writes it, "const Err &"; NULL: catch (...). */
     bool type_known;       /* false: a type is caught, but the file does not say its name; `type` then stands for it. */
+    /* What is caught (without the reference): 'i' or 'u' an integer, 'b' bool,
+     * 'f' a floating point number, 'p' a pointer, 'e' an enumeration, 'c' a
+     * class; 0: not known. scalar_size: its bytes, 0 for a class. */
+    char scalar;
+    uint8_t scalar_size;
+    uint32_t object_size;  /* 'c', Visual C++: as the program says where it throws one; 0: not known. */
+    uint64_t end;     /* A funclet: one past its code, or 0. */
+    const char *key;       /* 'c': "class", "struct" or "union"; NULL: not known. */
+    bool by_reference;     /* Visual C++: the declaration says &. Itanium: never set, the file does not tell. */
     uint64_t type_address; /* Of its type descriptor (type_info); 0 for catch (...). */
     /* CATCH, Visual C++: the runtime writes the object (for a reference or a
      * pointer: the address or the pointer) into the frame at `object` before
@@ -135,7 +144,11 @@ typedef struct xxdecompiler_eh_function {
      * the function writes into its frame; ranges_known says they are proved. */
     xxdecompiler_eh_range *ranges;
     size_t range_count;
+    bool funclets_unknown;    /* Visual C++: which states a funclet's own calls have could not be read. */
     bool ranges_known;
+    /* x86: the ranges are right, but calls that stand in none of them are
+     * reached with more than one state. ranges_known is false then. */
+    bool calls_unknown;
     const xxdecompiler_eh_try *tries;
     size_t try_count;
 } xxdecompiler_eh_function;
@@ -166,7 +179,11 @@ bool xxdecompiler_eh_complete(xxdecompiler_eh_function *eh, const xxdecompiler_e
  * places that only exceptions run (the handlers of such functions): the
  * epilogue of one compiled for size (__EH_prolog3) goes there when it has no
  * room in the function. Returns how many edits there are, 0 when the function is not
- * understood (it then stays refused), SIZE_MAX without memory or room. */
+ * understood (it then stays refused), SIZE_MAX without memory or room.
+ * `more`: places only the runtime leads to (handlers, and where the function
+ * goes on after them) whose code is to be changed as well; *depth then is how
+ * far ESP is below EBP while the body runs, and only functions of which that
+ * is known are understood. Without them: NULL, 0, NULL. */
 typedef struct xxdecompiler_eh_spare {
     uint64_t address;
     unsigned size;
@@ -176,7 +193,7 @@ typedef struct xxdecompiler_eh_edit {
     uint64_t address;
     uint8_t size, bytes[16];
 } xxdecompiler_eh_edit;
-size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begin, uint64_t end, xxdecompiler_eh_spare *spares, size_t spare_count, xxdecompiler_eh_edit *edits, size_t room);
+size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begin, uint64_t end, xxdecompiler_eh_spare *spares, size_t spare_count, xxdecompiler_eh_edit *edits, size_t room, const uint64_t *more, size_t more_count, uint32_t *depth);
 
 /* The functions a clean-up at `address` calls, in the order of its code, at
  * most `room` of them; *more: it does something else besides, or calls others. */

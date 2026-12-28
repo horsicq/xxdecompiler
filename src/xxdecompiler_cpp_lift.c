@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
-#include "xxdecompiler_cpp_lift.h"
+#include "xxdecompiler_cpp_library.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -83,6 +83,7 @@ static const cpp_node *value_of(const cpp_lifter *l, const cpp_node *x)
     }
     return x;
 }
+const cpp_node *cpp_value_of(const cpp_lifter *l, const cpp_node *x) { return value_of(l, x); }
 static size_t bases_below(const cpp_lifter *l, size_t type, size_t base, unsigned depth)
 {
     size_t n = type == base;
@@ -144,6 +145,18 @@ static cpp_node *field(cpp_lifter *l, const cpp_node *x)
     const cpp_field *f = cpp_field_at(l, v->of, offset + v->delta, x->type, &owner);
     if (!f) return NULL;
     cpp_node *of = as_base(l, object(l, v), v->of, owner), *y = of ? cpp_node_new(l->f, CPP_FIELD, f->type) : NULL;
+    if (y) y->text = f->name, y->a = of;
+    return y;
+}
+
+/* Of a library's member only the low part is read: "(int)s.size()". */
+static cpp_node *low_part(cpp_lifter *l, const cpp_node *x)
+{
+    const cpp_node *base;
+    int64_t offset;
+    if (!cpp_access(l, x, &base, &offset) || !classed(base) || !base->name->of->library) return NULL;
+    const cpp_field *f = cpp_library_wider(base->name->of, offset + base->name->delta, x->type);
+    cpp_node *of = f ? object(l, base->name) : NULL, *y = of ? cpp_node_new(l->f, CPP_FIELD, f->type) : NULL;
     if (y) y->text = f->name, y->a = of;
     return y;
 }
@@ -235,7 +248,7 @@ static cpp_node *virtual_call(cpp_lifter *l, const cpp_node *x)
     y->text = s->name;
     return y;
 }
-static cpp_class_use *class_of_function(cpp_lifter *l, const cpp_name *callee, xxdecompiler_cpp_known *k, xxdecompiler_cpp_role *role)
+cpp_class_use *cpp_class_of_function(cpp_lifter *l, const cpp_name *callee, xxdecompiler_cpp_known *k, xxdecompiler_cpp_role *role)
 {
     const bool known = cpp_known_of(l, callee->address, callee->text, k);
     *role = k->role;
@@ -252,7 +265,7 @@ static cpp_class_use *class_of_function(cpp_lifter *l, const cpp_name *callee, x
 }
 /* The function for the part of a derived object. Without a virtual base it is
  * the one for a whole object, too: the ABI gives them different work only then. */
-static bool part_only(const cpp_lifter *l, const char *name, const cpp_class_use *use)
+bool cpp_part_only(const cpp_lifter *l, const char *name, const cpp_class_use *use)
 {
     return strstr(name, "_base") && (!use || use->index == CPP_NONE || !l->p->classes[use->index].type_info || cpp_has_virtual_base(l, use->index));
 }
@@ -270,7 +283,7 @@ static cpp_node *known_call(cpp_lifter *l, const cpp_node *x, bool value_unused)
     xxdecompiler_cpp_known k;
     xxdecompiler_cpp_role role;
     if (t->variadic || t->parameter_count != x->count) return NULL;
-    cpp_class_use *use = class_of_function(l, callee, &k, &role);
+    cpp_class_use *use = cpp_class_of_function(l, callee, &k, &role);
     if (k.role == XXDECOMPILER_CPP_ROLE_NEW || k.role == XXDECOMPILER_CPP_ROLE_DELETE || k.role == XXDECOMPILER_CPP_ROLE_NEW_ARRAY || k.role == XXDECOMPILER_CPP_ROLE_DELETE_ARRAY) {
         const bool makes = k.role == XXDECOMPILER_CPP_ROLE_NEW || k.role == XXDECOMPILER_CPP_ROLE_NEW_ARRAY, array = k.role == XXDECOMPILER_CPP_ROLE_NEW_ARRAY || k.role == XXDECOMPILER_CPP_ROLE_DELETE_ARRAY;
         if (x->count != 1 && (makes || x->count != 2)) return NULL;
@@ -327,7 +340,7 @@ static cpp_node *known_call(cpp_lifter *l, const cpp_node *x, bool value_unused)
     if (has_names && k.has_parameters && k.parameter_count != count) return NULL;
     if (l->p->itanium && has_names && !k.has_parameters) return NULL;
     if (role == XXDECOMPILER_CPP_ROLE_CONSTRUCTOR) {
-        if (k.text && part_only(l, callee->text, use)) return NULL; /* Only a derived class's constructor calls that. */
+        if (k.text && cpp_part_only(l, callee->text, use)) return NULL; /* Only a derived class's constructor calls that. */
         cpp_method *m = cpp_add_method(l, use, role, callee->address, use->last, NULL, t->parameters + skipped, count);
         cpp_node *y = m ? cpp_node_new(l->f, CPP_NEW, pointer_type(l, use)) : NULL;
         if (!y || !arguments(l, y, x->items + skipped, count, m->parameters, use->methods->next != NULL)) return NULL;
@@ -339,7 +352,7 @@ static cpp_node *known_call(cpp_lifter *l, const cpp_node *x, bool value_unused)
         return y->a ? y : NULL;
     }
     if (role == XXDECOMPILER_CPP_ROLE_DESTRUCTOR) {
-        if (count || !value_unused || part_only(l, callee->text, use)) return NULL;
+        if (count || !value_unused || cpp_part_only(l, callee->text, use)) return NULL;
         cpp_method *m = cpp_add_method(l, use, role, callee->address, use->last, NULL, NULL, 0);
         cpp_node *y = m ? cpp_node_new(l->f, CPP_METHOD, cpp_scalar(l->f, "void")) : NULL;
         if (!y || (y->a = pointer_to_class(l, x->items[0], use)) == NULL) return NULL;
@@ -431,9 +444,9 @@ static cpp_node *lift(cpp_lifter *l, cpp_node *x)
     switch (x->kind) {
         case CPP_NAME: return classed(x) ? raw(l, x->name) : x;
         case CPP_CALL: return lift_call(l, x, false);
-        case CPP_INDEX: return (y = field(l, x)) != NULL ? converted(l, y, x->type) : copy(l, x);
+        case CPP_INDEX: return (y = field(l, x)) != NULL || (y = low_part(l, x)) != NULL ? converted(l, y, x->type) : copy(l, x);
         case CPP_UNARY:
-            if (!strcmp(x->op, "*") && (y = field(l, x)) != NULL) return converted(l, y, x->type);
+            if (!strcmp(x->op, "*") && ((y = field(l, x)) != NULL || (y = low_part(l, x)) != NULL)) return converted(l, y, x->type);
             if (!strcmp(x->op, "&") || x->op[1]) {
                 if ((y = lift_place(l, x->a)) == NULL) return NULL;
                 if (y == x->a) return x;
@@ -481,7 +494,9 @@ static void learn(cpp_lifter *l, cpp_name *v, const cpp_node *is)
     int64_t offset;
     if (v->of || v->kind != CPP_LOCAL || v->writes != 1 || v->addressed || !v->type || v->type->size != l->pointer || (v->type->kind != CPP_INTEGER && v->type->kind != CPP_POINTER)) return;
     const cpp_node *base = cpp_split(l, is, &offset);
-    if (classed(base) && base->name->of->index != CPP_NONE && cpp_whole(l, base->name->of)) {
+    if (classed(base) && base->name->of->library) {
+        if (!offset) v->of = base->name->of;
+    } else if (classed(base) && base->name->of->index != CPP_NONE && cpp_whole(l, base->name->of)) {
         const cpp_class_use *from = base->name->of;
         offset += base->name->delta;
         if (!offset) v->of = base->name->of;
@@ -493,7 +508,7 @@ static void learn(cpp_lifter *l, cpp_name *v, const cpp_node *is)
         /* A constructor of Microsoft's gives the object back. */
         xxdecompiler_cpp_known k;
         xxdecompiler_cpp_role role;
-        cpp_class_use *use = class_of_function(l, base->a->name, &k, &role);
+        cpp_class_use *use = cpp_class_of_function(l, base->a->name, &k, &role);
         if (k.role == XXDECOMPILER_CPP_ROLE_DYNAMIC_CAST && base->count == (l->p->itanium ? 4u : 5u)) {
             int64_t to;
             if (constant_address(base->items[l->p->itanium ? 2 : 3], &to) && (use = cpp_use_class(l, cpp_type_info_at(l, (uint64_t)to))) != NULL && use->exact && cpp_whole(l, use)) v->of = use;
@@ -530,8 +545,8 @@ static void join_new(cpp_lifter *l, cpp_node **items, size_t count, bool lifted)
             if (made->a->kind != CPP_NAME || made->a->name->kind != CPP_CALLEE || !cpp_known_of(l, made->a->name->address, made->a->name->text, &k) || k.role != XXDECOMPILER_CPP_ROLE_NEW) continue;
             if (x->kind != CPP_CALL || x->a->kind != CPP_NAME || x->a->name->kind != CPP_CALLEE || !x->count || v->of) continue;
             const cpp_node *at = cpp_split(l, x->items[0], &offset);
-            cpp_class_use *use = class_of_function(l, x->a->name, &k, &role);
-            if (use && role == XXDECOMPILER_CPP_ROLE_CONSTRUCTOR && at->kind == CPP_NAME && at->name == v && !offset && cpp_whole(l, use) && !part_only(l, x->a->name->text, use)) v->of = use;
+            cpp_class_use *use = cpp_class_of_function(l, x->a->name, &k, &role);
+            if (use && role == XXDECOMPILER_CPP_ROLE_CONSTRUCTOR && at->kind == CPP_NAME && at->name == v && !offset && cpp_whole(l, use) && !cpp_part_only(l, x->a->name->text, use)) v->of = use;
             continue;
         }
         if (made->a->kind != CPP_VERBATIM || strcmp(made->a->text, "::operator new")) continue;
@@ -568,6 +583,8 @@ static cpp_node *lift_statement(cpp_lifter *l, cpp_node *s)
     cpp_node *y = cpp_new(l->arena, sizeof(*y));
     if (!y) return cpp_give_up(l, "no memory"), NULL;
     *y = *s;
+    const char *remark = l->plain ? NULL : cpp_library_remark(l, s);
+    if (remark && (y->note = cpp_node_new(l->f, CPP_COMMENT, NULL)) != NULL) y->note->text = remark;
 #define PART(p, how) \
     if (s->p && (y->p = how(l, s->p)) == NULL) return cpp_give_up(l, "a part could not be written"), NULL
     switch (s->kind) {
@@ -624,7 +641,26 @@ static cpp_node *lift_statement(cpp_lifter *l, cpp_node *s)
             l->values = NULL;
             PART(c, lift_effect);
             return y;
-        case CPP_RETURN: PART(a, lift); return y;
+        case CPP_RETURN:
+        case CPP_THROW: PART(a, lift); return y;
+        case CPP_OBJECT: {
+            const cpp_method *m = s->of->methods;
+            while (m && !(m->role == XXDECOMPILER_CPP_ROLE_CONSTRUCTOR && m->address == s->value && m->parameter_count == s->count)) m = m->next;
+            if (!m || !arguments(l, y, s->items, s->count, m->parameters, s->of->methods->next != NULL)) return cpp_give_up(l, "a local object could not be written"), NULL;
+            l->values = NULL;
+            return y;
+        }
+        case CPP_TRY:
+        case CPP_CATCH:
+            l->values = NULL;
+            PART(a, lift_statement);
+            l->values = NULL;
+            PART(b, lift_statement);
+            if (s->count && (y->items = cpp_new(l->arena, s->count * sizeof(*y->items))) == NULL) return NULL;
+            for (size_t i = 0; i < s->count; ++i)
+                if ((y->items[i] = lift_statement(l, s->items[i])) == NULL) return NULL;
+            l->values = NULL;
+            return y;
         default: return y;
     }
 #undef PART
@@ -649,6 +685,11 @@ static bool sweep(cpp_lifter *l, cpp_node *s)
     else if (s->kind == CPP_IF || s->kind == CPP_WHILE || s->kind == CPP_DO || s->kind == CPP_SWITCH) {
         if (sweep(l, s->b)) changed = true;
         if (sweep(l, s->c)) changed = true;
+    } else if (s->kind == CPP_TRY || s->kind == CPP_CATCH) {
+        if (sweep(l, s->a)) changed = true;
+        if (sweep(l, s->b)) changed = true;
+        for (size_t i = 0; i < s->count; ++i)
+            if (sweep(l, s->items[i])) changed = true;
     } else if (s->kind == CPP_FOR && sweep(l, s->d)) changed = true;
     return changed;
 }
@@ -664,7 +705,11 @@ static void drop_remarks(cpp_lifter *l, cpp_node *s)
             else drop_remarks(l, s->items[i]);
             if (!s->items[i]) return;
         }
-    else if (s->kind >= CPP_IF && s->kind <= CPP_SWITCH) {
+    else if (s->kind == CPP_TRY || s->kind == CPP_CATCH) {
+        drop_remarks(l, s->a);
+        drop_remarks(l, s->b);
+        for (size_t i = 0; i < s->count; ++i) drop_remarks(l, s->items[i]);
+    } else if (s->kind >= CPP_IF && s->kind <= CPP_SWITCH) {
         drop_remarks(l, s->b);
         drop_remarks(l, s->c);
         drop_remarks(l, s->d);
@@ -708,6 +753,11 @@ static bool strip_returns(cpp_lifter *l, cpp_node *s, const cpp_name *self, bool
         for (size_t i = 0; i < s->count; ++i)
             if (!strip_returns(l, s->items[i], self, must)) return false;
         return true;
+    }
+    if (s->kind == CPP_TRY || s->kind == CPP_CATCH) {
+        for (size_t i = 0; i < s->count; ++i)
+            if (!strip_returns(l, s->items[i], self, must)) return false;
+        return strip_returns(l, s->a, self, must) && strip_returns(l, s->b, self, must);
     }
     return s->kind < CPP_IF || s->kind > CPP_SWITCH || (strip_returns(l, s->b, self, must) && strip_returns(l, s->c, self, must) && strip_returns(l, s->d, self, must));
 }
@@ -821,7 +871,7 @@ static bool take_life_apart(cpp_lifter *l, bool makes)
             if (call) {
                 xxdecompiler_cpp_known b;
                 xxdecompiler_cpp_role role;
-                cpp_class_use *of = class_of_function(l, call->a->name, &b, &role);
+                cpp_class_use *of = cpp_class_of_function(l, call->a->name, &b, &role);
                 const size_t skipped = l->p->x86_32 && call->count > 1 ? 2 : 1;
                 if (begun || stores || !of || role != XXDECOMPILER_CPP_ROLE_CONSTRUCTOR || of->index == CPP_NONE || !call->count || call->count != call->a->name->type->parameter_count) return false;
                 base = cpp_split(l, call->items[0], &offset);
@@ -878,7 +928,7 @@ static bool take_life_apart(cpp_lifter *l, bool makes)
             xxdecompiler_cpp_known n = {0};
             xxdecompiler_cpp_role role = XXDECOMPILER_CPP_ROLE_UNKNOWN;
             int64_t offset;
-            cpp_class_use *of = call ? class_of_function(l, call->a->name, &n, &role) : NULL;
+            cpp_class_use *of = call ? cpp_class_of_function(l, call->a->name, &n, &role) : NULL;
             if (!of || role != XXDECOMPILER_CPP_ROLE_DESTRUCTOR || of->index != k->bases[b].type || call->count != 1) return false;
             const cpp_node *base = cpp_split(l, call->items[0], &offset);
             if (base->kind != CPP_NAME || base->name != self || offset != k->bases[b].offset) return false;
@@ -914,14 +964,62 @@ static bool take_life_apart(cpp_lifter *l, bool makes)
 /* ---- The definition ------------------------------------------------------- */
 static bool pointer_sized(const cpp_lifter *l, const cpp_type *t) { return t && t->size == l->pointer && (t->kind == CPP_INTEGER || t->kind == CPP_POINTER); }
 static bool untouched(const cpp_name *v) { return !v->writes && !v->addressed; }
+static void find_returns(const cpp_lifter *l, const cpp_node *s, const cpp_name *first, unsigned *same, unsigned *other)
+{
+    int64_t offset = 0;
+    if (!s) return;
+    if (s->kind == CPP_RETURN) {
+        const cpp_node *base = s->a ? cpp_split(l, s->a, &offset) : NULL;
+        for (unsigned i = 0; base && !offset && i < 8 && base->kind == CPP_NAME && base->name != first && base->name->kind == CPP_LOCAL && base->name->set_to; ++i) base = cpp_split(l, base->name->set_to, &offset);
+        /* "return memcpy(result, ...)" gives it back, too: what such a call gives is not known. */
+        if (base && base->kind == CPP_CALL && base->count) {
+            int64_t more;
+            const cpp_node *to = cpp_split(l, base->items[0], &more);
+            if (to->kind == CPP_NAME && to->name == first && !more) base = to, offset = 0;
+        }
+        ++*(base && base->kind == CPP_NAME && base->name == first && !offset ? same : other);
+        return;
+    }
+    find_returns(l, s->b, first, same, other);
+    find_returns(l, s->c, first, same, other);
+    find_returns(l, s->d, first, same, other);
+    for (size_t i = 0; s->kind == CPP_BLOCK && i < s->count; ++i) find_returns(l, s->items[i], first, same, other);
+}
+/* Whether the first parameter may be the address of a large result, which the
+ * name does not state: such a function gives it back. */
+static bool gives_first(const cpp_lifter *l, const xxdecompiler_cpp_known *k)
+{
+    unsigned same = 0, other = 0;
+    if (!l->p->result_first || k->result_stated || l->first_parameter || !l->f->parameter_count) return false;
+    find_returns(l, l->f->body, l->f->parameters[0], &same, &other);
+    return same && !other;
+}
+/* The library's classes, where the C text has other parameters behind those of
+ * the name: what a register held by chance; or has less: what is not used. */
+static void type_library_parameters(cpp_lifter *l, const xxdecompiler_cpp_known *k)
+{
+    const size_t count = l->f->parameter_count - l->first_parameter;
+    if (!k->has_parameters || k->result_in_memory || k->parameter_count == count || (count > k->parameter_count && !l->p->itanium && !k->result_stated) || gives_first(l, k)) return;
+    for (size_t i = 0; i < k->parameter_count; ++i)
+        if (l->p->itanium && (k->parameters[i].letter == 'f' || k->parameters[i].letter == 'd')) return;
+    for (size_t i = 0; i < k->parameter_count && i < count; ++i) {
+        cpp_name *v = l->f->parameters[l->first_parameter + i];
+        const char *own = cpp_text(l->arena, "param_%u", (unsigned)(l->first_parameter + i + 1));
+        if (!own || strcmp(own, v->text) || v->of || !untouched(v) || !pointer_sized(l, v->type)) continue;
+        if ((v->of = cpp_library_named(l, k->parameters[i].class_name, k->parameters[i].brief)) != NULL) v->is_reference = k->parameters[i].is_reference;
+    }
+}
 static void type_parameters(cpp_lifter *l, const xxdecompiler_cpp_known *k)
 {
+    /* Where a `this` may stand first, or stands there without being written as one, the names' order says nothing. */
+    const bool in_order = l->first_parameter || k->role == XXDECOMPILER_CPP_ROLE_FREE || k->role == XXDECOMPILER_CPP_ROLE_STATIC;
+    if (in_order) type_library_parameters(l, k);
     if (!k->has_parameters || k->result_in_memory || k->parameter_count != l->f->parameter_count - l->first_parameter) return;
     for (size_t i = 0; i < k->parameter_count; ++i) {
         cpp_name *v = l->f->parameters[l->first_parameter + i];
         if (!k->parameters[i].class_name || v->of || !untouched(v) || !pointer_sized(l, v->type)) continue;
-        cpp_class_use *use = cpp_use_named(l, k->parameters[i].class_name);
-        if (!use || !use->exact) continue;
+        cpp_class_use *use = !in_order || gives_first(l, k) ? NULL : cpp_library_named(l, k->parameters[i].class_name, k->parameters[i].brief);
+        if (!use && ((use = cpp_use_named(l, k->parameters[i].class_name)) == NULL || !use->exact)) continue;
         v->of = use;
         v->is_reference = k->parameters[i].is_reference;
     }
@@ -1054,7 +1152,7 @@ static bool define(cpp_lifter *l)
         if ((this_proven || of_slot != CPP_NONE) && k.class_name && k.role <= XXDECOMPILER_CPP_ROLE_DESTRUCTOR) {
             const xxdecompiler_cpp_role role = this_proven ? k.role : XXDECOMPILER_CPP_ROLE_MEMBER;
             if (role != XXDECOMPILER_CPP_ROLE_MEMBER) of_slot = CPP_NONE;
-            if (part_only(l, l->f->name, cpp_use_named(l, k.class_name))) why = "it makes or destroys only the part of a derived object";
+            if (cpp_part_only(l, l->f->name, cpp_use_named(l, k.class_name))) why = "it makes or destroys only the part of a derived object";
             else if (!l->free_form && define_member(l, cpp_use_named(l, k.class_name), role, &k, of_slot, 0)) return true;
             else if (role != XXDECOMPILER_CPP_ROLE_MEMBER) why = "what the compiler adds to a constructor or destructor is not all there in the known form";
             else why = "its parameters do not match its name one by one";
@@ -1106,13 +1204,15 @@ bool cpp_lift(cpp_lifter *l)
     cpp_count_uses(l->f);
     l->values = NULL;
     l->lifted = 0;
-    l->initializer_count = l->note_count = 0;
+    l->initializer_count = 0;
     l->mentions = NULL;
     l->method = NULL;
     l->owner = NULL;
     l->writes_this = l->drop_result = l->uses_new = l->uses_typeinfo = false;
     l->defines = CPP_DEFINES_FREE;
+    if (!l->plain) cpp_library_start(l);
     if (!define(l)) return cpp_give_up(l, "its definition does not fit");
+    if (!l->plain) cpp_library_prove(l);
     if (!l->plain) {
         for (size_t i = 0; i < l->initializer_count; ++i) {
             cpp_node *c = l->initializers[i].call;

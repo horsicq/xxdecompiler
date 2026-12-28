@@ -26,7 +26,7 @@ static cpp_node *fit(cpp_function *f, cpp_node *x, const cpp_type *to)
         }
         if (cpp_is_pointer(from)) {
             if (from->kind != CPP_FUNCTION && cpp_same_type(from->to, to->to)) return x;
-            if (to->to->kind == CPP_VOID && from->to && from->to->kind != CPP_FUNCTION && !from->to->is_const && from->kind != CPP_FUNCTION) return x;
+            if (to->to->kind == CPP_VOID && from->to && from->to->kind != CPP_FUNCTION && !from->to->is_const && !from->to->is_volatile && from->kind != CPP_FUNCTION) return x;
         }
         return cpp_cast_to(f, to, x);
     }
@@ -147,9 +147,10 @@ static bool has_label(const cpp_node *s)
 {
     if (!s) return false;
     if (s->kind == CPP_LABEL || s->kind == CPP_CASE || s->kind == CPP_DEFAULT) return true;
-    if (s->kind == CPP_BLOCK)
+    if (s->kind == CPP_BLOCK || s->kind == CPP_TRY || s->kind == CPP_CATCH)
         for (size_t i = 0; i < s->count; ++i)
             if (has_label(s->items[i])) return true;
+    if (s->kind == CPP_TRY || s->kind == CPP_CATCH) return has_label(s->a) || has_label(s->b);
     return s->kind >= CPP_IF && s->kind <= CPP_SWITCH && (has_label(s->b) || has_label(s->c) || has_label(s->d));
 }
 /* C++ lets no jump pass a variable that starts with a value. */
@@ -181,6 +182,11 @@ static bool split_starts(cpp_lifter *l, cpp_node *s, bool top)
             if (!split_starts(l, x, false)) return false;
         }
         return true;
+    }
+    if (s->kind == CPP_TRY || s->kind == CPP_CATCH) {
+        for (size_t i = 0; i < s->count; ++i)
+            if (!split_starts(l, s->items[i], false)) return false;
+        return split_starts(l, s->a, false) && split_starts(l, s->b, false);
     }
     return s->kind < CPP_IF || s->kind > CPP_SWITCH || (split_starts(l, s->b, false) && split_starts(l, s->c, false) && split_starts(l, s->d, false));
 }
@@ -227,7 +233,7 @@ static bool print_type(xdc_buffer *o, const cpp_type *t, const char *name)
         } else break;
     }
     const char *base = !t ? "void" : t->kind == CPP_CLASS ? t->of->name : t->kind == CPP_BOOL ? "bool" : t->name;
-    if (good) good = xdc_printf(o, "%s%s%s%s", t && t->is_const ? "const " : "", base, inner.data && *inner.data && *inner.data != '[' ? " " : "", inner.data ? inner.data : "");
+    if (good) good = xdc_printf(o, "%s%s%s%s%s", t && t->is_const ? "const " : "", t && t->is_volatile ? "volatile " : "", base, inner.data && *inner.data && *inner.data != '[' ? " " : "", inner.data ? inner.data : "");
     xdc_buffer_free(&inner);
     return good;
 }
@@ -294,12 +300,42 @@ static bool list(cpp_lifter *l, xdc_buffer *o, const cpp_node *x)
  * does not know: where that does not fit, the text says so. */
 static bool const_this(const cpp_lifter *l, const cpp_node *x) { return x->kind == CPP_VERBATIM && !strcmp(x->text, "this") && l->defines == CPP_DEFINES_METHOD && l->method && l->method->is_const; }
 /* The object whose member is read, or whose const function is called. */
+/* "&e" of a reference: what stands before a "." instead, or NULL. */
+static const cpp_name *referred(const cpp_node *x) { return x->kind == CPP_UNARY && !strcmp(x->op, "&") && x->a->kind == CPP_NAME && x->a->name->is_reference ? x->a->name : NULL; }
 static bool read_object(cpp_lifter *l, xdc_buffer *o, const cpp_node *x)
 {
     if (const_this(l, x)) return xdc_append(o, "this");
     if (x->kind == CPP_NAMED_CAST && const_this(l, x->a) && x->type->to)
         return xdc_printf(o, "%s<const ", x->text) && print_type(o, x->type, "") && xdc_append(o, ">(this)");
     return expression(l, o, x, P_POSTFIX);
+}
+/* GCC and Clang have no _Interlocked functions outside <intrin.h>: their own ones stand in the text. */
+static const struct {
+    const char *name, *own;
+    char form; /* What follows the address: v the value, 1 the number, s value and order, c the comparand first. */
+} atomics[] = {{"_InterlockedExchangeAdd", "__sync_fetch_and_add", 'v'}, {"_InterlockedOr", "__sync_fetch_and_or", 'v'}, {"_InterlockedAnd", "__sync_fetch_and_and", 'v'},
+               {"_InterlockedXor", "__sync_fetch_and_xor", 'v'}, {"_InterlockedExchange", "__atomic_exchange_n", 's'}, {"_InterlockedCompareExchange", "__sync_val_compare_and_swap", 'c'},
+               {"_InterlockedIncrement", "__sync_add_and_fetch", '1'}, {"_InterlockedDecrement", "__sync_sub_and_fetch", '1'}};
+static int atomic_of(const cpp_lifter *l, const cpp_node *x)
+{
+    if (!l->p->itanium || x->a->kind != CPP_VERBATIM || !x->count || x->items[0]->kind != CPP_CAST) return -1;
+    for (size_t i = 0; i < sizeof(atomics) / sizeof(*atomics); ++i) {
+        const size_t n = strlen(atomics[i].name);
+        const char *rest = x->a->text + n;
+        if (!strncmp(x->a->text, atomics[i].name, n) && (!*rest || !strcmp(rest, "8") || !strcmp(rest, "16") || !strcmp(rest, "64")) && x->count == (atomics[i].form == '1' ? 1u : atomics[i].form == 'c' ? 3u : 2u)) return (int)i;
+    }
+    return -1;
+}
+static bool atomic(cpp_lifter *l, xdc_buffer *o, const cpp_node *x, int which)
+{
+    const char form = atomics[which].form;
+    const cpp_node *to = x->items[0];
+    const char *rest = x->a->text + strlen(atomics[which].name);
+    /* "long" may have 64 bits here. */
+    if (!xdc_printf(o, "%s((volatile int%s_t *)", atomics[which].own, *rest ? rest : "32") || !expression(l, o, to->a, P_UNARY) || !xdc_append(o, ", ")) return false;
+    if (form == '1') return xdc_append(o, "1)");
+    if (form == 'c') return expression(l, o, x->items[2], P_ASSIGN) && xdc_append(o, ", ") && expression(l, o, x->items[1], P_ASSIGN) && xdc_append(o, ")");
+    return expression(l, o, x->items[1], P_ASSIGN) && xdc_append(o, form == 's' ? ", __ATOMIC_SEQ_CST)" : ")");
 }
 static bool expression(cpp_lifter *l, xdc_buffer *o, const cpp_node *x, unsigned least)
 {
@@ -325,9 +361,14 @@ static bool expression(cpp_lifter *l, xdc_buffer *o, const cpp_node *x, unsigned
             break;
         case CPP_CALL:
             if (!l->p->itanium && x->a->kind == CPP_VERBATIM && !strcmp(x->a->text, "__builtin_unreachable")) return xdc_append(o, "__assume(0)");
+            if (atomic_of(l, x) >= 0) return atomic(l, o, x, atomic_of(l, x));
             good = expression(l, o, x->a, P_POSTFIX) && xdc_append(o, "(") && list(l, o, x) && xdc_append(o, ")"); break;
         case CPP_INDEX: good = expression(l, o, x->a, P_POSTFIX) && xdc_append(o, "[") && expression(l, o, x->b, 0) && xdc_append(o, "]"); break;
         case CPP_UNARY: {
+            if (referred(x) && x->a->name->is_constant && x->type && x->type->kind == CPP_POINTER) {
+                good = xdc_append(o, "(") && print_type(o, x->type, "") && xdc_append(o, ")&") && expression(l, o, x->a, P_UNARY);
+                break;
+            }
             const bool spaced = x->a->kind == CPP_UNARY && x->a->op[0] == x->op[0] && strchr("+-&", x->op[0]);
             const bool negative = x->op[0] == '-' && x->a->kind == CPP_NUMBER && x->a->text[0] == '-';
             good = xdc_append(o, x->op) && (!(spaced || negative) || xdc_append(o, " ")) && expression(l, o, x->a, P_UNARY);
@@ -353,7 +394,13 @@ static bool expression(cpp_lifter *l, xdc_buffer *o, const cpp_node *x, unsigned
             break;
         }
         case CPP_LIST: good = xdc_append(o, "{") && list(l, o, x) && xdc_append(o, "}"); break;
-        case CPP_FIELD: good = read_object(l, o, x->a) && xdc_printf(o, "->%s", x->text); break;
+        case CPP_FIELD:
+            if (x->a->kind == CPP_UNARY && !strcmp(x->a->op, "&") && x->a->type && x->a->type->to && x->a->type->to->kind == CPP_CLASS && x->a->type->to->of->library) {
+                good = expression(l, o, x->a->a, P_POSTFIX) && xdc_printf(o, ".%s", x->text); /* A reference. */
+                break;
+            }
+            good = referred(x->a) ? expression(l, o, x->a->a, P_POSTFIX) && xdc_printf(o, ".%s", x->text) : read_object(l, o, x->a) && xdc_printf(o, "->%s", x->text);
+            break;
         case CPP_METHOD:
             good = (!x->constant || *x->constant ? read_object(l, o, x->a) : expression(l, o, x->a, P_POSTFIX)) && xdc_append(o, "->") && (!x->of || xdc_printf(o, "%s::", x->of->name)) && xdc_append(o, x->text) && xdc_append(o, "(") && list(l, o, x) && xdc_append(o, ")");
             break;
@@ -408,6 +455,7 @@ static bool statement(cpp_lifter *l, xdc_buffer *o, const cpp_node *s, unsigned 
 #define E(x) expression(l, o, x, 0)
 #define A(t) xdc_append(o, t)
     if (s->kind == CPP_EMPTY) return true;
+    if (s->note && !(indent(o, depth) && A(s->note->text) && A("\n"))) return false;
     if (!indent(o, s->kind == CPP_LABEL || s->kind == CPP_CASE || s->kind == CPP_DEFAULT ? depth ? depth - 1 : 0 : depth)) return false;
     switch (s->kind) {
         case CPP_COMMENT: return A(s->text) && A("\n");
@@ -424,6 +472,20 @@ static bool statement(cpp_lifter *l, xdc_buffer *o, const cpp_node *s, unsigned 
         case CPP_SWITCH: return A("switch (") && E(s->a) && A(") ") && block(l, o, s->b, depth) && A("\n");
         case CPP_CASE: return A("case ") && E(s->a) && A(":\n");
         case CPP_DEFAULT: return A("default:\n");
+        case CPP_OBJECT:
+            /* "T x();" would declare a function. */
+            if (!xdc_printf(o, "%s %s", s->of->name, name_text(l, s->name->text))) return false;
+            return (!s->count || (A("(") && list(l, o, s) && A(")"))) && A("; /* destroyed at the end of its block */\n");
+        case CPP_THROW: return s->a ? A("throw ") && E(s->a) && A(";\n") : A("throw;\n");
+        case CPP_TRY:
+            if (!A("try ") || !block(l, o, s->a, depth)) return false;
+            for (size_t i = 0; i < s->count; ++i) {
+                const cpp_node *c = s->items[i];
+                const char *type = c->text ? c->text : "...";
+                const size_t n = strlen(type);
+                if (!xdc_printf(o, " catch (%s%s%s) ", type, c->name && type[n - 1] != '*' && type[n - 1] != '&' ? " " : "", c->name ? name_text(l, c->name->text) : "") || !block(l, o, c->b, depth)) return false;
+            }
+            return A("\n");
         case CPP_LABEL: return A(s->text) && A(":\n");
         case CPP_GOTO: return A("goto ") && A(s->text) && A(";\n");
         case CPP_BREAK: return A("break;\n");
@@ -445,7 +507,7 @@ static bool print_method(cpp_lifter *l, xdc_buffer *o, const cpp_class_use *use,
     if (plain && !print_type(o, m->result, "")) return false;
     if (!xdc_printf(o, "%s%s(", plain ? " " : m->role == XXDECOMPILER_CPP_ROLE_DESTRUCTOR ? "~" : "", plain ? m->name : use->last)) return false;
     if (m->parameter_count && !print_parameters(o, m->parameters, m->parameter_count, false)) return false;
-    if (!xdc_printf(o, ")%s; /* ", plain && m->is_const ? " const" : "")) return false;
+    if (!xdc_printf(o, ")%s%s; /* ", plain && m->is_const ? " const" : "", l->is_noexcept && m->defined && m->role != XXDECOMPILER_CPP_ROLE_DESTRUCTOR ? " noexcept" : "")) return false;
     if (m->slot != CPP_NONE && !xdc_printf(o, "virtual, place %u; ", (unsigned)m->slot)) return false;
     (void)l;
     return xdc_printf(o, "0x%llx%s%s */\n", (unsigned long long)m->address, m->said ? " " : "", m->said ? m->said : "");
@@ -520,7 +582,7 @@ static bool lay(cpp_lifter *l, cpp_class_use *use)
         const cpp_method *m = use->methods;
         while (m && !(m->role == XXDECOMPILER_CPP_ROLE_MEMBER && m->slot == i && m->name && !strcmp(m->name, s->name))) m = m->next;
         good = good && xdc_append(&o, "    virtual ") && print_type(&o, s->result, "") && xdc_printf(&o, " %s(", s->name) && (!s->parameter_count || print_parameters(&o, s->parameters, s->parameter_count, false)) &&
-               xdc_printf(&o, ")%s; /* place %u", s->is_const ? " const" : "", (unsigned)i);
+               xdc_printf(&o, ")%s%s; /* place %u", s->is_const ? " const" : "", l->is_noexcept && m && m->defined ? " noexcept" : "", (unsigned)i);
         if (good && address) good = xdc_printf(&o, ", 0x%llx", (unsigned long long)address);
         if (good && m && m->said) good = xdc_printf(&o, " %s", m->said);
         if (good && !s->used && !unknown_said) good = xdc_append(&o, "; what it takes and gives back is not known"), unknown_said = true;
@@ -667,11 +729,17 @@ void cpp_measure(cpp_lifter *l)
         }
     }
 }
+static bool in_use(const cpp_lifter *l, const cpp_class_use *use)
+{
+    const cpp_name *n = l->f->names;
+    while (n && n->of != use) n = n->next;
+    return n != NULL;
+}
 bool cpp_print_classes(cpp_lifter *l, xdc_buffer *out)
 {
     cpp_measure(l);
     for (cpp_class_use *use = l->uses; use; use = use->next)
-        if (use->complete && !print_class(l, out, use)) return false;
+        if (use->complete && (!use->library || in_use(l, use)) && !print_class(l, out, use)) return false;
     return true;
 }
 
@@ -682,7 +750,7 @@ static bool print_extern(cpp_lifter *l, xdc_buffer *o, const cpp_name *n)
     xdc_buffer name;
     xdc_buffer_init(&name, 65536);
     bool good = xdc_printf(&name, "%s%s%s(", t->convention ? t->convention : "", t->convention ? " " : "", name_text(l, n->text)) && print_parameters(&name, t->parameters, t->parameter_count, t->variadic) &&
-                xdc_append(&name, ")") && xdc_printf(o, "extern \"C\" %s", n->no_return ? "[[noreturn]] " : "") && print_type(o, t->to, name.data) && xdc_printf(o, ";%s%s\n", n->said ? " " : "", n->said ? n->said : "");
+                xdc_append(&name, ")") && xdc_printf(o, "extern \"C\" %s", n->no_return ? "[[noreturn]] " : "") && print_type(o, t->to, name.data) && xdc_append(o, n->throws ? " noexcept(false)" : "") && xdc_printf(o, ";%s%s\n", n->said ? " " : "", n->said ? n->said : "");
     xdc_buffer_free(&name);
     return good;
 }
@@ -706,8 +774,11 @@ static bool print_definition(cpp_lifter *l, xdc_buffer *o)
     if (l->defines == CPP_DEFINES_FREE) good = xdc_printf(&head, "%s%s%s(", f->type->convention ? f->type->convention : "", f->type->convention ? " " : "", name_text(l, l->defined_name));
     else good = xdc_printf(&head, "%s::%s%s(", l->owner->name, l->defines == CPP_DEFINES_DESTRUCTOR ? "~" : "", l->defines == CPP_DEFINES_METHOD ? l->method->name : l->owner->last);
     for (size_t i = l->first_parameter; good && i < f->parameter_count; ++i) good = (i == l->first_parameter || xdc_append(&head, ", ")) && print_type(&head, parameter_type(l, f->parameters[i]), name_text(l, f->parameters[i]->text));
-    if (good && l->defines == CPP_DEFINES_FREE && !f->parameter_count) good = xdc_append(&head, "void");
-    good = good && xdc_append(&head, ")") && (!l->method || !l->method->is_const || l->defines != CPP_DEFINES_METHOD || xdc_append(&head, " const"));
+    if (good && f->type->variadic) good = xdc_append(&head, f->parameter_count > l->first_parameter ? ", ..." : "...");
+    if (good && l->defines == CPP_DEFINES_FREE && !f->parameter_count && !f->type->variadic) good = xdc_append(&head, "void");
+    good = good && xdc_append(&head, ")") && (!l->method || !l->method->is_const || l->defines != CPP_DEFINES_METHOD || xdc_append(&head, " const")) && (!l->is_noexcept || xdc_append(&head, " noexcept"));
+    /* Visual C++ with /EHsc destroys nothing when an exception leaves a function with C linkage, unless that says that it throws. */
+    if (good && l->throws_out && !l->is_noexcept && l->defines == CPP_DEFINES_FREE && l->c_linkage) good = xdc_append(&head, " noexcept(false)");
     if (good && l->defines == CPP_DEFINES_FREE && l->c_linkage) good = xdc_append(o, "extern \"C\" ");
     good = good && (l->drop_result ? xdc_append(o, head.data) : print_type(o, f->type->to, head.data));
     xdc_buffer_free(&head);
@@ -734,11 +805,11 @@ bool cpp_print(cpp_lifter *l, xdc_buffer *out)
         const char *h = f->headers[i];
         good = !strcmp(h, "#include <stdbool.h>") || xdc_printf(out, "%s\n", h);
     }
-    good = good && (l->plain || xdc_append(out, "#include <stddef.h>\n")) && (!l->uses_new || xdc_append(out, "#include <new>\n")) && (!l->uses_typeinfo || xdc_append(out, "#include <typeinfo>\n")) &&
+    good = good && (l->plain || xdc_append(out, "#include <stddef.h>\n")) && (!l->uses_new || xdc_append(out, "#include <new>\n")) && (!l->uses_typeinfo || xdc_append(out, "#include <typeinfo>\n")) && (!l->uses_exception || xdc_append(out, "#include <exception>\n")) && (!l->uses_runtime || xdc_append(out, "#include <cxxabi.h>\n#include <typeinfo>\n")) &&
            (!l->uses_intrinsics || xdc_append(out, "#include <intrin.h>\n")) && (!l->helpers || xdc_append(out, "#include <string.h>\n")) && xdc_append(out, "\n");
     for (size_t i = 0; good && i < sizeof(helpers) / sizeof(*helpers); ++i)
         if (l->helpers >> i & 1) good = xdc_append(out, helpers[i].text);
-    good = good && (!l->helpers || xdc_append(out, "\n")) && cpp_print_classes(l, out);
+    good = good && (!l->helpers || xdc_append(out, "\n")) && (!l->enums || (xdc_append(out, l->enums) && xdc_append(out, "\n"))) && cpp_print_classes(l, out);
     /* Classes only pointed to. */
     for (size_t i = 0; good && i < f->parameter_count; ++i)
         if (f->parameters[i]->of) good = say_name(&s, f->parameters[i]->of);
@@ -757,7 +828,8 @@ bool cpp_print(cpp_lifter *l, xdc_buffer *out)
     }
     for (const cpp_mention *m = l->mentions; good && m; m = m->next)
         if (m->address) good = xdc_printf(out, "/* %s: 0x%llx */\n", m->text, (unsigned long long)m->address);
-    for (size_t i = 0; good && i < f->comment_count; ++i) good = xdc_printf(out, "%s\n", f->comments[i]);
+    for (size_t i = 0; good && i < f->comment_count; ++i)
+        if (!l->p->itanium || strncmp(f->comments[i], "/* _Interlocked", 15)) good = xdc_printf(out, "%s\n", f->comments[i]); /* There the own names of GCC and Clang stand in the text. */
     for (size_t i = 0; good && i < l->note_count; ++i) good = xdc_append(out, "/* ") && xdc_append(out, l->notes[i]) && xdc_append(out, " */\n");
     good = good && xdc_append_n(out, text.data ? text.data : "", text.size);
     xdc_buffer_free(&text);

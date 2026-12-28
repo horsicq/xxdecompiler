@@ -20,12 +20,14 @@ static bool attempt(cpp_lifter *l, uint64_t address, const char *c_text, int for
     if (!l->plain) {
         if (!cpp_read(&first, l->arena, c_text, l->pointer)) return cpp_give_up(l, "%s", first.problem);
         l->f = &first;
+        if (!cpp_put_tries(l)) return false;
         if (!cpp_lift(l)) return false;
         cpp_settle_fields(l);
         l->frozen = true;
     }
     if (!cpp_read(&second, l->arena, c_text, l->pointer)) return cpp_give_up(l, "%s", second.problem);
     l->f = &second;
+    if (!cpp_put_tries(l)) return false;
     if (!cpp_lift(l)) return false;
     if (form == PLAIN && reason && *reason) cpp_say(l, "Written as C: %s.", reason);
     if (!cpp_print(l, out)) return cpp_give_up(l, "it could not be printed");

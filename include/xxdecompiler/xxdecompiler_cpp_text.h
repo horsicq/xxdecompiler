@@ -41,6 +41,7 @@ typedef struct xxdecompiler_cpp_parameter {
     char letter;            /* As in xxdecompiler_prototypes.h; 0: no scalar, or one of unknown size. */
     const char *class_name; /* It is a pointer or a reference to this class, or NULL. */
     bool is_reference, is_const;
+    const char *brief; /* class_name without what the standard library adds by itself ("std::vector<int>"), or NULL. */
 } xxdecompiler_cpp_parameter;
 
 typedef struct xxdecompiler_cpp_known {
@@ -54,6 +55,9 @@ typedef struct xxdecompiler_cpp_known {
     const xxdecompiler_cpp_parameter *parameters; /* As written: without `this`. */
     size_t parameter_count;
     bool result_stated, result_in_memory; /* Only Microsoft's names state the result. */
+    const char *class_brief; /* class_name in short, as a parameter's `brief`. */
+    bool one_meaning; /* No other name of the same address contradicts these classes. */
+    bool imported;    /* It is in another file. */
 } xxdecompiler_cpp_known;
 
 typedef struct xxdecompiler_cpp_base {
@@ -70,6 +74,7 @@ typedef struct xxdecompiler_cpp_table {
 typedef struct xxdecompiler_cpp_class {
     const char *name;  /* As C++ writes it. */
     const char *key;   /* "struct" or "class" where it is stated, or NULL. */
+    const char *brief; /* The name in short, or NULL. */
     uint64_t type_info; /* The address of its type_info object. */
     const xxdecompiler_cpp_base *bases; /* The direct ones, by offset. */
     size_t base_count;
@@ -77,8 +82,19 @@ typedef struct xxdecompiler_cpp_class {
     size_t table_count;
 } xxdecompiler_cpp_class;
 
+/* Whose layout the classes of Microsoft's standard library have. */
+typedef enum xxdecompiler_cpp_microsoft { XXDECOMPILER_CPP_MICROSOFT_UNKNOWN = 0, XXDECOMPILER_CPP_MICROSOFT_RELEASE, XXDECOMPILER_CPP_MICROSOFT_DEBUG } xxdecompiler_cpp_microsoft;
+
+/* What is thrown. */
+typedef struct xxdecompiler_cpp_thrown {
+    const char *type; /* As a declaration has it. */
+    char scalar;      /* As in xxdecompiler_eh_handler: 'i', 'u', 'f', 'b', 'p', 'e'; 'c': a class. */
+    uint32_t size;
+} xxdecompiler_cpp_thrown;
+
 typedef struct xxdecompiler_cpp_program {
     bool itanium;          /* Whose C++ ABI: Itanium's or Microsoft's. */
+    bool windows;
     bool x86_32;           /* `this` in ECX, the callee removes the arguments. */
     bool returns_this;     /* Constructors and destructors return `this` (Apple ARM64; Microsoft: constructors always do). */
     bool partial;          /* Other classes exist that the program says nothing about. */
@@ -93,6 +109,20 @@ typedef struct xxdecompiler_cpp_program {
     /* The C text of the function at an address, or NULL. It lives as long as
      * the program. May be NULL itself: less is recognised then. */
     const char *(*body)(void *context, uint64_t address);
+    /* For the classes of the standard library; without these fewer are named.
+     * The C text of a function that may end in the library's own error, */
+    const char *(*library_body)(void *context, uint64_t address);
+    /* whether a function throws std::length_error (range: std::out_of_range), */
+    bool (*throws)(void *context, uint64_t address, const char *name, bool range);
+    const char *(*text_at)(void *context, uint64_t address); /* and a text of the program. */
+    xxdecompiler_cpp_microsoft microsoft_library;
+    bool result_first; /* The address of a large result is the first argument. */
+    /* The C text is that of code written without its handlers (xxdecompiler_eh_flat.h); else NULL. */
+    const struct xxdecompiler_eh_flat *flat;
+    /* What a throw with `info` throws: Itanium's type_info, or the pointer to
+     * one at that address (slot); Visual C++'s ThrowInfo, if the function at
+     * `callee` is the one that throws. May be NULL. */
+    bool (*thrown)(void *context, uint64_t callee, uint64_t info, bool slot, xxdecompiler_cpp_thrown *found);
 } xxdecompiler_cpp_program;
 
 /* The C++ text of the function at `address` whose C text is `c_text`. Not OK:

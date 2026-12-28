@@ -17,7 +17,7 @@ struct cpp_class_use;
 typedef struct cpp_type {
     cpp_type_kind kind;
     unsigned size; /* Bytes; 0 where it is not known. */
-    bool is_signed, is_const, reference;
+    bool is_signed, is_const, is_volatile, reference;
     const char *name;         /* Scalars and named types, as written. */
     const struct cpp_type *to; /* Pointee, element, result. */
     const char *convention;   /* FUNCTION: "__fastcall" or NULL. */
@@ -44,7 +44,13 @@ typedef struct cpp_name {
     struct cpp_class_use *of; /* It points at an object of this class, */
     int64_t delta;            /* this far behind its start. */
     bool is_this, is_reference;
+    bool is_constant; /* A reference to const, whose object the code treats as any other. */
+    bool throws;    /* A callee whose exceptions the text catches. */
     bool mentioned; /* Its declaration is needed. */
+    bool claimed;   /* `of` is a class of the standard library, by a proof other than its type. */
+    const struct cpp_node *set_to; /* The value of one that is set once. */
+    unsigned zeros; /* How often it is set to 0. */
+    bool early; /* It is set at the start of the function, where every parameter still has the caller's value. */
 } cpp_name;
 
 typedef enum cpp_node_kind {
@@ -58,7 +64,10 @@ typedef enum cpp_node_kind {
     CPP_TYPEID,      /* typeid(*a) */
     /* Statements. */
     CPP_DECLARE, CPP_EXPRESSION, CPP_IF, CPP_WHILE, CPP_DO, CPP_FOR, CPP_SWITCH, CPP_CASE, CPP_DEFAULT, CPP_LABEL, CPP_GOTO, CPP_BREAK, CPP_CONTINUE, CPP_RETURN, CPP_BLOCK, CPP_COMMENT,
-    CPP_EMPTY
+    CPP_EMPTY,
+    /* C++ only: a, then its catches (items: CATCH, text: the type or NULL, name: the variable or NULL, b). THROW a; without a: the same exception again. */
+    CPP_TRY, CPP_CATCH, CPP_THROW,
+    CPP_OBJECT /* of name(items); value: the constructor's address. Its scope is the rest of the block. */
 } cpp_node_kind;
 typedef struct cpp_node {
     cpp_node_kind kind;

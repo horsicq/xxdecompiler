@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
-#include "xxdecompiler_cpp_lift.h"
+#include "xxdecompiler_cpp_library.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -744,6 +744,10 @@ static cpp_class_use *field_owner(cpp_lifter *l, cpp_class_use *use, int64_t *of
 cpp_field *cpp_field_at(cpp_lifter *l, cpp_class_use *use, int64_t offset, const cpp_type *type, cpp_class_use **owner)
 {
     cpp_field **at, *f;
+    if (use->library) {
+        *owner = use;
+        return type ? cpp_library_field(use, offset, type) : NULL;
+    }
     if (!type || !type->size || type->size > 8 || offset < 0 || offset > 0xfffff || offset % type->size || (type->kind != CPP_INTEGER && type->kind != CPP_BOOL && type->kind != CPP_REAL && type->kind != CPP_POINTER))
         return NULL;
     if ((use = field_owner(l, use, &offset, type->size)) == NULL || (use->size && (uint64_t)offset + type->size > use->size)) return NULL;

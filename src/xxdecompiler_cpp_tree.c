@@ -37,7 +37,7 @@ static const struct scalar {
     {"int32_t", CPP_INTEGER, 4, true}, {"uint32_t", CPP_INTEGER, 4, false}, {"int64_t", CPP_INTEGER, 8, true}, {"uint64_t", CPP_INTEGER, 8, false},
     {"uintptr_t", CPP_INTEGER, 0, false}, {"intptr_t", CPP_INTEGER, 0, true}, {"size_t", CPP_INTEGER, 0, false}, {"ptrdiff_t", CPP_INTEGER, 0, true},
     {"int", CPP_INTEGER, 4, true}, {"unsigned int", CPP_INTEGER, 4, false}, {"unsigned", CPP_INTEGER, 4, false}, {"short", CPP_INTEGER, 2, true}, {"unsigned short", CPP_INTEGER, 2, false},
-    {"signed char", CPP_INTEGER, 1, true}, {"unsigned char", CPP_INTEGER, 1, false}, {"long long", CPP_INTEGER, 8, true}, {"unsigned long long", CPP_INTEGER, 8, false},
+    {"signed char", CPP_INTEGER, 1, true}, {"unsigned char", CPP_INTEGER, 1, false}, {"long long", CPP_INTEGER, 8, true}, {"long", CPP_INTEGER, 4, true}, {"unsigned long long", CPP_INTEGER, 8, false},
     {"float", CPP_REAL, 4, true}, {"double", CPP_REAL, 8, true}, {"long double", CPP_REAL, 16, true}, {"wchar_t", CPP_INTEGER, 2, false},
     {"va_list", CPP_NAMED, 0, false}, {"__int128", CPP_NAMED, 16, true}, {"unsigned __int128", CPP_NAMED, 16, false},
 };
@@ -78,7 +78,7 @@ const cpp_type *cpp_pointer_to(const cpp_function *f, const cpp_type *to)
 bool cpp_same_type(const cpp_type *a, const cpp_type *b)
 {
     if (a == b) return true;
-    if (!a || !b || a->kind != b->kind || a->is_const != b->is_const) return false;
+    if (!a || !b || a->kind != b->kind || a->is_const != b->is_const || a->is_volatile != b->is_volatile) return false;
     switch (a->kind) {
         case CPP_VOID:
         case CPP_BOOL: return true;
@@ -305,7 +305,7 @@ static bool at_type(const reader *r, size_t ahead)
 static const cpp_type *read_base(reader *r)
 {
     char spelled[64] = "";
-    bool is_const = false;
+    bool is_const = false, is_volatile = false;
     while (at_type(r, 0)) {
         const char *word = peek(r, 0)->text;
         ++r->at;
@@ -313,18 +313,22 @@ static const cpp_type *read_base(reader *r)
             is_const = true;
             continue;
         }
-        if (!strcmp(word, "volatile")) return fail(r, "%s", "a volatile type"), NULL;
+        if (!strcmp(word, "volatile")) {
+            is_volatile = true;
+            continue;
+        }
         if (strlen(spelled) + strlen(word) + 2 > sizeof(spelled)) return fail(r, "%s", "an unknown type"), NULL;
         if (spelled[0]) strcat(spelled, " ");
         strcat(spelled, word);
         if (strcmp(word, "unsigned") && strcmp(word, "signed") && strcmp(word, "long") && strcmp(word, "short")) break;
     }
-    const cpp_type *t = spelled[0] ? cpp_scalar(r->f, spelled) : NULL;
+    /* Only Microsoft's intrinsics take a "long", by address: 32 bits there. */
+    const cpp_type *t = spelled[0] && (is_volatile || strcmp(spelled, "long")) ? cpp_scalar(r->f, spelled) : NULL;
     if (!t) return fail(r, "the type \"%s\"", spelled[0] ? spelled : peek(r, 0)->text), NULL;
     while (take(r, "const")) is_const = true;
-    if (!is_const) return t;
+    if (!is_const && !is_volatile) return t;
     cpp_type *c = cpp_new(r->f->arena, sizeof(*c));
-    if (c) *c = *t, c->is_const = true;
+    if (c) *c = *t, c->is_const = is_const, c->is_volatile = is_volatile;
     return c;
 }
 static bool convention_word(const char *word) { return !strcmp(word, "__fastcall") || !strcmp(word, "__stdcall") || !strcmp(word, "__cdecl") || !strcmp(word, "__vectorcall"); }
@@ -922,6 +926,7 @@ static bool effect(const cpp_node *x, bool stores)
             return true;
         case CPP_METHOD:
         case CPP_NEW:
+        case CPP_OBJECT:
         case CPP_DELETE: return true;
         case CPP_ASSIGN:
             if (stores) return true;

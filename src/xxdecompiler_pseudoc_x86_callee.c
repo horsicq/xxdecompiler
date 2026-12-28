@@ -1245,6 +1245,39 @@ static bool floating_access(const cdisasm_instruction *d)
         default: return false;
     }
 }
+static bool word_there(const xdc_x86_image *image, uint64_t address, uint32_t *value)
+{
+    const uint64_t at = address - image->address;
+    if (address < image->address || at >= image->size || image->size - (size_t)at < 4) return false;
+    for (unsigned i = 0; image->valid && i < 4; i++)
+        if (!image->valid[(size_t)at + i]) return false;
+    const uint8_t *p = image->code + (size_t)at;
+    *value = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+    return true;
+}
+/* Visual C++'s _CxxThrowException in 32-bit code: it copies a record that
+ * begins with the code of its exceptions, or states that code itself. */
+static bool raises(const xdc_x86_image *image, uint64_t address)
+{
+    enum { CODE = 0xE06D7363 };
+    uint32_t v, there, flags;
+    for (uint64_t at = address; at < address + 0x60 && word_there(image, at, &v); at++)
+        if ((v == CODE && at > address && image->code[(size_t)(at - 1 - image->address)] == 0x68) || (!(v & 3) && word_there(image, v, &there) && there == CODE && word_there(image, v + 4, &flags) && flags == 1)) return true;
+    return false;
+}
+/* C++ puts an object it throws where a parameter was. Of the first parameter no
+ * variable arguments start (one before them has a name), so its address, on a
+ * way that goes straight to a throw, says nothing of them. */
+static bool only_thrown(const xdc_x86_image *image, const cdisasm_instruction *from)
+{
+    cdisasm_instruction d;
+    uint64_t at = from->address + from->opcode_size;
+    for (unsigned n = 0; n < 24; n++, at += d.opcode_size) {
+        if (!xdc_x86_decode_at(image, at, &d) || !d.opcode_size || d.name_id == CDISASM_X86_NAME_RET || d.name_id == CDISASM_X86_NAME_INT3 || (d.opcode_groups & CDISASM_GROUP_JUMP)) return false;
+        if (d.name_id == CDISASM_X86_NAME_CALL && d.operand_count == 1 && d.opcode[0].type == CDISASM_OPERAND_IMMEDIATE && raises(image, d.opcode[0].imm & UINT32_MAX)) return true;
+    }
+    return false;
+}
 static void incoming_slot(scan *s, const scan_state *state, const cdisasm_instruction *d, const cdisasm_opcode *o)
 {
     unsigned bits;
@@ -1274,6 +1307,7 @@ static void incoming_slot(scan *s, const scan_state *state, const cdisasm_instru
         s->home_address |= (unsigned char)(1u << (at / slot - 1));
         return;
     }
+    if ((o->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY) && s->image->mode == 32 && !s->image->sysv && at == first && only_thrown(s->image, d)) return;
     if ((o->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY) && at >= slot && at < first + 16 * slot) {
         s->out->frame_address = s->partial = true;
         if (!s->out->variable_slot || (at - first) / slot + 1 < s->out->variable_slot) s->out->variable_slot = at < first ? 1 : (unsigned)((at - first) / slot + 1);

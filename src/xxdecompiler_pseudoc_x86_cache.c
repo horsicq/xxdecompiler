@@ -50,6 +50,9 @@ struct xxdecompiler_code_cache {
     kept *scans; /* KEPT places, the last one of a place stays; `found` holds what each one found. */
     uint8_t *found;
     size_t found_size;
+    kept *contracts; /* The same for xdc_x86_keep_contract. */
+    uint8_t *agreed;
+    size_t agreed_size;
 };
 
 xxdecompiler_code_cache *xxdecompiler_code_cache_create(void)
@@ -72,6 +75,8 @@ void xxdecompiler_code_cache_free(xxdecompiler_code_cache *c)
     for (unsigned i = 0; i < ROOMS; i++) room_free(c->rooms + i);
     free(c->scans);
     free(c->found);
+    free(c->contracts);
+    free(c->agreed);
     free(c);
 }
 void xxdecompiler_code_cache_ends(xxdecompiler_code_cache *c, const uint64_t *ends, size_t count)
@@ -241,6 +246,34 @@ void xdc_x86_keep_scan(xdc_x86_cache *c, const uint8_t *code, const uint64_t key
     memcpy(c->scans[at].key, key, sizeof(c->scans[at].key));
     c->scans[at].round = contents(c);
     memcpy(c->found + at * size, found, size);
+}
+uint64_t xdc_x86_digest(uint64_t before, const void *data, size_t size) { return digest(before, (const uint8_t *)data, size); }
+bool xdc_x86_kept_contract(xdc_x86_cache *c, const uint8_t *code, const uint64_t key[4], void *out, size_t size)
+{
+    if (!c || !c->contracts || c->tables.code != code || c->agreed_size != size) return false;
+    const size_t at = kept_place(key);
+    if (c->contracts[at].round != contents(c) || memcmp(c->contracts[at].key, key, sizeof(c->contracts[at].key))) return false;
+    memcpy(out, c->agreed + at * size, size);
+    return true;
+}
+void xdc_x86_keep_contract(xdc_x86_cache *c, const uint8_t *code, const uint64_t key[4], const void *found, size_t size)
+{
+    if (!c || !code || c->tables.code != code) return;
+    if (!c->contracts) {
+        kept *const contracts = (kept *)calloc(KEPT, sizeof(*contracts));
+        uint8_t *const agreed = (uint8_t *)malloc(KEPT * size);
+        if (!contracts || !agreed) {
+            free(contracts);
+            free(agreed);
+            return;
+        }
+        c->contracts = contracts, c->agreed = agreed, c->agreed_size = size;
+    }
+    if (c->agreed_size != size) return;
+    const size_t at = kept_place(key);
+    memcpy(c->contracts[at].key, key, sizeof(c->contracts[at].key));
+    c->contracts[at].round = contents(c);
+    memcpy(c->agreed + at * size, found, size);
 }
 const xdc_x86_tables *xdc_x86_cached_tables(const xdc_x86_cache *c)
 {

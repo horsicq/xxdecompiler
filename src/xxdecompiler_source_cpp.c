@@ -110,6 +110,7 @@ typedef struct walk {
     xdc_x86_callee_contract own; /* x86 */
     bool takes_register; /* x86-32: the body reads ECX as it got it. */
     bool returns, other_result; /* x86: it returns; with something else in (R)AX than its first argument. */
+    uint64_t inputs;    /* inputs_of, 0: not made yet. */
     bool no_memory, gave_up, wrong; /* wrong: the stack does not come out even. */
 } walk;
 
@@ -935,6 +936,24 @@ static void run(walk *w, bool last, state *at_site)
 }
 /* ---- What virtual functions take ---- */
 static bool sites_of(const xxdecompiler_source_function *f, xdc_cpp_sites *out, unsigned depth);
+#if XXDECOMPILER_ENABLE_X86
+typedef struct kept_contract {
+    xdc_x86_callee_contract contract;
+    bool unknown;
+} kept_contract;
+/* All that contract_of goes by besides the image's bytes, the address and the depth. */
+static uint64_t inputs_of(walk *w)
+{
+    const xxdecompiler_source_function *const f = w->f;
+    if (w->inputs) return w->inputs;
+    const uint64_t plain[] = {(uint64_t)f->family, f->mode, (uint64_t)f->abi, (uint64_t)f->system, f->cplusplus, f->cplusplus_itanium, f->cplusplus_this_is_argument, f->image_address, f->image_size, w->windows, w->image.eax_free, w->image.sysv};
+    uint64_t h = xdc_x86_digest(1, plain, sizeof(plain));
+    h = xdc_x86_digest(h, f->virtual_functions, f->virtual_function_count * sizeof(*f->virtual_functions));
+    h = xdc_x86_digest(h, f->this_functions, f->this_function_count * sizeof(*f->this_functions));
+    h = xdc_x86_digest(h, f->import_slots, f->import_slot_count * sizeof(*f->import_slots));
+    return w->inputs = h ? h : 1;
+}
+#endif
 static bool contract_of(walk *w, uint64_t address, xdc_x86_callee_contract *c, bool *known, bool *unknown)
 {
     *known = address >= w->f->image_address && address - w->f->image_address < w->f->image_size;
@@ -943,6 +962,15 @@ static bool contract_of(walk *w, uint64_t address, xdc_x86_callee_contract *c, b
     if (w->a64 ? !xdc_arm64_callee_scan(&w->arm, address, c) : !xdc_x86_callee_scan(&w->image, address, c)) return false;
     if ((!c->path_lost && !c->jumps_on && !(w->x64 && !c->complete && c->open_gpr)) || w->depth >= DEPTH) return true;
     /* It ends in a virtual call itself, or hands on to one what it got (x64). */
+#if XXDECOMPILER_ENABLE_X86
+    kept_contract keep;
+    const uint64_t key[4] = {address, w->depth, w->x86 ? inputs_of(w) : 0, 0};
+    if (w->x86 && xdc_x86_kept_contract(w->f->code_cache, w->f->image_code, key, &keep, sizeof(keep))) {
+        *c = keep.contract;
+        if (unknown) *unknown = keep.unknown;
+        return true;
+    }
+#endif
     xdc_cpp_sites *inner = malloc(sizeof(*inner));
     xxdecompiler_source_function g = *w->f;
     const size_t at = (size_t)(address - w->f->image_address);
@@ -973,6 +1001,14 @@ static bool contract_of(walk *w, uint64_t address, xdc_x86_callee_contract *c, b
         }
         if (ok) *c = again;
     }
+#if XXDECOMPILER_ENABLE_X86
+    if (ok && w->x86) {
+        memset(&keep, 0, sizeof(keep));
+        keep.contract = *c;
+        keep.unknown = inner->problem != NULL;
+        xdc_x86_keep_contract(w->f->code_cache, w->f->image_code, key, &keep, sizeof(keep));
+    }
+#endif
     free(inner);
     return ok;
 }
@@ -1262,7 +1298,8 @@ static bool look(walk *w, site *t)
         const char *error = NULL;
         uint64_t returns[1] = {t->address};
         xdc_x86_leftovers left = {0};
-        if (!xdc_x64_call_site_registers(w->f->code, w->f->code_valid, w->f->code_size, w->f->address, returns, t->jump, t->address, gpr, xmm, &error, w->f->code_cache)) memset(gpr, 0, sizeof(gpr)), memset(xmm, 0, sizeof(xmm));
+        /* Not w->f->code_size: that can be the rest of the image, with room for an instruction at every byte of it. */
+        if (!xdc_x64_call_site_registers(w->f->code, w->f->code_valid, w->size, w->f->address, returns, t->jump, t->address, gpr, xmm, &error, w->f->code_cache)) memset(gpr, 0, sizeof(gpr)), memset(xmm, 0, sizeof(xmm));
         for (unsigned i = 0; i < (w->windows ? 4u : 8u); i++) t->floating[i] = (uint8_t)xmm[i]; /* Of use without the rest, too. */
         if (!xdc_x86_leftovers_at(&w->image, w->f->address, t->address, &left)) return false;
         if (!left.complete) return true;

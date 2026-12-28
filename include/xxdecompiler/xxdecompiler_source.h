@@ -64,7 +64,7 @@ enum {
 typedef struct xxdecompiler_source_inferred_callee {
     uint64_t address;
     size_t descriptor_index;
-    char name[32];
+    char name[128];
     bool used;
     xxdecompiler_source_inferred_signature signature;
 } xxdecompiler_source_inferred_callee;

@@ -339,10 +339,7 @@ static bool funclet_resumes(xxdecompiler_eh_handler *h, const xxdecompiler_eh_co
                 all = false;
                 break;
             }
-            if (w.mark[next - w.base] & 1) {
-                all = all && !known; /* Joined with a value: it is lost there. */
-                break;
-            }
+            if ((w.mark[next - w.base] & 1) && !known) break; /* With a value the common end is read again. */
             w.mark[next - w.base] |= 1;
             at = next;
         }
@@ -485,7 +482,7 @@ static int by_range(const void *a, const void *b)
 static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code *code)
 {
     walker w;
-    bool memory = true, known = true;
+    bool memory = true, known = true, open = false;
     if (eh->address < code->address || eh->address - code->address >= code->size) return true;
     if (!open_walker(&w, code, eh->address)) return false;
     seen *at_place = (seen *)calloc(w.size + 1, sizeof(*at_place));
@@ -523,7 +520,7 @@ static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code 
             known = false;
             continue;
         }
-        if (s.flow == FLOW_CALL && now.is == 2) known = false;
+        if (s.flow == FLOW_CALL && now.is == 2) open = true;
         if (s.state_write) {
             if (!s.state_known) known = false;
             else if (s.state_bytes == 4) next = (seen){s.state, 1, 0};
@@ -557,7 +554,8 @@ static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code 
     }
     if (memory && count) qsort(eh->ranges, count, sizeof(*eh->ranges), by_range);
     eh->range_count = memory ? count : 0;
-    eh->ranges_known = memory && known;
+    eh->ranges_known = memory && known && !open;
+    eh->calls_unknown = memory && known && open;
     free(at_place);
     close_walker(&w);
     return memory;
@@ -737,7 +735,7 @@ static bool is_prolog3(const xxdecompiler_eh_code *c, uint64_t at)
     static const char *const start = "5064ff35000000008d44240c2b64240c53565789288be8a1........33c550";
     if (!same(c, at, start)) return false;
     at += strlen(start) / 2;
-    if (same(c, at, "8945f0")) at += 3;
+    if (same(c, at, "8945f0") || same(c, at, "8965f0")) at += 3; /* ..._GS, ..._catch */
     return same(c, at, "ff75fcc745fcffffffff8d45f464a300000000c3");
 }
 static bool is_epilog3(const xxdecompiler_eh_code *c, uint64_t at)
@@ -960,7 +958,7 @@ static bool write_restore(editor *e, uint64_t at, bool framed, int32_t depth)
     }
     return true;
 }
-size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begin, uint64_t end, xxdecompiler_eh_spare *spares, size_t spare_count, xxdecompiler_eh_edit *edits, size_t room)
+size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begin, uint64_t end, xxdecompiler_eh_spare *spares, size_t spare_count, xxdecompiler_eh_edit *edits, size_t room, const uint64_t *more, size_t more_count, uint32_t *depth)
 {
     editor e = {code, edits, 0, room};
     walker w;
@@ -971,6 +969,7 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
     unsigned saved = 0;
     int32_t *depths = NULL; /* For __EH_epilog3: of the stack before each instruction. */
     uint8_t *targets = NULL; /* And where jumps lead. */
+    int32_t below = NO_DEPTH; /* ESP under EBP, for `depth`. */
     if (code->mode != 32 || code->arm || begin < code->address || end <= begin || end - code->address > code->size) return 0;
     if (end - begin > WINDOW) end = begin + WINDOW;
     if (!open_walker(&w, code, begin)) return SIZE_MAX;
@@ -978,7 +977,19 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
         memset(w.mark, 0, w.size);
         w.steps = 0;
         (void)add_work(&w, begin, 1, &memory);
-        while (ok && memory && w.work_count && e.count != SIZE_MAX) {
+        for (size_t i = 0; round && i < more_count; i++)
+            if (more[i] >= begin && more[i] < end) (void)add_work(&w, more[i], 1, &memory);
+        bool rest = !round && more_count; /* The others once the prologue is known. */
+        while (ok && memory && (w.work_count || rest) && e.count != SIZE_MAX) {
+            if (!w.work_count) {
+                rest = false;
+                for (size_t i = 0; i < more_count; i++) {
+                    if (more[i] < begin || more[i] >= end) continue;
+                    if (depths && depths[more[i] - begin] == NO_DEPTH + 1) depths[more[i] - begin] = 0;
+                    (void)add_work(&w, more[i], 1, &memory);
+                }
+                continue;
+            }
             const uint64_t at = w.work[--w.work_count];
             step s;
             if (at < begin || at >= end) continue; /* A jump to another function. */
@@ -990,10 +1001,13 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
                 state_other = state_other || s.state_other || (s.state_write && !s.state_known);
                 saved |= changes(code, at);
                 if (same(code, at, "508d45f464a300000000")) cookie = framed = true, cookie_at = cookie_depth(code, begin, at);
+                else if (depth && below == NO_DEPTH && same(code, at, "64a300000000")) below = cookie_depth(code, begin, at);
                 else if (same(code, at, "508d4424..64a300000000") || same(code, at, "508d8424........64a300000000")) cookie = true;
             }
+            else if (depth && same(code, at, "8965f0")) change(&e, at, 3, NULL, 0); /* For the runtime, which goes on with it. */
             else if (same(code, at, "64a100000000")) change(&e, at, 6, (const uint8_t[]){0xb8, 0, 0, 0, 0}, 5);
             else if (same(code, at, "64ff3500000000")) change(&e, at, 7, (const uint8_t[]){0x6a, 0}, 2);
+            else if (depth && same(code, at, "508d45f464a300000000")) change(&e, at, 4, (const uint8_t[]){0x8d, 0x64, 0x24, 0xfc}, 4); /* LEA ESP,[ESP-4]: no push, so that nobody takes it for an argument. */
             else if (same(code, at, "508d45f464a300000000")) change(&e, at, 4, (const uint8_t[]){0x6a, 0}, 2); /* The cookie, for the handler alone, and the record's address. */
             else if (same(code, at, "64a300000000")) change(&e, at, 6, NULL, 0), linked = true;
             else if ((same(code, at, "6489..00000000") || same(code, at, "648b..00000000")) && (word_at(code, at) >> 16 & 0xc7) == 5) {
@@ -1006,7 +1020,10 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
             if (s.flow == FLOW_CALL && s.has_target && is_prolog3(code, s.target)) {
                 helped = linked = true;
                 ok = prolog3_locals(code, begin, at, &locals);
-                if (ok && round) write_prolog3(&e, begin, at, locals, saved);
+                if (ok && round) {
+                    write_prolog3(&e, begin, at, locals, saved);
+                    below = (int32_t)(locals + 12 + 4 * ((saved & 1) + (saved >> 1 & 1) + (saved >> 2 & 1)));
+                }
                 if (ok && !depths) {
                     depths = (int32_t *)malloc((size_t)(end - begin) * sizeof(*depths));
                     targets = (uint8_t *)calloc((size_t)(end - begin), 1);
@@ -1019,13 +1036,13 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
                 ok = helped && depths && read_step(code, at + 5, &r) && r.flow == FLOW_RETURN && at + 5 + r.size <= end && (r.size == 1 || r.size == 3);
                 if (ok && round) {
                     const uint8_t *const back = code->data + (size_t)(at + 5 - code->address);
-                    const int32_t depth = depths[at - begin] == NO_DEPTH + 1 ? NO_DEPTH : depths[at - begin];
+                    const int32_t height = depths[at - begin] == NO_DEPTH + 1 ? NO_DEPTH : depths[at - begin];
                     unsigned clear = 0;
                     /* POP ECX, before a place no jump leads to. */
                     while (clear < 8 && at - clear > begin + 12 && !targets[at - clear - begin] && code->data[(size_t)(at - clear - 1 - code->address)] == 0x59 && depths[at - clear - 1 - begin] != NO_DEPTH + 1) clear++;
                     /* Behind a call through a pointer they are all that says how many arguments it has. */
                     if (clear && !same(code, at - clear - 5, "e8")) clear = 0;
-                    ok = write_epilog3(&e, at, begin, locals, saved, depth, clear, r.size == 3 ? back[1] | (unsigned)back[2] << 8 : 0, spares, spare_count);
+                    ok = write_epilog3(&e, at, begin, locals, saved, height, clear, r.size == 3 ? back[1] | (unsigned)back[2] << 8 : 0, spares, spare_count);
                 }
                 continue;
             }
@@ -1062,6 +1079,7 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
     close_walker(&w);
     free(depths);
     free(targets);
+    if (depth) *depth = below == NO_DEPTH ? 0 : (uint32_t)below, ok = ok && below != NO_DEPTH && below >= 0;
     if (memory && ok && linked && e.count != SIZE_MAX) {
         for (size_t i = 0; i < spare_count; i++) spares[i].kept = spares[i].used;
         return e.count;
@@ -1070,9 +1088,9 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
     return !memory || e.count == SIZE_MAX ? SIZE_MAX : 0;
 }
 #else
-size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begin, uint64_t end, xxdecompiler_eh_spare *spares, size_t spare_count, xxdecompiler_eh_edit *edits, size_t room)
+size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begin, uint64_t end, xxdecompiler_eh_spare *spares, size_t spare_count, xxdecompiler_eh_edit *edits, size_t room, const uint64_t *more, size_t more_count, uint32_t *depth)
 {
-    (void)code, (void)begin, (void)end, (void)spares, (void)spare_count, (void)edits, (void)room;
+    (void)code, (void)begin, (void)end, (void)spares, (void)spare_count, (void)edits, (void)room, (void)more, (void)more_count, (void)depth;
     return 0;
 }
 #endif

@@ -364,7 +364,7 @@ typedef struct use_state {
     bool is_float;
 } use_state;
 /* Widest observation of the call result on paths before its overwrite. */
-static void result_uses(const call_scan *s, size_t start, unsigned caller_bits, bool caller_float, unsigned char *seen, use_state *use, unsigned depth)
+static void result_uses(const call_scan *s, size_t start, unsigned caller_bits, bool caller_float, unsigned char *seen, use_state *use, unsigned depth, bool xmm_gone)
 {
     size_t off = start;
     for (unsigned steps = 0; steps < 4096 && depth < 64; steps++) {
@@ -380,6 +380,11 @@ static void result_uses(const call_scan *s, size_t start, unsigned caller_bits, 
         bool written = false, xmm_written = false;
         bool zero_idiom = (d->name_id == CDISASM_X86_NAME_XOR || d->name_id == CDISASM_X86_NAME_SUB) && d->operand_count == 2 &&
                           d->opcode[0].type == CDISASM_OPERAND_REGISTER && d->opcode[1].type == CDISASM_OPERAND_REGISTER && d->opcode[0].reg == d->opcode[1].reg;
+        /* GCC clears XMM0 before it converts EAX into it: no read of it, and EAX is still to come. */
+        const bool cleared = (d->name_id == CDISASM_X86_NAME_PXOR || d->name_id == CDISASM_X86_NAME_XORPS || d->name_id == CDISASM_X86_NAME_XORPD) && d->operand_count == 2 &&
+                             d->opcode[0].type == CDISASM_OPERAND_REGISTER && d->opcode[1].type == CDISASM_OPERAND_REGISTER && d->opcode[0].reg == d->opcode[1].reg;
+        const bool converted = (d->name_id == CDISASM_X86_NAME_CVTSI2SD || d->name_id == CDISASM_X86_NAME_CVTSI2SS) && d->operand_count == 2 && d->opcode[0].type == CDISASM_OPERAND_REGISTER;
+        if ((cleared || converted) && xmm(d->opcode[0].reg) == 0) xmm_gone = true;
         for (unsigned i = 0; i < d->operand_count; i++) {
             const cdisasm_opcode *o = d->opcode + i;
             unsigned bits, shift;
@@ -393,7 +398,7 @@ static void result_uses(const call_scan *s, size_t start, unsigned caller_bits, 
                 if ((o->access & CDISASM_OPERAND_ACCESS_READ) && !zero_idiom && bits + shift > use->bits) use->bits = bits + shift;
                 if ((o->access & CDISASM_OPERAND_ACCESS_WRITE) && bits >= (s->mode == 16 ? 16u : 32u) && !shift) written = true;
             }
-            if (xmm(o->reg) == 0) {
+            if (xmm(o->reg) == 0 && !xmm_gone) {
                 if ((o->access & CDISASM_OPERAND_ACCESS_READ) && !zero_idiom) {
                     unsigned width = scalar_float_bits(d->name_id);
                     use->is_float = true;
@@ -404,7 +409,7 @@ static void result_uses(const call_scan *s, size_t start, unsigned caller_bits, 
         }
         if (written || xmm_written || d->name_id == CDISASM_X86_NAME_CALL) return;
         if (d->name_id == CDISASM_X86_NAME_RET) {
-            if (caller_bits && caller_bits > use->bits) {
+            if (caller_bits && caller_bits > use->bits && !(caller_float && xmm_gone)) {
                 use->bits = caller_bits;
                 use->is_float = caller_float;
             }
@@ -421,7 +426,7 @@ static void result_uses(const call_scan *s, size_t start, unsigned caller_bits, 
                 off = next;
                 continue;
             }
-            result_uses(s, next, caller_bits, caller_float, seen, use, depth + 1);
+            result_uses(s, next, caller_bits, caller_float, seen, use, depth + 1, xmm_gone);
         }
         off += d->opcode_size;
     }
@@ -622,7 +627,7 @@ bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid
         if (call_return_site(&s, address + off)) {
             use.bits = caller_return_bits;
             use.is_float = caller_return_float;
-        } else result_uses(&s, off + d->opcode_size, caller_return_bits, caller_return_float, seen, &use, 0);
+        } else result_uses(&s, off + d->opcode_size, caller_return_bits, caller_return_float, seen, &use, 0, false);
         if (use.bits > out->return_bits) {
             out->return_bits = use.bits;
             out->return_float = use.is_float;
@@ -776,7 +781,7 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
         use_state use = {0, false};
         memset(seen, 0, code_size);
         if (call_return_site(&s, address + off)) use.bits = caller_return_bits;
-        else result_uses(&s, off + d->opcode_size, caller_return_bits, false, seen, &use, 0);
+        else result_uses(&s, off + d->opcode_size, caller_return_bits, false, seen, &use, 0, false);
         if (use.bits > out->return_bits) out->return_bits = use.bits;
         out->sites++;
     }
