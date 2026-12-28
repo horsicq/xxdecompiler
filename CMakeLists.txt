@@ -11,10 +11,10 @@ option(XXDECOMPILER_ENABLE_JAVA "Build JVM to Java backend" ${_xxdc_top_level})
 option(XXDECOMPILER_ENABLE_PYTHON "Build CPython to Python backend" ${_xxdc_top_level})
 option(XXDECOMPILER_ENABLE_SCRIPTS "Build VB/Lua/LuaJIT/NSIS/PascalScript/Ruby/AVM2 backends" ${_xxdc_top_level})
 option(XXDECOMPILER_ENABLE_MACHINES "Build WASM/eBPF/EVM/EBC backends" ${_xxdc_top_level})
-option(XXDECOMPILER_ENABLE_X86 "Build x86 opcode to pseudo-C backend" ${_xxdc_top_level})
-option(XXDECOMPILER_ENABLE_ARM "Build ARM opcode to pseudo-C backend" ${_xxdc_top_level})
+option(XXDECOMPILER_ENABLE_X86 "Build x86 opcode to pseudo-C backend (requires XXDECOMPILER_ENABLE_ARM)" ${_xxdc_top_level})
+option(XXDECOMPILER_ENABLE_ARM "Build ARM opcode to pseudo-C backend (requires XXDECOMPILER_ENABLE_X86)" ${_xxdc_top_level})
 option(XXDECOMPILER_BUILD_CLI "Build the multi-family console tool" ${_xxdc_top_level})
-# docs/ and tests/ are not part of the published GitHub tree.
+# Enable tests by default only for standalone builds that include the test framework.
 set(_xxdc_tests_default OFF)
 if(_xxdc_top_level AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_framework.c")
     set(_xxdc_tests_default ON)
@@ -31,15 +31,29 @@ if(NOT XXDECOMPILER_ENABLE_DEX AND NOT XXDECOMPILER_ENABLE_DOTNET AND NOT XXDECO
     AND NOT XXDECOMPILER_ENABLE_X86 AND NOT XXDECOMPILER_ENABLE_ARM)
     message(FATAL_ERROR "Enable at least one decompiler backend")
 endif()
+# The native source API uses helpers from both backends. Bytecode builds need neither.
+if(XXDECOMPILER_ENABLE_X86 AND NOT XXDECOMPILER_ENABLE_ARM)
+    message(FATAL_ERROR "XXDECOMPILER_ENABLE_X86 requires XXDECOMPILER_ENABLE_ARM=ON")
+elseif(XXDECOMPILER_ENABLE_ARM AND NOT XXDECOMPILER_ENABLE_X86)
+    message(FATAL_ERROR "XXDECOMPILER_ENABLE_ARM requires XXDECOMPILER_ENABLE_X86=ON")
+endif()
 if(NOT TARGET xxfclib::xxfclib)
-    if((XXDECOMPILER_ENABLE_DEX AND XXDECOMPILER_ENABLE_DOTNET) OR
-        XXDECOMPILER_ENABLE_JAVA OR XXDECOMPILER_ENABLE_PYTHON OR XXDECOMPILER_ENABLE_SCRIPTS OR XXDECOMPILER_ENABLE_MACHINES
-        OR XXDECOMPILER_ENABLE_X86 OR XXDECOMPILER_ENABLE_ARM)
-        set(XXFC_BUILD_PROFILE bytecode CACHE STRING "" FORCE)
-    elseif(XXDECOMPILER_ENABLE_DEX)
-        set(XXFC_BUILD_PROFILE apk_emul CACHE STRING "" FORCE)
-    else()
-        set(XXFC_BUILD_PROFILE dotnet_emul CACHE STRING "" FORCE)
+    # Keep dependency defaults local to this directory. The parent may
+    # already have selected a profile through a normal or cache variable.
+    if(NOT DEFINED XXFC_BUILD_PROFILE)
+        if((XXDECOMPILER_ENABLE_DEX AND XXDECOMPILER_ENABLE_DOTNET) OR
+            XXDECOMPILER_ENABLE_JAVA OR XXDECOMPILER_ENABLE_PYTHON OR XXDECOMPILER_ENABLE_SCRIPTS OR XXDECOMPILER_ENABLE_MACHINES
+            OR XXDECOMPILER_ENABLE_X86 OR XXDECOMPILER_ENABLE_ARM)
+            set(XXFC_BUILD_PROFILE bytecode)
+        elseif(XXDECOMPILER_ENABLE_DEX)
+            set(XXFC_BUILD_PROFILE apk_emul)
+        else()
+            set(XXFC_BUILD_PROFILE dotnet_emul)
+        endif()
+    endif()
+    # The full profile adds cdisasm first. Its default build only includes x86.
+    if(XXFC_BUILD_PROFILE STREQUAL "full" AND XXDECOMPILER_ENABLE_ARM AND NOT DEFINED XXFC_CDISASM_ENABLE_ARM)
+        set(XXFC_CDISASM_ENABLE_ARM ON)
     endif()
     set(BUILD_SHARED_LIBS OFF)
     add_subdirectory("${XXDECOMPILER_XXFCLIB_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/xxfclib")
@@ -91,9 +105,15 @@ if(NOT TARGET xxbyte::xxbyte)
         # The shared bytecode naming/validation API needs one decoder compiled.
         set(XXBYTE_FAMILIES DOTNET)
     endif()
-    set(XXBYTE_BUILD_CLI OFF CACHE BOOL "" FORCE)
-    set(XXBYTE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
-    set(XXBYTE_INSTALL ${XXDECOMPILER_INSTALL} CACHE BOOL "" FORCE)
+    if(NOT DEFINED XXBYTE_BUILD_CLI)
+        set(XXBYTE_BUILD_CLI OFF)
+    endif()
+    if(NOT DEFINED XXBYTE_BUILD_TESTS)
+        set(XXBYTE_BUILD_TESTS OFF)
+    endif()
+    if(NOT DEFINED XXBYTE_INSTALL)
+        set(XXBYTE_INSTALL ${XXDECOMPILER_INSTALL})
+    endif()
     add_subdirectory("${XXDECOMPILER_XXBYTE_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/_deps/xxbyte")
 endif()
 add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/xxdecompiler_input.c src/xxdecompiler_pseudoc.c src/xxdecompiler_source.c src/xxdecompiler_source_cpp.c src/xxdecompiler_eh.c src/xxdecompiler_eh_flat.c src/xxdecompiler_assembly.c src/xxdecompiler_prototypes.c src/xxdecompiler_call_arguments.c src/xxdecompiler_format_wrapper.c src/xxdecompiler_variadic_body.c
@@ -116,7 +136,6 @@ add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/x
     src/xxdecompiler_pseudoc_parameter_coalesce.c
     src/xxdecompiler_pseudoc_jumptable.c
     src/xxdecompiler_pseudoc_intrinsic.c
-    src/xxdecompiler_pseudoc_x86_handler.c
     src/xxdecompiler_pseudoc_names.c
     src/xxdecompiler_pseudoc_memory.c
     src/xxdecompiler_pseudoc_stack.c
@@ -135,6 +154,7 @@ add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/x
 add_library(xxdecompiler::xxdecompiler ALIAS xxdecompiler)
 if(XXDECOMPILER_ENABLE_X86)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_x86.c src/xxdecompiler_pseudoc_x64.c src/xxdecompiler_pseudoc_x64_calls.c src/xxdecompiler_pseudoc_x86_callee.c src/xxdecompiler_pseudoc_x86_watcom.c src/xxdecompiler_pseudoc_x86_real.c
+        src/xxdecompiler_pseudoc_x86_handler.c
         src/xxdecompiler_pseudoc_m68k.c src/xxdecompiler_source_m68k.c src/xxdecompiler_pseudoc_i8080.c src/xxdecompiler_source_i8080.c
         src/xxdecompiler_pseudoc_avr.c src/xxdecompiler_source_avr.c
         src/xxdecompiler_pseudoc_z80sdcc.c src/xxdecompiler_source_z80sdcc.c
@@ -368,6 +388,25 @@ if(XXDECOMPILER_BUILD_TESTS)
         message(FATAL_ERROR "XXDECOMPILER_BUILD_TESTS is ON but tests/ is absent from this checkout")
     endif()
     include(CTest)
+    if(_xxdc_top_level AND NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME xxdecompiler_embedded_defaults COMMAND "${CMAKE_CTEST_COMMAND}"
+            --build-and-test "${CMAKE_CURRENT_SOURCE_DIR}/tests/embedded" "${CMAKE_CURRENT_BINARY_DIR}/embedded"
+            --build-generator "${CMAKE_GENERATOR}" --build-config "$<CONFIG>"
+            --build-generator-platform "${CMAKE_GENERATOR_PLATFORM}" --build-generator-toolset "${CMAKE_GENERATOR_TOOLSET}"
+            --build-noclean --build-options "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCMAKE_AR=${CMAKE_AR}"
+            --test-command app)
+        function(_xxdc_test_native_requirement enabled missing)
+            set(test_name xxdecompiler_requires_${missing})
+            add_test(NAME ${test_name} COMMAND "${CMAKE_COMMAND}"
+                -S "${CMAKE_CURRENT_SOURCE_DIR}" -B "${CMAKE_CURRENT_BINARY_DIR}/${test_name}"
+                -G "${CMAKE_GENERATOR}" "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}"
+                -DXXDECOMPILER_BUILD_TESTS=OFF -DXXDECOMPILER_ENABLE_${enabled}=ON -DXXDECOMPILER_ENABLE_${missing}=OFF)
+            set_tests_properties(${test_name} PROPERTIES PASS_REGULAR_EXPRESSION
+                "CMake Error.*XXDECOMPILER_ENABLE_${enabled} requires XXDECOMPILER_ENABLE_${missing}=ON")
+        endfunction()
+        _xxdc_test_native_requirement(X86 ARM)
+        _xxdc_test_native_requirement(ARM X86)
+    endif()
     if(XXDECOMPILER_ENABLE_PYTHON)
         add_executable(xxdecompiler_python_legacy_driver tests/python_legacy_driver.c)
         target_link_libraries(xxdecompiler_python_legacy_driver PRIVATE xxdecompiler::xxdecompiler)
@@ -418,7 +457,9 @@ if(XXDECOMPILER_BUILD_TESTS)
         add_test(NAME xxdecompiler_native COMMAND xxdecompiler_native_tests)
     endif()
     if(XXDECOMPILER_BUILD_CLI)
-        add_test(NAME xxdecompiler_families COMMAND xxdecompile --families)
+        add_test(NAME xxdecompiler_families COMMAND "${CMAKE_COMMAND}"
+            "-DXXDECOMPILE=$<TARGET_FILE:xxdecompile>" "-DNATIVE=${XXDECOMPILER_ENABLE_X86}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_families.cmake")
         if(XXDECOMPILER_ENABLE_DOTNET)
             add_test(NAME xxdecompiler_cli_syntax COMMAND "${CMAKE_COMMAND}"
                 "-DXXDECOMPILE=$<TARGET_FILE:xxdecompile>"
@@ -580,7 +621,13 @@ if(XXDECOMPILER_INSTALL)
 install(TARGETS xxdecompiler ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/xxdecompiler DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(FILES README.md LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/xxdecompiler)
-install(FILES docs/BUILD.md docs/python.md DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/xxdecompiler/docs OPTIONAL)
+foreach(_doc IN ITEMS docs/BUILD.md docs/python.md)
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_doc}")
+        install(FILES "${_doc}" DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/xxdecompiler/docs)
+    else()
+        message(STATUS "xxdecompiler: skipping optional document ${_doc} (file missing)")
+    endif()
+endforeach()
 include(CMakePackageConfigHelpers)
 set(XXDECOMPILER_CONFIG_DEX 0)
 set(XXDECOMPILER_CONFIG_DOTNET 0)
@@ -611,6 +658,10 @@ endif()
 
 option(XXDECOMPILER_BUILD_PRIVATE_TESTS "Build private fixture and native source tests" OFF)
 if(XXDECOMPILER_BUILD_PRIVATE_TESTS)
+    if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/private_tests/CMakeLists.txt")
+        message(FATAL_ERROR "XXDECOMPILER_BUILD_PRIVATE_TESTS is ON but private_tests/CMakeLists.txt is missing. "
+            "Configure with -DXXDECOMPILER_BUILD_PRIVATE_TESTS=OFF to build without the private tests.")
+    endif()
     enable_testing()
     add_subdirectory(private_tests)
 endif()

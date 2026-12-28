@@ -2,7 +2,9 @@
  * SPDX-License-Identifier: MIT
  * A function with handlers as code without exceptions: see the header. */
 #include <xxdecompiler/xxdecompiler_eh_flat.h>
+#if XXDECOMPILER_ENABLE_X86
 #include "xxdecompiler_pseudoc_x86_callee.h"
+#endif
 #include <inttypes.h>
 #include <stdarg.h>
 #include <stdio.h>

@@ -21,6 +21,9 @@
 #include "xxdecompiler_python_py27_print.h"
 #include "xxdecompiler_python_legacy_comp65.h"
 #include <inttypes.h>
+#include <errno.h>
+#include <fenv.h>
+#include <stdlib.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -84,15 +87,68 @@ const char *py_text(py_source *s, xxbyte_python_object o, bool ident)
     r[d.count] = 0;
     return !ident || py_identifier(r) ? r : NULL;
 }
+/* Try increasing numbers of significant digits. %e and strtod share the
+ * caller's decimal separator. Only the digits and exponent go into Python. */
+static size_t shortest_float(char *text, size_t cap, double value)
+{
+    const char *sign = signbit(value) ? "-" : "";
+    double magnitude = fabs(value);
+    int binary_exponent;
+    bool power_of_two = frexp(magnitude, &binary_exponent) == 0.5;
+    for (int places = 0; places <= 16; ++places)
+    {
+        char number[64], *end;
+        int n = snprintf(number, sizeof(number), "%.*e", places, magnitude);
+        if (n <= 0 || (size_t)n >= sizeof(number)) return 0;
+        char *e = strrchr(number, 'e');
+        if (!e || e - number < places + 1) return 0;
+        double parsed = strtod(number, &end);
+        /* At a power of two the lower neighbour can be twice as close.
+         * The next decimal above can round back when the nearest one below
+         * does not. A carry would end in zero and was tried at fewer digits. */
+        if (power_of_two && parsed < magnitude && e[-1] < '9')
+        {
+            ++e[-1];
+            parsed = strtod(number, &end);
+        }
+        if (*end || parsed != magnitude) continue;
+        int exponent = atoi(e + 1);
+        memmove(number + 1, e - places, (size_t)places);
+        number[places + 1] = 0;
+        /* Python uses fixed notation for decimal exponents -4 through 15. */
+        if (exponent < -4 || exponent >= 16)
+            n = snprintf(text, cap, "%s%c%s%se%+03d", sign, number[0], places ? "." : "", number + 1, exponent);
+        else if (exponent < 0)
+            n = snprintf(text, cap, "%s0.%.*s%s", sign, -exponent - 1, "000", number);
+        else if (exponent >= places)
+            n = snprintf(text, cap, "%s%s%.*s.0", sign, number, exponent - places, "000000000000000");
+        else
+            n = snprintf(text, cap, "%s%.*s.%s", sign, exponent + 1, number, number + exponent + 1);
+        return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+    }
+    return 0;
+}
+size_t py_format_float(char *text, size_t cap, double value)
+{
+    /* Parsing candidates near the range limits can raise floating-point
+     * exceptions and set errno. Restore the embedding program's environment. */
+    if (!isfinite(value))
+    {
+        int n = snprintf(text, cap, "%g", value);
+        return n > 0 && (size_t)n < cap ? (size_t)n : 0;
+    }
+    int saved_errno = errno;
+    fenv_t saved;
+    if (fegetenv(&saved) != 0) return 0;
+    size_t length = fesetenv(FE_DFL_ENV) == 0 ? shortest_float(text, cap, value) : 0;
+    if (fesetenv(&saved) != 0) length = 0;
+    errno = saved_errno;
+    return length;
+}
 static bool float_text(xdc_writer *w, double x)
 {
     char text[64];
-    if (!isfinite(x))
-        return false;
-    snprintf(text, sizeof(text), "%.17g", x);
-    if (!wr(w, text))
-        return false;
-    return strchr(text, '.') || strchr(text, 'e') || strchr(text, 'E') || wr(w, ".0");
+    return isfinite(x) && py_format_float(text, sizeof(text), x) && wr(w, text);
 }
 /* Non-finite results of CPython constant folding have no literal spelling.
  * The 3.10-3.13 AST optimizer folds the same IEEE operations back to the

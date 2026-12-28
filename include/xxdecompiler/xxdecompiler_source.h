@@ -294,11 +294,18 @@ typedef enum xxdecompiler_source_abi {
     /* 8-bit processors, DISPLAY only. AVR_GCC: arguments in the register
      * pairs from r25:r24 down to r9:r8, the result in r24 upward. */
     XXDECOMPILER_SOURCE_ABI_AVR_GCC = 60,
-    /* Z80_SDCC: __sdcccall(1) of SDCC 4.2 and later; see xxdecompiler_pseudoc_z80sdcc.h. */
+    /* Z80_SDCC uses __sdcccall(1) from SDCC 4.2 onward. The first argument
+     * is in A, HL or HL:DE for 8, 16 or 32 bits. The corresponding result
+     * registers are A, DE and HL:DE. */
     XXDECOMPILER_SOURCE_ABI_Z80_SDCC = 61,
-    /* MOS6502_CC65: the fastcall of cc65 2.19; see xxdecompiler_pseudoc_m65cc.h. */
+    /* MOS6502_CC65 uses cc65 2.19 fastcall. The last argument is in A,
+     * A/X or A/X with sreg for 8, 16 or 32 bits. The callee removes earlier
+     * arguments from the C stack. */
     XXDECOMPILER_SOURCE_ABI_MOS6502_CC65 = 62,
-    /* MCS51_SDCC: SDCC 4.x for the 8051, functions that are not reentrant; see xxdecompiler_pseudoc_s51.h. */
+    /* MCS51_SDCC supports non-reentrant 8051 functions in the small and
+     * large memory models of SDCC 4.x. The first argument and result use
+     * DPL, DPH, B and A in order, with R4..R7 for the upper half of a
+     * 64-bit value. Later arguments in fixed memory appear as memory accesses. */
     XXDECOMPILER_SOURCE_ABI_MCS51_SDCC = 63
 } xxdecompiler_source_abi;
 /* A DISPLAY instruction comment: rendered once as a block comment line

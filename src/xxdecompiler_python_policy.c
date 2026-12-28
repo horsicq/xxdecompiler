@@ -18,7 +18,8 @@ const char *xxdecompiler_python_input_diagnostic(const uint8_t *bytes, size_t si
     magic = (uint16_t)((uint16_t)bytes[0] | (uint16_t)bytes[1] << 8);
     mode = xxbyte_python_mode_from_magic(magic);
     if (dialect == XXBYTE_PYTHON_DIALECT_UNKNOWN)
-        return "unsupported Python magic/dialect: no recognized CPython release row";
+        return "unsupported Python magic/dialect. The file may be from a newer Python version. "
+               "Supported versions are CPython 2.7 and 3.6 to 3.14";
     if (mode != XXBYTE_PYTHON_MODE(2, 7) && (mode < XXBYTE_PYTHON_MODE(3, 6) || mode > XXBYTE_PYTHON_MODE(3, 14)))
         return "unsupported Python release: supported unit releases are CPython 2.7 and 3.6 to 3.14";
     if ((mode == XXBYTE_PYTHON_MODE(3, 8) && magic < 3410) || (mode == XXBYTE_PYTHON_MODE(3, 11) && magic < 3495))

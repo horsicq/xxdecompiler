@@ -366,6 +366,7 @@ py_expr *py_name(py_source *, const py_code *, xxbyte_python_code_field, uint32_
 py_expr *py_fold_call(py_source *, py_code *, const py_op *, py_expr **, size_t *, py_expr **);
 const char *py_text(py_source *, xxbyte_python_object, bool);
 bool py_identifier(const char *);
+size_t py_format_float(char *text, size_t cap, double value);
 bool py_shape_extend(py_source *, py_expr *, py_expr **, size_t);
 int py_shape_parallel_start(py_source *, py_code *, py_expr **, size_t);
 bool py_shape_parallel_store(py_source *, py_code *, py_expr *, py_expr *, size_t);

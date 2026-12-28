@@ -1,7 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_eh.h"
-#include "xxdecompiler_pseudoc_x86_callee.h"
 #include "xxdecompiler_pseudoc_x86_handler.h"
 #include <inttypes.h>
 #include <stdarg.h>

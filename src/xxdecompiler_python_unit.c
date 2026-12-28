@@ -101,7 +101,7 @@ static size_t resolve_operand(void *opaque, const xxbyte_instruction *instructio
     else if (d.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64)
         snprintf(buffer, cap, "%" PRId64, d.int64_value);
     else if (d.flags & XXBYTE_PYTHON_OBJECT_HAS_FLOAT)
-        snprintf(buffer, cap, "%.17g", d.real);
+        return py_format_float(buffer, cap, d.real);
     else if (d.kind == XXBYTE_PYTHON_OBJECT_NONE)
         snprintf(buffer, cap, "None");
     else if (d.kind == XXBYTE_PYTHON_OBJECT_TRUE || d.kind == XXBYTE_PYTHON_OBJECT_FALSE)

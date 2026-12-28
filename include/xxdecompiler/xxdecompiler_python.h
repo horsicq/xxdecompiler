@@ -24,11 +24,19 @@ xxdecompiler_program *xxdecompiler_open_python_marshal(const uint8_t *, size_t, 
 
 /* Inventory a directory before invoking callbacks, sorted by relative path.
  * Only regular .pyc files are admitted. Links/reparse points are skipped.
- * Caps: 4096 files, 100000 entries examined, 64 directories deep, 16 MiB names.
+ * max_files must be between 1 and 4096 inclusive. The function returns
+ * XXDECOMPILER_INVALID_ARGUMENT for 0 or any value above 4096.
+ * Caps: 100000 entries examined, 64 directories deep, 16 MiB names.
  * Callbacks borrow names for the call. A traversal failure invokes none. */
 typedef void (*xxdecompiler_python_directory_callback)(const char *path, const char *relative, void *context);
 xxdecompiler_status xxdecompiler_python_walk_directory(const char *, size_t max_files,
     xxdecompiler_python_directory_callback, void *);
+/* With omitted, inventory the whole directory under the same traversal caps,
+ * then visit the first max_files sorted names. Return OK and set *omitted to
+ * the number beyond that prefix. Errors give no callbacks and zero omitted.
+ * NULL selects the strict behavior of xxdecompiler_python_walk_directory. */
+xxdecompiler_status xxdecompiler_python_walk_directory_prefix(const char *, size_t max_files,
+    xxdecompiler_python_directory_callback, void *, size_t *omitted);
 
 typedef struct xxdecompiler_python_archive xxdecompiler_python_archive;
 typedef struct xxdecompiler_python_archive_limits {
@@ -43,15 +51,18 @@ typedef struct xxdecompiler_python_archive_limits {
 typedef struct xxdecompiler_python_member {
     const char *name; /* archive-relative, borrowed until archive close; never an output path */
     uint32_t magic; /* 0 for .pyc members until loaded; PYZ header magic for bare marshal */
-    size_t size; /* validated declared size, or 0 when the format does not state it */
+    size_t size; /* declared or measured decoded size in bytes, or 0 if unknown */
 } xxdecompiler_python_member;
 /* Open ZIP/egg/wheel (.pyc only), PYZ, or PyInstaller CArchive (code and
  * nested PYZ/ZIP). Input is copied, capped at 256 MiB. Entries use xxfclib readers.
  * Only indexes and compressed archive bytes are retained; individual code
  * objects are opened and freed by each decompile call. Read-only calls may run
  * concurrently. The immutable archive deadline is shared by all calls; close requires exclusivity.
- * The current xxfclib PYZ iterator also probes decoded sizes while indexing;
- * see docs/python.md and xxfclib_requests/J9-readers.md for that limitation. */
+ * PYZ indexes omit decoded sizes. During open, xxfclib inflates each
+ * non-directory member to measure its size, even if it is never selected.
+ * This temporary allocation precedes the max_member_bytes and max_total_bytes
+ * checks. The reader discards the decoded bytes, so decompiling a member
+ * decodes it again. */
 xxdecompiler_python_archive *xxdecompiler_python_archive_open_memory(const uint8_t *, size_t,
     const xxdecompiler_python_archive_limits *, xxdecompiler_status *);
 xxdecompiler_python_archive *xxdecompiler_python_archive_open_file(const char *,

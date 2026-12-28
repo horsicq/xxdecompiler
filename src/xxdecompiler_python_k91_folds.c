@@ -20,7 +20,6 @@
 #include "xxdecompiler_python_k68.h"
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_releases.h"
-#include <stdio.h>
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define EDIT_CAP 64u
@@ -204,10 +203,8 @@ static bool candidate(fold_retry *r, uint32_t slot)
         double twice = value * 2.0, half = twice / 2.0;
         char buffer[40];
         if (r->seeded || value < 1e-300 || value > 1e300 || memcmp(&half, &value, sizeof(value))) return false;
-        int length = snprintf(buffer, sizeof(buffer), "%.17g", twice);
-        double parsed = 0.0;
-        if (length <= 0 || length > 30 || sscanf(buffer, "%lf", &parsed) != 1 || memcmp(&parsed, &twice, sizeof(twice))) return false;
-        if (!strchr(buffer, '.') && !strchr(buffer, 'e')) { buffer[length++] = '.'; buffer[length++] = '0'; buffer[length] = 0; }
+        size_t length = py_format_float(buffer, sizeof(buffer), twice);
+        if (!length || length > 30) return false;
         for (uint32_t j = 0; j < r->c->view.metadata.const_count; ++j)
         {
             xxbyte_python_object object;
@@ -216,10 +213,10 @@ static bool candidate(fold_retry *r, uint32_t slot)
             if (o.kind == XXBYTE_PYTHON_OBJECT_FLOAT && (o.flags & XXBYTE_PYTHON_OBJECT_HAS_FLOAT) && !memcmp(&o.real, &twice, sizeof(twice)))
                 return false;
         }
-        char *text = (char *)xdc_arena_alloc(&r->s->arena, (size_t)length + 1);
+        char *text = (char *)xdc_arena_alloc(&r->s->arena, length + 1);
         py_expr *e = py_new_expr(r->s, PE_K91_LITERAL);
         if (!text || !e) return false;
-        memcpy(text, buffer, (size_t)length + 1);
+        memcpy(text, buffer, length + 1);
         e->text = text;
         r->value = binary(r, BIN_DIV, e, number(r, 2));
         return r->value != NULL;

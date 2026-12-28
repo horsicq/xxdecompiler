@@ -11,13 +11,15 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #else
+#include <errno.h>
 #include <sys/stat.h>
 #include <dirent.h>
 #endif
 #define WALK_PATH 4096u
+#define WALK_ENTRIES 100000u
 #define WALK_BYTES (16u*1024u*1024u)
 typedef struct walk_file { char *path, *relative; } walk_file;
-typedef struct walk_state { walk_file *files; size_t count, max, visited, bytes; } walk_state;
+typedef struct walk_state { walk_file *files; size_t count, capacity, max, visited, bytes; } walk_state;
 static bool walk_pyc(const char *s)
 {
     size_t n=strlen(s);
@@ -28,6 +30,13 @@ static xxdecompiler_status walk_add(walk_state *w,const char *path,const char *r
     size_t a=strlen(path)+1,b=strlen(relative)+1;
     char *copy;
     if(w->count==w->max || a+b>WALK_BYTES-w->bytes)return XXDECOMPILER_LIMIT_REACHED;
+    if(w->count==w->capacity) {
+        size_t next=w->capacity*2;
+        if(next>w->max)next=w->max;
+        walk_file *files=(walk_file *)realloc(w->files,next*sizeof(*files));
+        if(!files)return XXDECOMPILER_OUT_OF_MEMORY;
+        w->files=files;w->capacity=next;
+    }
     copy=(char *)malloc(a+b);
     if(!copy)return XXDECOMPILER_OUT_OF_MEMORY;
     memcpy(copy,path,a);memcpy(copy+a,relative,b);
@@ -49,7 +58,7 @@ static xxdecompiler_status walk_dir(walk_state *w,const char *root,const char *r
     do {
         char name[WALK_PATH];
         if(!wcscmp(data.cFileName,L".")||!wcscmp(data.cFileName,L".."))continue;
-        if(++w->visited>100000){status=XXDECOMPILER_LIMIT_REACHED;break;}
+        if(++w->visited>WALK_ENTRIES){status=XXDECOMPILER_LIMIT_REACHED;break;}
         if(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)continue;
         if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,data.cFileName,-1,name,sizeof(name),NULL,NULL)){status=XXDECOMPILER_IO_ERROR;break;}
         if(strlen(folder)+strlen(name)+2>=sizeof(path)||strlen(relative)+strlen(name)+2>=sizeof(rel)){status=XXDECOMPILER_LIMIT_REACHED;break;}
@@ -63,10 +72,12 @@ static xxdecompiler_status walk_dir(walk_state *w,const char *root,const char *r
 #else
     DIR *dir=opendir(folder);struct dirent *entry;
     if(!dir)return XXDECOMPILER_IO_ERROR;
-    while((entry=readdir(dir))) {
+    for(;;) {
+        errno=0;entry=readdir(dir);
+        if(!entry) { if(errno)status=XXDECOMPILER_IO_ERROR; break; }
         struct stat st;const char *name=entry->d_name;
         if(!strcmp(name,".")||!strcmp(name,".."))continue;
-        if(++w->visited>100000){status=XXDECOMPILER_LIMIT_REACHED;break;}
+        if(++w->visited>WALK_ENTRIES){status=XXDECOMPILER_LIMIT_REACHED;break;}
         if(strlen(folder)+strlen(name)+2>=sizeof(path)||strlen(relative)+strlen(name)+2>=sizeof(rel)){status=XXDECOMPILER_LIMIT_REACHED;break;}
         snprintf(path,sizeof(path),"%s/%s",folder,name);snprintf(rel,sizeof(rel),"%s%s%s",relative,*relative?"/":"",name);
         if(lstat(path,&st)){status=XXDECOMPILER_IO_ERROR;break;}
@@ -75,7 +86,7 @@ static xxdecompiler_status walk_dir(walk_state *w,const char *root,const char *r
         else if(S_ISREG(st.st_mode)&&walk_pyc(name))status=walk_add(w,path,rel);
         if(status!=XXDECOMPILER_OK)break;
     }
-    closedir(dir);
+    if(closedir(dir) && status==XXDECOMPILER_OK)status=XXDECOMPILER_IO_ERROR;
 #endif
     return status;
 }
@@ -86,7 +97,13 @@ static int walk_compare(const void *a,const void *b)
 xxdecompiler_status xxdecompiler_python_walk_directory(const char *root,size_t maximum,
     xxdecompiler_python_directory_callback callback,void *context)
 {
+    return xxdecompiler_python_walk_directory_prefix(root,maximum,callback,context,NULL);
+}
+xxdecompiler_status xxdecompiler_python_walk_directory_prefix(const char *root,size_t maximum,
+    xxdecompiler_python_directory_callback callback,void *context,size_t *omitted)
+{
     walk_state w={0};xxdecompiler_status status;
+    if(omitted)*omitted=0;
     if(!root||!callback||!maximum||maximum>4096)return XXDECOMPILER_INVALID_ARGUMENT;
 #ifdef _WIN32
     wchar_t wide[WALK_PATH];DWORD attributes;
@@ -97,12 +114,16 @@ xxdecompiler_status xxdecompiler_python_walk_directory(const char *root,size_t m
     struct stat st;
     if(lstat(root,&st)||!S_ISDIR(st.st_mode)||S_ISLNK(st.st_mode))return XXDECOMPILER_IO_ERROR;
 #endif
-    w.max=maximum;w.files=(walk_file *)calloc(maximum,sizeof(*w.files));
+    /* The prefix depends on the sorted names, never on filesystem order. */
+    w.max=omitted?WALK_ENTRIES:maximum;w.capacity=maximum;
+    w.files=(walk_file *)calloc(w.capacity,sizeof(*w.files));
     if(!w.files)return XXDECOMPILER_OUT_OF_MEMORY;
     status=walk_dir(&w,root,"",0);
     if(status==XXDECOMPILER_OK) {
+        size_t count=w.count<maximum?w.count:maximum;
         qsort(w.files,w.count,sizeof(*w.files),walk_compare);
-        for(size_t i=0;i<w.count;++i)callback(w.files[i].path,w.files[i].relative,context);
+        if(omitted)*omitted=w.count-count;
+        for(size_t i=0;i<count;++i)callback(w.files[i].path,w.files[i].relative,context);
     }
     for(size_t i=0;i<w.count;++i)free(w.files[i].path);
     free(w.files);return status;

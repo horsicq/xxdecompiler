@@ -295,6 +295,12 @@ void xxdecompiler_python_archive_close(xxdecompiler_python_archive *a)
     for (size_t i = 0; i < a->blob_count; ++i) free(a->blobs[i].data);
     free(a->entries); free(a);
 }
+static bool arc_valid_limits(const xxdecompiler_python_archive_limits *limits)
+{
+    return !limits || (limits->struct_size == sizeof(*limits) && limits->version == 1 &&
+        limits->max_members <= ARC_MEMBERS && limits->max_member_bytes <= ARC_MEMBER &&
+        limits->max_total_bytes <= ARC_BYTES && limits->max_milliseconds <= 120000 && limits->magic <= UINT16_MAX);
+}
 xxdecompiler_python_archive *xxdecompiler_python_archive_open_memory(const uint8_t *data, size_t size,
     const xxdecompiler_python_archive_limits *limits, xxdecompiler_status *status)
 {
@@ -302,7 +308,8 @@ xxdecompiler_python_archive *xxdecompiler_python_archive_open_memory(const uint8
     xxdecompiler_status s;
     arc_work work;
     if (status) *status = XXDECOMPILER_INVALID_ARGUMENT;
-    if (!data || size < 4 || (limits && (limits->struct_size != sizeof(*limits) || limits->version != 1))) return NULL;
+    if (!data || !arc_valid_limits(limits)) return NULL;
+    if (size < 4) { if (status) *status = XXDECOMPILER_INVALID_IMAGE; return NULL; }
     if (size > ARC_BYTES) { if (status) *status = XXDECOMPILER_LIMIT_REACHED; return NULL; }
     a = (xxdecompiler_python_archive *)calloc(1, sizeof(*a));
     if (!a) { if (status) *status = XXDECOMPILER_OUT_OF_MEMORY; return NULL; }
@@ -311,10 +318,6 @@ xxdecompiler_python_archive *xxdecompiler_python_archive_open_memory(const uint8
     if (!a->limits.max_member_bytes) a->limits.max_member_bytes = 16u * 1024u * 1024u;
     if (!a->limits.max_total_bytes) a->limits.max_total_bytes = ARC_BYTES;
     if (!a->limits.max_milliseconds) a->limits.max_milliseconds = 30000;
-    if (a->limits.max_members > ARC_MEMBERS || a->limits.max_member_bytes > ARC_MEMBER ||
-        a->limits.max_total_bytes > ARC_BYTES || a->limits.max_milliseconds > 120000 || a->limits.magic > UINT16_MAX) {
-        xxdecompiler_python_archive_close(a); return NULL;
-    }
     a->entries = (arc_entry *)calloc(a->limits.max_members, sizeof(*a->entries));
     a->blobs[0].data = (uint8_t *)malloc(size);
     a->blobs[0].size = size; a->blob_count = 1;
@@ -337,7 +340,7 @@ xxdecompiler_python_archive *xxdecompiler_python_archive_open_file(const char *p
     uint8_t *data;
     xxdecompiler_python_archive *a;
     if (status) *status = XXDECOMPILER_INVALID_ARGUMENT;
-    if (!path) return NULL;
+    if (!path || !arc_valid_limits(limits)) return NULL;
     device = xx_io_file_open(path, "rb");
     if (!device) { if (status) *status = XXDECOMPILER_IO_ERROR; return NULL; }
     size = xx_io_total_size(device);
