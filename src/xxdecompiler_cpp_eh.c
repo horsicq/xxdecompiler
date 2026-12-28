@@ -1,0 +1,2415 @@
+/* Copyright (c) 2026 hors<horsicq@gmail.com>
+ * SPDX-License-Identifier: MIT
+ * try, catch and throw. The C text comes from code in which every exception is
+ * a test behind the call that throws (xxdecompiler_eh_flat.h):
+ *     x = f(); if (*(uint32_t *)marker == 0) NORMAL else HANDLERS
+ * which is
+ *     try { x = f(); } catch (T e) { HANDLER } ... NORMAL
+ * A test in any other form is refused. */
+#include "xxdecompiler_cpp_lift.h"
+#include <xxdecompiler/xxdecompiler_eh_flat.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { MOST_NODES = 200000, MOST_ROUNDS = 2000 };
+
+typedef struct list {
+    cpp_node **items;
+    size_t count, room;
+} list;
+enum { MOST_COPIES = 64, MOST_VARIABLES = 256, MOST_OBJECTS = 64 };
+typedef struct eh {
+    cpp_lifter *l;
+    cpp_function *f;
+    const xxdecompiler_eh_flat *flat;
+    unsigned variables, labels;
+    size_t made;
+    struct {
+        const cpp_name *at;
+        int64_t offset, end;
+        size_t site;
+    } copies[MOST_COPIES]; /* Where caught objects were copied to. */
+    size_t copy_count;
+    const cpp_name *made_names[MOST_VARIABLES]; /* Variables of the catches. */
+    size_t variable_count;
+    struct {
+        const char *name;
+        int open;
+    } arrivals[MOST_COPIES]; /* Itanium: how many catches are not over yet at a label. */
+    size_t arrival_count;
+    struct {
+        const cpp_name *room;
+        int64_t offset;
+    } tried[MOST_OBJECTS]; /* Rooms that became no object. */
+    size_t tried_count;
+    struct {
+        const cpp_class_use *use;
+        int64_t need, size;
+    } objects[MOST_OBJECTS]; /* Classes of local objects. */
+    size_t object_count;
+} eh;
+
+static cpp_node *node(eh *e, cpp_node_kind kind) { return cpp_node_new(e->f, kind, NULL); }
+static bool give_up(eh *e, const char *why)
+{
+    (void)cpp_give_up(e->l, "%s", why);
+    e->l->failed = true;
+    return false;
+}
+static bool add(eh *e, list *to, cpp_node *x)
+{
+    if (!x) return false;
+    if (to->count == to->room) {
+        const size_t room = to->room ? 2 * to->room : 8;
+        cpp_node **grown = cpp_new(e->l->arena, room * sizeof(*grown));
+        if (!grown) return false;
+        if (to->count) memcpy(grown, to->items, to->count * sizeof(*grown));
+        to->items = grown;
+        to->room = room;
+    }
+    to->items[to->count++] = x;
+    return true;
+}
+static bool add_all(eh *e, list *to, cpp_node *const *items, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (!add(e, to, items[i])) return false;
+    return true;
+}
+static cpp_node *block_of(eh *e, const list *from)
+{
+    cpp_node *b = node(e, CPP_BLOCK);
+    if (b) b->items = from->items, b->count = from->count;
+    return b;
+}
+static bool quiet(const cpp_node *s) { return s->kind == CPP_COMMENT || s->kind == CPP_EMPTY || (s->kind == CPP_DECLARE && !s->a); }
+
+/* ---- Statements in general ------------------------------------------------- */
+/* Every part of a statement is a block. */
+static bool wrap(eh *e, cpp_node *s)
+{
+    cpp_node **parts[3];
+    size_t n = 0;
+    if (!s) return true;
+    switch (s->kind) {
+        case CPP_BLOCK:
+            for (size_t i = 0; i < s->count; ++i)
+                if (!wrap(e, s->items[i])) return false;
+            return true;
+        case CPP_IF: parts[n++] = &s->b, parts[n++] = &s->c; break;
+        case CPP_WHILE:
+        case CPP_DO:
+        case CPP_SWITCH: parts[n++] = &s->b; break;
+        case CPP_FOR: parts[n++] = &s->d; break;
+        default: return true;
+    }
+    while (n--) {
+        cpp_node **p = parts[n];
+        if (!*p) continue;
+        if ((*p)->kind != CPP_BLOCK) {
+            list one = {0};
+            if (!add(e, &one, *p) || (*p = block_of(e, &one)) == NULL) return false;
+        }
+        if (!wrap(e, *p)) return false;
+    }
+    return true;
+}
+/* The blocks inside a statement. */
+static size_t inner(cpp_node *s, cpp_node **blocks, size_t room)
+{
+    size_t n = 0;
+    switch (s->kind) {
+        case CPP_BLOCK: blocks[n++] = s; break;
+        case CPP_IF:
+            blocks[n++] = s->b;
+            if (s->c) blocks[n++] = s->c;
+            break;
+        case CPP_WHILE:
+        case CPP_DO:
+        case CPP_SWITCH: blocks[n++] = s->b; break;
+        case CPP_FOR: blocks[n++] = s->d; break;
+        case CPP_TRY:
+            blocks[n++] = s->a;
+            for (size_t i = 0; i < s->count && n < room; ++i) blocks[n++] = s->items[i]->b;
+            break;
+        default: break;
+    }
+    return n;
+}
+enum { INNER = 40 };
+static const cpp_node *called(const cpp_node *x)
+{
+    while (x && x->kind == CPP_CAST) x = x->a;
+    return x && x->kind == CPP_CALL ? x : NULL;
+}
+static bool is_callee(const cpp_node *call, const char *name) { return call && call->a->kind == CPP_NAME && !strcmp(call->a->name->text, name); }
+static bool is_runtime(const cpp_node *s, const char *name) { return s->kind == CPP_EXPRESSION && is_callee(called(s->a), name); }
+static bool is_verbatim_call(const cpp_node *s, const char *name)
+{
+    const cpp_node *x = s->kind == CPP_EXPRESSION ? called(s->a) : NULL;
+    return x && x->a->kind == CPP_VERBATIM && !strcmp(x->a->text, name);
+}
+static bool has_break(cpp_node *b)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (s->kind == CPP_BREAK) return true;
+        if (s->kind == CPP_WHILE || s->kind == CPP_DO || s->kind == CPP_FOR || s->kind == CPP_SWITCH) continue;
+        for (size_t n = inner(s, in, INNER); n--;)
+            if (has_break(in[n])) return true;
+    }
+    return false;
+}
+static bool has_continue(cpp_node *b)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (s->kind == CPP_CONTINUE) return true;
+        if (s->kind == CPP_WHILE || s->kind == CPP_DO || s->kind == CPP_FOR) continue;
+        for (size_t n = inner(s, in, INNER); n--;)
+            if (has_continue(in[n])) return true;
+    }
+    return false;
+}
+static bool always_true(const cpp_node *x)
+{
+    int64_t v;
+    return !x || (cpp_number_of(x, &v) && v) || (x->kind == CPP_VERBATIM && !strcmp(x->text, "true"));
+}
+static bool falls(cpp_node *const *items, size_t count);
+static bool goes_on(cpp_node *s) /* Whether control can come out behind the statement. */
+{
+    switch (s->kind) {
+        case CPP_RETURN:
+        case CPP_GOTO:
+        case CPP_BREAK:
+        case CPP_CONTINUE:
+        case CPP_THROW: return false;
+        case CPP_EXPRESSION: {
+            const cpp_node *x = called(s->a);
+            return !x || !((x->a->kind == CPP_NAME && x->a->name->no_return) || (x->a->kind == CPP_VERBATIM && (!strcmp(x->a->text, "__builtin_unreachable") || !strcmp(x->a->text, "__builtin_trap") || !strcmp(x->a->text, "std::terminate") || !strcmp(x->a->text, "__cxxabiv1::__cxa_throw"))));
+        }
+        case CPP_BLOCK: return falls(s->items, s->count);
+        case CPP_IF: return !s->c || falls(s->b->items, s->b->count) || falls(s->c->items, s->c->count);
+        case CPP_WHILE: return !always_true(s->a) || has_break(s->b);
+        case CPP_FOR: return !always_true(s->b) || has_break(s->d);
+        case CPP_TRY:
+            if (falls(s->a->items, s->a->count)) return true;
+            for (size_t i = 0; i < s->count; ++i)
+                if (falls(s->items[i]->b->items, s->items[i]->b->count)) return true;
+            return false;
+        default: return true;
+    }
+}
+static bool falls(cpp_node *const *items, size_t count)
+{
+    bool on = true;
+    for (size_t i = 0; i < count; ++i) {
+        if (items[i]->kind == CPP_LABEL || items[i]->kind == CPP_CASE || items[i]->kind == CPP_DEFAULT) on = true;
+        if (on) on = goes_on(items[i]);
+    }
+    return on;
+}
+static bool goes_to(cpp_node *const *items, size_t count, const char *label)
+{
+    for (size_t i = 0; i < count; ++i) {
+        cpp_node *in[INNER];
+        if (items[i]->kind == CPP_GOTO && !strcmp(items[i]->text, label)) return true;
+        for (size_t n = inner(items[i], in, INNER); n--;)
+            if (goes_to(in[n]->items, in[n]->count, label)) return true;
+    }
+    return false;
+}
+static bool defines(cpp_node *const *items, size_t count, const char *label)
+{
+    for (size_t i = 0; i < count; ++i) {
+        cpp_node *in[INNER];
+        if (items[i]->kind == CPP_LABEL && !strcmp(items[i]->text, label)) return true;
+        for (size_t n = inner(items[i], in, INNER); n--;)
+            if (defines(in[n]->items, in[n]->count, label)) return true;
+    }
+    return false;
+}
+static size_t uses_of(cpp_node *const *items, size_t count, const char *label)
+{
+    size_t found = 0;
+    for (size_t i = 0; i < count; ++i) {
+        cpp_node *in[INNER];
+        found += items[i]->kind == CPP_GOTO && !strcmp(items[i]->text, label);
+        for (size_t n = inner(items[i], in, INNER); n--;) found += uses_of(in[n]->items, in[n]->count, label);
+    }
+    return found;
+}
+
+/* ---- Markers --------------------------------------------------------------- */
+static const cpp_node *bare(const cpp_node *x)
+{
+    while (x->kind == CPP_CAST) x = x->a;
+    return x;
+}
+/* "*(uint32_t *)0x180241048" */
+static bool marker(const eh *e, const cpp_node *x, size_t *site, unsigned *place)
+{
+    int64_t value;
+    if (x->kind != CPP_UNARY || strcmp(x->op, "*") || !cpp_number_of(bare(x->a), &value)) return false;
+    const uint64_t at = (e->l->pointer == 4 ? (uint32_t)value : (uint64_t)value) - e->flat->markers;
+    if (at >= e->flat->site_count * XXDECOMPILER_EH_SITE) return false;
+    *site = (size_t)(at / XXDECOMPILER_EH_SITE);
+    *place = (unsigned)(at % XXDECOMPILER_EH_SITE);
+    return true;
+}
+static bool mentions_site(const eh *e, const cpp_node *x, size_t site, unsigned place, bool any)
+{
+    size_t s;
+    unsigned p;
+    int64_t value;
+    if (!x) return false;
+    if (marker(e, x, &s, &p) && (any || (s == site && p == place))) return true;
+    if (any && cpp_number_of(x, &value)) {
+        const uint64_t at = e->l->pointer == 4 ? (uint32_t)value : (uint64_t)value;
+        if (at >= e->flat->address && at < e->flat->markers + (e->flat->site_count + 1) * XXDECOMPILER_EH_SITE) return true;
+    }
+    if (mentions_site(e, x->a, site, place, any) || mentions_site(e, x->b, site, place, any) || mentions_site(e, x->c, site, place, any) || mentions_site(e, x->d, site, place, any)) return true;
+    for (size_t i = 0; i < x->count; ++i)
+        if (mentions_site(e, x->items[i], site, place, any)) return true;
+    return false;
+}
+static bool constant(const cpp_node *x, int64_t *value)
+{
+    if (x->kind == CPP_VERBATIM && (!strcmp(x->text, "true") || !strcmp(x->text, "false"))) return *value = x->text[0] == 't', true;
+    return cpp_number_of(x, value);
+}
+/* The value of a condition in which one marker has a known value. */
+static bool value_with(const eh *e, const cpp_node *x, size_t site, unsigned place, int64_t given, int64_t *value)
+{
+    size_t s;
+    unsigned p;
+    int64_t a, b;
+    if (constant(x, value)) return true;
+    if (marker(e, x, &s, &p)) return s == site && p == place ? (*value = given, true) : false;
+    if (x->kind == CPP_CAST && x->type && x->type->kind == CPP_INTEGER) return value_with(e, x->a, site, place, given, value) && *value >= 0 && *value < 128;
+    if (x->kind == CPP_UNARY && !strcmp(x->op, "!")) return value_with(e, x->a, site, place, given, &a) ? (*value = !a, true) : false;
+    if (x->kind != CPP_BINARY) return false;
+    const bool has_a = value_with(e, x->a, site, place, given, &a), has_b = value_with(e, x->b, site, place, given, &b);
+    if (!strcmp(x->op, "&&") || !strcmp(x->op, "||")) {
+        const bool both = x->op[0] == '&';
+        if (has_a && (a != 0) != both) return *value = !both, true;
+        if (has_a && has_b) return *value = b != 0, true;
+        return false;
+    }
+    if (!has_a || !has_b) return false;
+    if (!strcmp(x->op, "==")) *value = a == b;
+    else if (!strcmp(x->op, "!=")) *value = a != b;
+    else if (!strcmp(x->op, "<")) *value = a < b;
+    else if (!strcmp(x->op, ">")) *value = a > b;
+    else if (!strcmp(x->op, "<=")) *value = a <= b;
+    else if (!strcmp(x->op, ">=")) *value = a >= b;
+    else if (!strcmp(x->op, "-")) *value = a - b;
+    else if (!strcmp(x->op, "+")) *value = a + b;
+    else return false;
+    return true;
+}
+/* What is left of a condition then. */
+static cpp_node *without(eh *e, cpp_node *x, size_t site, unsigned place, int64_t given)
+{
+    int64_t v;
+    if (x->kind == CPP_BINARY && (!strcmp(x->op, "&&") || !strcmp(x->op, "||"))) {
+        const bool both = x->op[0] == '&';
+        if (value_with(e, x->a, site, place, given, &v) && (v != 0) == both) return without(e, x->b, site, place, given);
+        if (value_with(e, x->b, site, place, given, &v) && (v != 0) == both) return without(e, x->a, site, place, given);
+        cpp_node *y = cpp_new(e->l->arena, sizeof(*y));
+        if (!y) return NULL;
+        *y = *x;
+        y->a = without(e, x->a, site, place, given);
+        y->b = without(e, x->b, site, place, given);
+        return y->a && y->b ? y : NULL;
+    }
+    return x;
+}
+
+/* ---- Copies ---------------------------------------------------------------- */
+typedef struct copier {
+    size_t site;       /* Its clause is known: */
+    int64_t clause;
+    unsigned suffix;   /* For the labels, or 0. */
+    cpp_node *const *from; /* Where the labels are defined. */
+    size_t count;
+} copier;
+static cpp_node *copy(eh *e, const copier *k, cpp_node *x)
+{
+    if (!x) return NULL;
+    if (++e->made > MOST_NODES) return give_up(e, "its handlers are too long to be written out for every call"), NULL;
+    cpp_node *y = cpp_new(e->l->arena, sizeof(*y));
+    if (!y) return NULL;
+    *y = *x;
+    if ((x->kind == CPP_LABEL || x->kind == CPP_GOTO) && k->suffix && defines(k->from, k->count, x->text)) y->text = cpp_text(e->l->arena, "%s_%u", x->text, k->suffix);
+    if ((x->a && !(y->a = copy(e, k, x->a))) || (x->b && !(y->b = copy(e, k, x->b))) || (x->c && !(y->c = copy(e, k, x->c))) || (x->d && !(y->d = copy(e, k, x->d)))) return NULL;
+    if (x->count) {
+        if ((y->items = cpp_new(e->l->arena, x->count * sizeof(*y->items))) == NULL) return NULL;
+        for (size_t i = 0; i < x->count; ++i)
+            if ((y->items[i] = copy(e, k, x->items[i])) == NULL) return NULL;
+    }
+    return y;
+}
+static cpp_node *go(eh *e, const char *label);
+static size_t labels_wanted(const cpp_node *s, const cpp_node *root, const cpp_node *own) /* Labels in s that something outside `own` goes to. */
+{
+    cpp_node *in[INNER];
+    if (s->kind == CPP_LABEL) return uses_of(root->items, root->count, s->text) > uses_of(own->items, own->count, s->text);
+    for (size_t n = inner((cpp_node *)s, in, INNER); n--;)
+        for (size_t i = 0; i < in[n]->count; ++i)
+            if (labels_wanted(in[n]->items[i], root, own)) return 1;
+    return 0;
+}
+/* The block with the first label in b that something outside `own` goes to. */
+static cpp_node *wanted_in(cpp_node *b, const cpp_node *root, const cpp_node *own, size_t *at)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER], *found;
+        if (b->items[i]->kind == CPP_LABEL && labels_wanted(b->items[i], root, own)) return *at = i, b;
+        for (size_t n = inner(b->items[i], in, INNER), k = 0; k < n; ++k)
+            if ((found = wanted_in(in[k], root, own, at)) != NULL) return found;
+    }
+    return NULL;
+}
+/* Whether the end of block x is the end of b. */
+static bool ends_at(const cpp_node *b, const cpp_node *x)
+{
+    if (b == x) return true;
+    if (!b || !b->count) return false;
+    const cpp_node *const last = b->items[b->count - 1];
+    return last->kind == CPP_IF && (ends_at(last->b, x) || ends_at(last->c, x));
+}
+/* The branches a known clause takes. */
+static bool choose(eh *e, size_t site, unsigned place, int64_t given, cpp_node *b, const cpp_node *root)
+{
+    list out = {0};
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        int64_t v;
+        if (s->kind == CPP_IF && (mentions_site(e, s->a, site, place, false) || constant(s->a, &v))) {
+            if (value_with(e, s->a, site, place, given, &v)) {
+                cpp_node *taken = v ? s->b : s->c, *dead = v ? s->c : s->b;
+                size_t from = 0;
+                if (taken && (!choose(e, site, place, given, taken, root) || !add_all(e, &out, taken->items, taken->count))) return false;
+                /* The branch not taken may hold a place that others go to. */
+                cpp_node *other = dead ? wanted_in(dead, root, dead, &from) : NULL;
+                if (other) {
+                    const char *over = cpp_text(e->l->arena, "over_%u", ++e->labels);
+                    cpp_node *label = node(e, CPP_LABEL);
+                    if (!choose(e, site, place, given, dead, root) || !label || !add(e, &out, go(e, over))) return false;
+                    label->text = over;
+                    while ((other = wanted_in(dead, root, dead, &from)) != NULL) {
+                        if (!ends_at(dead, other) && falls(other->items + from, other->count - from)) return give_up(e, "handlers share a part that goes on in one of them");
+                        if (!add_all(e, &out, other->items + from, other->count - from)) return false;
+                        if (falls(out.items, out.count) && !add(e, &out, go(e, over))) return false;
+                        other->count = from;
+                    }
+                    if (!add(e, &out, label)) return false;
+                }
+                continue;
+            }
+            if ((s->a = without(e, s->a, site, place, given)) == NULL) return false;
+        }
+        for (size_t n = inner(s, in, INNER); n--;)
+            if (!choose(e, site, place, given, in[n], root)) return false;
+        if (!add(e, &out, s)) return false;
+    }
+    b->items = out.items;
+    b->count = out.count;
+    return true;
+}
+/* Takes away what no path leads to, and labels nobody goes to. */
+static bool prune(eh *e, cpp_node *b, cpp_node *root)
+{
+    list out = {0};
+    bool on = true, changed = false;
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (s->kind == CPP_LABEL) {
+            if (!uses_of(root->items, root->count, s->text)) {
+                changed = true;
+                continue;
+            }
+            on = true;
+        } else if (s->kind == CPP_CASE || s->kind == CPP_DEFAULT) on = true;
+        if (!on && !(s->kind == CPP_DECLARE)) {
+            /* A label inside may still be wanted. */
+            bool wanted = false;
+            for (size_t n = inner(s, in, INNER); n-- && !wanted;) wanted = in[n]->count != 0 && goes_on(s);
+            if (s->kind != CPP_COMMENT) changed = true;
+            (void)wanted;
+            continue;
+        }
+        for (size_t n = inner(s, in, INNER); n--;)
+            if (prune(e, in[n], root)) changed = true;
+        if (s->kind == CPP_EMPTY) continue;
+        (void)add(e, &out, s);
+        on = on && goes_on(s);
+    }
+    b->items = out.items;
+    b->count = out.count;
+    return changed;
+}
+/* Whether code that nothing leads to has a label something goes to. */
+static bool jumps_into_dead(cpp_node *b, cpp_node *root)
+{
+    bool on = true;
+    size_t dead = 0, end = 0; /* What nothing leads to; its own jumps do not count. */
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (s->kind == CPP_LABEL || s->kind == CPP_CASE || s->kind == CPP_DEFAULT) on = true;
+        if (!on && i >= end)
+            for (dead = i, end = i; end < b->count && b->items[end]->kind != CPP_LABEL && b->items[end]->kind != CPP_CASE && b->items[end]->kind != CPP_DEFAULT;) ++end;
+        for (size_t n = inner(s, in, INNER); n--;) {
+            if (!on)
+                for (size_t k = 0; k < in[n]->count; ++k) {
+                    const cpp_node run = {.kind = CPP_BLOCK, .items = b->items + dead, .count = end - dead};
+                    if (labels_wanted(in[n]->items[k], root, &run)) return true;
+                }
+            if (jumps_into_dead(in[n], root)) return true;
+        }
+        on = on && goes_on(s);
+    }
+    return false;
+}
+
+/* ---- What is caught -------------------------------------------------------- */
+typedef struct caught {
+    const xxdecompiler_eh_handler *h;
+    size_t site;
+    cpp_name *e;         /* NULL until it is read. */
+    cpp_node *address;   /* The place a class by value was copied to: the variable, */
+    int64_t offset;      /* and how far in it. */
+    cpp_name *at;
+    bool used;
+} caught;
+static bool taken(const eh *e, const char *name)
+{
+    for (const cpp_name *n = e->f->names; n; n = n->next)
+        if (!strcmp(n->text, name)) return true;
+    return false;
+}
+static cpp_name *variable(eh *e, const char *stem, const cpp_type *type)
+{
+    cpp_name *n = cpp_new(e->l->arena, sizeof(*n));
+    if (!n) return NULL;
+    do n->text = e->variables++ ? cpp_text(e->l->arena, "%s_%u", stem, e->variables) : stem;
+    while (n->text && taken(e, n->text));
+    n->kind = CPP_LOCAL;
+    n->type = type;
+    n->next = e->f->names;
+    e->f->names = n;
+    if (e->variable_count < MOST_VARIABLES) e->made_names[e->variable_count] = n;
+    ++e->variable_count;
+    return n->text ? n : NULL;
+}
+static const char *class_part(eh *e, const char *type) /* "const Err &" is of Err. */
+{
+    size_t n;
+    if (!type) return NULL;
+    if (!strncmp(type, "const ", 6)) type += 6;
+    if (!strncmp(type, "volatile ", 9)) type += 9;
+    n = strlen(type);
+    if (n > 2 && !strcmp(type + n - 2, " &")) n -= 2;
+    return cpp_text(e->l->arena, "%.*s", (int)n, type);
+}
+static bool give_class(eh *e, cpp_name *v, const char *name, const char *key, uint64_t size, bool known)
+{
+    cpp_class_use *use = cpp_use_named(e->l, name);
+    if (!use || !use->exact || !cpp_whole(e->l, use)) return give_up(e, "a class that is caught cannot be declared");
+    use->complete = true;
+    if (key && !use->key) use->key = key;
+    if (size && use->index == CPP_NONE && (!use->size || size < use->size)) use->size = size, use->why = known ? "as the program throws one" : "the room the function gives a copy";
+    v->of = use;
+    v->is_reference = true;
+    return true;
+}
+static const cpp_type *scalar_type(const eh *e, const xxdecompiler_eh_handler *h)
+{
+    static const char *const names[2][4] = {{"int8_t", "int16_t", "int32_t", "int64_t"}, {"uint8_t", "uint16_t", "uint32_t", "uint64_t"}};
+    const unsigned at = h->scalar_size == 1 ? 0 : h->scalar_size == 2 ? 1 : h->scalar_size == 4 ? 2 : 3;
+    if (h->scalar == 'f') return cpp_scalar(e->f, h->scalar_size == 4 ? "float" : "double");
+    if (h->scalar == 'b') return cpp_scalar(e->f, "bool");
+    return cpp_scalar(e->f, names[h->scalar == 'u'][at]);
+}
+/* Which size it has nothing says; the text reads no more than the code. */
+static bool give_enum(eh *e, const char *name)
+{
+    const char *last = name;
+    for (const char *p = name; (p = strstr(p, "::")) != NULL; p += 2) last = p + 2;
+    if (strchr(name, '<') || strchr(name, '`') || strchr(name, '(')) return give_up(e, "an enumeration that is caught cannot be declared");
+    const char *line = last == name ? cpp_text(e->l->arena, "enum %s : int {};", name) : cpp_text(e->l->arena, "namespace %.*s { enum %s : int {}; }", (int)(last - name - 2), name, last);
+    if (!line) return false;
+    if (e->l->enums && strstr(e->l->enums, line)) return true;
+    e->l->enums = cpp_text(e->l->arena, "%s%s\n", e->l->enums ? e->l->enums : "", line);
+    return e->l->enums != NULL;
+}
+/* The variable of the catch. */
+static bool name_it(eh *e, caught *c, uint64_t size)
+{
+    const cpp_type *const any = cpp_pointer_to(e->f, cpp_scalar(e->f, "void"));
+    const char scalar = c->h->scalar;
+    c->used = true;
+    if (c->e) return true;
+    if (!scalar || !c->h->type || strchr(c->h->type, '(')) return give_up(e, "the type of what is caught is not known");
+    c->e = variable(e, "e", scalar == 'c' || scalar == 'p' ? any : scalar_type(e, c->h));
+    if (!c->e || !c->e->type) return give_up(e, "what is caught cannot be written");
+    if (scalar == 'e' && !give_enum(e, class_part(e, c->h->type))) return false;
+    c->e->is_constant = scalar == 'c' && !strncmp(c->h->type, "const ", 6);
+    if (scalar == 'c') return give_class(e, c->e, class_part(e, c->h->type), c->h->key, size, c->h->object_size != 0);
+    return true;
+}
+/* A class or an enumeration that is only named in the catch, or in the type of a pointer. */
+static bool declare_type(eh *e, const xxdecompiler_eh_handler *h)
+{
+    cpp_name none = {0};
+    if (!h->type || (h->scalar != 'c' && h->scalar != 'e' && h->scalar != 'p')) return true;
+    const char *name = class_part(e, h->type);
+    if (!name) return false;
+    if (h->scalar == 'p') {
+        size_t n = strlen(name);
+        if (!h->key) return true;
+        while (n && (name[n - 1] == '*' || name[n - 1] == ' ')) --n;
+        name = cpp_text(e->l->arena, "%.*s", (int)n, name);
+        if (!name || strchr(name, '*')) return give_up(e, "the type of what is caught cannot be declared");
+        if (!strcmp(h->key, "enum")) return give_enum(e, name);
+    } else if (h->scalar == 'e') return give_enum(e, name);
+    return give_class(e, &none, name, h->key, h->object_size, true);
+}
+/* The address of the object: what a reference holds. */
+static cpp_node *address_of(eh *e, caught *c, const cpp_type *type)
+{
+    cpp_node *x = cpp_name_node(e->f, c->e);
+    if (!x) return NULL;
+    if (c->h->scalar == 'c' && !e->l->plain) return cpp_cast_to(e->f, type, x);
+    if (c->h->scalar == 'c') {
+        x->name = c->e;
+        x->type = cpp_scalar(e->f, "uint8_t");
+    }
+    cpp_node *y = cpp_node_new(e->f, CPP_UNARY, cpp_pointer_to(e->f, c->h->scalar == 'c' ? cpp_scalar(e->f, "void") : x->type));
+    if (!y) return NULL;
+    strcpy(y->op, "&");
+    y->a = x;
+    return cpp_cast_to(e->f, type, y);
+}
+/* Reads of the marker's object become the variable. */
+static cpp_node *replace(eh *e, caught *c, cpp_node *x)
+{
+    size_t site;
+    unsigned place;
+    int64_t n = 0;
+    if (!x || e->l->failed) return x;
+    if (marker(e, x, &site, &place) && site == c->site && place != 0 && place != XXDECOMPILER_EH_SITE_CLAUSE) {
+        const xxdecompiler_eh_handler *h = c->h;
+        if (place == XXDECOMPILER_EH_SITE_OBJECT + 4 && !h->by_reference && h->scalar != 'f' && h->scalar != 'p' && h->scalar != 'c' && h->scalar_size == 8 && x->type && x->type->kind == CPP_INTEGER && x->type->size == 4 && name_it(e, c, 0)) {
+            /* x86-32 reads the upper half by itself. */
+            cpp_node *const up = cpp_node_new(e->f, CPP_BINARY, cpp_scalar(e->f, "uint64_t"));
+            if (!up) return x;
+            strcpy(up->op, ">>");
+            up->a = cpp_cast_to(e->f, up->type, cpp_name_node(e->f, c->e));
+            up->b = cpp_number(e->f, 32);
+            return cpp_cast_to(e->f, x->type, up);
+        }
+        if (place != XXDECOMPILER_EH_SITE_OBJECT || !x->type || !name_it(e, c, 0)) return give_up(e, "what is caught is read in an unknown way"), x;
+        if (h->by_reference) return x->type->size == e->l->pointer ? address_of(e, c, x->type) : (give_up(e, "a reference is read in parts"), x);
+        if (x->type->size > (h->scalar == 'p' ? e->l->pointer : h->scalar_size) || (x->type->kind == CPP_REAL) != (h->scalar == 'f')) return give_up(e, "what is caught is read as another type"), x;
+        return cpp_cast_to(e->f, x->type, cpp_name_node(e->f, c->e));
+    }
+    if (c->at) {
+        /* Into the copy. */
+        const cpp_node *base = NULL;
+        if (x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == c->at && cpp_number_of(x->b, &n)) base = x->a;
+        else if (x->kind == CPP_BINARY && !strcmp(x->op, "+") && x->a->kind == CPP_NAME && x->a->name == c->at && cpp_number_of(x->b, &n)) base = x->a;
+        else if (x->kind == CPP_NAME && x->name == c->at) base = x, n = 0;
+        if (base) {
+            const cpp_type *const item = c->at->type->to;
+            const int64_t behind = n * (int64_t)item->size - c->offset;
+            if (behind < 0 || (c->h->object_size && behind >= (int64_t)c->h->object_size)) return x; /* Another variable beside it. */
+            if (!name_it(e, c, 0)) return x;
+            cpp_node *y = cpp_node_new(e->f, CPP_BINARY, cpp_pointer_to(e->f, item)), *z;
+            if (!y) return x;
+            strcpy(y->op, "+");
+            y->a = address_of(e, c, cpp_pointer_to(e->f, item));
+            y->b = cpp_number(e->f, (uint64_t)(behind / item->size));
+            if (behind % item->size) return give_up(e, "a handler uses the frame around what it caught"), x;
+            if (!behind) y = y->a;
+            if (x->kind != CPP_INDEX) return y;
+            if ((z = cpp_node_new(e->f, CPP_UNARY, item)) == NULL) return x;
+            strcpy(z->op, "*");
+            z->a = y;
+            return z;
+        }
+    }
+    x->a = replace(e, c, x->a);
+    x->b = replace(e, c, x->b);
+    x->c = replace(e, c, x->c);
+    x->d = replace(e, c, x->d);
+    for (size_t i = 0; i < x->count; ++i) x->items[i] = replace(e, c, x->items[i]);
+    return x;
+}
+/* The array and the item that "__eh_copy_3(aiStack_38 + 8);" names. False: another statement; *p is NULL if it is not known. */
+static bool copy_place(const cpp_node *s, const cpp_node **p, int64_t *n)
+{
+    const cpp_node *x = s->kind == CPP_EXPRESSION ? called(s->a) : NULL;
+    *n = 0;
+    *p = NULL;
+    if (!x || x->a->kind != CPP_NAME || strncmp(x->a->name->text, "__eh_copy_", 10)) return false;
+    if (!x->count) return true;
+    const cpp_node *q = bare(x->items[0]);
+    if (q->kind == CPP_BINARY && !strcmp(q->op, "+") && cpp_number_of(q->b, n)) q = q->a;
+    if (q->kind == CPP_UNARY && !strcmp(q->op, "&") && q->a->kind == CPP_INDEX && !*n && cpp_number_of(q->a->b, n)) q = q->a->a;
+    if (q->kind == CPP_NAME && q->name->type && q->name->type->kind == CPP_ARRAY && *n >= 0 && (uint64_t)*n < q->name->type->count) *p = q;
+    return true;
+}
+/* "__eh_copy_3(aiStack_38 + 8);" goes; its argument is where the object is. */
+static bool take_copy(eh *e, caught *c, cpp_node *b)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *p;
+        int64_t n;
+        if (!copy_place(b->items[i], &p, &n)) continue;
+        if (!p) return give_up(e, "where the caught object is copied to is not known");
+        c->at = p->name;
+        c->offset = n * (int64_t)p->name->type->to->size;
+        if (!name_it(e, c, c->h->object_size ? c->h->object_size : p->name->type->size - (uint64_t)c->offset)) return false;
+        if (e->copy_count == MOST_COPIES) return give_up(e, "it has too many handlers");
+        e->copies[e->copy_count].at = c->at;
+        e->copies[e->copy_count].offset = c->offset;
+        e->copies[e->copy_count].site = c->site;
+        e->copies[e->copy_count++].end = c->h->object_size ? c->offset + c->h->object_size : INT64_MAX;
+        b->items[i] = node(e, CPP_EMPTY);
+        return b->items[i] != NULL;
+    }
+    return true;
+}
+
+/* Whether x uses bytes `from` to `end` of an array of the frame. */
+static bool uses_place(const cpp_node *x, const cpp_name *at, int64_t from, int64_t end)
+{
+    int64_t n = 0;
+    const cpp_node *base = NULL;
+    if (!x) return false;
+    if ((x->kind == CPP_INDEX || (x->kind == CPP_BINARY && !strcmp(x->op, "+"))) && x->a->kind == CPP_NAME && cpp_number_of(x->b, &n)) base = x->a;
+    else if (x->kind == CPP_NAME) base = x, n = -1;
+    if (base) return base->name == at && (n < 0 || ((n + 1) * (int64_t)at->type->to->size > from && n * (int64_t)at->type->to->size < end));
+    if (uses_place(x->a, at, from, end) || uses_place(x->b, at, from, end) || uses_place(x->c, at, from, end) || uses_place(x->d, at, from, end)) return true;
+    for (size_t i = 0; i < x->count; ++i)
+        if (uses_place(x->items[i], at, from, end)) return true;
+    return false;
+}
+/* A handler can hold a call that throws anew (the program's loop, written into
+ * it once more), whose catch puts its own object where this one's was. */
+typedef struct renewed {
+    bool caught, again;  /* Such a catch was passed; a label or a loop was. */
+    bool read_again;     /* Read behind one of these. */
+    bool read_after;     /* Read behind such a catch. */
+    bool unknown;        /* A copy not yet written, to this place or an unknown one. */
+} renewed;
+static void look_for_renewed(const eh *e, const caught *c, int64_t end, cpp_node *b, renewed *r)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        const cpp_node *p;
+        int64_t n;
+        if (copy_place(s, &p, &n) && c->at && (!p || (p->name == c->at && (uint64_t)n * c->at->type->to->size < (uint64_t)end))) r->unknown = true;
+        if (s->kind == CPP_LABEL || s->kind == CPP_DO || s->kind == CPP_WHILE || s->kind == CPP_FOR) r->again = true;
+        const size_t inside = inner(s, in, INNER);
+        const bool part = inside && s->kind != CPP_BLOCK && s->kind != CPP_TRY;
+        const cpp_node *const own = inside ? part ? s->a : NULL : s;
+        if (own && ((c->at && uses_place(own, c->at, c->offset, end)) || mentions_site(e, own, c->site, XXDECOMPILER_EH_SITE_OBJECT, false) || mentions_site(e, own, c->site, XXDECOMPILER_EH_SITE_OBJECT + 4, false) || mentions_site(e, own, c->site, XXDECOMPILER_EH_SITE_EXCEPTION, false))) {
+            r->read_again = r->read_again || r->again;
+            r->read_after = r->read_after || r->caught;
+        }
+        for (size_t k = 0; k < inside; ++k) look_for_renewed(e, c, end, in[k], r);
+        if (s->kind != CPP_TRY) continue;
+        if (s->value == c->site + 1) r->caught = true;
+        for (size_t k = 0; c->at && k < e->copy_count; ++k)
+            if (s->value == e->copies[k].site + 1 && e->copies[k].at == c->at && e->copies[k].offset < end && e->copies[k].end > c->offset) r->caught = true;
+    }
+}
+static bool stays_caught(eh *e, const caught *c, cpp_node *h)
+{
+    renewed r = {0};
+    look_for_renewed(e, c, c->h->object_size ? c->offset + c->h->object_size : INT64_MAX, h, &r);
+    return !(r.unknown || r.read_after || (r.caught && r.read_again)) || give_up(e, "what is caught is read where another exception may have taken its place");
+}
+
+/* ---- Itanium: what the runtime is asked for -------------------------------- */
+enum { MOST_NAMES = 8 };
+typedef struct exception {
+    caught *c;               /* NULL: a clean-up. */
+    const cpp_name *own[MOST_NAMES], *object[MOST_NAMES]; /* Variables that hold the exception, and the address of what is caught. */
+    size_t own_count, object_count;
+    const cpp_node *begun;   /* Where the catch began. */
+    bool failed;
+} exception;
+static size_t refers(const cpp_node *x, const cpp_name *n)
+{
+    if (!x) return 0;
+    size_t found = (x->kind == CPP_NAME && x->name == n) + refers(x->a, n) + refers(x->b, n) + refers(x->c, n) + refers(x->d, n);
+    for (size_t i = 0; i < x->count; ++i) found += refers(x->items[i], n);
+    return found;
+}
+static size_t sets(const cpp_node *x, const cpp_name *n)
+{
+    if (!x) return 0;
+    size_t found = (x->kind == CPP_ASSIGN && x->a->kind == CPP_NAME && x->a->name == n) + (x->kind == CPP_DECLARE && x->a && x->name == n) + sets(x->a, n) + sets(x->b, n) + sets(x->c, n) + sets(x->d, n);
+    for (size_t i = 0; i < x->count; ++i) found += sets(x->items[i], n);
+    return found;
+}
+static bool among(const cpp_name *const *names, size_t count, const cpp_name *n)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (names[i] == n) return true;
+    return false;
+}
+static bool is_exception(const eh *e, const exception *x, size_t which, const cpp_node *n)
+{
+    size_t site;
+    unsigned place;
+    n = bare(n);
+    return n->kind == CPP_NAME ? among(x->own, x->own_count, n->name) : marker(e, n, &site, &place) && site == which && place == XXDECOMPILER_EH_SITE_EXCEPTION;
+}
+/* __eh_begin_catch(exception) */
+static bool is_object(const eh *e, const exception *x, size_t which, const cpp_node *n)
+{
+    const cpp_node *c = called(n);
+    return c && c->count == 1 && (is_callee(c, "__eh_begin_catch") || is_callee(c, "__eh_caught_object")) && is_exception(e, x, which, c->items[0]);
+}
+static const cpp_name *set_by(const cpp_node *s, const cpp_node **value)
+{
+    if (s->kind == CPP_EXPRESSION && s->a->kind == CPP_ASSIGN && !s->a->op[1] && s->a->a->kind == CPP_NAME) return *value = s->a->b, s->a->a->name;
+    if (s->kind == CPP_DECLARE && s->a) return *value = s->a, s->name;
+    return NULL;
+}
+static bool take_names(eh *e, exception *x, size_t which, cpp_node *b, const cpp_node *root)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        const cpp_node *value = NULL;
+        const cpp_name *n = set_by(s, &value);
+        const bool own = n && is_exception(e, x, which, value), object = n && !own && is_object(e, x, which, value);
+        if (own || object) {
+            if ((own ? x->own_count : x->object_count) == MOST_NAMES || sets(root, n) != 1) return give_up(e, "the exception is kept in an unknown way");
+            if (own) x->own[x->own_count++] = n;
+            else x->object[x->object_count++] = n;
+        }
+        const bool begins = (object && is_callee(called(value), "__eh_begin_catch")) || (is_runtime(s, "__eh_begin_catch") && is_object(e, x, which, s->a));
+        if (own || object || begins) {
+            cpp_node *y = node(e, s->kind == CPP_DECLARE ? CPP_DECLARE : CPP_EMPTY);
+            if (!y) return false;
+            y->name = s->name;
+            y->type = s->type;
+            if (begins) x->begun = y;
+            b->items[i] = y;
+            continue;
+        }
+        for (size_t n2 = inner(s, in, INNER), k = 0; k < n2; ++k)
+            if (!take_names(e, x, which, in[k], root)) return false;
+    }
+    return true;
+}
+static cpp_node *put_object(eh *e, exception *x, size_t which, cpp_node *n)
+{
+    if (!n || e->l->failed) return n;
+    if (is_object(e, x, which, n) || (n->kind == CPP_NAME && among(x->object, x->object_count, n->name))) {
+        const cpp_type *const any = cpp_pointer_to(e->f, cpp_scalar(e->f, "void")), *const type = n->kind == CPP_NAME && n->type ? n->type : any;
+        if (!x->c || !x->c->h->type || !name_it(e, x->c, 0)) return give_up(e, "what is caught is read in an unknown way"), n;
+        return x->c->h->scalar == 'p' ? cpp_cast_to(e->f, type, cpp_name_node(e->f, x->c->e)) : address_of(e, x->c, type);
+    }
+    n->a = put_object(e, x, which, n->a);
+    n->b = put_object(e, x, which, n->b);
+    n->c = put_object(e, x, which, n->c);
+    n->d = put_object(e, x, which, n->d);
+    for (size_t i = 0; i < n->count; ++i) n->items[i] = put_object(e, x, which, n->items[i]);
+    return n;
+}
+/* "*(uint32_t *)&e" is e. */
+static cpp_node *plain_reads(eh *e, const caught *c, cpp_node *n)
+{
+    if (!n) return n;
+    if (n->kind == CPP_UNARY && !strcmp(n->op, "*") && n->type) {
+        const cpp_node *p = n->a;
+        int64_t v;
+        for (;;) {
+            if (p->kind == CPP_CAST) p = p->a;
+            else if (p->kind == CPP_BINARY && !strcmp(p->op, "+") && cpp_number_of(p->b, &v) && !v) p = p->a;
+            else break;
+        }
+        if (p->kind == CPP_UNARY && !strcmp(p->op, "&") && p->a->kind == CPP_NAME && p->a->name == c->e && n->type->size == c->h->scalar_size && (n->type->kind == CPP_REAL) == (c->h->scalar == 'f')) return cpp_cast_to(e->f, n->type, cpp_name_node(e->f, c->e));
+    }
+    if (n->kind == CPP_ASSIGN && n->a->kind == CPP_UNARY) n->a->a = plain_reads(e, c, n->a->a); /* It stays a place. */
+    else n->a = plain_reads(e, c, n->a);
+    n->b = plain_reads(e, c, n->b);
+    n->c = plain_reads(e, c, n->c);
+    n->d = plain_reads(e, c, n->d);
+    for (size_t i = 0; i < n->count; ++i) n->items[i] = plain_reads(e, c, n->items[i]);
+    return n;
+}
+static size_t addresses(const cpp_node *x, const cpp_name *n)
+{
+    if (!x) return 0;
+    size_t found = (x->kind == CPP_UNARY && !strcmp(x->op, "&") && x->a->kind == CPP_NAME && x->a->name == n) + addresses(x->a, n) + addresses(x->b, n) + addresses(x->c, n) + addresses(x->d, n);
+    for (size_t i = 0; i < x->count; ++i) found += addresses(x->items[i], n);
+    return found;
+}
+/* Nobody can have changed the object before the last time it is read: a copy does as well. */
+static bool copy_does(const cpp_node *h, const cpp_node *begun, const cpp_name *n)
+{
+    bool on = false, call = false;
+    if (addresses(h, n)) return false;
+    for (size_t i = 0; i < h->count; ++i) {
+        const cpp_node *s = h->items[i];
+        if (s == begun) {
+            on = true;
+            continue;
+        }
+        const bool reads = refers(s, n) != 0, calls = cpp_has_call(s);
+        if (reads && (!on || call || (calls && s->kind != CPP_EXPRESSION && s->kind != CPP_DECLARE && s->kind != CPP_RETURN))) return false;
+        call = call || (on && calls);
+    }
+    return true;
+}
+/* The exception of a site in one of its handlers. */
+static bool take_exception(eh *e, caught *c, size_t which, cpp_node *h, const char **type)
+{
+    exception x = {.c = c};
+    for (size_t before = 1; before != x.own_count + x.object_count;) {
+        before = x.own_count + x.object_count;
+        if (!take_names(e, &x, which, h, h)) return false;
+    }
+    (void)put_object(e, &x, which, h);
+    for (size_t i = 0; i < x.own_count; ++i)
+        if (refers(h, x.own[i])) return give_up(e, "the exception is used in an unknown way");
+    if (e->l->failed || !c) return !e->l->failed;
+    /* Of an end before that the catches around are meant. */
+    for (size_t i = 0; x.begun && i < h->count && h->items[i] != x.begun; ++i)
+        if (is_runtime(h->items[i], "__eh_end_catch")) h->items[i]->value = 1;
+    *type = c->h->type;
+    if (!*type || c->h->scalar == 'p') return true;
+    if (c->h->scalar != 'c' && c->e) (void)plain_reads(e, c, h);
+    if (c->h->scalar == 'c' || (c->e && !copy_does(h, x.begun, c->e))) *type = cpp_text(e->l->arena, "%s &", *type);
+    return *type != NULL;
+}
+
+static cpp_node *go(eh *e, const char *label);
+static bool pure_set(const cpp_node *s);
+static bool only_locals(const cpp_node *x);
+/* What of a catch is over when __cxa_end_catch is called. C++ does it where the
+ * handler is left: so what is still done behind it has to stand outside. */
+enum { KIND_CLEANS = 1, KIND_PLAIN, KIND_OBJECT }; /* Of a CPP_CATCH, in `value`: a clean-up; what is caught has no destructor; it may have one. */
+enum { MOST_DEPTH = 16 };
+typedef struct ending {
+    unsigned kinds[MOST_DEPTH]; /* The catches around, the innermost last. */
+    size_t depth;
+    size_t early;               /* So many around the innermost were over before it began. */
+    list *out;                  /* What has to stand behind the try, */
+    const char *label;          /* where this leads there. */
+} ending;
+static bool only_ends(const cpp_node *s)
+{
+    if (quiet(s) || pure_set(s)) return true;
+    if (s->kind == CPP_GOTO || s->kind == CPP_BREAK || s->kind == CPP_CONTINUE || s->kind == CPP_LABEL || s->kind == CPP_THROW) return true;
+    return s->kind == CPP_RETURN && (!s->a || (!cpp_has_effect(s->a) && only_locals(s->a)));
+}
+static bool objects_ended(const ending *at, int ended)
+{
+    for (int k = 0; k < ended; ++k)
+        if (at->kinds[at->depth - 1 - (size_t)k] == KIND_OBJECT) return true;
+    return false;
+}
+/* Every way to a label has as many catches open. */
+static bool arrives(eh *e, const char *label, int open)
+{
+    for (size_t i = 0; i < e->arrival_count; ++i)
+        if (!strcmp(e->arrivals[i].name, label)) return e->arrivals[i].open == open;
+    if (e->arrival_count == MOST_COPIES) return false;
+    e->arrivals[e->arrival_count].name = label;
+    e->arrivals[e->arrival_count++].open = open;
+    return true;
+}
+static int open_at(const eh *e, const char *label)
+{
+    for (size_t i = 0; i < e->arrival_count; ++i)
+        if (!strcmp(e->arrivals[i].name, label)) return e->arrivals[i].open;
+    return -1;
+}
+static bool has_try(cpp_node *s)
+{
+    cpp_node *in[INNER];
+    if (s->kind == CPP_TRY) return true;
+    for (size_t n = inner(s, in, INNER); n--;)
+        for (size_t i = 0; i < in[n]->count; ++i)
+            if (has_try(in[n]->items[i])) return true;
+    return false;
+}
+static bool asks_runtime(const cpp_node *x)
+{
+    if (!x) return false;
+    if (is_runtime(x, "__eh_end_catch") || is_runtime(x, "__eh_rethrow")) return true;
+    if (asks_runtime(x->a) || asks_runtime(x->b) || asks_runtime(x->c) || asks_runtime(x->d)) return true;
+    for (size_t i = 0; i < x->count; ++i)
+        if (asks_runtime(x->items[i])) return true;
+    return false;
+}
+/* catch (...) { clean-up; end of the catches it leaves; clean-up; throw; } */
+static bool end_clean_up(eh *e, cpp_node *b, const ending *at, int ended)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *s = b->items[i];
+        if (is_runtime(s, "__eh_end_catch")) {
+            if ((size_t)ended >= at->depth) return give_up(e, "where a handler ends is not known (1)");
+            ++ended;
+            if ((b->items[i] = node(e, CPP_EMPTY)) == NULL) return false;
+        } else if (asks_runtime(s)) return give_up(e, "where a handler ends is not known (2)");
+        else if (!only_ends(s) && objects_ended(at, ended)) return give_up(e, "a clean-up around a handler comes after the end of what it caught");
+    }
+    return true;
+}
+/* `ended`: how many of the catches are over; -1: no path leads here. */
+static bool end_catches(eh *e, cpp_node *b, ending *at, int *ended, bool last, bool looped)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        const bool objects = objects_ended(at, *ended);
+        if (is_runtime(s, "__eh_end_catch")) {
+            if (looped || *ended < 0 || (size_t)*ended >= at->depth) return give_up(e, "where a handler ends is not known");
+            if (s->value) {
+                ++at->early;
+                if (at->early >= at->depth || at->kinds[at->depth - 1 - at->early] != KIND_PLAIN || *ended) return give_up(e, "a handler is over before the one in it begins");
+            } else *ended += 1 + (int)at->early, at->early = 0;
+            if ((b->items[i] = node(e, CPP_EMPTY)) == NULL) return false;
+            continue;
+        }
+        if (is_runtime(s, "__eh_rethrow")) {
+            if (!at->depth || *ended > 0) return give_up(e, "an exception is thrown again outside of its handler");
+            if ((b->items[i] = s = node(e, CPP_THROW)) == NULL) return false;
+        }
+        if (s->kind == CPP_LABEL) {
+            const int open = open_at(e, s->text);
+            if (*ended < 0) *ended = open < 0 ? 0 : (int)at->depth - open;
+            if (*ended < 0 || !arrives(e, s->text, (int)at->depth - *ended)) return give_up(e, "where a handler ends is not known");
+            continue;
+        }
+        if (s->kind == CPP_GOTO && *ended >= 0 && !arrives(e, s->text, (int)at->depth - *ended)) return give_up(e, "where a handler ends is not known");
+        if (*ended > 0 && !only_ends(s)) {
+            if (*ended != 1 || looped || !at->out || at->label || (!last && falls(b->items + i, b->count - i))) {
+                /* An exception without a destructor may as well be over later. */
+                if (objects || has_try(s)) return give_up(e, "what is done behind a handler cannot be told from what it does");
+                goto stays;
+            }
+            at->label = cpp_text(e->l->arena, "behind_%u", ++e->labels);
+            if (!add_all(e, at->out, b->items + i, b->count - i)) return false;
+            if (!at->label || (b->items[i] = go(e, at->label)) == NULL || !arrives(e, at->label, (int)at->depth - *ended)) return false;
+            b->count = i + 1;
+            *ended = -1;
+            return true;
+        }
+    stays:;
+        if (s->kind == CPP_RETURN && at->depth && *ended >= 0 && (size_t)*ended != at->depth) {
+            bool plain = true;
+            for (size_t k = 0; k < at->depth; ++k) plain = plain && at->kinds[k] == KIND_PLAIN;
+            if (!plain) return give_up(e, "a handler is left without its end");
+        }
+        const bool here_last = last && i + 1 == b->count;
+        if (s->kind == CPP_TRY) {
+            list behind_it = {0};
+            ending inside = {.depth = at->depth + 1, .out = &behind_it};
+            int body = *ended, join = -1;
+            if (at->depth + 1 == MOST_DEPTH) return give_up(e, "its handlers are too deep in each other");
+            memcpy(inside.kinds, at->kinds, sizeof(at->kinds));
+            ending same = *at;
+            same.out = NULL;
+            if (!end_catches(e, s->a, &same, &body, false, looped)) return false;
+            if (body >= 0 && falls(s->a->items, s->a->count)) join = body;
+            for (size_t k = 0; k < s->count; ++k) {
+                cpp_node *const c = s->items[k];
+                const bool cleans = c->value == KIND_CLEANS;
+                int own = *ended > 0 ? *ended : 0;
+                /* A clean-up is no catch of its own. */
+                inside.kinds[at->depth] = (unsigned)c->value;
+                inside.depth = at->depth + !cleans;
+                inside.label = NULL;
+                inside.early = 0;
+                const size_t before = behind_it.count;
+                if (!cleans && own) return give_up(e, "a handler stands behind the end of another");
+                if (cleans) {
+                    if (!end_clean_up(e, c->b, at, own)) return false;
+                    continue;
+                }
+                if (!end_catches(e, c->b, &inside, &own, true, looped)) return false;
+                if (inside.label) {
+                    if (before) return give_up(e, "what is done behind a handler cannot be told from what it does");
+                    cpp_node *label = node(e, CPP_LABEL);
+                    list whole = {0};
+                    if (!label || !add(e, &whole, label) || !add_all(e, &whole, behind_it.items, behind_it.count)) return false;
+                    label->text = inside.label;
+                    behind_it = whole;
+                } else if (own >= 0 && falls(c->b->items, c->b->count)) {
+                    if (!own && c->value == KIND_OBJECT) return give_up(e, "a handler is left without its end");
+                    if (own) --own;
+                    if (join >= 0 && join != own && at->depth) return give_up(e, "where a handler ends is not known");
+                    join = own;
+                }
+            }
+            if (behind_it.count) {
+                /* goto over; behind: ...; over: */
+                list whole = {0};
+                cpp_node *label = node(e, CPP_LABEL);
+                if (!label || (label->text = cpp_text(e->l->arena, "over_%u", ++e->labels)) == NULL || !add_all(e, &whole, b->items, i + 1)) return false;
+                if (goes_on(s) && !add(e, &whole, go(e, label->text))) return false;
+                if (!add_all(e, &whole, behind_it.items, behind_it.count) || !add(e, &whole, label)) return false;
+                if (!add_all(e, &whole, b->items + i + 1, b->count - i - 1)) return false;
+                b->items = whole.items;
+                b->count = whole.count;
+            }
+            *ended = join;
+            continue;
+        }
+        if (s->kind == CPP_IF) {
+            int yes = *ended, no = *ended;
+            if (!end_catches(e, s->b, at, &yes, here_last, looped) || (s->c && !end_catches(e, s->c, at, &no, here_last, looped))) return false;
+            if (!falls(s->b->items, s->b->count)) yes = -1;
+            if (s->c && !falls(s->c->items, s->c->count)) no = -1;
+            if (yes >= 0 && no >= 0 && yes != no) return give_up(e, "where a handler ends is not known");
+            *ended = yes >= 0 ? yes : no;
+            continue;
+        }
+        const bool loop = s->kind == CPP_WHILE || s->kind == CPP_DO || s->kind == CPP_FOR || s->kind == CPP_SWITCH;
+        for (size_t n = inner(s, in, INNER), k = 0; k < n; ++k)
+            if (!end_catches(e, in[k], at, ended, here_last && !loop, looped || (loop && at->depth))) return false;
+        if (!goes_on(s)) *ended = -1;
+        else if (*ended < 0 && loop) *ended = 0;
+    }
+    return true;
+}
+
+/* ---- One test -------------------------------------------------------------- */
+static bool find_test_of(const eh *e, cpp_node *b, size_t site, cpp_node **where, size_t *index)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if ((s->kind == CPP_IF || s->kind == CPP_DO || s->kind == CPP_WHILE) && mentions_site(e, s->a, site, 0, false)) return *where = b, *index = i, true;
+        for (size_t n = inner(s, in, INNER), k = 0; k < n; ++k)
+            if (find_test_of(e, in[k], site, where, index)) return true;
+    }
+    return false;
+}
+static bool find_test(const eh *e, cpp_node *b, cpp_node **where, size_t *index, size_t *site)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (s->kind == CPP_IF || s->kind == CPP_DO || s->kind == CPP_WHILE)
+            for (size_t k = 0; k < e->flat->site_count; ++k)
+                if (mentions_site(e, s->a, k, 0, false)) {
+                    *where = b, *index = i, *site = k;
+                    return true;
+                }
+        const size_t n = inner(s, in, INNER);
+        for (size_t k = 0; k < n; ++k)
+            if (find_test(e, in[k], where, index, site)) return true;
+    }
+    return false;
+}
+/* The engine may have written the code of a call into its own handler. The
+ * inner one goes first: which clause it takes has nothing to do with the outer. */
+static void find_innermost(const eh *e, cpp_node **where, size_t *index, size_t site)
+{
+    for (bool deeper = true; deeper;) {
+        cpp_node *const s = (*where)->items[*index], *branch[2] = {s->b, s->c};
+        int64_t v;
+        deeper = false;
+        if (s->kind != CPP_IF) return;
+        if (value_with(e, s->a, site, 0, 1, &v)) branch[v ? 1 : 0] = NULL;
+        for (int k = 0; k < 2 && !deeper; ++k)
+            deeper = branch[k] && find_test_of(e, branch[k], site, where, index);
+    }
+}
+static bool leaves_only(const cpp_node *b)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *s = b->items[i];
+        if (s->kind == CPP_THROW && !s->a) return true;
+        if (!quiet(s) && !is_runtime(s, "__eh_end_catch")) return false;
+    }
+    return false;
+}
+/* __eh_leave and __eh_terminate as C++. */
+static bool speak(eh *e, cpp_node *b)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        const cpp_node *x = s->kind == CPP_EXPRESSION ? called(s->a) : NULL;
+        if (is_callee(x, "__eh_leave")) {
+            if ((b->items[i] = node(e, CPP_THROW)) == NULL) return false;
+        } else if (is_callee(x, "__eh_terminate")) {
+            cpp_node *y = node(e, CPP_EXPRESSION), *c = node(e, CPP_CALL), *v = node(e, CPP_VERBATIM);
+            if (!y || !c || !v) return false;
+            v->text = "std::terminate";
+            c->a = v;
+            c->type = cpp_scalar(e->f, "void");
+            y->a = c;
+            b->items[i] = y;
+            e->l->uses_exception = true;
+        }
+        for (size_t n = inner(s, in, INNER); n--;)
+            if (!speak(e, in[n])) return false;
+    }
+    return true;
+}
+static bool tidy(eh *e, cpp_node *b)
+{
+    for (unsigned i = 0; i < 100 && !jumps_into_dead(b, b); ++i)
+        if (!prune(e, b, b)) return true;
+    return !e->l->failed;
+}
+static bool only_locals(const cpp_node *x) /* Reads nothing but variables whose address nobody has. */
+{
+    if (!x) return true;
+    if (x->kind == CPP_NAME) return x->name->kind != CPP_CALLEE && !x->name->addressed && (!x->type || x->type->kind != CPP_ARRAY);
+    if (x->kind == CPP_INDEX || x->kind == CPP_CALL || (x->kind == CPP_UNARY && (x->op[0] == '*' || x->op[1]))) return false;
+    return only_locals(x->a) && only_locals(x->b) && only_locals(x->c);
+}
+static bool pure_set(const cpp_node *s) { return s->kind == CPP_EXPRESSION && s->a->kind == CPP_ASSIGN && !s->a->op[1] && s->a->a->kind == CPP_NAME && !cpp_has_effect(s->a->b) && only_locals(s->a->b); }
+/* The one call a statement makes, last of all it does. */
+static const cpp_node *call_of(const eh *e, const cpp_node *s, const xxdecompiler_eh_site *site)
+{
+    const cpp_node *x = s->kind == CPP_EXPRESSION || s->kind == CPP_DECLARE || s->kind == CPP_RETURN ? s->a : NULL;
+    if (x && x->kind == CPP_ASSIGN && !x->op[1] && x->a->kind == CPP_NAME) x = x->b;
+    x = x ? called(x) : NULL;
+    if (!x) return NULL;
+    for (size_t i = 0; i < x->count; ++i)
+        if (cpp_has_effect(x->items[i])) return NULL;
+    if (x->a->kind != CPP_NAME) return cpp_has_effect(x->a) || site->target ? NULL : x;
+    if (x->a->name->kind == CPP_CALLEE && site->target && x->a->name->address && x->a->name->address != site->target) return NULL;
+    (void)e;
+    return x;
+}
+static bool calls_anything(cpp_node *const *items, size_t count)
+{
+    for (size_t i = 0; i < count; ++i)
+        if (cpp_has_call(items[i])) return true;
+    return false;
+}
+static cpp_node *go(eh *e, const char *label)
+{
+    cpp_node *g = node(e, CPP_GOTO);
+    if (g) g->text = label;
+    return g;
+}
+/* do BODY while (C): while (1) { BODY if (!C) break; } */
+static bool open_loop(eh *e, cpp_node *b, size_t k)
+{
+    cpp_node *s = b->items[k], *test = node(e, CPP_IF), *not = cpp_node_new(e->f, CPP_UNARY, cpp_scalar(e->f, "int32_t"));
+    list body = {0}, out = {0};
+    if (has_continue(s->b)) return give_up(e, "a loop goes on from its middle to a call that throws");
+    if (!test || !not) return false;
+    strcpy(not->op, "!");
+    not->a = s->a;
+    test->a = not;
+    if (!add(e, &out, node(e, CPP_BREAK)) || (test->b = block_of(e, &out)) == NULL) return false;
+    if (!add_all(e, &body, s->b->items, s->b->count) || !add(e, &body, test)) return false;
+    s->kind = CPP_WHILE;
+    s->a = cpp_number(e->f, 1);
+    return s->a && (s->b = block_of(e, &body)) != NULL;
+}
+/* Where control goes behind item k of a block: the rest of it and of those around it. False: into a loop's next round. */
+static bool behind(eh *e, cpp_node *b, const cpp_node *target, size_t skip, list *out)
+{
+    if (b == target) return add_all(e, out, b->items + skip, b->count - skip);
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        for (size_t n = inner(s, in, INNER); n--;) {
+            const size_t before = out->count;
+            if (!behind(e, in[n], target, skip, out)) continue;
+            if (!falls(out->items + before, out->count - before)) return true;
+            if (s->kind == CPP_WHILE || s->kind == CPP_DO || s->kind == CPP_FOR || s->kind == CPP_SWITCH || s->kind == CPP_TRY) return false;
+            return add_all(e, out, b->items + i + 1, b->count - i - 1);
+        }
+    }
+    return false;
+}
+static bool find_label(cpp_node *b, const char *label, cpp_node **where, size_t *index)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        if (b->items[i]->kind == CPP_LABEL && !strcmp(b->items[i]->text, label)) return *where = b, *index = i, true;
+        for (size_t n = inner(b->items[i], in, INNER); n--;)
+            if (find_label(in[n], label, where, index)) return true;
+    }
+    return false;
+}
+static cpp_node *loop_around(cpp_node *b, const cpp_node *target, cpp_node *loop, cpp_node *in_block, size_t at, cpp_node **block, size_t *index)
+{
+    if (b == target) {
+        *block = in_block, *index = at;
+        return loop;
+    }
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        const bool is_loop = s->kind == CPP_WHILE || s->kind == CPP_DO || s->kind == CPP_FOR || s->kind == CPP_SWITCH;
+        for (size_t n = inner(s, in, INNER); n--;) {
+            cpp_node *found = is_loop ? loop_around(in[n], target, s, b, i, block, index) : loop_around(in[n], target, loop, in_block, at, block, index);
+            if (found) return found;
+        }
+    }
+    return NULL;
+}
+/* Whether x asks for the exception of a site. What stands under a new test of
+ * that site belongs to the next exception of the same call, not to this one. */
+static bool asks_for(const eh *e, const cpp_node *x, size_t site)
+{
+    size_t s;
+    unsigned p;
+    if (!x || (x->kind == CPP_IF && mentions_site(e, x->a, site, 0, false))) return false;
+    if (marker(e, x, &s, &p) && s == site && p) return true;
+    if (asks_for(e, x->a, site) || asks_for(e, x->b, site) || asks_for(e, x->c, site) || asks_for(e, x->d, site)) return true;
+    for (size_t i = 0; i < x->count; ++i)
+        if (asks_for(e, x->items[i], site)) return true;
+    return false;
+}
+/* A handler that is only a jump to where the handlers are: that code itself. */
+static bool follow(eh *e, cpp_node *from, size_t site, list *h)
+{
+    for (unsigned round = 0; round < 8; ++round) {
+        size_t last = h->count;
+        cpp_node *where = NULL;
+        size_t index = 0;
+        list more = {0};
+        while (last && quiet(h->items[last - 1])) --last;
+        if (!last) return true;
+        cpp_node *const s = h->items[last - 1];
+        if (s->kind == CPP_GOTO) {
+            if (!find_label(e->f->body, s->text, &where, &index)) return true;
+            if (!behind(e, e->f->body, where, index + 1, &more)) return true;
+        } else if (s->kind == CPP_BREAK) {
+            cpp_node *loop = loop_around(e->f->body, from, NULL, NULL, 0, &where, &index);
+            if (!loop || !where || !behind(e, e->f->body, where, index + 1, &more)) return true;
+        } else return true;
+        for (size_t i = 0; i < more.count; ++i)
+            if (!goes_on(more.items[i])) more.count = i + 1;
+        bool needed = false;
+        for (size_t i = 0; i < more.count && !needed; ++i) needed = asks_for(e, more.items[i], site);
+        if (!needed) return true;
+        h->count = last - 1;
+        if (!add_all(e, h, more.items, more.count)) return false;
+    }
+    return give_up(e, "its handlers are entered in an unknown way");
+}
+static bool transform(eh *e, cpp_node *b, size_t k, size_t which)
+{
+    const xxdecompiler_eh_site *const site = e->flat->sites + which;
+    cpp_node *const s = b->items[k];
+    list normal = {0}, thrown = {0}, moved = {0}, out = {0}, rest = {0}, tail = {0};
+    size_t at = k;
+    cpp_node *call = NULL;
+    if (s->kind == CPP_DO) return open_loop(e, b, k);
+    if (s->kind != CPP_IF) return give_up(e, "a loop starts with the test of an exception");
+    /* Both ways. */
+    for (int way = 0; way < 2; ++way) {
+        list *to = way ? &thrown : &normal;
+        int64_t v;
+        if (value_with(e, s->a, which, 0, way, &v)) {
+            cpp_node *branch = v ? s->b : s->c;
+            if (branch && !add_all(e, to, branch->items, branch->count)) return false;
+        } else {
+            const copier plain = {0};
+            cpp_node *c = way ? copy(e, &plain, s) : s;
+            cpp_node *test = c ? cpp_new(e->l->arena, sizeof(*test)) : NULL;
+            if (!test) return false;
+            *test = *c;
+            if ((test->a = without(e, s->a, which, 0, way)) == NULL || mentions_site(e, test->a, which, 0, false)) return give_up(e, "the test of an exception is part of another condition");
+            if (!add(e, to, test)) return false;
+        }
+    }
+    if (!add_all(e, &rest, b->items + k + 1, b->count - k - 1)) return false;
+    /* The call. */
+    if (site->before) {
+        size_t i = 0;
+        while (i < normal.count && (quiet(normal.items[i]) || pure_set(normal.items[i]))) ++i;
+        if (i == normal.count) {
+            if (falls(normal.items, normal.count)) {
+                /* The call stands behind the test. */
+                if (!add_all(e, &normal, rest.items, rest.count)) return false;
+                rest.count = 0;
+                while (i < normal.count && (quiet(normal.items[i]) || pure_set(normal.items[i]))) ++i;
+            }
+        }
+        if (i == normal.count || !call_of(e, normal.items[i], site)) return give_up(e, "a call that throws is not where its test is");
+        call = normal.items[i];
+        for (size_t j = 0; j < i; ++j)
+            if (!add(e, &out, normal.items[j])) return false;
+        normal.items += i + 1;
+        normal.count -= i + 1;
+        normal.room = normal.count;
+        list head = {0};
+        if (!add_all(e, &head, b->items, k) || !add_all(e, &head, out.items, out.count)) return false;
+        out = head;
+    } else {
+        while (at && (quiet(b->items[at - 1]) || pure_set(b->items[at - 1])) && !call_of(e, b->items[at - 1], site)) --at;
+        if (!at || !call_of(e, b->items[at - 1], site)) return give_up(e, "a call that throws is not where its test is");
+        call = b->items[--at];
+        if (!add_all(e, &out, b->items, at)) return false;
+        for (size_t i = at + 1; i < k; ++i)
+            if (!add(e, b->items[i]->kind == CPP_EXPRESSION ? &moved : &out, b->items[i])) return false;
+        if (call->kind == CPP_DECLARE) {
+            /* Its variable is wanted behind the try. */
+            cpp_node *d = node(e, CPP_DECLARE), *x = node(e, CPP_EXPRESSION), *set = cpp_node_new(e->f, CPP_ASSIGN, call->type);
+            if (!d || !x || !set) return false;
+            d->type = call->type;
+            d->name = call->name;
+            strcpy(set->op, "=");
+            set->a = cpp_name_node(e->f, call->name);
+            set->b = call->a;
+            x->a = set;
+            call = x;
+            if (!add(e, &out, d)) return false;
+        }
+    }
+    if (call->kind == CPP_RETURN) return give_up(e, "a call that throws gives the result");
+    if (!follow(e, b, which, &thrown)) return false;
+    /* Who goes where. */
+    const bool normal_falls = falls(normal.items, normal.count), thrown_falls = falls(thrown.items, thrown.count);
+    const char *after = NULL;
+    list behind_it = {0};
+    bool inside = false;
+    if (thrown_falls && !normal_falls) {
+        /* What follows is the handlers' alone, up to a label the function goes to. */
+        size_t i = 0;
+        for (; i < rest.count; ++i)
+            if (rest.items[i]->kind == CPP_LABEL) {
+                const size_t all = uses_of(e->f->body->items, e->f->body->count, rest.items[i]->text), own = uses_of(rest.items, i, rest.items[i]->text) + uses_of(thrown.items, thrown.count, rest.items[i]->text);
+                if (all > own) break;
+            }
+        if (!add_all(e, &thrown, rest.items, i)) return false;
+        if (i < rest.count && falls(thrown.items, thrown.count) && !add(e, &thrown, go(e, rest.items[i]->text))) return false;
+        if (!add_all(e, &behind_it, rest.items + i, rest.count - i)) return false;
+        /* Or to the end of the block, over what only the function does. */
+        if (i == rest.count && falls(thrown.items, thrown.count)) after = cpp_text(e->l->arena, "after_%u", ++e->labels);
+    } else {
+        if (!add_all(e, &behind_it, rest.items, rest.count)) return false;
+        if (thrown_falls && normal_falls && normal.count) {
+            inside = !calls_anything(normal.items, normal.count) && !calls_anything(moved.items, moved.count);
+            for (size_t i = 0; inside && i < normal.count; ++i) inside = normal.items[i]->kind != CPP_LABEL;
+            if (!inside) after = cpp_text(e->l->arena, "after_%u", ++e->labels);
+        }
+    }
+    for (size_t i = 0; i < thrown.count; ++i) {
+        /* A handler nobody can jump into. */
+        cpp_node *const t = thrown.items[i];
+        if (t->kind != CPP_LABEL || uses_of(e->f->body->items, e->f->body->count, t->text) <= uses_of(thrown.items, thrown.count, t->text)) continue;
+        /* An end that both have: it goes behind the try. */
+        bool own = falls(thrown.items + i, thrown.count - i);
+        for (size_t j = i; j < thrown.count && !own; ++j) own = mentions_site(e, thrown.items[j], which, XXDECOMPILER_EH_SITE_CLAUSE, false) || mentions_site(e, thrown.items[j], which, XXDECOMPILER_EH_SITE_OBJECT, false);
+        for (size_t j = i; j < thrown.count && !own; ++j) own = asks_runtime(thrown.items[j]);
+        if (own || tail.count) return give_up(e, "the function jumps into a handler");
+        if (!add_all(e, &tail, thrown.items + i, thrown.count - i)) return false;
+        thrown.count = i;
+        if (!add(e, &thrown, go(e, t->text))) return false;
+        break;
+    }
+    /* The clause of this exception is not that of the next one of the same call. */
+    for (size_t i = 0; i < thrown.count; ++i)
+        if (mentions_site(e, thrown.items[i], which, 0, false)) return give_up(e, "a handler comes back to the call it belongs to");
+    cpp_node *try = node(e, CPP_TRY);
+    list body = {0}, catches = {0};
+    if (!try || !add(e, &body, call)) return false;
+    if (inside && (!add_all(e, &body, moved.items, moved.count) || !add_all(e, &body, normal.items, normal.count))) return false;
+    if ((try->a = block_of(e, &body)) == NULL) return false;
+    const cpp_node *const call_node = call_of(e, call, site);
+    if (call_node && call_node->a->kind == CPP_NAME) call_node->a->name->throws = true;
+    for (uint32_t n = 0; n < site->clause_count; ++n) {
+        const xxdecompiler_eh_clause *clause = e->flat->clauses + site->first_clause + n;
+        const copier k2 = {which, n + 1, ++e->labels, thrown.items, thrown.count};
+        list own = {0};
+        cpp_node *c = node(e, CPP_CATCH), *h;
+        for (size_t i = 0; i < moved.count; ++i)
+            if (!add(e, &own, copy(e, &(copier){0}, moved.items[i]))) return false;
+        for (size_t i = 0; i < thrown.count; ++i)
+            if (!add(e, &own, copy(e, &k2, thrown.items[i]))) return false;
+        if (!c || (h = block_of(e, &own)) == NULL) return false;
+        if (!choose(e, which, XXDECOMPILER_EH_SITE_CLAUSE, n + 1, h, h)) return false;
+        if (after && falls(h->items, h->count)) {
+            list longer = {0};
+            if (!add_all(e, &longer, h->items, h->count) || !add(e, &longer, go(e, after)) || (h = block_of(e, &longer)) == NULL) return false;
+        }
+        if (!tidy(e, h) || !speak(e, h)) return false;
+        c->value = KIND_CLEANS;
+        if (e->flat->eh->itanium && clause->kind != XXDECOMPILER_EH_CATCH && !take_exception(e, NULL, which, h, NULL)) return false;
+        if (clause->kind == XXDECOMPILER_EH_CATCH) {
+            caught what = {.h = e->flat->eh->handlers + clause->handler, .site = which};
+            c->text = what.h->type;
+            c->value = what.h->type && what.h->scalar && what.h->scalar != 'c' ? KIND_PLAIN : KIND_OBJECT;
+            if (e->flat->eh->itanium) {
+                if (!stays_caught(e, &what, h) || !take_exception(e, &what, which, h, &c->text)) return false;
+            } else {
+                if (!take_copy(e, &what, h) || !stays_caught(e, &what, h)) return false;
+                (void)replace(e, &what, h);
+            }
+            if (e->l->failed) return false;
+            c->name = what.used ? what.e : NULL;
+            if (what.h->type && !what.h->type_known) return give_up(e, "the file does not say the name of a type that is caught");
+            if ((!what.e || what.h->scalar == 'p') && !declare_type(e, what.h)) return false;
+        } else if (leaves_only(h)) continue; /* What C++ does by itself. */
+        c->b = h;
+        if (!add(e, &catches, c)) return false;
+    }
+    try->value = which + 1;
+    try->items = catches.items;
+    try->count = catches.count;
+    if (!catches.count) {
+        if (!add_all(e, &out, body.items, body.count)) return false;
+    } else if (!add(e, &out, try)) return false;
+    if (!inside && (!add_all(e, &out, moved.items, moved.count) || !add_all(e, &out, normal.items, normal.count))) return false;
+    if (after) {
+        cpp_node *label = node(e, CPP_LABEL);
+        if (!label) return false;
+        label->text = after;
+        if (!add(e, &out, label)) return false;
+    }
+    if (!add_all(e, &out, behind_it.items, behind_it.count)) return false;
+    if (tail.count) {
+        const char *over = falls(out.items, out.count) ? cpp_text(e->l->arena, "over_%u", ++e->labels) : NULL;
+        cpp_node *label = node(e, CPP_LABEL);
+        if (!label || (over && !add(e, &out, go(e, over))) || !add_all(e, &out, tail.items, tail.count)) return false;
+        label->text = over;
+        if (over && !add(e, &out, label)) return false;
+    }
+    b->items = out.items;
+    b->count = out.count;
+    return true;
+}
+/* Jumps to the end of the loop around them. */
+static bool go_on(eh *e, cpp_node *b, const char *label)
+{
+    bool changed = false;
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (s->kind == CPP_GOTO && !strcmp(s->text, label)) {
+            if ((b->items[i] = node(e, CPP_CONTINUE)) == NULL) return false;
+            changed = true;
+        } else if (s->kind == CPP_SWITCH) {
+            for (size_t n = inner(s, in, INNER); n--;)
+                if (go_on(e, in[n], label)) changed = true;
+        } else if (s->kind != CPP_WHILE && s->kind != CPP_DO && s->kind != CPP_FOR)
+            for (size_t n = inner(s, in, INNER); n--;)
+                if (go_on(e, in[n], label)) changed = true;
+    }
+    return changed;
+}
+/* A jump to what comes next anyway. */
+static bool drop_jumps(eh *e, cpp_node *b, const char *next)
+{
+    bool changed = false;
+    for (size_t i = b->count; i--;) {
+        cpp_node *s = b->items[i], *in[INNER];
+        size_t j = i + 1;
+        const char *follows = NULL;
+        while (j < b->count && quiet(b->items[j])) ++j;
+        if (j < b->count) follows = b->items[j]->kind == CPP_LABEL ? b->items[j]->text : NULL;
+        else follows = next;
+        if (s->kind == CPP_GOTO && follows && !strcmp(s->text, follows)) {
+            if ((b->items[i] = node(e, CPP_EMPTY)) == NULL) return false;
+            changed = true;
+            continue;
+        }
+        const bool loop = s->kind == CPP_WHILE || s->kind == CPP_DO || s->kind == CPP_FOR || s->kind == CPP_SWITCH;
+        for (size_t n = inner(s, in, INNER); n--;) {
+            if (drop_jumps(e, in[n], loop ? NULL : follows)) changed = true;
+            for (size_t k = in[n]->count; loop && s->kind != CPP_SWITCH && k-- && (in[n]->items[k]->kind == CPP_LABEL || quiet(in[n]->items[k]));)
+                if (in[n]->items[k]->kind == CPP_LABEL && go_on(e, in[n], in[n]->items[k]->text)) changed = true;
+        }
+    }
+    return changed;
+}
+
+/* The end of a block, from a label on, that others go to as well: it goes to
+ * the end of the function, out of the handlers. */
+static bool shared_ends(eh *e, cpp_node *b, cpp_node *root, list *ends)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        for (size_t n = inner(b->items[i], in, INNER); n--;)
+            if (!shared_ends(e, in[n], root, ends)) return false;
+    }
+    if (b == root) return true;
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *s = b->items[i];
+        if (s->kind != CPP_LABEL || uses_of(root->items, root->count, s->text) <= uses_of(b->items, b->count, s->text) || falls(b->items + i, b->count - i)) continue;
+        bool own = false;
+        cpp_node whole = {.kind = CPP_BLOCK, .items = b->items + i, .count = b->count - i};
+        own = asks_runtime(&whole);
+        for (size_t k = 0; k < e->flat->site_count && !own; ++k)
+            own = !mentions_site(e, &whole, k, 0, false) && (mentions_site(e, &whole, k, XXDECOMPILER_EH_SITE_CLAUSE, false) || mentions_site(e, &whole, k, XXDECOMPILER_EH_SITE_OBJECT, false) || mentions_site(e, &whole, k, XXDECOMPILER_EH_SITE_EXCEPTION, false));
+        for (size_t k = i; k < b->count && !own; ++k) own = b->items[k]->kind == CPP_CASE || b->items[k]->kind == CPP_DEFAULT || b->items[k]->kind == CPP_DECLARE || has_continue(&whole) || has_break(&whole);
+        if (own) continue;
+        cpp_node *g = go(e, s->text);
+        list kept = {0};
+        if (!g || !add_all(e, ends, b->items + i, b->count - i) || !add_all(e, &kept, b->items, i) || !add(e, &kept, g)) return false;
+        b->items = kept.items;
+        b->count = kept.count;
+        break;
+    }
+    return true;
+}
+static bool move_ends(eh *e, cpp_node *root)
+{
+    list ends = {0}, all = {0};
+    if (!shared_ends(e, root, root, &ends)) return false;
+    if (!ends.count) return true;
+    if (!add_all(e, &all, root->items, root->count)) return false;
+    if (falls(all.items, all.count) && !add(e, &all, node(e, CPP_RETURN))) return false;
+    if (!add_all(e, &all, ends.items, ends.count)) return false;
+    root->items = all.items;
+    root->count = all.count;
+    return true;
+}
+/* goto end; ... end: return x; */
+static bool write_ends(eh *e, cpp_node *b, const char *label, cpp_node *const *what, size_t count)
+{
+    list out = {0};
+    bool changed = false;
+    const copier plain = {0};
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        for (size_t n = inner(s, in, INNER); n--;)
+            if (write_ends(e, in[n], label, what, count)) changed = true;
+        if (s->kind == CPP_GOTO && !strcmp(s->text, label)) {
+            for (size_t k = 0; k < count; ++k)
+                if (!add(e, &out, copy(e, &plain, what[k]))) return false;
+            changed = true;
+        } else if (!add(e, &out, s)) return false;
+    }
+    b->items = out.items;
+    b->count = out.count;
+    return changed;
+}
+static bool inline_ends(eh *e, cpp_node *root)
+{
+    bool changed = false;
+    for (size_t i = 0; i < root->count; ++i) {
+        size_t end = i + 1;
+        if (root->items[i]->kind != CPP_LABEL) continue;
+        while (end < root->count && root->items[end]->kind == CPP_EXPRESSION) ++end;
+        if (end == root->count || root->items[end]->kind != CPP_RETURN || end - i > 2) continue;
+        const size_t uses = uses_of(root->items, root->count, root->items[i]->text);
+        if (end - i == 2 && uses > 2) continue;
+        if (uses && write_ends(e, root, root->items[i]->text, root->items + i + 1, end - i)) changed = true;
+        if (changed) break; /* The items are new ones. */
+    }
+    return changed;
+}
+/* Where a caught object was copied to in the frame nothing else may be. If the
+ * program does not say how large it is, all behind its start was taken for it. */
+static bool uses_copy(const eh *e, const cpp_node *x)
+{
+    for (size_t i = 0; i < e->copy_count; ++i)
+        if (uses_place(x, e->copies[i].at, e->copies[i].offset, e->copies[i].end)) return true;
+    return false;
+}
+/* A jump to a jump goes on to where that leads. */
+static bool thread_jumps(eh *e, cpp_node *b, cpp_node *root)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        size_t j = i + 1;
+        for (size_t n = inner(b->items[i], in, INNER), k = 0; k < n; ++k)
+            if (thread_jumps(e, in[k], root)) return true;
+        while (j < b->count && quiet(b->items[j])) ++j;
+        if (b->items[i]->kind != CPP_LABEL || j >= b->count || b->items[j]->kind != CPP_GOTO || !strcmp(b->items[j]->text, b->items[i]->text)) continue;
+        if (uses_of(root->items, root->count, b->items[i]->text) && write_ends(e, root, b->items[i]->text, b->items + j, 1)) return true;
+    }
+    return false;
+}
+/* No jump leads into a try block or a handler. */
+static bool jumps_enter(cpp_node *b, cpp_node *root)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        for (size_t n = inner(b->items[i], in, INNER); n--;) {
+            if (b->items[i]->kind == CPP_TRY && labels_wanted(in[n], root, in[n])) return true;
+            if (jumps_enter(in[n], root)) return true;
+        }
+    }
+    return false;
+}
+/* Every jump has one place to go to. */
+static size_t labels_named(cpp_node *b, const char *name)
+{
+    size_t found = 0;
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        if (b->items[i]->kind == CPP_LABEL && !strcmp(b->items[i]->text, name)) ++found;
+        for (size_t n = inner(b->items[i], in, INNER); n--;) found += labels_named(in[n], name);
+    }
+    return found;
+}
+static bool jumps_arrive(cpp_node *b, cpp_node *root)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        if (b->items[i]->kind == CPP_GOTO && labels_named(root, b->items[i]->text) != 1) return false;
+        for (size_t n = inner(b->items[i], in, INNER); n--;)
+            if (!jumps_arrive(in[n], root)) return false;
+    }
+    return true;
+}
+
+/* The runtime's functions that are left, under their own names. */
+static cpp_node *verbatim(eh *e, const char *text)
+{
+    cpp_node *v = node(e, CPP_VERBATIM);
+    if (v) v->text = text;
+    return v;
+}
+static bool as_type(eh *e, cpp_node **x, const char *cast)
+{
+    int64_t v;
+    const bool none = (cpp_number_of(bare(*x), &v) && !v) || (bare(*x)->kind == CPP_VERBATIM && !strcmp(bare(*x)->text, "nullptr"));
+    if (none) return (*x = verbatim(e, "nullptr")) != NULL;
+    cpp_node *c = cpp_node_new(e->f, CPP_CALL, (*x)->type);
+    if (!c || (c->a = verbatim(e, cast)) == NULL || (c->items = cpp_new(e->l->arena, sizeof(*c->items))) == NULL) return false;
+    c->items[0] = *x;
+    c->count = 1;
+    *x = c;
+    return true;
+}
+/* The one value a variable has. */
+static const cpp_node *value_of(const cpp_node *b, const cpp_name *n)
+{
+    cpp_node *in[INNER];
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *value = NULL;
+        if (set_by(b->items[i], &value) == n) return value;
+        for (size_t k = inner(b->items[i], in, INNER); k--;)
+            if ((value = value_of(in[k], n)) != NULL) return value;
+    }
+    return NULL;
+}
+static cpp_node *thrown_value(eh *e, const xxdecompiler_cpp_thrown *t, cpp_node *value)
+{
+    cpp_type *type = cpp_new(e->l->arena, sizeof(*type));
+    if (!type) return NULL;
+    type->kind = CPP_NAMED;
+    type->size = t->size;
+    type->name = t->type;
+    cpp_node *x = cpp_node_new(e->f, CPP_CAST, type);
+    if (x) x->a = value;
+    return x;
+}
+/* p = __cxa_allocate_exception(4); *(int *)p = v; __cxa_throw(p, &typeid(int), 0); is throw (int)v; */
+static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
+{
+    const cpp_node *const x = called(b->items[at]->a), *info = bare(x->items[1]), *p = bare(x->items[0]);
+    int64_t address, none, size;
+    xxdecompiler_cpp_thrown t;
+    const cpp_name *through = NULL;
+    size_t made = at, stored = at;
+    if (x->count != 3 || !cpp_number_of(bare(x->items[2]), &none) || none) return true;
+    if (info->kind == CPP_NAME && info->name->type && sets(root, info->name) == 1) {
+        through = info->name;
+        if ((info = value_of(root, through)) == NULL) return true;
+        info = bare(info);
+    }
+    const bool slot = info->kind == CPP_UNARY && !strcmp(info->op, "*");
+    if (slot) info = bare(info->a);
+    if (!cpp_number_of(info, &address) || !e->l->p->thrown || !e->l->p->thrown(e->l->p->context, 0, (uint64_t)address, slot, &t)) return true;
+    if (t.scalar == 'c' || t.scalar == 'e' || t.scalar == 'b' || !t.size) return true;
+    if (p->kind != CPP_NAME || sets(root, p->name) != 1 || refers(root, p->name) != 3) return true;
+    for (size_t i = at; i--;) {
+        cpp_node *const s = b->items[i];
+        const cpp_node *value = NULL;
+        if (set_by(s, &value) == p->name) {
+            const cpp_node *const c = called(value);
+            if (!c || !is_callee(c, "__eh_allocate") || c->count != 1 || !cpp_number_of(bare(c->items[0]), &size) || size != (int64_t)t.size) return true;
+            made = i;
+            break;
+        }
+        if (quiet(s)) continue;
+        if (s->kind != CPP_EXPRESSION || cpp_has_call(s)) return true;
+        if (!refers(s, p->name)) {
+            if (stored == at && !pure_set(s) && !(through && set_by(s, &value) == through)) return true; /* It may change the value. */
+            continue;
+        }
+        const cpp_node *to = s->a->kind == CPP_ASSIGN && !s->a->op[1] ? s->a->a : NULL;
+        if (stored != at || !to || to->kind != CPP_UNARY || strcmp(to->op, "*") || !to->type || to->type->size != t.size || (to->type->kind == CPP_REAL) != (t.scalar == 'f') || refers(s->a->b, p->name)) return true;
+        to = bare(to->a);
+        if (to->kind == CPP_BINARY && !strcmp(to->op, "+") && cpp_number_of(to->b, &none) && !none) to = bare(to->a);
+        if (to->kind != CPP_NAME || to->name != p->name) return true;
+        stored = i;
+    }
+    if (made == at || stored == at) return true;
+    cpp_node *const value = b->items[stored]->a->b;
+    for (size_t i = stored + 1; i < at; ++i) {
+        const cpp_node *ignored = NULL;
+        const cpp_name *const n = set_by(b->items[i], &ignored);
+        if (n && refers(value, n)) return true;
+    }
+    cpp_node *const s = node(e, CPP_THROW), *const gone = node(e, b->items[made]->kind == CPP_DECLARE ? CPP_DECLARE : CPP_EMPTY), *const empty = node(e, CPP_EMPTY);
+    if (!s || !gone || !empty || (s->a = thrown_value(e, &t, cpp_cast_to(e->f, b->items[stored]->a->a->type, value))) == NULL) return false;
+    gone->name = b->items[made]->name;
+    gone->type = b->items[made]->type;
+    b->items[made] = gone;
+    b->items[stored] = empty;
+    b->items[at] = s;
+    if (through && refers(root, through) == 1)
+        for (size_t i = 0; i < at; ++i) {
+            const cpp_node *ignored = NULL;
+            if (b->items[i]->kind == CPP_EXPRESSION && set_by(b->items[i], &ignored) == through && (b->items[i] = node(e, CPP_EMPTY)) == NULL) return false;
+        }
+    return true;
+}
+static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        const cpp_node *const x = s->kind == CPP_EXPRESSION ? called(s->a) : NULL;
+        int64_t info;
+        xxdecompiler_cpp_thrown t;
+        if (x && e->l->p->itanium) {
+            if (is_callee(x, "__eh_throw") && x->count == 3 && !throws_value(e, b, i, root)) return false;
+        } else if (x && x->a->kind == CPP_NAME && x->a->name->address && x->count == 2 && e->l->p->thrown && cpp_number_of(bare(x->items[1]), &info) && e->l->p->thrown(e->l->p->context, x->a->name->address, (uint64_t)info, false, &t)) {
+            int64_t none;
+            if (!info) {
+                if (!cpp_number_of(bare(x->items[0]), &none) || none) continue;
+                if ((b->items[i] = node(e, CPP_THROW)) == NULL) return false;
+            } else if (t.scalar == 'c' || t.scalar == 'e') {
+                cpp_say(e->l, "0x%llx: %s is thrown.", (unsigned long long)info, t.type);
+                continue;
+            } else {
+                /* The runtime copies what stands there. */
+                cpp_node *const star = cpp_node_new(e->f, CPP_UNARY, NULL), *const cast = thrown_value(e, &(xxdecompiler_cpp_thrown){cpp_text(e->l->arena, "%s *", t.type), 'p', e->l->pointer}, x->items[0]);
+                if (!star || !cast || (s = node(e, CPP_THROW)) == NULL) return false;
+                star->type = cpp_new(e->l->arena, sizeof(cpp_type));
+                if (!star->type) return false;
+                *(cpp_type *)star->type = (cpp_type){.kind = CPP_NAMED, .size = t.size, .name = t.type};
+                strcpy(star->op, "*");
+                star->a = cast;
+                s->a = star;
+                b->items[i] = s;
+            }
+            if (i + 1 < b->count && !goes_on(b->items[i + 1]) && b->items[i + 1]->kind == CPP_EXPRESSION && (b->items[i + 1] = node(e, CPP_EMPTY)) == NULL) return false; /* __assume(0) */
+            continue;
+        }
+        for (size_t n = inner(s, in, INNER); n--;)
+            if (!say_throws(e, in[n], root)) return false;
+    }
+    return true;
+}
+static bool say_runtime(eh *e, cpp_node *x)
+{
+    if (!x) return true;
+    if (!say_runtime(e, x->a) || !say_runtime(e, x->b) || !say_runtime(e, x->c) || !say_runtime(e, x->d)) return false;
+    for (size_t i = 0; i < x->count; ++i)
+        if (!say_runtime(e, x->items[i])) return false;
+    if (x->kind != CPP_CALL || x->a->kind != CPP_NAME || strncmp(x->a->name->text, "__eh_", 5)) return true;
+    const char *const name = x->a->name->text, *instead = NULL;
+    if (!strcmp(name, "__eh_allocate") && x->count == 1) instead = "__cxxabiv1::__cxa_allocate_exception";
+    else if (!strcmp(name, "__eh_free") && x->count == 1) instead = "__cxxabiv1::__cxa_free_exception";
+    else if (!strcmp(name, "__eh_throw") && x->count == 3) {
+        instead = "__cxxabiv1::__cxa_throw";
+        if (!as_type(e, x->items + 1, "reinterpret_cast<std::type_info *>") || !as_type(e, x->items + 2, /* MinGW on x86: _GLIBCXX_CDTOR_CALLABI. */
+            e->l->p->windows && e->l->pointer == 4 ? "reinterpret_cast<void (__attribute__((thiscall)) *)(void *)>" : "reinterpret_cast<void (*)(void *)>")) return false;
+    } else return give_up(e, "the runtime is called in an unknown way");
+    e->l->uses_runtime = true;
+    return (x->a = verbatim(e, instead)) != NULL;
+}
+/* A jump to a clean-up that ends in __eh_leave is that clean-up. */
+static bool write_leaves(eh *e, cpp_node *b, cpp_node *root)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        for (size_t n = inner(b->items[i], in, INNER), k = 0; k < n; ++k)
+            if (!write_leaves(e, in[k], root)) return false;
+        size_t end = i + 1;
+        if (b->items[i]->kind != CPP_LABEL) continue;
+        while (end < b->count && end - i < 12 && (quiet(b->items[end]) || (b->items[end]->kind == CPP_EXPRESSION && !is_runtime(b->items[end], "__eh_leave")))) ++end;
+        if (end == b->count || !is_runtime(b->items[end], "__eh_leave")) continue;
+        const char *const label = b->items[i]->text;
+        cpp_node *const *const what = b->items + i + 1;
+        if (!uses_of(root->items, root->count, label)) continue;
+        (void)write_ends(e, root, label, what, end - i);
+        if (e->l->failed) return false;
+        for (i = 0; i < b->count && !(b->items[i]->kind == CPP_LABEL && !strcmp(b->items[i]->text, label));) ++i; /* The items are new ones. */
+    }
+    return true;
+}
+
+/* What only has a meaning inside its handler: "throw;" and what is caught. */
+static bool of_handler(const eh *e, const cpp_node *x)
+{
+    if (!x) return false;
+    if (x->kind == CPP_THROW || x->kind == CPP_BREAK || x->kind == CPP_CONTINUE || x->kind == CPP_TRY || asks_runtime(x)) return true;
+    if (x->kind == CPP_NAME)
+        for (size_t i = 0; i < e->variable_count && i < MOST_VARIABLES; ++i)
+            if (e->made_names[i] == x->name) return true;
+    if (e->variable_count > MOST_VARIABLES) return true;
+    if (of_handler(e, x->a) || of_handler(e, x->b) || of_handler(e, x->c) || of_handler(e, x->d)) return true;
+    for (size_t i = 0; i < x->count; ++i)
+        if (of_handler(e, x->items[i])) return true;
+    return false;
+}
+/* The end of a handler that others go to as well stands at the function's end. */
+static bool hoist(eh *e, cpp_node *b, cpp_node *root, bool inside)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (inside && s->kind == CPP_LABEL && uses_of(root->items, root->count, s->text) > uses_of(b->items, b->count, s->text) && !falls(b->items + i, b->count - i) && !falls(root->items, root->count)) {
+            bool own = false;
+            for (size_t k = i; k < b->count && !own; ++k) own = of_handler(e, b->items[k]);
+            if (!own) {
+                list out = {0}, kept = {0};
+                cpp_node *const *const tail = b->items + i;
+                const size_t count = b->count - i;
+                if (!add_all(e, &kept, b->items, i) || !add(e, &kept, go(e, s->text))) return false;
+                if (!add_all(e, &out, root->items, root->count) || !add_all(e, &out, tail, count)) return false;
+                b->items = kept.items;
+                b->count = kept.count;
+                root->items = out.items;
+                root->count = out.count;
+                return true;
+            }
+        }
+        for (size_t n = inner(s, in, INNER), k = 0; k < n; ++k)
+            if (hoist(e, in[k], root, inside || s->kind == CPP_TRY)) return true;
+    }
+    return false;
+}
+static bool asks_any(const cpp_node *x) /* Calls one of the __eh_ functions. */
+{
+    if (!x) return false;
+    if (x->kind == CPP_CALL && x->a->kind == CPP_NAME && !strncmp(x->a->name->text, "__eh_", 5)) return true;
+    if (asks_any(x->a) || asks_any(x->b) || asks_any(x->c) || asks_any(x->d)) return true;
+    for (size_t i = 0; i < x->count; ++i)
+        if (asks_any(x->items[i])) return true;
+    return false;
+}
+/* Part of a handler that one jump alone leads to stands where that jump is. */
+static bool gather(eh *e, cpp_node *b, cpp_node *root)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        for (size_t n = inner(b->items[i], in, INNER), k = 0; k < n; ++k)
+            if (gather(e, in[k], root)) return true;
+        const char *const label = b->items[i]->text;
+        if (b->items[i]->kind != CPP_LABEL || !i || goes_on(b->items[i - 1]) || uses_of(root->items, root->count, label) != 1) continue;
+        size_t end = i + 1;
+        bool asks = false, leaves = false;
+        while (end < b->count && b->items[end]->kind != CPP_LABEL) {
+            cpp_node one = {.kind = CPP_BLOCK, .items = b->items + end, .count = 1};
+            asks = asks || asks_any(b->items[end]);
+            leaves = leaves || has_break(&one) || has_continue(&one);
+            if (!goes_on(b->items[end++])) break;
+        }
+        if (!asks || leaves || uses_of(b->items + i + 1, end - i - 1, label)) continue;
+        list what = {0};
+        if (!add_all(e, &what, b->items + i + 1, end - i - 1)) return false;
+        if (falls(what.items, what.count)) {
+            if (end == b->count || b->items[end]->kind != CPP_LABEL) continue;
+            if (!add(e, &what, go(e, b->items[end]->text))) return false;
+        }
+        for (size_t k = 0; k < what.count; ++k)
+            if ((what.items[k] = copy(e, &(copier){0}, what.items[k])) == NULL) return false;
+        if (write_ends(e, root, label, what.items, what.count)) return true;
+    }
+    return false;
+}
+
+/* ---- Local objects --------------------------------------------------------- */
+/* ctor(room, x); ... every way out: dtor(room);
+ * is "{ T object(x); ... }" where the exception tables have the same dtor run
+ * on every way out of there. Anything that does not fit leaves the text as it
+ * is, which says the same with the calls written out. */
+typedef struct object_room {
+    cpp_name *room; /* An array of the frame, */
+    int64_t offset; /* bytes in it, */
+    int64_t need;   /* and how far behind that the text reads or writes. */
+    const cpp_name *destructor;
+    cpp_node *const *items; /* The statements it lives in. */
+    size_t count;
+    const cpp_node *closing; /* The destructor's call where they end, or NULL. */
+    cpp_name *object;
+    int64_t starts[16]; /* Every place in the array that is destroyed: an object ends where the next one starts. */
+    size_t start_count;
+} object_room;
+/* The array and the offset an address in it is: room, room + 3, &room[3], (T *)(room + 3). */
+static bool place_in(const cpp_node *x, cpp_name **room, int64_t *offset)
+{
+    int64_t n = 0;
+    x = bare(x);
+    if (x->kind == CPP_UNARY && !strcmp(x->op, "&")) {
+        x = x->a;
+        if (x->kind == CPP_INDEX) {
+            if (!cpp_number_of(x->b, &n)) return false;
+            x = x->a;
+        }
+    } else if (x->kind == CPP_BINARY && !strcmp(x->op, "+") && x->a->kind == CPP_NAME) {
+        if (!cpp_number_of(x->b, &n)) return false;
+        x = x->a;
+    }
+    if (x->kind != CPP_NAME || x->name->kind != CPP_LOCAL || !x->name->type || x->name->type->kind != CPP_ARRAY || !x->name->type->to || !x->name->type->to->size || n < 0) return false;
+    *room = x->name;
+    *offset = n * (int64_t)x->name->type->to->size;
+    return *offset < (int64_t)(x->name->type->count * x->name->type->to->size);
+}
+/* "f(room + 3);" and nothing else that is the object's. */
+static const cpp_node *call_on(const cpp_node *s, cpp_name **room, int64_t *offset)
+{
+    const cpp_node *const x = s->kind == CPP_EXPRESSION && s->a->kind == CPP_CALL ? s->a : NULL;
+    if (!x || x->a->kind != CPP_NAME || x->a->name->kind != CPP_CALLEE || !x->a->name->address || x->a->name->no_return || !x->count || !place_in(x->items[0], room, offset)) return NULL;
+    for (size_t i = 1; i < x->count; ++i)
+        if (refers(x->items[i], *room) || cpp_has_effect(x->items[i])) return NULL;
+    return x;
+}
+static bool destroys(const object_room *o, const cpp_node *s)
+{
+    cpp_name *room;
+    int64_t offset;
+    const cpp_node *const x = call_on(s, &room, &offset);
+    return x && x->count == 1 && x->a->name == o->destructor && room == o->room && offset == o->offset;
+}
+static bool is_own(const object_room *o, int64_t offset)
+{
+    int64_t start = -1;
+    for (size_t i = 0; i < o->start_count; ++i)
+        if (o->starts[i] <= offset && o->starts[i] > start) start = o->starts[i];
+    return start < 0 || start == o->offset;
+}
+/* Uses of the array that are, or may be, the object's. */
+static size_t own_uses(const object_room *o, const cpp_node *x, bool given)
+{
+    cpp_name *room;
+    int64_t offset = 0;
+    if (!x) return 0;
+    if (given && place_in(x, &room, &offset) && room == o->room) return is_own(o, offset);
+    if (x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == o->room && cpp_number_of(x->b, &offset)) return is_own(o, offset * (int64_t)o->room->type->to->size);
+    size_t found = (x->kind == CPP_NAME && x->name == o->room) + own_uses(o, x->a, false) + own_uses(o, x->b, false) + own_uses(o, x->c, false) + own_uses(o, x->d, false);
+    for (size_t i = 0; i < x->count; ++i) found += own_uses(o, x->items[i], x->kind == CPP_CALL);
+    return found;
+}
+static bool rethrows(const cpp_node *s) { return s->kind == CPP_THROW && !s->a; }
+/* Every use of the room is a field of the object or its address given to a call. */
+static bool uses_fit(object_room *o, const cpp_node *x, bool given)
+{
+    cpp_name *room;
+    int64_t offset;
+    if (!x || !own_uses(o, x, given)) return true;
+    if (given && place_in(x, &room, &offset)) {
+        if (offset > o->need + o->offset) o->need = offset - o->offset;
+        return room == o->room && offset >= o->offset;
+    }
+    if (x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == o->room) {
+        int64_t n = 0;
+        const int64_t size = o->room->type->to->size;
+        if (!cpp_number_of(x->b, &n) || n * size < o->offset || (uint64_t)n >= o->room->type->count) return false;
+        if ((n + 1) * size - o->offset > o->need) o->need = (n + 1) * size - o->offset;
+        return true;
+    }
+    if (x->kind == CPP_NAME || (x->kind == CPP_UNARY && !strcmp(x->op, "&"))) return false;
+    if (!uses_fit(o, x->a, false) || !uses_fit(o, x->b, false) || !uses_fit(o, x->c, false) || !uses_fit(o, x->d, false)) return false;
+    for (size_t i = 0; i < x->count; ++i)
+        if (!uses_fit(o, x->items[i], x->kind == CPP_CALL)) return false;
+    return true;
+}
+static bool calls_thrower(const cpp_node *x)
+{
+    if (!x) return false;
+    if (x->kind == CPP_CALL && (x->a->kind != CPP_NAME || x->a->name->kind != CPP_CALLEE || x->a->name->throws || x->a->name->no_return)) {
+        /* What only turns bits into a value is no call. */
+        cpp_node one = *x;
+        one.kind = CPP_CALL;
+        if (cpp_has_call(&one)) return true;
+    }
+    if (calls_thrower(x->a) || calls_thrower(x->b) || calls_thrower(x->c) || calls_thrower(x->d)) return true;
+    for (size_t i = 0; i < x->count; ++i)
+        if (calls_thrower(x->items[i])) return true;
+    return false;
+}
+typedef struct around {
+    unsigned loops, breaks;  /* Around the statement, in the object's life. */
+    bool in_try, in_handler; /* Likewise. */
+    bool all;                /* The innermost handler is catch (...). */
+} around;
+/* Whether the object is destroyed on every way out, and last of all. */
+static bool lives(const object_room *o, cpp_node *const *items, size_t count, around at)
+{
+    for (size_t i = 0; i < count; ++i) {
+        cpp_node *const s = items[i], *in[INNER];
+        const cpp_node *const next = i + 1 < count ? items[i + 1] : NULL;
+        if (destroys(o, s)) {
+            if (s == o->closing) continue;
+            if (!next) return false;
+            if (rethrows(next)) {
+                if (!at.in_handler || !at.all || i + 2 != count) return false;
+            } else if (at.in_handler) return false; /* The exception would end first. */
+            else if (next->kind == CPP_RETURN) {
+                if (!only_locals(next->a) || cpp_has_effect(next->a ? next->a : next)) return false;
+            } else if (next->kind != CPP_GOTO || defines(o->items, o->count, next->text)) return false;
+            ++i;
+            continue;
+        }
+        switch (s->kind) {
+            case CPP_RETURN: return false;
+            case CPP_GOTO:
+                if (!defines(o->items, o->count, s->text)) return false;
+                break;
+            case CPP_BREAK:
+                if (!at.breaks) return false;
+                break;
+            case CPP_CONTINUE:
+                if (!at.loops) return false;
+                break;
+            case CPP_THROW:
+                if (!s->a || !at.in_try || at.in_handler) return false;
+                break;
+            case CPP_DECLARE:
+            case CPP_EXPRESSION:
+            case CPP_CASE:
+                if (!at.in_try && calls_thrower(s->a)) return false;
+                break;
+            case CPP_LABEL:
+            case CPP_DEFAULT:
+            case CPP_COMMENT:
+            case CPP_EMPTY: break;
+            case CPP_TRY: {
+                around body = at;
+                body.in_try = true;
+                /* What no handler takes would leave without the destructor. */
+                if (!s->count || s->items[s->count - 1]->text || at.in_handler || !lives(o, s->a->items, s->a->count, body)) return false;
+                for (size_t k = 0; k < s->count; ++k) {
+                    around handler = at;
+                    handler.in_try = false;
+                    handler.in_handler = true;
+                    handler.all = !s->items[k]->text;
+                    if (!lives(o, s->items[k]->b->items, s->items[k]->b->count, handler)) return false;
+                }
+                break;
+            }
+            case CPP_BLOCK:
+            case CPP_IF:
+            case CPP_WHILE:
+            case CPP_DO:
+            case CPP_FOR:
+            case CPP_SWITCH: {
+                around inside = at;
+                if (s->kind == CPP_SWITCH) ++inside.breaks;
+                else if (s->kind != CPP_BLOCK && s->kind != CPP_IF) ++inside.breaks, ++inside.loops;
+                if (!at.in_try && (calls_thrower(s->kind == CPP_BLOCK ? NULL : s->a) || (s->kind == CPP_FOR && (calls_thrower(s->b) || calls_thrower(s->c))))) return false;
+                for (size_t n = inner(s, in, INNER), k = 0; k < n; ++k)
+                    if (!lives(o, in[k]->items, in[k]->count, inside)) return false;
+                break;
+            }
+            default: return false;
+        }
+    }
+    return true;
+}
+/* No jump from elsewhere leads into its life. */
+static bool entered(const object_room *o, cpp_node *const *items, size_t count, const cpp_node *root)
+{
+    for (size_t i = 0; i < count; ++i) {
+        cpp_node *in[INNER];
+        if (items[i]->kind == CPP_LABEL && uses_of(root->items, root->count, items[i]->text) != uses_of(o->items, o->count, items[i]->text)) return true;
+        for (size_t n = inner(items[i], in, INNER), k = 0; k < n; ++k)
+            if (entered(o, in[k]->items, in[k]->count, root)) return true;
+    }
+    return false;
+}
+/* The room becomes the object. */
+static cpp_node *put_object_in(eh *e, const object_room *o, cpp_node *x, bool given)
+{
+    cpp_name *room;
+    int64_t offset = 0;
+    if (!x || e->l->failed || !own_uses(o, x, given)) return x;
+    const cpp_type *const item = o->room->type->to;
+    const bool address = given && place_in(x, &room, &offset), field = !address && x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == o->room;
+    if (field) {
+        (void)cpp_number_of(x->b, &offset);
+        offset *= item->size;
+    }
+    if (address || field) {
+        cpp_node *y = cpp_cast_to(e->f, cpp_pointer_to(e->f, item), cpp_name_node(e->f, o->object));
+        offset -= o->offset;
+        if (y && offset) {
+            cpp_node *const sum = cpp_node_new(e->f, CPP_BINARY, cpp_pointer_to(e->f, item));
+            if (!sum) return give_up(e, "no memory"), x;
+            strcpy(sum->op, "+");
+            sum->a = y;
+            sum->b = cpp_number(e->f, (uint64_t)offset / item->size);
+            y = sum;
+        }
+        if (y && address && x->type) y = cpp_cast_to(e->f, x->type->kind == CPP_ARRAY ? cpp_pointer_to(e->f, item) : x->type, y);
+        if (y && field) {
+            cpp_node *const star = cpp_node_new(e->f, CPP_UNARY, item);
+            if (star) strcpy(star->op, "*"), star->a = y;
+            y = star;
+        }
+        return y ? y : (give_up(e, "no memory"), x);
+    }
+    x->a = put_object_in(e, o, x->a, false);
+    x->b = put_object_in(e, o, x->b, false);
+    x->c = put_object_in(e, o, x->c, false);
+    x->d = put_object_in(e, o, x->d, false);
+    for (size_t i = 0; i < x->count; ++i) x->items[i] = put_object_in(e, o, x->items[i], x->kind == CPP_CALL);
+    return x;
+}
+static bool drop_destruction(eh *e, const object_room *o, cpp_node *b)
+{
+    list kept = {0};
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        if (destroys(o, b->items[i])) continue;
+        for (size_t n = inner(b->items[i], in, INNER), k = 0; k < n; ++k)
+            if (!drop_destruction(e, o, in[k])) return false;
+        if (!add(e, &kept, b->items[i])) return false;
+    }
+    b->items = kept.items;
+    b->count = kept.count;
+    return true;
+}
+/* try { ... } catch (...) { throw; } is what is in it. */
+static bool drop_empty_tries(eh *e, cpp_node *b)
+{
+    list kept = {0};
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *const s = b->items[i], *in[INNER];
+        for (size_t n = inner(s, in, INNER), k = 0; k < n; ++k)
+            if (!drop_empty_tries(e, in[k])) return false;
+        if (s->kind == CPP_TRY && s->count && !s->items[s->count - 1]->text && s->items[s->count - 1]->b->count == 1 && rethrows(s->items[s->count - 1]->b->items[0])) --s->count;
+        if (s->kind == CPP_TRY && !s->count ? !add_all(e, &kept, s->a->items, s->a->count) : !add(e, &kept, s)) return false;
+    }
+    b->items = kept.items;
+    b->count = kept.count;
+    return true;
+}
+/* The block that holds every use of the room. */
+static cpp_node *home_of(cpp_node *b, const object_room *o)
+{
+    for (;;) {
+        cpp_node *only = NULL, *in[INNER], *next = NULL;
+        size_t users = 0;
+        for (size_t i = 0; i < b->count; ++i)
+            if (b->items[i]->kind != CPP_DECLARE && own_uses(o, b->items[i], false)) only = b->items[i], ++users;
+        if (users != 1) return b;
+        const size_t all = own_uses(o, only, false);
+        for (size_t n = inner(only, in, INNER), k = 0; k < n; ++k)
+            if (own_uses(o, in[k], false) == all) next = in[k];
+        if (!next) return b;
+        b = next;
+    }
+}
+static bool drop_declaration(eh *e, cpp_node *b, const cpp_name *room)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        if (b->items[i]->kind == CPP_DECLARE && b->items[i]->name == room && (b->items[i] = node(e, CPP_EMPTY)) == NULL) return false;
+        for (size_t n = inner(b->items[i], in, INNER), k = 0; k < n; ++k)
+            if (!drop_declaration(e, in[k], room)) return false;
+    }
+    return true;
+}
+static bool starts_with_value(const cpp_node *b, const cpp_name *room)
+{
+    for (size_t i = 0; i < b->count; ++i)
+        if (b->items[i]->kind == CPP_DECLARE && b->items[i]->name == room && b->items[i]->a) return true;
+    return false;
+}
+/* 1: it is an object now; 0: the text is as it was; -1: no memory. */
+static int make_object(eh *e, object_room *o)
+{
+    cpp_lifter *const l = e->l;
+    cpp_node *const root = e->f->body, *const home = home_of(root, o);
+    size_t first = 0, last = 0, end;
+    for (size_t i = 0, any = 0; i < home->count; ++i)
+        if (home->items[i]->kind != CPP_DECLARE && own_uses(o, home->items[i], false)) {
+            if (!any++) first = i;
+            last = i;
+        }
+    cpp_name *room;
+    int64_t offset;
+    const cpp_node *const make = call_on(home->items[first], &room, &offset);
+    if (!make || last == first || room != o->room || offset != o->offset || make->a->name == o->destructor || starts_with_value(root, o->room)) return 0;
+    const cpp_type *const t = make->a->name->type;
+    const size_t skipped = l->p->x86_32 && make->count > 1 ? 2 : 1;
+    if (!t || t->kind != CPP_FUNCTION || t->variadic || t->unstated || t->parameter_count != make->count) return 0;
+    /* Where its life ends. */
+    end = last + 1;
+    if (destroys(o, home->items[last])) {
+        if (end < home->count && home->items[end]->kind == CPP_RETURN && only_locals(home->items[end]->a)) ++end;
+        else o->closing = home->items[last];
+    } else if (goes_on(home->items[last])) return 0;
+    o->items = home->items + first + 1;
+    o->count = end - first - 1;
+    if (!lives(o, o->items, o->count, (around){0}) || entered(o, o->items, o->count, root)) return 0;
+    for (size_t i = 0; i < o->count; ++i)
+        if (!uses_fit(o, o->items[i], false)) return 0;
+    /* Its class. */
+    int64_t size = (int64_t)(o->room->type->count * o->room->type->to->size) - o->offset;
+    for (size_t i = 0; i < o->start_count; ++i)
+        if (o->starts[i] > o->offset && o->starts[i] - o->offset < size) size = o->starts[i] - o->offset;
+    xxdecompiler_cpp_known made, gone;
+    xxdecompiler_cpp_role makes, ends;
+    cpp_class_use *use = cpp_class_of_function(l, o->destructor, &gone, &ends);
+    if (use) {
+        if (ends != XXDECOMPILER_CPP_ROLE_DESTRUCTOR || cpp_class_of_function(l, make->a->name, &made, &makes) != use || makes != XXDECOMPILER_CPP_ROLE_CONSTRUCTOR || !cpp_whole(l, use)) return 0;
+        if (cpp_part_only(l, make->a->name->text, use) || cpp_part_only(l, o->destructor->text, use)) return 0;
+        if (made.text && (!made.has_parameters || made.parameter_count != make->count - skipped)) return 0;
+        if (l->p->x86_32 && make->count > 1 && !t->convention) return 0;
+        if (use->index != CPP_NONE && ((int64_t)cpp_class_size(l, use->index) < o->need || (int64_t)cpp_class_size(l, use->index) > size)) return 0;
+    } else {
+        /* Functions with names of their own are not said to be something else,
+         * and on x86-32 nothing says that EDX is no argument. */
+        if (cpp_known_of(l, o->destructor->address, o->destructor->text, &gone) || cpp_known_of(l, make->a->name->address, make->a->name->text, &made) || skipped == 2) return 0;
+        if ((use = cpp_use_neutral(l, cpp_text(l->arena, "the room the function gives an object that 0x%llx destroys", (unsigned long long)o->destructor->address), "a class whose name nothing states")) == NULL) return -1;
+        use->slots = NULL;
+        use->slot_count = 0;
+        made.text = gone.text = NULL;
+    }
+    if (use->index == CPP_NONE) {
+        size_t known = 0;
+        while (known < e->object_count && e->objects[known].use != use) ++known;
+        if (known == MOST_OBJECTS) return 0;
+        if (known == e->object_count) e->objects[e->object_count].use = use, e->objects[e->object_count].need = 0, e->objects[e->object_count++].size = size;
+        const int64_t need = o->need > e->objects[known].need ? o->need : e->objects[known].need, least = size < e->objects[known].size ? size : e->objects[known].size;
+        if (need > least || (use->size && (int64_t)use->size < need)) return 0;
+        e->objects[known].need = need;
+        e->objects[known].size = least;
+        if (!use->size || (int64_t)use->size > least) {
+            use->size = (uint64_t)least;
+            if (!use->why) use->why = "the room the function gives an object";
+        }
+    }
+    cpp_method *const constructor = cpp_add_method(l, use, XXDECOMPILER_CPP_ROLE_CONSTRUCTOR, make->a->name->address, use->last, NULL, t->parameters + skipped, make->count - skipped);
+    cpp_method *const destructor = cpp_add_method(l, use, XXDECOMPILER_CPP_ROLE_DESTRUCTOR, o->destructor->address, use->last, NULL, NULL, 0);
+    if (!constructor || !destructor || destructor->address != o->destructor->address) return 0;
+    if (made.text) constructor->said = made.text;
+    if (gone.text) destructor->said = gone.text;
+    use->complete = true;
+    cpp_node *const s = node(e, CPP_OBJECT), *const life = node(e, CPP_BLOCK);
+    list inside = {0}, whole = {0};
+    if (!s || !life || (o->object = variable(e, "object", cpp_pointer_to(e->f, cpp_scalar(e->f, "void")))) == NULL) return -1;
+    o->object->of = use;
+    o->object->is_reference = true;
+    s->name = o->object;
+    s->of = use;
+    s->value = make->a->name->address;
+    s->items = make->items + skipped;
+    s->count = make->count - skipped;
+    life->items = (cpp_node **)o->items;
+    life->count = o->count;
+    if (!drop_destruction(e, o, life) || put_object_in(e, o, life, false) != life || l->failed || !add(e, &inside, s) || !add_all(e, &inside, life->items, life->count)) return -1;
+    if (!add_all(e, &whole, home->items, first)) return -1;
+    if (end == home->count) {
+        if (!add_all(e, &whole, inside.items, inside.count)) return -1;
+    } else if (!add(e, &whole, block_of(e, &inside)) || !add_all(e, &whole, home->items + end, home->count - end)) return -1;
+    home->items = whole.items;
+    home->count = whole.count;
+    return (refers(root, o->room) || drop_declaration(e, root, o->room)) && drop_empty_tries(e, root) ? 1 : -1;
+}
+/* What the clean-ups destroy in the array. False: too much. */
+static bool find_starts(const cpp_node *b, object_room *o)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *const s = b->items[i], *in[INNER];
+        for (size_t k = 0; s->kind == CPP_TRY && k < s->count; ++k) {
+            const cpp_node *const h = s->items[k]->b, *x;
+            if (s->items[k]->text || !h->count || !rethrows(h->items[h->count - 1])) continue;
+            for (size_t n = 0; n + 1 < h->count; ++n) {
+                cpp_name *room;
+                int64_t offset;
+                size_t known = 0;
+                if ((x = call_on(h->items[n], &room, &offset)) == NULL || x->count != 1 || room != o->room) continue;
+                while (known < o->start_count && o->starts[known] != offset) ++known;
+                if (known < o->start_count) continue;
+                if (known == sizeof(o->starts) / sizeof(*o->starts)) return false;
+                o->starts[o->start_count++] = offset;
+            }
+        }
+        for (size_t n = inner(s, in, INNER), k = 0; k < n; ++k)
+            if (!find_starts(in[k], o)) return false;
+    }
+    return true;
+}
+/* A clean-up: catch (...) { ...; dtor(room); throw; } */
+static bool find_object(const eh *e, const cpp_node *b, object_room *o)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *const s = b->items[i], *in[INNER];
+        for (size_t k = 0; s->kind == CPP_TRY && k < s->count; ++k) {
+            const cpp_node *const h = s->items[k]->b, *x;
+            if (s->items[k]->text || h->count < 2 || !rethrows(h->items[h->count - 1])) continue;
+            *o = (object_room){0};
+            if ((x = call_on(h->items[h->count - 2], &o->room, &o->offset)) == NULL || x->count != 1) continue;
+            o->destructor = x->a->name;
+            bool tried = false;
+            for (size_t n = 0; n < e->tried_count && !tried; ++n) tried = e->tried[n].room == o->room && e->tried[n].offset == o->offset;
+            if (!tried) return true;
+        }
+        for (size_t n = inner(s, in, INNER), k = 0; k < n; ++k)
+            if (find_object(e, in[k], o)) return true;
+    }
+    return false;
+}
+static bool put_objects(eh *e)
+{
+    object_room o;
+    if (e->l->plain) return true;
+    cpp_count_uses(e->f);
+    while (e->tried_count < MOST_OBJECTS && find_object(e, e->f->body, &o)) {
+        e->tried[e->tried_count].room = o.room;
+        e->tried[e->tried_count++].offset = o.offset;
+        const int is = find_starts(e->f->body, &o) ? make_object(e, &o) : 0;
+        if (is < 0) return *e->l->reason ? false : cpp_give_up(e->l, "no memory");
+        /* Those inside it may show now. */
+        if (is) e->tried_count = 0;
+    }
+    return true;
+}
+
+bool cpp_put_tries(cpp_lifter *l)
+{
+    eh e = {.l = l, .f = l->f, .flat = l->p->flat};
+    cpp_node *where;
+    size_t index, site;
+    l->note_count = 0;
+    if (!e.flat) return l->plain || say_throws(&e, l->f->body, l->f->body);
+    cpp_count_uses(l->f);
+    if (!wrap(&e, l->f->body) || !move_ends(&e, l->f->body)) return cpp_give_up(l, "no memory");
+    if (e.flat->eh->itanium && !write_leaves(&e, l->f->body, l->f->body)) return cpp_give_up(l, "no memory");
+    if (e.flat->eh->itanium)
+        for (unsigned i = 0; i < 1000 && gather(&e, l->f->body, l->f->body) && tidy(&e, l->f->body); ++i) {
+        }
+    if (l->failed) return false;
+    for (unsigned round = 0; find_test(&e, l->f->body, &where, &index, &site); ++round) {
+        if (round == MOST_ROUNDS) return cpp_give_up(l, "it has too many calls that may throw");
+        find_innermost(&e, &where, &index, site);
+        if (!transform(&e, where, index, site)) return *l->reason ? false : cpp_give_up(l, "its handlers could not be written");
+    }
+    if (!tidy(&e, l->f->body)) return cpp_give_up(l, "its handlers could not be written");
+    if (e.flat->eh->itanium) {
+        ending all = {0};
+        int ended = 0;
+        if (!end_catches(&e, l->f->body, &all, &ended, true, false) || !tidy(&e, l->f->body)) return *l->reason ? false : cpp_give_up(l, "its handlers could not be written");
+    }
+    for (unsigned i = 0; i < 100 && hoist(&e, l->f->body, l->f->body, false); ++i) {
+    }
+    for (unsigned i = 0; i < 100 && thread_jumps(&e, l->f->body, l->f->body) && tidy(&e, l->f->body); ++i) {
+    }
+    while (drop_jumps(&e, l->f->body, NULL) && tidy(&e, l->f->body)) {
+    }
+    for (unsigned i = 0; i < 100 && inline_ends(&e, l->f->body) && tidy(&e, l->f->body); ++i) {
+    }
+    if (l->failed) return false;
+    if (mentions_site(&e, l->f->body, 0, 0, true)) return cpp_give_up(l, "a handler is reached in an unknown way");
+    if (e.copy_count && uses_copy(&e, l->f->body)) return cpp_give_up(l, "the place of a caught object in the frame is used for more");
+    if (!jumps_arrive(l->f->body, l->f->body) || jumps_enter(l->f->body, l->f->body)) return cpp_give_up(l, "a handler goes to a place inside another");
+    if (!say_throws(&e, l->f->body, l->f->body)) return false;
+    if (e.flat->eh->itanium && !say_runtime(&e, l->f->body)) return false;
+    if (!put_objects(&e)) return false;
+    l->is_noexcept = e.flat->ends_program;
+    if (e.flat->idle_handlers)
+        cpp_say(l, "Not in the text: %zu handler%s or clean-up%s of the program that only calls which throw nothing lead to.", e.flat->idle_handlers, e.flat->idle_handlers == 1 ? "" : "s", e.flat->idle_handlers == 1 ? "" : "s");
+    l->throws_out = !l->is_noexcept && !l->plain;
+    return l->arena->status == XXDECOMPILER_OK;
+}
