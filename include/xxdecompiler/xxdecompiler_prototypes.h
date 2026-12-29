@@ -55,12 +55,14 @@ typedef struct xxdecompiler_prototype_target {
 bool xxdecompiler_prototype_find(xxdecompiler_prototype_set set, const char *name, xxdecompiler_prototype *found);
 /* `double name(int, const char *, ...)`, `int (*)(double)@0x401020`: one C
  * declaration at *text, which is moved past it. The names of parameters are
- * optional. __attribute__((format(printf, N, M))) says how a function reads
- * its variable arguments. NULL, or why it was not understood. */
+ * optional. An address after @ is an unsigned 64-bit hexadecimal number
+ * with an optional 0x or 0X prefix. @401000 and @0x401000 are equivalent.
+ * __attribute__((format(printf, N, M))) says how a function reads its
+ * variable arguments. NULL, or why it was not understood. */
 const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototype *parsed);
-/* The next declaration of a list (xxdecompiler_options.prototypes): *text is
- * moved past it. False at the end, and with *problem set, parsed->problem
- * holding the words, for one that was not understood. */
+/* Advance *text past the next declaration in xxdecompiler_options.prototypes.
+ * Return true on success. Return false at the end with *problem set to NULL,
+ * or on error with the same message in *problem and parsed->problem. */
 bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem);
 /* The machine and the system of a function. */
 void xxdecompiler_prototype_target_of(const xxdecompiler_source_function *function, xxdecompiler_prototype_target *target);

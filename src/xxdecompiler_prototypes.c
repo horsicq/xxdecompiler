@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include <xxdecompiler/xxdecompiler_prototypes.h>
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -604,10 +605,15 @@ const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototy
         if (!decoration(&r, word, parsed)) return "text after the parameters";
     if (r.error) return r.error;
     if (symbol(&r, '@')) {
-        const char *const from = r.at;
+        char *end;
+        unsigned long long address;
         blanks(&r);
         if (!isxdigit((unsigned char)*r.at)) return "an address is missing after @";
-        parsed->address = strtoull(r.at, (char **)&r.at, *from == '0' && (from[1] == 'x' || from[1] == 'X') ? 0 : 16);
+        errno = 0;
+        address = strtoull(r.at, &end, 16);
+        if (errno == ERANGE || address > UINT64_MAX) return "the address is too large";
+        r.at = end;
+        parsed->address = (uint64_t)address;
         parsed->has_address = true;
     }
     if (parsed->pointer && !parsed->has_address) return "the address of the call is missing: (*)(...)@ADDRESS";
@@ -647,12 +653,17 @@ bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *pars
         while (size && isspace((unsigned char)*at)) ++at, --size;
         while (size && isspace((unsigned char)at[size - 1])) --size;
         if (size) {
-            if (size >= sizeof(line)) *problem = "a declaration longer than 1023 characters";
-            else {
+            if (size >= sizeof(line)) {
+                memset(parsed, 0, sizeof(*parsed));
+                *problem = "a declaration longer than 1023 characters";
+            } else {
                 memcpy(line, at, size);
                 line[size] = 0;
                 *problem = xxdecompiler_prototype_parse(&from, parsed);
             }
+            /* The parser already formats unknown types in parsed->problem. */
+            if (*problem && *problem != parsed->problem)
+                snprintf(parsed->problem, sizeof(parsed->problem), "%s", *problem);
             return !*problem;
         }
         at = *text;
