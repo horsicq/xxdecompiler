@@ -43,7 +43,7 @@ typedef struct xxdecompiler_source_inferred_parameter {
 typedef struct xxdecompiler_source_inferred_signature {
     xxdecompiler_source_inference_model model;
     xxdecompiler_source_type return_type;
-    size_t parameter_count; /* At most eight, sixteen cells for an 8-bit processor; unused entries are zero. */
+    size_t parameter_count; /* At most sixteen entries; unused entries are zero. */
     xxdecompiler_source_inferred_parameter parameters[16];
 } xxdecompiler_source_inferred_signature;
 enum {
@@ -132,7 +132,8 @@ typedef struct xxdecompiler_source_callee {
     bool upper_zero;              /* x64, ARM64: a 32-bit result leaves the upper half of RAX (X0) zero. */
     uint32_t runtime_helper;        /* x86-32: the runtime helper shifting EDX:EAX by CL: 1 left,
                                    * 2 logical right, 3 arithmetic right; 4 the /RTC1
-                                   * stack check, which changes nothing.
+                                   * stack check, which changes nothing. 15 is __dtol3,
+                                   * XMM0 converted to signed EDX:EAX.
                                    * 32-bit ARM: 1 __aeabi_idiv(mod), 2 __aeabi_uidiv(mod),
                                    * 3 __aeabi_ldivmod, 4 __aeabi_uldivmod, 5 __aeabi_lasr,
                                    * 6 __aeabi_llsr, 7 __aeabi_llsl. */
@@ -532,6 +533,7 @@ typedef struct xxdecompiler_source_function {
     const struct xxdecompiler_eh_function *eh;
     uint64_t dynamic_cast_function; /* With cplusplus_itanium: __dynamic_cast, where the file names it; the ABI says what it takes. */
     bool cplusplus_this_is_argument; /* `this` is passed like any first argument (Borland: on the stack, Watcom: in EAX). */
+    bool msvc_syntax; /* Use Visual C compiler keywords for C text, including __declspec(noreturn). */
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

@@ -601,6 +601,19 @@ limit:
 }
 bool py_r6_input(py_source *s, py_code *c)
 {
+    /* A metadata-only local may be reconstructed in an unreachable suite.
+     * Without that binding a printed fast load would become a global read. */
+    if (c->view.mode >= PY(11) && c->dead_locals)
+        for (size_t i = 0; i < c->dead_locals->count; ++i)
+        {
+            int found = printed_dead_binding(s, c->first, c->dead_locals->items[i], 0);
+            if (found <= 0)
+            {
+                py_reason(c->result, NULL, found < 0 ? "local binding proof exceeds its work limit"
+                                                    : "local has no binding in the recovered body");
+                return false;
+            }
+        }
     /* In this bounded one-byte body the peephole pass cannot be disabled by
      * a 255-byte source-line span. Extended-argument threading has a separate
      * compiler history and is deliberately outside this proof. */

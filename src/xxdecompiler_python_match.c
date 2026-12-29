@@ -5,7 +5,8 @@
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define MATCH_LIMIT 256u
 enum { MP_ANY, MP_LITERAL, MP_SEQUENCE, MP_MAPPING, MP_CLASS, MP_OR, MP_BIND };
-enum { MV_PATTERN, MV_EXPR, MV_TEST, MV_LENGTH, MV_VALUES, MV_REST, MV_DICT };
+enum { MV_PATTERN, MV_EXPR, MV_TEST, MV_LENGTH, MV_VALUES, MV_REST, MV_DICT, MV_SUFFIX };
+enum { MP_HAS_SUFFIX = 32u };
 typedef struct match_value { unsigned kind; py_expr *e; } match_value;
 typedef struct match_failure
 {
@@ -67,6 +68,37 @@ static bool children(match_vm *v, py_expr *p, size_t count)
     if (!p->items) return false;
     p->count = count;
     for (size_t i = 0; i < count; i++) if (!(p->items[i] = pattern(v->s))) return false;
+    return true;
+}
+/* For [a, *_, b] CPython skips unpacking. It subscripts a copy of the
+ * sequence at a fixed prefix index or len(sequence) - distance. Ignored
+ * ordinary wildcards leave gaps in the increasing sequence of indexes. */
+static bool sequence_index(match_vm *v, py_expr *owner, int64_t *slot, bool suffix)
+{
+    if (owner->arg != MP_SEQUENCE || !(owner->flags & 1) || owner->code >= MATCH_LIMIT
+        || *slot < 0 || (uint64_t)*slot > owner->code) return false;
+    if (!owner->items)
+    {
+        if (!children(v, owner, owner->code + 1)) return false;
+        owner->items[owner->code]->flags |= 2;
+        owner->effect = 0;
+    }
+    else if (!owner->type_params) return false;
+    if (suffix)
+    {
+        if (!*slot) return false;
+        *slot = (int64_t)owner->count - *slot;
+        if (!(owner->flags & MP_HAS_SUFFIX))
+        {
+            if ((size_t)*slot <= owner->effect) return false;
+            owner->items[owner->code]->flags &= ~2u;
+            owner->items[*slot - 1]->flags |= 2;
+            owner->flags |= MP_HAS_SUFFIX;
+        }
+    }
+    else if ((owner->flags & MP_HAS_SUFFIX) || (size_t)*slot >= owner->code) return false;
+    if ((size_t)*slot < owner->effect) return false;
+    owner->effect = (uint32_t)*slot + 1;
     return true;
 }
 static py_expr *key_at(py_source *s, py_expr *keys, size_t i)
@@ -373,13 +405,27 @@ static int step(match_vm *v)
         for (size_t i = count; i > 0; i--) if (!push(v, MV_PATTERN, e->items[i - 1])) return -1;
         break;
     }
+    case OP(BINARY_OP):
+        if (p->arg != 10 || (p->flags & PY_INPLACE) || n < 3 || v->stack[n - 1].kind != MV_EXPR
+            || v->stack[n - 2].kind != MV_LENGTH || v->stack[n - 3].kind != MV_PATTERN
+            || v->stack[n - 2].e != v->stack[n - 3].e || v->pc + 1 >= v->end
+            || v->c->norm.ops[v->pc + 1].id != OP(BINARY_SUBSCR)) return -1;
+        v->stack[n - 2] = (match_value){MV_SUFFIX, v->stack[n - 1].e};
+        --v->count;
+        break;
     case OP(BINARY_SUBSCR):
     {
         int64_t slot;
-        if (n < 2 || v->stack[n - 2].kind != MV_VALUES || v->stack[n - 1].kind != MV_EXPR
-            || !literal_int(v->s, v->stack[n - 1].e, &slot) || slot < 0
-            || (size_t)slot >= v->stack[n - 2].e->count) return -1;
+        if (n < 2 || !literal_int(v->s, v->stack[n - 1].e, &slot)) return -1;
         py_expr *owner = v->stack[n - 2].e;
+        bool suffix = v->stack[n - 1].kind == MV_SUFFIX;
+        if (!suffix && v->stack[n - 1].kind != MV_EXPR) return -1;
+        if (v->stack[n - 2].kind == MV_PATTERN)
+        {
+            if (n < 3 || v->stack[n - 3].kind != MV_PATTERN || v->stack[n - 3].e != owner
+                || !sequence_index(v, owner, &slot, suffix)) return -1;
+        }
+        else if (v->stack[n - 2].kind != MV_VALUES || suffix || slot < 0 || (size_t)slot >= owner->count) return -1;
         if (!owner->type_params)
         {
             owner->type_params = py_new_expr(v->s, PE_TUPLE);
@@ -462,6 +508,46 @@ static int step(match_vm *v)
     return 1;
 }
 static bool none_tail(py_source *s, const py_code *c, uint32_t pc, uint32_t end);
+/* An OR inside an unpacked sequence has its own failure chain. Keep
+ * the enclosing length/type failures separate. The first COPY retains
+ * the element for "as", each subsequent COPY tests one literal. */
+static int sequence_alternatives(match_vm *v)
+{
+    const py_op *ops = v->c->norm.ops;
+    size_t n = v->count;
+    if (v->pattern->arg != MP_SEQUENCE || !n || v->stack[n - 1].kind != MV_PATTERN
+        || v->stack[n - 1].e->arg != MP_ANY || v->end - v->pc < 6
+        || ops[v->pc].id != OP(COPY) || ops[v->pc].arg != 1
+        || ops[v->pc + 1].id != OP(COPY) || ops[v->pc + 5].id != OP(JUMP_FORWARD)) return 0;
+    py_expr *child = v->stack[n - 1].e, *items[MATCH_LIMIT];
+    size_t count = 0;
+    uint32_t join = ops[v->pc + 5].target;
+    if (join >= v->end || ops[join].id != OP(POP_TOP) || step(v) != 1) return -1;
+    while (v->pc < join && ops[v->pc].id == OP(COPY))
+    {
+        const py_op *op = ops + v->pc;
+        if (count == MATCH_LIMIT || join - v->pc < 5 || op->arg != 1
+            || (op[1].id != OP(LOAD_CONST) && op[1].id != OP(LOAD_SMALL_INT))
+            || (op[2].id != OP(COMPARE_OP) && op[2].id != OP(IS_OP))
+            || op[3].id != OP(POP_JUMP_IF_FALSE) || op[3].target != v->pc + 5
+            || op[4].id != OP(JUMP_FORWARD) || op[4].target != join) return -1;
+        if (step(v) != 1 || !(items[count] = pattern(v->s))) return -1;
+        v->stack[v->count - 1].e = items[count++];
+        if (step(v) != 1 || step(v) != 1 || step(v) != 1) return -1;
+        v->c->owners[v->pc++] = PY_NO_INDEX;
+        /* Only the last failure exits the pattern. Earlier failures
+         * continue at the next literal with the same retained subject. */
+        if (v->pc < join && ops[v->pc].id == OP(COPY)) --v->failure_count;
+    }
+    if (count < 2 || join - v->pc != 2 || ops[v->pc].id != OP(POP_TOP)
+        || ops[v->pc + 1].id != OP(JUMP_FORWARD) || ops[v->pc + 1].target <= join
+        || !(child->items = py_items(v->s, count))) return -1;
+    child->arg = MP_OR;
+    child->count = count;
+    memcpy(child->items, items, count * sizeof(*items));
+    v->pc = join;
+    return step(v);
+}
 static bool parse_pattern(match_vm *v, uint32_t *next, size_t *remaining)
 {
     py_expr *alternatives[MATCH_LIMIT];
@@ -548,7 +634,8 @@ static bool parse_pattern(match_vm *v, uint32_t *next, size_t *remaining)
             alternative_count = success_count = 0;
             continue;
         }
-        int status = step(v);
+        int status = sequence_alternatives(v);
+        if (!status) status = step(v);
         if (status < 0)
         {
             py_reason(v->c->result, v->c->norm.ops + v->pc, "match pattern stack operation is not modelled faithfully");
@@ -689,8 +776,12 @@ static bool cloned_alternatives(py_source *s, py_code *c, py_stmt *match)
         for (py_stmt *a = match->body; a && a->next; a = a->next)
         {
             py_stmt *b = a->next;
+            /* A standalone final capture consumes the subject directly. In
+             * 3.12 a cloned OR capture still copies it before the store. */
+            bool final_capture = c->view.mode == XXBYTE_PYTHON_MODE(3, 12) && !b->next && b->a->c;
             if (a->b || b->b || !(a->a->flags & 8) || !(b->a->flags & 8)
-                || (a->a->flags & 4) || (b->a->flags & 4) || a->a->arg == MP_ANY || b->a->arg == MP_ANY
+                || (a->a->flags & 4) || (b->a->flags & 4) || a->a->arg == MP_ANY
+                || (b->a->arg == MP_ANY && !final_capture)
                 || !same_suite(s, c, a->a, b->a)) continue;
             const char *an[MATCH_LIMIT], *bn[MATCH_LIMIT]; size_t ac = 0, bc = 0;
             if (!captures(a->a, an, &ac, 0) || !captures(b->a, bn, &bc, 0) || ac != bc) continue;

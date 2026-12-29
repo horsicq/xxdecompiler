@@ -280,15 +280,24 @@ static unsigned level_of(const cpp_node *x)
         default: return P_PRIMARY;
     }
 }
+/* Comparison mode controls floating exceptions. The displayed value is the
+ * same packed set of flags for COMI and UCOMI. */
+#define COMPARE_HELPER(name, type) \
+    {#name, "/* CF/PF/ZF in bits 0/1/2. Unordered sets all three. Floating exceptions are omitted. */\n" \
+     "static inline uint8_t " #name "(" #type " a, " #type " b, int mode)\n" \
+     "{\n    (void)mode;\n    return a < b ? 1 : a == b ? 4 : a > b ? 0 : 7;\n}\n"}
 /* What the C text uses and leaves to its reader. */
 static const struct {
     const char *name, *text;
 } helpers[] = {
+    COMPARE_HELPER(FLOAT4_COMPARE, float),
+    COMPARE_HELPER(FLOAT8_COMPARE, double),
     {"FLOAT4_BITS", "static inline float FLOAT4_BITS(uint32_t v) { float r; memcpy(&r, &v, 4); return r; }\n"},
     {"FLOAT8_BITS", "static inline double FLOAT8_BITS(uint64_t v) { double r; memcpy(&r, &v, 8); return r; }\n"},
     {"FLOAT4_RAW_BITS", "static inline uint32_t FLOAT4_RAW_BITS(float v) { uint32_t r; memcpy(&r, &v, 4); return r; }\n"},
     {"FLOAT8_RAW_BITS", "static inline uint64_t FLOAT8_RAW_BITS(double v) { uint64_t r; memcpy(&r, &v, 8); return r; }\n"},
 };
+#undef COMPARE_HELPER
 static bool expression(cpp_lifter *l, xdc_buffer *o, const cpp_node *x, unsigned least);
 static bool list(cpp_lifter *l, xdc_buffer *o, const cpp_node *x)
 {
@@ -770,6 +779,9 @@ static bool print_definition(cpp_lifter *l, xdc_buffer *o)
     cpp_function *f = l->f;
     xdc_buffer head;
     bool good;
+    /* The C++ entry point has C++ linkage and returns int even when
+     * only an unsigned result register was recovered. */
+    const bool entry = l->defines == CPP_DEFINES_FREE && !strcmp(l->defined_name, "main");
     xdc_buffer_init(&head, 1 << 20);
     if (l->defines == CPP_DEFINES_FREE) good = xdc_printf(&head, "%s%s%s(", f->type->convention ? f->type->convention : "", f->type->convention ? " " : "", name_text(l, l->defined_name));
     else good = xdc_printf(&head, "%s::%s%s(", l->owner->name, l->defines == CPP_DEFINES_DESTRUCTOR ? "~" : "", l->defines == CPP_DEFINES_METHOD ? l->method->name : l->owner->last);
@@ -779,8 +791,9 @@ static bool print_definition(cpp_lifter *l, xdc_buffer *o)
     good = good && xdc_append(&head, ")") && (!l->method || !l->method->is_const || l->defines != CPP_DEFINES_METHOD || xdc_append(&head, " const")) && (!l->is_noexcept || xdc_append(&head, " noexcept"));
     /* Visual C++ with /EHsc destroys nothing when an exception leaves a function with C linkage, unless that says that it throws. */
     if (good && l->throws_out && !l->is_noexcept && l->defines == CPP_DEFINES_FREE && l->c_linkage) good = xdc_append(&head, " noexcept(false)");
-    if (good && l->defines == CPP_DEFINES_FREE && l->c_linkage) good = xdc_append(o, "extern \"C\" ");
-    good = good && (l->drop_result ? xdc_append(o, head.data) : print_type(o, f->type->to, head.data));
+    if (good && l->defines == CPP_DEFINES_FREE && l->c_linkage && !entry) good = xdc_append(o, "extern \"C\" ");
+    if (good && entry) good = xdc_printf(o, "int %s", head.data);
+    else good = good && (l->drop_result ? xdc_append(o, head.data) : print_type(o, f->type->to, head.data));
     xdc_buffer_free(&head);
     for (size_t i = 0; good && i < l->initializer_count; ++i)
         good = xdc_printf(o, "%s%s(", i ? ", " : "\n    : ", l->initializers[i].of->name) && list(l, o, l->initializers[i].call) && xdc_append(o, ")");

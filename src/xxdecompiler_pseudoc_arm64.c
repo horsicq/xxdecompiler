@@ -472,6 +472,11 @@ static int a64_encoded(a64_lifter *l, uint32_t w)
         const unsigned op = w >> 10 & 15, group = op == 1 ? 2 : op == 2 ? 4 : op == 3 && width == 64 ? 8 : 0;
         xdc_ir_id in[8];
         uint64_t offsets = 0;
+        if (op == 0 || op == 4) { /* RBIT and CLZ, including CLZ(0) == width. */
+            value = a64_general(l, rn, width);
+            value = a64_make(l, op ? XDC_IR_CLZ : XDC_IR_RBIT, width, &value, 1, 0, 0);
+            return a64_set_general(l, rd, value, width) ? 1 : -1;
+        }
         if (!group) return -1;
         value = a64_general(l, rn, width);
         for (unsigned i = 0; i < width / 8; i++) {
@@ -709,13 +714,26 @@ static bool a64_set_lanes(a64_lifter *l, unsigned number, const xdc_ir_id *lanes
     }
     return xdc_ir_write(l->graph, XDC_A64_V0 + number, half[0]) && xdc_ir_write(l->graph, XDC_A64_HIGH0 + number, half[1]);
 }
-/* Vectors, lane by lane: 1, 0 for another group, -1 refused. Lanes narrower
+/* Vectors, lane by lane: 1, 0 for another group, -1 refused. Most lanes narrower
  * than 32 bits are left out: they make no readable C. */
 static int a64_lanes(a64_lifter *l, uint32_t w)
 {
     const unsigned rd = w & 31, rn = w >> 5 & 31, rm = w >> 16 & 31, total = w >> 30 & 1 ? 128 : 64, size = 8u << (w >> 22 & 3), op = w >> 11 & 31;
     const bool u = w >> 29 & 1;
     xdc_ir_id out[4] = {XDC_IR_NONE, XDC_IR_NONE, XDC_IR_NONE, XDC_IR_NONE};
+    if ((w & 0xbffffc00u) == 0x0e205800u) { /* CNT: population of each byte. */
+        xdc_ir_id counts[16];
+        for (unsigned i = 0; i < total / 8; ++i) {
+            xdc_ir_id byte = a64_lane(l, rn, i, 8);
+            counts[i] = a64_make(l, XDC_IR_POPCOUNT, 8, &byte, 1, 0, i);
+        }
+        return a64_set_lanes(l, rd, counts, total / 8, 8) ? 1 : -1;
+    }
+    if ((w & 0xbffffc00u) == 0x0e31b800u) { /* ADDV B: reduce modulo 256. */
+        xdc_ir_id sum = a64_lane(l, rn, 0, 8);
+        for (unsigned i = 1; i < total / 8; ++i) sum = a64_binary(l, XDC_IR_ADD, 8, sum, a64_lane(l, rn, i, 8));
+        return a64_set_vector(l, rd, sum, 8, XDC_IR_NONE) ? 1 : -1;
+    }
     if ((w & 0x9f200400u) == 0x0e200400u && op == 3) { /* Bitwise: whole halves. */
         const unsigned which = (unsigned)u << 2 | (w >> 22 & 3);
         if (which == 3) return -1;
@@ -948,6 +966,11 @@ static int a64_floating(a64_lifter *l, uint32_t w)
             value = xdc_ir_make(l->graph, XDC_IR_COPY, type, &value, 1, 0, a64_origin(l, 1));
             value = a64_fp(l, op == 3 && whole == 64 ? XDC_IR_FP_U_TO_F : XDC_IR_FP_I_TO_F, a64_float(bits), &value, 1, 0);
             return a64_set_vector(l, rd, value, bits, XDC_IR_NONE) ? 1 : -1;
+        }
+        if (mode == 3 && op == 1) { /* FCVTZU: truncate, then saturate to the unsigned range. */
+            value = a64_real(l, rn, bits);
+            value = a64_fp(l, XDC_IR_FP_F_TO_I, a64_type(whole), &value, 1, 2);
+            return a64_set_general(l, rd, value, whole) ? 1 : -1;
         }
         if (mode == 3 && op == 0) { /* FCVTZS: C's conversion, which leaves the rest undefined. */
             xdc_ir_type type = a64_type(whole);

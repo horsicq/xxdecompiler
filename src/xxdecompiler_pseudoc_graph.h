@@ -84,10 +84,17 @@ typedef enum xdc_ir_op {
     XDC_IR_SDIV,
     XDC_IR_BYTE_JOIN,
     XDC_IR_FP_DIV,
+    /* [FP state, FLOAT32/64] to a scalar of the same format (DISPLAY). */
+    XDC_IR_FP_SQRT,
+    XDC_IR_FP_FLOOR,
     /* Truncating legacy SSE float-to-signed-integer conversion. Inputs are
      * [FP state, FLOAT32/64], result INTEGER32/64 signed, immediate=1 (CVTT).
-     * The value exists after normal completion; MXCSR flags/traps stay ordered. */
+     * The value exists after normal completion; MXCSR flags/traps stay ordered.
+     * Immediate 2 is ARM FCVTZU (DISPLAY): FLOAT32/64 to unsigned INTEGER32/64,
+     * saturating with NaN mapped to zero. */
     XDC_IR_FP_F_TO_I,
+    /* Number of set bits in one integer, with the same width as the input. */
+    XDC_IR_POPCOUNT,
     /* Opaque thread segment base (immediate 0=FS, 1=GS): a pure 64-bit
      * incoming value that never designates this activation's frame. */
     XDC_IR_SEGMENT_BASE,
@@ -96,6 +103,9 @@ typedef enum xdc_ir_op {
      * an overflowing quotient: a value exists only after normal completion,
      * and C leaves the same inputs undefined. */
     XDC_IR_UDIV,
+    /* Count high zero bits in one unsigned word. The count of zero is its width. */
+    XDC_IR_CLZ,
+    XDC_IR_RBIT, /* Reverse the bits within an unsigned word. */
     /* [state,a,b,c] -> a * b + c rounded once, one FLOAT32/64 format. */
     XDC_IR_FP_FUSED
 } xdc_ir_op;
@@ -169,6 +179,7 @@ typedef struct xdc_ir_graph {
     size_t node_count, node_capacity, node_limit;
     xdc_ir_block *blocks;
     size_t block_count, block_capacity, block_limit;
+    bool block_limit_hit;
     unsigned *variable_bits;
     xdc_ir_id *initial;
     size_t variable_count;

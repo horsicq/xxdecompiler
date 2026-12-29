@@ -45,6 +45,7 @@ typedef enum xdc_rop_kind {
     XDC_ROP_RESIZE,   /* rd (`bits`) = the floating rs of the other size */
     XDC_ROP_OPAQUE,   /* rd changes, how is not stated: refused */
     /* Those of xxdecompiler_pseudoc_risc_more.h. */
+    XDC_ROP_COUNT,    /* CLZ or population count of each word of rs. */
     XDC_ROP_UNKNOWN,  /* rd holds what is not described: a use of it is refused */
     XDC_ROP_RELATE,   /* The bits rd (less), rd + 1 (greater), rd + 2 (equal) = rs against rt or imm in `bits`; `sign`; rd + 3 unknown, or unordered for floating ones (`sign2`: quiet) */
     XDC_ROP_SUM,      /* rd = rs (`sign`: inverted) + (rt or imm) + (`bytes` 1: one, 2: the carry); the carry = that out of the register */

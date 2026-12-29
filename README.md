@@ -2,7 +2,102 @@
 
 A C11 library and `xxdecompile` CLI for converting supported bytecode to source
 and native instructions to pseudo-C. It produces functions and methods
-without executing the input.
+without executing the input. Released under the [MIT license](LICENSE).
+
+## Use in your program
+
+Build with CMake 3.20 or newer and a C11 compiler. In a source checkout, keep
+`xxdecompiler`, `xxfclib` and `xxbyte` in the same parent directory. Native
+backends also need the adjacent `cdisasm` directory. You can override these
+paths with `XXDECOMPILER_XXFCLIB_SOURCE_DIR`, `XXDECOMPILER_XXBYTE_SOURCE_DIR`
+and `XXDECOMPILER_CDISASM_SOURCE_DIR`.
+
+With your application beside those directories, put the [example](examples/decompile.c)
+in `main.c` and use this CMakeLists.txt.
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(example LANGUAGES C)
+add_subdirectory(../xxdecompiler dec)
+add_executable(example main.c)
+target_link_libraries(example PRIVATE xxdecompiler::xxdecompiler)
+```
+
+For an installed package, replace the `add_subdirectory` line with
+`find_package(xxdecompiler CONFIG REQUIRED)`. Set `CMAKE_PREFIX_PATH` to
+the installation prefix containing the library and dependencies. The target
+is static even when `BUILD_SHARED_LIBS` is on.
+
+| CMake option | Standalone | As a subdirectory | Enables |
+| --- | --- | --- | --- |
+| `XXDECOMPILER_ENABLE_DEX` | On | On | DEX and APK to Java |
+| `XXDECOMPILER_ENABLE_DOTNET` | On | On | CIL to C# |
+| `XXDECOMPILER_ENABLE_JAVA` | On | Off | JVM class files |
+| `XXDECOMPILER_ENABLE_PYTHON` | On | Off | CPython |
+| `XXDECOMPILER_ENABLE_SCRIPTS` | On | Off | VB, Lua, LuaJIT, NSIS, PascalScript, Ruby, AVM2 |
+| `XXDECOMPILER_ENABLE_MACHINES` | On | Off | WASM, eBPF, EVM, EBC |
+| `XXDECOMPILER_ENABLE_X86` | On | Off | x86, 68000, Z80, 8080, AVR, 6502, 8051 |
+| `XXDECOMPILER_ENABLE_ARM` | On | Off | ARM, RISC-V, MIPS, PowerPC, SPARC |
+| `XXDECOMPILER_BUILD_CLI` | On | Off | xxdecompile |
+| `XXDECOMPILER_BUILD_TESTS` | On if tests are present | Off | CTest regressions |
+| `XXDECOMPILER_INSTALL` | On | Off | Static library, headers and CMake package |
+
+Enable both native backends together. Set options before `add_subdirectory`,
+or pass them to CMake as `-DNAME=ON`. At least one backend must be enabled.
+
+The following program uses DEX, enabled in both configurations. CTest builds
+the same example as `xxdecompiler_example` and checks the returned source.
+
+```c
+/* SPDX-License-Identifier: MIT */
+#include <xxdecompiler/xxdecompiler.h>
+#include <stdio.h>
+
+int main(void)
+{
+    /* DEX static int seven() with const/4 v0,7 and return v0. */
+    static const uint8_t bytes[] = {0x12, 0x70, 0x0f, 0x00};
+    xxdecompiler_method method = {0};
+    xxdecompiler_result result = {0};
+    method.family = XXDECOMPILER_FAMILY_DEX;
+    method.name = "seven";
+    method.flags = XXDECOMPILER_METHOD_STATIC;
+    method.return_type.kind = XXDECOMPILER_TYPE_I4;
+    method.registers_size = 1;
+    method.code = bytes;
+    method.code_size = sizeof(bytes);
+
+    xxdecompiler_status status = xxdecompiler_decompile_method(&method, NULL, &result);
+    if (status == XXDECOMPILER_OK)
+        fputs(result.source, stdout);
+    else
+        fprintf(stderr, "%s\n", result.diagnostic);
+    xxdecompiler_result_free(&result);
+    return status == XXDECOMPILER_OK ? 0 : 1;
+}
+```
+
+- Keep the method, bytes, optional metadata and options alive until the call
+  returns. Use a fresh zero-initialized result and call
+  `xxdecompiler_result_free` after success or failure, before reuse.
+- For file input, `xxdecompiler_open_file` returns a program. Methods and
+  metadata borrowed from it expire at `xxdecompiler_close`. Results own
+  their source independently. Free unit results with `xxdecompiler_unit_result_free`.
+- Concurrent readers can share an immutable program. Give each call its
+  own result and wait for every reader before closing the program. For
+  native source recovery, use a 64 MiB worker stack as CXDecompiler does.
+  Actual stack use varies by input, target and compiler.
+- For native C and C++ recovery, choose a mode matching the input architecture,
+  compiler, calling convention and optimization. Enumerate with
+  `xxdecompiler_mode_count`, `xxdecompiler_mode_at` and
+  `xxdecompiler_mode_describe`, then check `xxdecompiler_mode_enabled`.
+  Pass the same mode to `xxdecompiler_decompile_to_il` and
+  `xxdecompiler_il_to_source`. Free the IL with `xxdecompiler_il_free`.
+  Use `xxdecompiler_decompile_source_function` for explicit function and
+  image metadata. The [public headers](include/xxdecompiler/) describe
+  each entry point.
+
+## Supported inputs
 
 CPython 3.14 recovery includes module deferred-annotation markers, retained
 integer-fold operands, folded display member order, local-read line boundaries,
@@ -10,11 +105,6 @@ and distinct context-manager loop latches with an implicit edge or an explicit
 `continue`. A single top-tested manager loop retains its condition entry.
 These paths use the shared damaged-input and whole-code admission proofs.
 Conditional class annotations and more complex layouts remain explicit fallbacks.
-
-Build with CMake 3.20 or later. See the [public API](include/xxdecompiler/),
-or run `xxdecompile --families`. Mode-based two-stage decompilation is provided
-by `xxdecompiler_decompile_to_il` and `xxdecompiler_il_to_source`.
-License: [MIT](LICENSE).
 
 Python module units add copied memory input, versioned SOURCE/RAW/DIS results,
 CPython 3.10-3.13 structured source, bounded exception and comprehension

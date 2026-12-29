@@ -432,17 +432,20 @@ static bool ppc_extended(const xdc_risc_image *image, xdc_risc_instruction *d, u
             ppc_immediate(d, XDC_ROP_SHIFT, XDC_IR_ASHR, 64, xa, xt, b | (w >> 1 & 1) << 5);
             break;
         case 26:
-        case 58: { /* cntlzw, cntlzd: only whether the value is zero is described, see ppc_image */
+        case 58: { /* cntlzw, cntlzd */
             const bool wide = all == 58;
             if (b || record || (wide && whole != 64)) return false;
-            ppc_add(d, XDC_ROP_UNKNOWN, 0, wide ? 64 : 32, xa, xt, XDC_ROP_ZERO)->sign = true; /* Whether it is the whole width may be asked. */
+            ppc_add(d, XDC_ROP_COUNT, XDC_IR_CLZ, wide ? 64 : 32, xa, xt, XDC_ROP_ZERO)->sign = true; /* Whether it is the whole width may be asked. */
             return true;
         }
         case 378:
         case 506:
-        case 122:
+        case 122: /* popcntw, popcntd, popcntb */
+            if (b || record || (all == 506 && whole != 64)) return false;
+            ppc_add(d, XDC_ROP_COUNT, XDC_IR_POPCOUNT, all == 122 ? 8 : all == 378 ? 32 : 64, xa, xt, XDC_ROP_ZERO);
+            return true;
         case 538:
-        case 570: /* popcntw, popcntd, popcntb, cnttzw, cnttzd */
+        case 570: /* cnttzw, cnttzd */
             if (b || record) return false;
             ppc_add(d, XDC_ROP_UNKNOWN, 0, whole, xa, xt, XDC_ROP_ZERO);
             return true;
@@ -597,7 +600,7 @@ static bool ppc_image(const xdc_risc_image *image, xdc_risc_instruction *d, unsi
     xdc_risc_instruction def, between;
     const uint64_t taken = mask;
     unsigned source, to = 0;
-    if (!ppc_origin(image, d->address, from, &def) || def.count != 1 || def.op[0].kind != XDC_ROP_UNKNOWN || def.op[0].rd != from) return false;
+    if (!ppc_origin(image, d->address, from, &def) || def.count != 1 || (def.op[0].kind != XDC_ROP_UNKNOWN && def.op[0].kind != XDC_ROP_COUNT) || def.op[0].rd != from) return false;
     if (def.op[0].sign) { /* All zeros: the width, else less. */
         const uint64_t all = def.op[0].bits, low = all - 1, field = n == 64 ? UINT64_MAX : UINT32_MAX;
         if (all > n || ((((low << by) | (by ? low >> (n - by) : 0)) & field) & mask)) return false;
@@ -616,7 +619,7 @@ static bool ppc_image(const xdc_risc_image *image, xdc_risc_instruction *d, unsi
     for (uint64_t at = def.address + 4; at < d->address; at += 4) {
         if (!ppc_decode(image, at, &between, false) || between.refused) return false;
         for (unsigned i = 0; i < between.count; i++)
-            if (source == XDC_ROP_SHADOW ? between.op[i].kind == XDC_ROP_UNKNOWN && between.op[i].sign : between.op[i].rd == source && between.op[i].kind != XDC_ROP_STORE) return false;
+            if (source == XDC_ROP_SHADOW ? between.op[i].kind == XDC_ROP_COUNT && between.op[i].sign : between.op[i].rd == source && between.op[i].kind != XDC_ROP_STORE) return false;
             else if (between.op[i].kind == XDC_ROP_RELATE && source - between.op[i].rd < 4) return false;
     }
     if (insert && mask != taken) return false; /* The other bits would be cleared. */
@@ -719,13 +722,12 @@ static bool ppc_one(const xdc_risc_image *image, xdc_risc_instruction *d, uint32
         case 21:
         case 23: { /* rlwimi, rlwinm, rlwnm */
             const unsigned from = w >> 6 & 31, to = w >> 1 & 31;
-            if (from > to && whole == 64) return false; /* The high half takes a copy of the low one. */
             if (deep && op != 23 && from <= to && ppc_image(image, d, xa, xt, b, ppc_mask(32, from, to), op == 20, 32)) {
                 if (w & 1) ppc_record(d, whole, xa);
                 return true;
             }
             d->count = 0;
-            p = ppc_immediate(d, XDC_ROP_MASK, 0, 32, xa, xt, (int64_t)ppc_mask(32, from, to));
+            p = ppc_immediate(d, XDC_ROP_MASK, 0, 32, xa, xt, (int64_t)(whole == 64 ? ppc_mask(64, 32 + from, 32 + to) : ppc_mask(32, from, to)));
             if (op == 23) p->constant = false, p->sign2 = true, p->rt = ppc_general(b);
             else p->bytes = (uint8_t)b;
             p->sign = op == 20;
@@ -751,7 +753,6 @@ static bool ppc_one(const xdc_risc_image *image, xdc_risc_instruction *d, uint32
                 p->sign2 = true;
                 p->imm = (int64_t)(w >> 1 & 1 ? ppc_mask(64, 0, bound) : ppc_mask(64, bound, 63));
             } else {
-                if (kind >= 2 && bound > 63 - by) return false; /* A mask that wraps. */
                 if (deep && kind == 0 && ppc_image(image, d, xa, xt, by, ppc_mask(64, bound, 63), false, 64)) {
                     if (w & 1) ppc_record(d, whole, xa);
                     return true;

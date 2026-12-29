@@ -93,6 +93,7 @@ static unsigned scalar_float_bits(unsigned name)
         case CDISASM_X86_NAME_SUBSS:
         case CDISASM_X86_NAME_MULSS:
         case CDISASM_X86_NAME_DIVSS:
+        case CDISASM_X86_NAME_ROUNDSS:
         case CDISASM_X86_NAME_SQRTSS:
         case CDISASM_X86_NAME_MINSS:
         case CDISASM_X86_NAME_MAXSS: return 32;
@@ -103,6 +104,7 @@ static unsigned scalar_float_bits(unsigned name)
         case CDISASM_X86_NAME_SUBSD:
         case CDISASM_X86_NAME_MULSD:
         case CDISASM_X86_NAME_DIVSD:
+        case CDISASM_X86_NAME_ROUNDSD:
         case CDISASM_X86_NAME_SQRTSD: return 64;
         default: return 0;
     }

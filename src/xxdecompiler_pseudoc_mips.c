@@ -216,7 +216,8 @@ static bool mips_plain(xdc_risc_instruction *d, uint32_t w)
             return true;
         case 28:
             if (sa) return false;
-            if (fn == 2) mips_add(d, XDC_ROP_ALU, XDC_IR_MUL, 32, xd, xs, xt);
+            if (fn == 32 && rt == rd) mips_add(d, XDC_ROP_COUNT, XDC_IR_CLZ, 32, xd, xs, XDC_ROP_ZERO);
+            else if (fn == 2) mips_add(d, XDC_ROP_ALU, XDC_IR_MUL, 32, xd, xs, xt);
             else if (!rd && (fn == 0 || fn == 1 || fn == 4 || fn == 5)) {
                 p = mips_add(d, XDC_ROP_WIDE_ADD, 0, 32, MIPS_LO, xs, xt);
                 p->ru = MIPS_HI;

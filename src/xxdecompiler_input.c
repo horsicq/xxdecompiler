@@ -392,7 +392,7 @@ static xxdecompiler_status dex_classes(xdi_dex_program *program, size_t dex_inde
                 if (group < 2) {
                     xx_dex_field_id field;
                     if (!xx_dex_read_field_id(reader, member, &field) || field.class_idx != klass) goto invalid;
-                    dex->field_flags[member] = access;
+                    dex->field_flags[member] = (access & 8) ? XXDECOMPILER_METHOD_STATIC : 0;
                 } else {
                     xdi_dex_method *method;
                     xxdecompiler_status result;
@@ -504,6 +504,9 @@ static xxdecompiler_status xdi_dex_append(xdi_dex_program *program, const void *
     }
     for (i = 0; i < dex->header.field_ids_size; ++i) {
         xx_dex_field_id field;
+        /* Class data will replace this marker even for an instance field
+         * with zero access flags. An external reference has no class data. */
+        dex->field_flags[i] = XXDECOMPILER_METHOD_REFERENCE;
         if (!xx_dex_read_field_id(&reader, i, &field) || dex->types[field.class_idx][0] != 'L' || dex->types[field.type_idx][0] == 'V' ||
             !dex->strings[field.name_idx][0]) {
             result = XXDECOMPILER_INVALID_IMAGE;
@@ -687,8 +690,13 @@ static xxdecompiler_type xdi_java_type(xxdecompiler_program *program, const char
             }
             name = xdi_copy(program, p + 1, length - 2);
             if (!name) return result;
-            for (i = 0; i < length - 2; ++i)
-                if (name[i] == '/' || name[i] == '$') name[i] = '.';
+            /* A dollar is also a legal identifier character. Keep dollar runs
+             * (including D8's $$ExternalSyntheticLambda) and component edges. */
+            for (i = 0; i < length - 2; ++i) {
+                if (name[i] == '/' || (name[i] == '$' && i && name[i - 1] != '.' && name[i - 1] != '$' &&
+                                       name[i + 1] && name[i + 1] != '$' && name[i + 1] != '/' &&
+                                       (name[i + 1] < '0' || name[i + 1] > '9'))) name[i] = '.';
+            }
             result.name = name;
             result.kind = !strcmp(p, "Ljava/lang/String;") ? XXDECOMPILER_TYPE_STRING : XXDECOMPILER_TYPE_OBJECT;
             break;
@@ -793,6 +801,70 @@ static bool xdi_resolve_dex(void *opaque, xxdecompiler_symbol_kind kind, uint32_
     }
 }
 
+/* Only the system Throws annotation contributes to a Java declaration.
+ * It has one element named value, an encoded array of type indices. */
+static bool xdi_dex_throws(const xdi_dex_file *file, xdi_dex_symbols *symbols, xxdecompiler_method *method, size_t set)
+{
+    uint32_t count, i;
+    size_t end = dex_data_end(file);
+    if (!dex_data_range(file, set, 4)) return false;
+    count = xdi_dex_u32(file->data + set);
+    set += 4;
+    if (count > file->header.type_ids_size || count > (end - set) / 4) return false;
+    for (i = 0; i < count; ++i) {
+        size_t at = xdi_dex_u32(file->data + set + 4 * i);
+        uint32_t type, fields, name, n, j;
+        const char **names;
+        if (!dex_data_range(file, at, 1)) return false;
+        if (file->data[at++] != 2) continue;
+        if (!dex_uleb(file, &at, &type) || type >= file->header.type_ids_size) return false;
+        if (strcmp(file->types[type], "Ldalvik/annotation/Throws;")) continue;
+        if (method->declared_exceptions || !dex_uleb(file, &at, &fields) || fields != 1 ||
+            !dex_uleb(file, &at, &name) || name >= file->header.string_ids_size || strcmp(file->strings[name], "value") ||
+            !dex_data_range(file, at, 1) || file->data[at++] != 0x1c || !dex_uleb(file, &at, &n) ||
+            n > UINT16_MAX || n > (end - at) / 2) return false;
+        if (!n) continue;
+        names = (const char **)xdi_allocate(symbols->program, n, sizeof(*names));
+        if (!names) return false;
+        method->declared_exceptions = names;
+        method->declared_exception_count = n;
+        for (j = 0; j < n; ++j) {
+            uint8_t tag;
+            unsigned width, k;
+            if (!dex_data_range(file, at, 1)) return false;
+            tag = file->data[at++];
+            width = 1u + (tag >> 5);
+            if ((tag & 31u) != 0x18 || width > 4 || !dex_data_range(file, at, width)) return false;
+            type = 0;
+            for (k = 0; k < width; ++k) type |= (uint32_t)file->data[at++] << (8 * k);
+            if (type >= file->header.type_ids_size || file->types[type][0] != 'L') return false;
+            names[j] = symbols->types[type].type.name;
+        }
+    }
+    return true;
+}
+static bool xdi_dex_method_annotations(const xdi_dex_file *file, xdi_dex_symbols *symbols, const xx_dex_class_def *def)
+{
+    size_t at = def->annotations_off;
+    uint32_t fields, methods, i;
+    if (!at) return true;
+    if (!dex_data_range(file, at, 16)) return false;
+    fields = xdi_dex_u32(file->data + at + 4);
+    methods = xdi_dex_u32(file->data + at + 8);
+    at += 16;
+    if (fields > file->header.field_ids_size || methods > file->header.method_ids_size ||
+        fields + methods > (dex_data_end(file) - at) / 8) return false;
+    at += 8 * fields;
+    for (i = 0; i < methods; ++i, at += 8) {
+        uint32_t id = xdi_dex_u32(file->data + at);
+        uint32_t set = xdi_dex_u32(file->data + at + 4);
+        xxdecompiler_method *method;
+        if (id >= file->header.method_ids_size) return false;
+        method = &symbols->program->views[file->method_map[id]].method;
+        if (method->owner != symbols->types[def->class_idx].type.name || !xdi_dex_throws(file, symbols, method, set)) return false;
+    }
+    return true;
+}
 static bool xdi_build_dex_views(xxdecompiler_program *program)
 {
     size_t file_index;
@@ -840,7 +912,7 @@ static bool xdi_build_dex_views(xxdecompiler_program *program)
             symbols->fields[i].owner = symbols->types[field.class_idx].type.name;
             symbols->fields[i].name = file->strings[field.name_idx];
             symbols->fields[i].type = symbols->types[field.type_idx].type;
-            symbols->fields[i].flags = (file->field_flags[i] & 8) ? XXDECOMPILER_METHOD_STATIC : 0;
+            symbols->fields[i].flags = file->field_flags[i];
         }
         for (i = 0; i < file->header.method_ids_size && program->status == XXDECOMPILER_OK; ++i) {
             xdi_dex_method *native = program->dex->methods + file->method_map[i];
@@ -880,6 +952,9 @@ static bool xdi_build_dex_views(xxdecompiler_program *program)
             view->method.code_size = (size_t)native->info.code_units * 2;
             view->method.registers_size = native->info.registers_size;
             view->method.ins_size = native->info.ins_size;
+            if (!native->info.is_defined) view->method.flags |= XXDECOMPILER_METHOD_REFERENCE;
+            if (native->info.access_flags & 0x400) view->method.flags |= XXDECOMPILER_METHOD_ABSTRACT;
+            if (native->info.access_flags & 0x100) view->method.flags |= XXDECOMPILER_METHOD_NATIVE;
             if (native->info.access_flags & 8) view->method.flags |= XXDECOMPILER_METHOD_STATIC;
             if (!strcmp(native->info.name, "<init>")) view->method.flags |= XXDECOMPILER_METHOD_CONSTRUCTOR;
             if (native->info.has_exception_handlers) view->method.flags |= XXDECOMPILER_METHOD_EXCEPTION_HANDLERS;
@@ -898,6 +973,14 @@ static bool xdi_build_dex_views(xxdecompiler_program *program)
             /* For external DEX references, invoke-* supplies static/instance
              * semantics; class_data flags are available only for definitions. */
             view->symbol.flags = view->method.flags & (XXDECOMPILER_METHOD_STATIC | XXDECOMPILER_METHOD_CONSTRUCTOR);
+        }
+        for (i = 0; i < file->header.class_defs_size && program->status == XXDECOMPILER_OK; ++i) {
+            xx_dex_class_def def;
+            if (!xx_dex_read_class_def(&reader, i, &def) || def.class_idx >= file->header.type_ids_size ||
+                !xdi_dex_method_annotations(file, symbols, &def)) {
+                if (program->status == XXDECOMPILER_OK) program->status = XXDECOMPILER_INVALID_IMAGE;
+                break;
+            }
         }
         xx_dex_destroy(&reader);
         xx_io_close(device);
@@ -1329,7 +1412,7 @@ static int dn_parse_type(dn_signature_reader *reader, xdi_net_type *type, unsign
     memset(type, 0, sizeof(*type));
     memset(&child, 0, sizeof(child));
     if (depth > DN_DEPTH_LIMIT || !dn_sig_byte(reader, &kind)) return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
-    type->element_type = kind;
+    type->element_type = type->unmodified_element_type = kind;
     type->supported = 1;
     primitive = dn_primitive_name(kind);
     if (primitive) {
@@ -1352,6 +1435,10 @@ static int dn_parse_type(dn_signature_reader *reader, xdi_net_type *type, unsign
         if (!dn_parse_type(reader, &child, depth + 1, kind == 0x0f ? 1 : kind == 0x1d || kind == 0x10 || kind == 0x45 ? 0 : allow_void)) return 0;
         type->token = child.token;
         type->array_element_type = child.element_type;
+        /* Setter returns can carry modreq(IsExternalInit) or other nested
+         * modifiers. Keep the original kind for source support checks. */
+        if (kind == 0x1f || kind == 0x20) type->unmodified_element_type = child.unmodified_element_type;
+        if (kind == 0x1f && child.element_type == 1) type->required_modifier = token;
         type->supported = kind == 0x1d && child.supported && child.element_type != 1;
         type->name = dn_join(loader, child.name, suffix, "");
         dn_type_free(&child);
@@ -2297,7 +2384,7 @@ static int dn_property_accessor(dn_loader *loader, xdi_net_property *property, x
             return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
         property->getter = (size_t)(method - loader->program->methods);
     } else {
-        if (property->setter != SIZE_MAX || m->parameter_count != p->parameter_count + 1 || m->return_type.element_type != 1 ||
+        if (property->setter != SIZE_MAX || m->parameter_count != p->parameter_count + 1 || m->return_type.unmodified_element_type != 1 ||
             !dn_same_type(m->parameters + p->parameter_count, &p->return_type))
             return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
         property->setter = (size_t)(method - loader->program->methods);
@@ -2812,7 +2899,12 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
         view->method.exception_handlers = method->exception_handlers;
         view->method.exception_handler_count = method->exception_handler_count;
         view->method.flags |= XXDECOMPILER_METHOD_NAMED_PARAMETERS;
-        if (method->info.is_defined) view->method.flags |= (method->info.flags & 7u) << XXDECOMPILER_METHOD_ACCESS_SHIFT;
+        if (method->info.is_defined) {
+            view->method.flags |= (method->info.flags & 7u) << XXDECOMPILER_METHOD_ACCESS_SHIFT;
+            if (method->info.flags & 0x400) view->method.flags |= XXDECOMPILER_METHOD_ABSTRACT;
+            /* PInvokeImpl or a native MethodImpl code type. */
+            if ((method->info.flags & 0x2000) || (method->info.impl_flags & 3) == 1) view->method.flags |= XXDECOMPILER_METHOD_NATIVE;
+        } else view->method.flags |= XXDECOMPILER_METHOD_REFERENCE;
         if (!method->signature.has_this) view->method.flags |= XXDECOMPILER_METHOD_STATIC;
         if (method->info.init_locals) view->method.flags |= XXDECOMPILER_METHOD_INIT_LOCALS;
         if (method->info.has_exception_handlers) view->method.flags |= XXDECOMPILER_METHOD_EXCEPTION_HANDLERS;
@@ -3044,6 +3136,53 @@ static unsigned xdi_net_access_set(unsigned access)
 {
     static const unsigned sets[] = {0, 1, 3, 7, 11, 15, 31};
     return access < sizeof(sets) / sizeof(sets[0]) ? sets[access] : 0;
+}
+
+/* Match only the complete compiler-generated load/store sequence. */
+static uint32_t xdi_net_auto_field(const xdi_net_method *method, bool instance, bool store)
+{
+    const uint8_t *code = method->code;
+    if (!code || method->info.has_exception_handlers || method->info.code_size != 6u + instance + store) return 0;
+    if (instance && *code++ != 0x02) return 0; /* ldarg.0 (this) */
+    if (store && *code++ != (instance ? 0x03 : 0x02)) return 0;
+    if (*code++ != (instance ? (store ? 0x7d : 0x7b) : (store ? 0x80 : 0x7e)) || code[4] != 0x2a) return 0;
+    return xdi_net_u32(code);
+}
+static bool xdi_net_auto_property(const xdi_net_program *program, const xdi_net_property *property, const xdi_net_method *getter,
+                                  const xdi_net_method *setter, unsigned access, const xxdecompiler_options *limits, xdc_buffer *output)
+{
+    const xdi_net_field *field;
+    const char *keyword = "set";
+    bool instance = property->signature.has_this != 0;
+    uint32_t token, rid;
+    size_t length;
+    unsigned get_access, set_access;
+    if (!getter || property->signature.parameter_count || limits->max_instructions < 2u + instance + (setter != NULL)) return false;
+    token = xdi_net_auto_field(getter, instance, false);
+    rid = token & 0xffffff;
+    if ((token >> 24) != 4 || !rid || rid > program->field_count || (setter && token != xdi_net_auto_field(setter, instance, true))) return false;
+    field = program->fields + rid - 1;
+    length = strlen(property->name);
+    if (field->owner_token != property->owner_token || (field->flags & 7) != 1 || !!(field->flags & 0x10) == instance ||
+        !dn_same_type(&field->type, &property->signature.return_type) || !field->name || field->name[0] != '<' ||
+        strncmp(field->name + 1, property->name, length) || strcmp(field->name + length + 1, ">k__BackingField")) return false;
+    if (setter && setter->signature.return_type.element_type != 1) {
+        size_t modifier = dn_type_index(program, setter->signature.return_type.required_modifier);
+        if (modifier == SIZE_MAX || !program->types[modifier].name ||
+            strcmp(program->types[modifier].name, "System.Runtime.CompilerServices.IsExternalInit")) return false;
+        keyword = "init";
+    }
+    get_access = getter->info.flags & 7;
+    xdc_append(output, " { ");
+    if (get_access != access) xdc_printf(output, "%s ", xdi_net_access_name(get_access));
+    xdc_append(output, "get; ");
+    if (setter) {
+        set_access = setter->info.flags & 7;
+        if (set_access != access) xdc_printf(output, "%s ", xdi_net_access_name(set_access));
+        xdc_printf(output, "%s; ", keyword);
+    }
+    xdc_append(output, "}\n");
+    return true;
 }
 
 static xxdecompiler_status xdi_net_append_accessor(const xxdecompiler_program *program, size_t index, const char *keyword, unsigned property_access,
@@ -3362,6 +3501,28 @@ static xxdecompiler_status xdi_net_constructor(const xxdecompiler_program *progr
 }
 #endif
 
+/* Both accessors emit the complete property. Keep both method records
+ * in the IL, but render that declaration only once in a whole-file view. */
+bool xdc_input_repeated_property(const xxdecompiler_program *program, size_t index, const xxdecompiler_options *options)
+{
+#if XXDECOMPILER_ENABLE_DOTNET
+    if (program->net && index < program->net->method_def_count && program->net->methods[index].property_token) {
+        const xdi_net_property *property = program->net->properties + (program->net->methods[index].property_token & 0xffffff) - 1;
+        size_t other = index == property->getter ? property->setter : property->getter;
+        if (other >= index || !program->views[other].method.code || !program->views[other].method.code_size) return false;
+        /* ILSpy keeps unsupported parameterized properties as separate methods. */
+        if (options && options->syntax == XXDECOMPILER_SYNTAX_ILSPY && property->signature.parameter_count && !dn_property_is_indexer(program->net, property))
+            return false;
+        return true;
+    }
+#else
+    (void)program;
+    (void)index;
+    (void)options;
+#endif
+    return false;
+}
+
 xxdecompiler_status xdc_input_decompile_property(const xxdecompiler_program *program, size_t index, const xxdecompiler_options *options, xxdecompiler_result *result,
                                                  bool *handled)
 {
@@ -3451,13 +3612,16 @@ xxdecompiler_status xdc_input_decompile_property(const xxdecompiler_program *pro
             free(parameter_name);
             free(type);
         }
-        xdc_append(&output, property->signature.parameter_count ? "]\n{\n" : "\n{\n");
-        status = output.status;
-        if (status == XXDECOMPILER_OK && getter) status = xdi_net_append_accessor(program, property->getter, "get", access, &limits, &output, result);
-        if (status == XXDECOMPILER_OK && setter) status = xdi_net_append_accessor(program, property->setter, "set", access, &limits, &output, result);
-        if (status == XXDECOMPILER_OK) {
-            xdc_append(&output, "}\n");
+        if (xdi_net_auto_property(program->net, property, getter, setter, access, &limits, &output)) status = output.status;
+        else {
+            xdc_append(&output, property->signature.parameter_count ? "]\n{\n" : "\n{\n");
             status = output.status;
+            if (status == XXDECOMPILER_OK && getter) status = xdi_net_append_accessor(program, property->getter, "get", access, &limits, &output, result);
+            if (status == XXDECOMPILER_OK && setter) status = xdi_net_append_accessor(program, property->setter, "set", access, &limits, &output, result);
+            if (status == XXDECOMPILER_OK) {
+                xdc_append(&output, "}\n");
+                status = output.status;
+            }
         }
         if (status != XXDECOMPILER_OK) {
             xdc_buffer_free(&output);

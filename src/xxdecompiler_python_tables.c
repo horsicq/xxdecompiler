@@ -211,7 +211,7 @@ bool py_tables_annotation(py_source *s, const py_code *c, const py_stmt *st, uns
         return false;
     }
     if (!st->a || st->a->kind != PE_NAME || !st->a->text || depth > 64) return false;
-    if ((c->view.metadata.flags & UINT32_C(0x1000000)) && !v->expression(v->context, st->b, depth + 1)) return false;
+    if (py_future_annotations(c) && !v->expression(v->context, st->b, depth + 1)) return false;
     size_t length = strlen(st->a->text);
     if (length > s->work) return false;
     s->work -= length;

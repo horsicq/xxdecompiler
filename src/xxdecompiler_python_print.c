@@ -150,8 +150,8 @@ static bool float_text(xdc_writer *w, double x)
     char text[64];
     return isfinite(x) && py_format_float(text, sizeof(text), x) && wr(w, text);
 }
-/* Non-finite results of CPython constant folding have no literal spelling.
- * The 3.10-3.13 AST optimizer folds the same IEEE operations back to the
+/* An overflowing decimal literal represents infinity on all releases.
+ * Only audited AST optimizers fold the arithmetic below back to the
  * exact constant, including the sign of a canonical quiet NaN. Keep every
  * expression parenthesized so operator precedence is unchanged. */
 static bool float_expr(py_source *s, xdc_writer *w, double x)
@@ -160,11 +160,11 @@ static bool float_expr(py_source *s, xdc_writer *w, double x)
         return float_text(w, x);
     if (s->current_code >= s->count)
         return false;
+    if (isinf(x))
+        return wr(w, signbit(x) ? "(-1e309)" : "(1e309)");
     const uint32_t mode = s->codes[s->current_code].view.mode;
     if (mode < XXBYTE_PYTHON_MODE(3, 7) || mode > XXBYTE_PYTHON_MODE(3, 13))
         return false;
-    if (isinf(x))
-        return wr(w, signbit(x) ? "(-1e309)" : "(1e309)");
     uint64_t bits = 0;
     memcpy(&bits, &x, sizeof(bits));
     if (bits == UINT64_C(0xfff8000000000000)) return wr(w, "(1e309 * 0.0)");
@@ -215,7 +215,8 @@ static bool complex_expr(py_source *s, xdc_writer *w, xxbyte_python_object_desc 
         return false;
     return true;
 }
-bool py_print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, unsigned depth)
+typedef enum { ORDINARY_LITERAL, RAW_LINES, INDENTED_LINES } string_style;
+static bool print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, unsigned depth, string_style style)
 {
     xxbyte_python_object_desc d;
     if (depth > 64 || !s->print_work || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK)
@@ -313,13 +314,21 @@ bool py_print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, 
             return false;
         if (binary && !wr(w, "b"))
             return false;
-        if (!wr(w, "'"))
+        const char *quote = style == ORDINARY_LITERAL ? "'" : "\"\"\"";
+        if (!wr(w, quote))
             return false;
         for (size_t i = 0; i < d.count; i++)
         {
             uint32_t c = bytes[i];
             char t[16];
-            if (c == '\'' || c == '\\')
+            if (style != ORDINARY_LITERAL && c == '\n')
+            {
+                if (!wr(w, "\n")) return false;
+                /* Older compilers keep all whitespace inside the string. */
+                w->start = style == INDENTED_LINES && (i + 1 == d.count || bytes[i + 1] != '\n');
+                continue;
+            }
+            if (c == (uint32_t)quote[0] || c == '\\')
                 snprintf(t, sizeof(t), "\\%c", (int)c);
             else if (c < 32 || c == 127 || (binary && c >= 128))
                 snprintf(t, sizeof(t), "\\x%02x", (unsigned)c);
@@ -341,7 +350,7 @@ bool py_print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, 
             if (!wr(w, t))
                 return false;
         }
-        return wr(w, "'");
+        return wr(w, quote);
     }
     case XXBYTE_PYTHON_OBJECT_TUPLE:
         if (!wr(w, "("))
@@ -370,6 +379,10 @@ bool py_print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, 
     default:
         return false;
     }
+}
+bool py_print_literal(py_source *s, xdc_writer *w, xxbyte_python_object object, unsigned depth)
+{
+    return print_literal(s, w, object, depth, ORDINARY_LITERAL);
 }
 static bool exprs(py_source *s, xdc_writer *w, py_expr **items, size_t count, unsigned depth)
 {
@@ -551,6 +564,15 @@ static bool print_expr_inner(py_source *s, xdc_writer *w, py_expr *e, unsigned d
     case PE_TEMPLATE:
         return py_release_print_template(s, w, e, depth + 1);
     case PE_FOLDED314:
+        if (e->a && e->a->kind == PE_CONST)
+        {
+            xxbyte_python_object_desc d;
+            if (xxbyte_python_object_info(s->file, e->object, &d) != XXBYTE_STATUS_OK) return false;
+            if (d.kind == XXBYTE_PYTHON_OBJECT_FLOAT)
+                return wr(w, "(-") && py_print_expr(s, w, e->a, depth + 1) && wr(w, ")");
+            return d.kind == XXBYTE_PYTHON_OBJECT_COMPLEX && wr(w, "(") && py_print_expr(s, w, e->a, depth + 1)
+                && wr(w, d.imag < 0 ? " - " : " + ") && float_text(w, fabs(d.imag)) && wr(w, "j)");
+        }
         return wr(w, "(") && py_print_expr(s, w, e->a, depth + 1) && wr(w, ")");
     case PE_SMALL_INT:
     {
@@ -891,6 +913,56 @@ static bool print_code_body(py_source *s, xdc_writer *w, size_t index, unsigned 
     --c->body_printing;
     return py_static_end(s, c, &attributes, ok);
 }
+static bool future_import(const py_stmt *st)
+{
+    if (!st || st->kind != PS_IMPORT || !st->b || (st->b->kind != PE_TUPLE && st->b->kind != PE_IMPORT_FROM))
+        return false;
+    const py_expr *module = st->b->a;
+    return module && module->kind == PE_IMPORT && !module->arg && module->text && !strcmp(module->text, "__future__");
+}
+/* Class prologues can leave a leading __doc__ store after their implicit
+ * declarations are removed. Convert only stores with a lossless spelling. */
+static bool print_doc(py_source *s, xdc_writer *w, py_code *c, xxbyte_python_object object, bool store, bool *emitted)
+{
+    xxbyte_python_object_desc d;
+    string_style style = ORDINARY_LITERAL;
+    if (xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+    bool legacy = c->view.mode == XXBYTE_PYTHON_MODE(2, 7);
+    if (d.kind != XXBYTE_PYTHON_OBJECT_STR && !(legacy && d.kind == XXBYTE_PYTHON_OBJECT_BYTES)) return true;
+    if (!legacy && d.count)
+    {
+        const uint8_t *bytes;
+        if (xxbyte_python_string_bytes(s->file, object, 0, d.count, &bytes) != XXBYTE_STATUS_OK) return false;
+        const uint8_t *line = (const uint8_t *)memchr(bytes, '\n', d.count);
+        if (line)
+        {
+            style = RAW_LINES;
+            if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13))
+            {
+                /* CPython removes the common margin after the first line.
+                 * The constant must already have a zero-margin text line,
+                 * or contain only blank continuation lines. */
+                bool text = false;
+                for (const uint8_t *q = line + 1; q < bytes + d.count; ++q)
+                {
+                    if (*q == ' ' || *q == '\n' || *q == '\t') continue;
+                    text = true;
+                    if (q[-1] == '\n') style = INDENTED_LINES;
+                }
+                if ((text && style == RAW_LINES) || memchr(bytes, '\t', d.count))
+                {
+                    if (store) return true;
+                    if (c == s->codes + s->root && !wr(w, "__doc__ = ")) return false;
+                    style = ORDINARY_LITERAL;
+                }
+            }
+        }
+    }
+    if (store && style == ORDINARY_LITERAL) return true;
+    if (!print_literal(s, w, object, 0, style) || !wr(w, "\n")) return false;
+    *emitted = true;
+    return true;
+}
 static bool print_recovered_body(py_source *s, xdc_writer *w, size_t index, unsigned depth)
 {
     py_code *c = s->codes + index;
@@ -903,29 +975,37 @@ static bool print_recovered_body(py_source *s, xdc_writer *w, size_t index, unsi
         && (c->view.mode < XXBYTE_PYTHON_MODE(3, 14) || (c->view.metadata.flags & 0x4000000u)))
     {
         xxbyte_python_object doc;
-        xxbyte_python_object_desc d;
         if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 0, &doc) != XXBYTE_STATUS_OK
-            || xxbyte_python_object_info(s->file, doc, &d) != XXBYTE_STATUS_OK)
-            return false;
-        if (d.kind == XXBYTE_PYTHON_OBJECT_STR || (c->view.mode == XXBYTE_PYTHON_MODE(2, 7) && d.kind == XXBYTE_PYTHON_OBJECT_BYTES))
-        {
-            if (!py_print_literal(s, w, doc, 0) || !wr(w, "\n"))
-                return false;
-            emitted = true;
-        }
+            || !print_doc(s, w, c, doc, false, &emitted)) return false;
     }
-    if (index == s->root && first && first->kind == PS_EXPR && first->a->kind == PE_CONST)
+    if ((index == s->root || c->class_body) && first && first->kind == PS_EXPR && first->a->kind == PE_CONST)
     {
-        xxbyte_python_object_desc d;
-        if (xxbyte_python_object_info(s->file, first->a->object, &d) != XXBYTE_STATUS_OK)
-            return false;
-        if (d.kind == XXBYTE_PYTHON_OBJECT_STR || (c->view.mode == XXBYTE_PYTHON_MODE(2, 7) && d.kind == XXBYTE_PYTHON_OBJECT_BYTES))
-        {
-            if (!py_print_literal(s, w, first->a->object, 0) || !wr(w, "\n"))
-                return false;
-            first = first->next;
-            emitted = true;
-        }
+        if (!print_doc(s, w, c, first->a->object, false, &emitted)) return false;
+        if (emitted) first = first->next;
+    }
+    else if (c->class_body && first && first->kind == PS_ASSIGN && first->a->kind == PE_NAME
+             && first->a->text && !strcmp(first->a->text, "__doc__") && first->b && first->b->kind == PE_CONST)
+    {
+        if (!print_doc(s, w, c, first->b->object, true, &emitted)) return false;
+        if (emitted) first = first->next;
+    }
+    /* On 3.10-3.12 a stripped module docstring leaves a NOP. An empty
+     * string reproduces that NOP under -OO and is legal before a future. */
+    if (index == s->root && !emitted && first && first->kind == PS_PASS
+        && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 12)
+        && future_import(first->next))
+    {
+        if (!wr(w, "''\n")) return false;
+        first = first->next;
+    }
+    /* Only the module docstring may precede the future imports. Emit
+     * those imports with the regular statement checks before declarations. */
+    while (index == s->root && future_import(first))
+    {
+        py_stmt single = *first;
+        single.next = NULL;
+        if (!print_statements(s, w, c, &single, depth, false)) return false;
+        first = first->next;
     }
     /* Declaration order follows first bytecode occurrence, preserving table
      * order. Locals-plus FREE is 0x80, CELL is 0x40. */
@@ -963,7 +1043,11 @@ static bool print_recovered_body(py_source *s, xdc_writer *w, size_t index, unsi
     }
     if (!py_binding_metadata_nonlocals(s, c, w)) return false;
     if (!py_proof_descendant_globals(s, w, c)) return false;
-    (void)emitted;
+    if (c->dead_name_holes && c->dead_names && c->dead_names->count
+        && !xdc_writer_comment(w, "The compiler removed code here. Unreachable references preserve names from that code."))
+        return false;
+    if (emitted && c->class_body && !first) return true;
+    if (index == s->root && !first && future_import(c->last)) return true;
     if (!print_statements(s, w, c, first, depth, py_print_implicit_returns(s, c))) return false;
     if (index == s->root && c->last && c->last->kind == PS_PASS && !(c->last->flags & 4u)) /* K87: 4 = K87 shared-exit pass, already listed */
         return wr(w, "pass\n");
@@ -1102,7 +1186,7 @@ static bool print_statements(py_source *s, xdc_writer *w, py_code *c, py_stmt *f
         case PS_DEF:
         {
             const char *name = st->a->text;
-            if (c->class_body && st->b->kind == PE_FUNCTION)
+            if (c->class_body && (st->b->kind == PE_FUNCTION || st->b->kind == PE_CLASS))
             {
                 const char *original = py_text(s, s->codes[st->b->code].view.members[XXBYTE_PYTHON_CODE_NAME], true);
                 const char *owner = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], true);
@@ -1144,7 +1228,7 @@ static bool print_statements(py_source *s, xdc_writer *w, py_code *c, py_stmt *f
             if (st->c && !py_static_target(s, st->a, 0)) return false;
             if (!py_print_expr(s, w, st->a, 0) || !wr(w, ": "))
                 return false;
-            if (c->view.metadata.flags & UINT32_C(0x1000000))
+            if (py_future_annotations(c))
             {
                 const char *text = st->b->kind == PE_CONST ? py_text(s, st->b->object, true) : NULL;
                 /* K48: or a canonical unparsed expression text. */

@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_arm32_c.h"
 #include "xxdecompiler_internal.h"
+#include <cdisasm/cdisasm_arm.h>
+#include <cdisasm/cdisasm_format.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -86,6 +88,18 @@ static bool c32_error(c32 *l, xxdecompiler_status status, const char *category, 
         snprintf(r->detail.category, sizeof(r->detail.category), "%s", category);
         r->detail.has_instruction = true;
         r->detail.instruction_address = address;
+        const xdc_arm32_code *code = l->input->code;
+        const xdc_arm64_code *image = &code->image;
+        if (address >= image->address && address - image->address < image->size) {
+            const size_t at = (size_t)(address - image->address);
+            cdisasm_arm_instruction insn;
+            if (cdisasm_arm_decode(CDISASM_ARM_CPU_ANY, code->thumb ? CDISASM_ARM_MODE_T32 : CDISASM_ARM_MODE_A32,
+                                  image->code + at, image->size - at, address, NULL, &insn) && !insn.last_error_id) {
+                r->detail.has_opcode = true;
+                r->detail.opcode_id = insn.name_id;
+                cdisasm_arm_format(&insn, 0, r->detail.opcode, sizeof(r->detail.opcode));
+            }
+        }
     }
     return false;
 }
@@ -297,17 +311,9 @@ static bool c32_data(c32 *l)
     if (o->rd != 15 && !c32_set(l, o->rd, value)) return false;
     return !o->flags || (c32_sign_zero(l, value) && (carry == XDC_IR_NONE || c32_put(l, XDC_A32_C, carry)));
 }
-/* The zeros above the highest one bit, by halves. */
 static xdc_ir_id c32_zeros(c32 *l, xdc_ir_id value)
 {
-    xdc_ir_id count = c32_const(l, 32, 0);
-    for (unsigned half = 16; half; half /= 2) {
-        const xdc_ir_id by = c32_by(l, XDC_IR_MUL, 32, c32_one(l, XDC_IR_ZEXT, 32, c32_two(l, XDC_IR_ULT, 1, value, c32_const(l, 32, UINT64_C(1) << (32 - half)))), half);
-        value = c32_two(l, XDC_IR_SHL, 32, value, by);
-        count = half == 16 ? by : c32_two(l, XDC_IR_ADD, 32, count, by);
-    }
-    /* Zero has no such bit. */
-    return c32_two(l, XDC_IR_ADD, 32, count, c32_by(l, XDC_IR_XOR, 32, c32_by(l, XDC_IR_LSHR, 32, value, 31), 1));
+    return c32_one(l, XDC_IR_CLZ, 32, value);
 }
 static xdc_ir_id c32_part(c32 *l, xdc_ir_id value, unsigned at, unsigned bits, bool sign)
 {
@@ -374,7 +380,7 @@ static bool c32_integer(c32 *l)
         }
         case XDC_A32_REVERSE: {
             const xdc_ir_id in = c32_get(l, o->rm), bytes[4] = {in, in, in, in};
-            if (o->op == 2) return false;
+            if (o->op == 2) return c32_set(l, o->rd, c32_one(l, XDC_IR_RBIT, 32, in));
             if (o->op == 3) value = c32_one(l, XDC_IR_SEXT, 32, c32_make(l, XDC_IR_BYTE_JOIN, c32_type(16), bytes, 2, 1));
             else value = c32_make(l, XDC_IR_BYTE_JOIN, c32_type(32), bytes, 4, o->op ? 1 | 0 << 3 | 3 << 6 | 2 << 9 : 3 | 2 << 3 | 1 << 6 | 0 << 9);
             return c32_set(l, o->rd, value);
@@ -382,6 +388,16 @@ static bool c32_integer(c32 *l)
         case XDC_A32_ZEROS:
             value = c32_get(l, o->rm);
             return c32_put(l, XDC_A32C_COUNTED, value) && c32_set(l, o->rd, c32_zeros(l, value));
+        case XDC_A32_SATURATE: {
+            /* The input comparison is signed even when the result is unsigned. */
+            const uint32_t limit = UINT32_C(1) << (o->bits - o->sign);
+            const xdc_ir_id low = c32_const(l, 32, o->sign ? 0u - limit : 0), high = c32_const(l, 32, limit - 1);
+            value = c32_get(l, o->rm);
+            if (o->amount) value = c32_by(l, o->shift ? XDC_IR_ASHR : XDC_IR_SHL, 32, value, o->amount == 32 ? 31 : o->amount);
+            const xdc_ir_id upper[] = {c32_two(l, XDC_IR_SLT, 1, high, value), high, value};
+            const xdc_ir_id lower[] = {c32_two(l, XDC_IR_SLT, 1, value, low), low, c32_make(l, XDC_IR_SELECT, c32_signed(32), upper, 3, 0)};
+            return c32_set(l, o->rd, c32_make(l, XDC_IR_SELECT, c32_signed(32), lower, 3, 0));
+        }
         case XDC_A32_PACK:
             a = c32_get(l, o->rn), b = c32_get(l, o->rm);
             if (o->op) value = c32_two(l, XDC_IR_OR, 32, c32_by(l, XDC_IR_AND, 32, a, 0xffff0000u), c32_by(l, XDC_IR_AND, 32, c32_by(l, XDC_IR_ASHR, 32, b, o->amount == 32 ? 31 : o->amount), 0xffff));

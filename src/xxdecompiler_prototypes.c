@@ -108,7 +108,11 @@ bool xxdecompiler_prototype_find(xxdecompiler_prototype_set set, const char *nam
 
 xxdecompiler_source_type xxdecompiler_prototype_type(char letter, const xxdecompiler_prototype_target *target)
 {
-    const bool wide = target->family == XXDECOMPILER_FAMILY_X86 ? target->mode == XXDECOMPILER_X86_64 : target->mode == 64;
+    /* The little-endian 64-bit modes share 64. Big-endian modes also encode byte order. */
+    const bool wide = target->mode == 64 ||
+                      (target->family == XXDECOMPILER_FAMILY_PPC && target->mode == XXDECOMPILER_PPC_64_BIG) ||
+                      (target->family == XXDECOMPILER_FAMILY_MIPS && target->mode == XXDECOMPILER_MIPS_64_BIG) ||
+                      (target->family == XXDECOMPILER_FAMILY_SPARC && target->mode == XXDECOMPILER_SPARC_64);
     const bool long_wide = wide && !target->windows;
     xxdecompiler_source_type t = {0};
     switch (letter) {
@@ -438,18 +442,18 @@ static char named_type(const char *word)
         const char *names;
     } types[] = {
         {'v', "VOID"},
-        {'b', "int8_t INT8 CCHAR"},
+        {'b', "int8_t INT8 CCHAR CHAR"},
         {'B', "uint8_t bool _Bool BYTE UCHAR BOOLEAN UINT8"},
         {'h', "int16_t SHORT INT16 VARIANT_BOOL"},
         {'H', "uint16_t WORD USHORT UINT16 ATOM LANGID char16_t"},
         {'w', "wchar_t WCHAR OLECHAR"},
-        {'i', "int32_t BOOL INT INT32 LONG32 pid_t"},
+        {'i', "int32_t __time32_t BOOL INT INT32 LONG32 pid_t"},
         {'u', "uint32_t UINT UINT32 ULONG32 DWORD32 COLORREF LCID uid_t gid_t mode_t socklen_t useconds_t char32_t"},
         {'l', "LONG HRESULT NTSTATUS LSTATUS SCODE clock_t off_t"},
         {'L', "ULONG DWORD LCTYPE ACCESS_MASK"},
-        {'q', "int64_t LONGLONG INT64 LONG64 intmax_t __int64"},
+        {'q', "int64_t __time64_t LONGLONG INT64 LONG64 intmax_t"},
         {'Q', "uint64_t ULONGLONG UINT64 ULONG64 DWORD64 DWORDLONG uintmax_t"},
-        {'n', "ssize_t ptrdiff_t intptr_t INT_PTR LONG_PTR SSIZE_T LRESULT LPARAM time_t"},
+        {'n', "ssize_t ptrdiff_t intptr_t INT_PTR LONG_PTR SSIZE_T LRESULT LPARAM"},
         {'z', "size_t uintptr_t UINT_PTR ULONG_PTR DWORD_PTR SIZE_T WPARAM SOCKET"},
         {'d', "DOUBLE"},
         {'f', "FLOAT"},
@@ -466,6 +470,7 @@ static char named_type(const char *word)
 static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *decorated)
 {
     unsigned longs = 0, shorts = 0, chars = 0, ints = 0, unsigneds = 0, signeds = 0, named = 0;
+    const char *ms_integer = NULL;
     char letter = 0;
     unknown[0] = 0;
     for (;;) {
@@ -479,6 +484,11 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
         else if (!strcmp(word, "short")) ++shorts;
         else if (!strcmp(word, "char")) ++chars;
         else if (!strcmp(word, "int")) ++ints;
+        else if (among(word, "__int8 __int16 __int32 __int64")) {
+            /* These are integer specifiers. A sign may precede or follow them. */
+            ms_integer = !strcmp(word, "__int8") ? "bB" : !strcmp(word, "__int16") ? "hH" : !strcmp(word, "__int32") ? "iu" : "qQ";
+            ++named;
+        }
         else if (among(word, "void float double") && !named && !(unsigneds + signeds + shorts + chars + ints)) letter = word[0], ++named;
         else if (among(word, "struct union enum") && !named) {
             if (!identifier(r, unknown)) {
@@ -498,6 +508,10 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
             if (!letter) snprintf(unknown, 128, "%s", word);
             ++named;
         }
+    }
+    if (ms_integer && named == 1 && unsigneds + signeds <= 1) {
+        letter = ms_integer[unsigneds];
+        unsigneds = signeds = 0;
     }
     if (named > 1 || (named && (letter == 'd' ? longs > 0 || unsigneds + signeds + shorts + chars + ints : longs + unsigneds + signeds + shorts + chars + ints))) {
         r->error = letter == 'd' ? "long double is not supported" : "a type that is not understood";
@@ -533,19 +547,21 @@ static bool skip_brackets(reader *r)
     }
     return true;
 }
+static const char *unknown_type(xxdecompiler_prototype *parsed, const char *name)
+{
+    if (!strcmp(name, "time_t")) return "time_t has target-dependent width. Use __time32_t or __time64_t";
+    snprintf(parsed->problem, sizeof(parsed->problem), "the type %.100s is not known", name);
+    return parsed->problem;
+}
 const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototype *parsed)
 {
-    char *const message = parsed->problem;
     reader r = {*text, NULL};
     char unknown[128], word[128];
     size_t count = 0;
     memset(parsed, 0, sizeof(*parsed));
     parsed->result = type_read(&r, unknown, parsed);
     if (r.error) return r.error;
-    if (unknown[0]) {
-        snprintf(message, sizeof(parsed->problem), "the type %.100s is not known", unknown);
-        return message;
-    }
+    if (unknown[0]) return unknown_type(parsed, unknown);
     while (identifier(&r, word))
         if (!decoration(&r, word, parsed)) {
             snprintf(parsed->name, sizeof(parsed->name), "%s", word);
@@ -587,10 +603,7 @@ const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototy
                     letter = 'p', unknown[0] = 0;
                 }
             }
-            if (unknown[0]) {
-                snprintf(message, sizeof(parsed->problem), "the type %.100s is not known", unknown);
-                return message;
-            }
+            if (unknown[0]) return unknown_type(parsed, unknown);
             if (letter == 'v') {
                 if (count || !symbol(&r, ')')) return "a parameter of type void";
                 break;

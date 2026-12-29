@@ -548,6 +548,7 @@ bool xxdecompiler_mode_c_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profi
     memset(profile, 0, sizeof(*profile));
     profile->family = tcc.family;
     profile->decode_mode = tcc.decode_mode;
+    profile->system = XXDECOMPILER_SYSTEM_WINDOWS_TCC;
     profile->optimization = XXDECOMPILER_MSVC_OD;
     profile->convention = XXDECOMPILER_MSVC_GD;
     return true;
@@ -657,8 +658,10 @@ struct xxdecompiler_il {
     xxdecompiler_language language;
     uint32_t decode_mode;
     bool complete;
+    bool source_is_assembly;
     xxdecompiler_il_function *functions;
     size_t function_count, function_capacity;
+    bool *repeated_property;
 };
 
 static char *xdm_strdup(const char *text)
@@ -701,6 +704,7 @@ void xxdecompiler_il_free(xxdecompiler_il *il)
             free((void *)fn->nodes[j].text);
         free((void *)fn->nodes);
     }
+    free(il->repeated_property);
     free(il->functions);
     free(il);
 }
@@ -1019,6 +1023,14 @@ static xxdecompiler_status xdm_container_to_il(const xdm_mode_entry *entry, xxde
         return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
     }
     count = xxdecompiler_method_count(program);
+    if (count && entry->family == XXDECOMPILER_FAMILY_DOTNET) {
+        il->repeated_property = (bool *)calloc(count, sizeof(*il->repeated_property));
+        if (!il->repeated_property) {
+            xxdecompiler_il_free(il);
+            xxdecompiler_close(program);
+            return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+        }
+    }
     for (i = 0; i < count; ++i) {
         const xxdecompiler_method *method = xxdecompiler_method_at(program, i);
         xxdecompiler_result method_result;
@@ -1038,6 +1050,7 @@ static xxdecompiler_status xdm_container_to_il(const xdm_mode_entry *entry, xxde
             return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
         }
         if (method_status == XXDECOMPILER_OK && method_result.source) {
+            if (il->repeated_property) il->repeated_property[il->function_count - 1] = xdc_input_repeated_property(program, i, options);
             fn->status = XXDECOMPILER_OK;
             fn->complete = true;
             if (!xdm_il_add_lines(fn, method_result.source, method_result.source_size, entry->language, false)) {
@@ -1067,6 +1080,19 @@ static xxdecompiler_status xdm_container_to_il(const xdm_mode_entry *entry, xxde
     *il_out = il;
     result->status = XXDECOMPILER_OK;
     return XXDECOMPILER_OK;
+}
+
+/* A native fallback is still renderable. Keep it separate from incomplete
+ * managed or Python output, which does not represent assembly. */
+static void xdm_single_result(xxdecompiler_il *il, xxdecompiler_il_function *fn, const xxdecompiler_result *source, xxdecompiler_result *result)
+{
+    fn->status = XXDECOMPILER_OK;
+    fn->complete = il->complete = !source->source_is_assembly;
+    il->source_is_assembly = result->source_is_assembly = source->source_is_assembly;
+    if (source->source_is_assembly) {
+        snprintf(fn->diagnostic, sizeof(fn->diagnostic), "%s", source->diagnostic);
+        snprintf(result->diagnostic, sizeof(result->diagnostic), "%s", source->diagnostic);
+    }
 }
 
 static xxdecompiler_status xdm_raw_to_il(const xdm_mode_entry *entry, xxdecompiler_mode mode, const uint8_t *data, size_t size,
@@ -1119,13 +1145,12 @@ static xxdecompiler_status xdm_raw_to_il(const xdm_mode_entry *entry, xxdecompil
         return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
     }
     fn = xdm_il_add_function(il, method.name, NULL, method.owner, entry->family, entry->language, entry->decode_mode);
-    if (!fn || !xdm_il_add_lines(fn, method_result.source, method_result.source_size, entry->language, false)) {
+    if (!fn || !xdm_il_add_lines(fn, method_result.source, method_result.source_size, entry->language, method_result.source_is_assembly)) {
         xxdecompiler_il_free(il);
         xxdecompiler_result_free(&method_result);
         return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
     }
-    fn->status = XXDECOMPILER_OK;
-    fn->complete = true;
+    xdm_single_result(il, fn, &method_result, result);
     xxdecompiler_result_free(&method_result);
     *il_out = il;
     result->status = XXDECOMPILER_OK;
@@ -1161,8 +1186,9 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
     function.infer_unknown_callees = true;
     function.c_object_model = true;
     function.msvc_c = true;
+    function.msvc_syntax = profile.toolset != 0 && !profile.cplusplus;
     if (profile.family == XXDECOMPILER_FAMILY_X86) {
-        function.abi = profile.decode_mode == XXDECOMPILER_X86_32 ? abis[profile.convention]
+        function.abi = (profile.decode_mode == XXDECOMPILER_X86_16 || profile.decode_mode == XXDECOMPILER_X86_32) ? abis[profile.convention]
                        : profile.system == XXDECOMPILER_SYSTEM_LINUX || profile.system == XXDECOMPILER_SYSTEM_MACOS ? XXDECOMPILER_SOURCE_ABI_X64_SYSV
                                                                           : XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
         if (function.abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV) function.redzone_bytes = 128;
@@ -1175,6 +1201,7 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
     if (profile.family == XXDECOMPILER_FAMILY_MCS51) function.abi = XXDECOMPILER_SOURCE_ABI_MCS51_SDCC, function.address = 0x21000000; /* The program, as the 8051 source addresses it. */
     if (profile.family == XXDECOMPILER_FAMILY_AVR) function.abi = XXDECOMPILER_SOURCE_ABI_AVR_GCC, function.address = 0x21010000; /* Program memory, as the AVR source addresses it. */
     function.image_code = data;
+    function.image_address = function.address;
     function.image_size = size;
     status = xxdecompiler_decompile_source_function(&function, &own, &source);
     if (status != XXDECOMPILER_OK || !source.source) {
@@ -1186,13 +1213,12 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
     }
     il = xdm_il_create(entry, mode, true);
     fn = il ? xdm_il_add_function(il, function.name, NULL, "Decompiled", entry->family, entry->language, entry->decode_mode) : NULL;
-    if (!fn || !xdm_il_add_lines(fn, source.source, source.source_size, entry->language, false)) {
+    if (!fn || !xdm_il_add_lines(fn, source.source, source.source_size, entry->language, source.source_is_assembly)) {
         xxdecompiler_il_free(il);
         xxdecompiler_result_free(&source);
         return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
     }
-    fn->status = XXDECOMPILER_OK;
-    fn->complete = true;
+    xdm_single_result(il, fn, &source, result);
     xxdecompiler_result_free(&source);
     *il_out = il;
     result->status = XXDECOMPILER_OK;
@@ -1267,7 +1293,7 @@ xxdecompiler_status xxdecompiler_il_to_source(const xxdecompiler_il *il, xxdecom
     xdc_buffer_init(&buffer, limit);
     for (i = 0; i < il->function_count && buffer.status == XXDECOMPILER_OK; ++i) {
         const xxdecompiler_il_function *fn = il->functions + i;
-        if (fn->status != XXDECOMPILER_OK)
+        if (fn->status != XXDECOMPILER_OK || (il->repeated_property && il->repeated_property[i]))
             continue;
         for (j = 0; j < fn->node_count; ++j) {
             const xxdecompiler_il_node *node = fn->nodes + j;
@@ -1290,6 +1316,10 @@ xxdecompiler_status xxdecompiler_il_to_source(const xxdecompiler_il *il, xxdecom
         buffer.data = (char *)calloc(1, 1u);
         if (!buffer.data)
             return xdc_fail(result, XXDECOMPILER_OUT_OF_MEMORY, 0, "out of memory");
+    }
+    if (il->source_is_assembly && il->function_count == 1) {
+        result->source_is_assembly = true;
+        snprintf(result->diagnostic, sizeof(result->diagnostic), "%s", il->functions[0].diagnostic);
     }
     result->source = buffer.data;
     result->source_size = buffer.size;

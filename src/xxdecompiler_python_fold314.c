@@ -1,18 +1,19 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 /* A retained, otherwise unused slot zero can be a folded operator's first
- * operand. Reconstruct only bounded integer arithmetic whose value is
+ * operand. Reconstruct only bounded arithmetic whose value is
  * proved exactly. Table traversal still proves its source allocation site. */
 #include "xxdecompiler_python_fold314.h"
 #include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_releases.h"
 #include <string.h>
+#include <math.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
 struct py314_fold_plan
 {
     uint32_t pc, slot, seed, operand, kind;
     xxbyte_python_object first, result;
-    bool small;
+    bool small, numeric;
     uint32_t small_value;
 };
 static bool positive(py_source *s, xxbyte_python_object o, uint64_t *value)
@@ -47,6 +48,46 @@ static uint32_t long_power(py_source *s, xxbyte_python_object object)
     /* Stay below CPython's 128-bit folded-integer limit. */
     return bit < 128 ? bit : UINT32_MAX;
 }
+/* 3.14 retains a module's first literal even when it folds a negation
+ * or a complex sum. Preserve the seed type and compare the sign bit of
+ * zero explicitly. Only accept the first load, with a matching late result. */
+static bool numeric_fold(py_source *s, py_code *c, xxbyte_python_object first)
+{
+    if (c != s->codes + s->root) return true;
+    xxbyte_python_object_desc seed;
+    if (xxbyte_python_object_info(s->file, first, &seed) != XXBYTE_STATUS_OK) return false;
+    bool real = seed.kind == XXBYTE_PYTHON_OBJECT_FLOAT && isfinite(seed.real) && !signbit(seed.real);
+    bool integer = (seed.kind == XXBYTE_PYTHON_OBJECT_INT || seed.kind == XXBYTE_PYTHON_OBJECT_LONG)
+        && (seed.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && seed.int64_value > 0 && seed.int64_value <= UINT32_MAX;
+    if (!real && !integer) return true;
+    for (uint32_t i = 0; i < c->norm.count; ++i)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *op = c->norm.ops + i;
+        if (op->id == OP(RESUME) || op->id == OP(NOP)) continue;
+        if (op->id != OP(LOAD_CONST) || !op->arg || (op->flags & (PY_GEN_SKIP | PY_RELEASE_SPLIT))) return true;
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], op->arg, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+        bool negated = real && d.kind == XXBYTE_PYTHON_OBJECT_FLOAT && (d.real_bits ^ seed.real_bits) == (UINT64_C(1) << 63);
+        bool sum = d.kind == XXBYTE_PYTHON_OBJECT_COMPLEX && d.real > 0 && isfinite(d.imag) && d.imag != 0
+            && d.real == (integer ? (double)seed.int64_value : seed.real);
+        if (!negated && !sum) return true;
+        struct py314_fold_plan *plan = (struct py314_fold_plan *)xdc_arena_alloc(&s->arena, sizeof(*plan));
+        if (!plan || !py314_late_constant(s, c, op->arg)) return false;
+        memset(plan, 0, sizeof(*plan));
+        plan->pc = i;
+        plan->slot = op->arg;
+        plan->first = first;
+        plan->result = object;
+        plan->numeric = true;
+        c->release314->folded = plan;
+        return true;
+    }
+    return true;
+}
 bool py314_fold_prepare(py_source *s, py_code *c)
 {
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || c->class_body || c->exception_count || c->norm.generator
@@ -56,7 +97,8 @@ bool py314_fold_prepare(py_source *s, py_code *c)
     uint64_t seed;
     if (!py_input_proof(s, c)) return false;
     if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 0, &first) != XXBYTE_STATUS_OK) return false;
-    if (!positive(s, first, &seed) || seed > UINT32_MAX) return true;
+    if (!numeric_fold(s, c, first)) return false;
+    if (c->release314->folded || !positive(s, first, &seed) || seed > UINT32_MAX) return true;
     for (uint32_t i = 0; i < c->norm.count; i++)
     {
         if (!s->work) return false;
@@ -150,8 +192,8 @@ py_expr *py314_fold_load(py_source *s, py_code *c, uint32_t pc, xxbyte_python_ob
     const struct py314_fold_plan *p = c->release314 ? c->release314->folded : NULL;
     if (!p || pc != p->pc) return py_constant(s, object);
     if (p->result != object) return NULL;
-    py_expr *a = py_constant(s, p->first), *b = integer(s, c, p->operand);
-    py_expr *value = binary(s, p->kind, a, b);
+    py_expr *a = py_constant(s, p->first);
+    py_expr *value = p->numeric ? a : binary(s, p->kind, a, integer(s, c, p->operand));
     if (p->kind == 8) value = binary(s, 10, value, integer(s, c, 1));
     py_expr *wrap = py_new_expr(s, PE_FOLDED314);
     if (!wrap || !value) return NULL;

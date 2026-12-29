@@ -34,6 +34,7 @@ typedef struct xdc_risc_effect {
     } read[36];
     struct {
         uint8_t reg, bits;
+        bool tested; /* Read back by a later operation of this instruction. */
     } write[36]; /* `bits` 0: a leftover, not a value the body computed. */
     unsigned read_count, write_count;
     /* A general register that becomes another plus a constant. */

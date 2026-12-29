@@ -250,6 +250,7 @@ typedef struct py_code
     size_t class_annotate; /* 1-based 3.14 class __annotate__ code recovered into this class body. */
     uint8_t *fast_calls; /* 3.14: per operation, 1 at the slow CALL of a proven all/any/tuple fast path. */
     size_t detached_first, detached_next;
+    bool shared_class_line;
     bool class_body, seen_return, annotations, constant_loop, genexpr, gen_dead_final;
     bool type_scope, type_class, type_class_ready;
     bool detached_binding_rewrite, dict_scope_pending;
@@ -420,6 +421,7 @@ bool py_scope_global_shadow(py_source *, const py_code *, uint32_t, bool *);
 bool py_gen_prepare(py_source *, py_code *, xxbyte_python_code_view *);
 bool py_gen_unreachable(const py_norm *, uint32_t, uint32_t);
 bool py_genexpr_recover(py_source *, py_code *);
+bool py_legacy_explicit_raise(py_source *, const py_code *, const py_op *);
 bool py_legacy_assert_prepare(py_source *, py_code *);
 bool py_legacy_assert_finish(py_source *, py_code *);
 bool py_legacy_comp_input(py_source *, const py_code *);
@@ -436,6 +438,7 @@ void py_disassemble(xdc_writer *, const xxbyte_python_file *, const xxbyte_pytho
 void py_disassemble_source(xdc_writer *, const xxbyte_python_file *, const xxbyte_python_code_view *, size_t *);
 bool py_print_def(py_source *, xdc_writer *, const char *, py_expr *, unsigned);
 bool py_print_literal(py_source *, xdc_writer *, xxbyte_python_object, unsigned);
+bool py_future_annotations(const py_code *);
 bool py_print_parameters(py_source *, xdc_writer *, py_expr *, bool, unsigned);
 bool py_source_module(const void *, const xxdecompiler_unit_options *, xxdecompiler_unit_result *, xdc_writer *);
 /* Private protocol hooks. A positive dispatch result consumes instructions;

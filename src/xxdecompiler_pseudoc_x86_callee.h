@@ -39,6 +39,7 @@ typedef struct xdc_x86_callee_contract {
     unsigned float_slots, integer_slots; /* Bit i: slot i is read as a scalar IEEE value / otherwise. */
     unsigned stack_spanned;  /* Bit i: an access that starts in a slot before it reaches into slot i. */
     unsigned wide_slots;     /* Bit i: an 8-byte access starts at slot i (x86-32). */
+    unsigned fild_slots;     /* Bit i: FILD reads an eight-byte signed integer at slot i. */
     bool frame_address;      /* The address of the incoming area is taken (a variadic body). */
     unsigned char home_address; /* Windows on x64, bit i: that of home slot i is, by a variadic body or not. */
     bool effects_known;      /* `complete`, or it would be but for the address of the incoming area: the registers written are all known. */
@@ -220,6 +221,12 @@ uint32_t xdc_x86_real_probe(const xdc_x86_image *, uint64_t address, cdisasm_ins
 #define XDC_X86_HELPER_FTOL32 7
 /* __ftol that keeps ECX: Borland's, Pelles', Microsoft's first and LCC's. */
 #define XDC_X86_HELPER_FTOL_ECX 8
+/* MSVC __dtol3 truncates XMM0 to signed EDX:EAX and leaves ST0 alone. */
+#define XDC_X86_HELPER_DTOL3 15
+static inline bool xdc_x86_truncation_helper(unsigned kind)
+{
+    return (kind >= XDC_X86_HELPER_FTOL && kind <= XDC_X86_HELPER_FTOL_ECX) || kind == XDC_X86_HELPER_DTOL3;
+}
 /* The 64-bit arithmetic routines of the 32-bit compilers that take it in
  * registers, by their exact bytes: kind in bits 0..7, the registers left
  * undefined in bits 8..15, where the second operand is above. EDX:EAX is the

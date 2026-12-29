@@ -136,7 +136,13 @@ static int xs_literal(xs_state *s, xdc_buffer *b, const xxdecompiler_symbol *sym
         if ((s->family == XXDECOMPILER_FAMILY_LUAJIT || (s->family == XXDECOMPILER_FAMILY_LUA && XXBYTE_LUA_MODE_MINOR(s->mode) < 3)) &&
             magnitude > UINT64_C(9007199254740992))
             return 0;
-        if (s->family == XXDECOMPILER_FAMILY_LUA && XXBYTE_LUA_MODE_MINOR(s->mode) >= 3 && is_unsigned && bits > INT64_MAX) return 0;
+        if (s->family == XXDECOMPILER_FAMILY_LUA && XXBYTE_LUA_MODE_MINOR(s->mode) >= 3) {
+            if (is_unsigned && bits > INT64_MAX) return 0;
+            /* Lua parses the positive decimal token before unary minus. 2^63
+             * would be a float, so form INT64_MIN using integer operands. */
+            if (type == XXDECOMPILER_TYPE_I8 && bits == (uint64_t)INT64_MIN)
+                return xdc_append(b, "(-9223372036854775807 - 1)");
+        }
         if (s->family == XXDECOMPILER_FAMILY_AVM2 && magnitude > UINT64_C(9007199254740992)) return 0;
         return is_unsigned ? xdc_printf(b, "%" PRIu64, bits) : xdc_printf(b, "%" PRId64, (int64_t)bits);
     }
@@ -775,7 +781,11 @@ static int xs_lua_emit(xs_state *s, xdc_buffer *b, const xs_node *n, size_t inde
     const char *binary = xs_lua_binary(id);
     if (binary != NULL) {
         xdc_printf(b, "      __xdc_r[%" PRId64 "] = ", dst);
+        /* A literal can start with unary minus, which binds less tightly than ^. */
+        int group_base = id == XXBYTE_LUA_ID_POW && o[1].type != XXBYTE_OPERAND_REGISTER;
+        if (group_base) xdc_append(b, "(");
         if (!xs_lua_value(s, b, &o[1])) return 0;
+        if (group_base) xdc_append(b, ")");
         xdc_printf(b, " %s ", binary);
         if (!xs_lua_value(s, b, &o[2])) return 0;
         xdc_append(b, "\n");

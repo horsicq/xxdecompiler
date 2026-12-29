@@ -1687,6 +1687,15 @@ static const cpp_node *value_of(const cpp_node *b, const cpp_name *n)
     }
     return NULL;
 }
+/* Throwing a pointer to a class requires a complete pointee. Reuse
+ * the declaration logic for catch parameters, without attributing the
+ * pointer's size to the class itself. */
+static bool declare_thrown_pointer(eh *e, const xxdecompiler_cpp_thrown *t)
+{
+    if (t->scalar != 'p' || !t->key) return true;
+    const xxdecompiler_eh_handler type = {.type = t->type, .scalar = 'p', .key = t->key};
+    return declare_type(e, &type);
+}
 static cpp_node *thrown_value(eh *e, const xxdecompiler_cpp_thrown *t, cpp_node *value)
 {
     cpp_type *type = cpp_new(e->l->arena, sizeof(*type));
@@ -1703,7 +1712,7 @@ static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
 {
     const cpp_node *const x = called(b->items[at]->a), *info = bare(x->items[1]), *p = bare(x->items[0]);
     int64_t address, none, size;
-    xxdecompiler_cpp_thrown t;
+    xxdecompiler_cpp_thrown t = {0};
     const cpp_name *through = NULL;
     size_t made = at, stored = at;
     if (x->count != 3 || !cpp_number_of(bare(x->items[2]), &none) || none) return true;
@@ -1746,6 +1755,7 @@ static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
         const cpp_name *const n = set_by(b->items[i], &ignored);
         if (n && refers(value, n)) return true;
     }
+    if (!declare_thrown_pointer(e, &t)) return false;
     cpp_node *const s = node(e, CPP_THROW), *const gone = node(e, b->items[made]->kind == CPP_DECLARE ? CPP_DECLARE : CPP_EMPTY), *const empty = node(e, CPP_EMPTY);
     if (!s || !gone || !empty || (s->a = thrown_value(e, &t, cpp_cast_to(e->f, b->items[stored]->a->a->type, value))) == NULL) return false;
     gone->name = b->items[made]->name;
@@ -1766,7 +1776,7 @@ static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
         cpp_node *s = b->items[i], *in[INNER];
         const cpp_node *const x = s->kind == CPP_EXPRESSION ? called(s->a) : NULL;
         int64_t info;
-        xxdecompiler_cpp_thrown t;
+        xxdecompiler_cpp_thrown t = {0};
         if (x && e->l->p->itanium) {
             if (is_callee(x, "__eh_throw") && x->count == 3 && !throws_value(e, b, i, root)) return false;
         } else if (x && x->a->kind == CPP_NAME && x->a->name->address && x->count == 2 && e->l->p->thrown && cpp_number_of(bare(x->items[1]), &info) && e->l->p->thrown(e->l->p->context, x->a->name->address, (uint64_t)info, false, &t)) {
@@ -1778,8 +1788,9 @@ static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
                 cpp_say(e->l, "0x%llx: %s is thrown.", (unsigned long long)info, t.type);
                 continue;
             } else {
+                if (!declare_thrown_pointer(e, &t)) return false;
                 /* The runtime copies what stands there. */
-                cpp_node *const star = cpp_node_new(e->f, CPP_UNARY, NULL), *const cast = thrown_value(e, &(xxdecompiler_cpp_thrown){cpp_text(e->l->arena, "%s *", t.type), 'p', e->l->pointer}, x->items[0]);
+                cpp_node *const star = cpp_node_new(e->f, CPP_UNARY, NULL), *const cast = thrown_value(e, &(xxdecompiler_cpp_thrown){cpp_text(e->l->arena, "%s *", t.type), 'p', e->l->pointer, NULL}, x->items[0]);
                 if (!star || !cast || (s = node(e, CPP_THROW)) == NULL) return false;
                 star->type = cpp_new(e->l->arena, sizeof(cpp_type));
                 if (!star->type) return false;

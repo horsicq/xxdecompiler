@@ -10,6 +10,7 @@
 typedef struct jvi_cp {
     uint8_t tag, kind;
     uint16_t a, b;
+    uint16_t enclosing, boundary;
     uint64_t bits, hash;
     char *text, *class_name;
     size_t text_size;
@@ -443,11 +444,39 @@ static bool jvi_pool(jvi_cursor *c)
     }
     return true;
 }
-static bool jvi_attributes(jvi_cursor *c, jvi_method *method)
+static bool jvi_inner_classes(jvi_cursor *c)
 {
     jvi_program *p = c->program;
     uint16_t count, i;
-    bool has_code = false;
+    if (!jvi_u2(c, &count) || c->end - c->offset != (size_t)count * 8) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+    for (i = 0; i < count; ++i) {
+        uint16_t inner, outer, simple, flags;
+        const char *binary, *parent, *suffix;
+        size_t length;
+        if (!jvi_u2(c, &inner) || !jvi_u2(c, &outer) || !jvi_u2(c, &simple) || !jvi_u2(c, &flags) ||
+            !jvi_tag(p, inner, 7) || (outer && !jvi_tag(p, outer, 7)) || (simple && !jvi_tag(p, simple, 1)))
+            return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+        if (!outer || !simple) continue; /* local or anonymous */
+        binary = p->pool[inner].class_name;
+        parent = p->pool[outer].class_name;
+        suffix = jvi_text(p, simple);
+        if (strchr(binary, '[') || strchr(parent, '[')) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+        length = strlen(parent);
+        /* Only the separator of the recorded member is structural. Both
+           enclosing and simple names may themselves contain dollar signs. */
+        if (length <= UINT16_MAX && jvi_name(suffix, false) && !strncmp(binary, parent, length) &&
+            binary[length] == '$' && !strcmp(binary + length + 1, suffix)) {
+            p->pool[inner].enclosing = outer;
+            p->pool[inner].boundary = (uint16_t)length;
+        }
+    }
+    return true;
+}
+static bool jvi_attributes(jvi_cursor *c, jvi_method *method, bool class_scope)
+{
+    jvi_program *p = c->program;
+    uint16_t count, i;
+    bool has_code = false, has_exceptions = false;
     if (!jvi_u2(c, &count)) return false;
     for (i = 0; i < count; ++i) {
         uint16_t index;
@@ -455,6 +484,10 @@ static bool jvi_attributes(jvi_cursor *c, jvi_method *method)
         const char *name;
         const uint8_t *data;
         if (!jvi_u2(c, &index) || !jvi_u4(c, &size) || !(name = jvi_text(p, index)) || !(data = jvi_take(c, size))) return false;
+        if (class_scope && !strcmp(name, "InnerClasses")) {
+            jvi_cursor classes = {p, c->offset - size, c->offset};
+            if (!jvi_inner_classes(&classes)) return false;
+        }
         if (method && !strcmp(name, "Code")) {
             xxbyte_java_code_attribute code;
             jvi_cursor nested;
@@ -478,7 +511,24 @@ static bool jvi_attributes(jvi_cursor *c, jvi_method *method)
             nested.program = p;
             nested.offset = (size_t)(data - p->bytes) + code.attributes_offset - 2;
             nested.end = (size_t)(data - p->bytes) + size;
-            if (!jvi_attributes(&nested, NULL) || nested.offset != nested.end) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+            if (!jvi_attributes(&nested, NULL, false) || nested.offset != nested.end) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+        } else if (method && !strcmp(name, "Exceptions")) {
+            jvi_cursor list = {p, c->offset - size, c->offset};
+            uint16_t n, j;
+            const char **names;
+            if (has_exceptions || !jvi_u2(&list, &n) || size != 2u + 2u * n) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+            has_exceptions = true;
+            if (!n) continue;
+            names = (const char **)jvi_alloc(p, n * sizeof(*names));
+            if (!names) return false;
+            method->view.declared_exceptions = names;
+            method->view.declared_exception_count = n;
+            for (j = 0; j < n; ++j) {
+                uint16_t klass;
+                if (!jvi_u2(&list, &klass) || !jvi_tag(p, klass, 7) || strchr(p->pool[klass].class_name, '['))
+                    return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+                names[j] = p->pool[klass].class_name;
+            }
         }
     }
     if (method && !has_code && !(method->flags & (0x0100u | 0x0400u))) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
@@ -552,7 +602,7 @@ static bool jvi_members(jvi_cursor *c, bool methods)
             p->fields[i].name = name_index;
             p->fields[i].descriptor = descriptor_index;
             jvi_symbol_free(&signature);
-            if (!jvi_attributes(c, NULL)) return false;
+            if (!jvi_attributes(c, NULL, false)) return false;
         } else {
             jvi_method *method = &p->methods[i];
             xxdecompiler_parameter *parameters = NULL;
@@ -593,7 +643,7 @@ static bool jvi_members(jvi_cursor *c, bool methods)
             method->view.selector = selector;
             method->view.resolve = jvi_resolve;
             method->view.resolve_context = p;
-            if (!jvi_attributes(c, method)) return false;
+            if (!jvi_attributes(c, method, false)) return false;
             if (method->view.code) {
                 size_t slots = (flags & 8) ? 0u : 1u;
                 for (j = 0; j < method->view.parameter_count; ++j)
@@ -659,6 +709,59 @@ static bool jvi_symbols(jvi_program *p)
     }
     return true;
 }
+static int jvi_compare_class(const void *a, const void *b)
+{
+    return strcmp((*(jvi_cp *const *)a)->class_name, (*(jvi_cp *const *)b)->class_name);
+}
+static void jvi_qualify(jvi_program *p, char *name, const jvi_cp *entry)
+{
+    /* Every step strictly shortens the validated binary name. */
+    while (entry->enclosing) {
+        name[entry->boundary] = '.';
+        entry = &p->pool[entry->enclosing];
+    }
+}
+static void jvi_qualify_type(jvi_program *p, jvi_cp **classes, size_t count, const char *name)
+{
+    jvi_cp key = {0}, *ptr = &key, **match;
+    char *bracket;
+    if (!name || !strchr(name, '$')) return;
+    key.class_name = (char *)name;
+    bracket = strchr(key.class_name, '[');
+    if (bracket) *bracket = 0;
+    match = (jvi_cp **)bsearch(&ptr, classes, count, sizeof(*classes), jvi_compare_class);
+    if (bracket) *bracket = '[';
+    if (match) jvi_qualify(p, key.class_name, *match);
+}
+static bool jvi_source_names(jvi_program *p)
+{
+    jvi_cp **classes;
+    size_t i, j, count = 0;
+    for (i = 1; i < p->pool_count; ++i) count += p->pool[i].enclosing != 0;
+    if (!count) return true;
+    classes = (jvi_cp **)jvi_alloc(p, count * sizeof(*classes));
+    if (!classes) return false;
+    count = 0;
+    for (i = 1; i < p->pool_count; ++i)
+        if (p->pool[i].enclosing) classes[count++] = &p->pool[i];
+    qsort(classes, count, sizeof(*classes), jvi_compare_class);
+    /* Signatures own their type names. Keep the lookup keys and binary
+       selectors intact until every signature and array type has been mapped. */
+    for (i = 0; i < p->method_count; ++i) {
+        xxdecompiler_method *m = &p->methods[i].view;
+        jvi_qualify_type(p, classes, count, m->return_type.name);
+        for (j = 0; j < m->parameter_count; ++j) jvi_qualify_type(p, classes, count, m->parameters[j].type.name);
+    }
+    for (i = 1; i < p->pool_count; ++i) {
+        jvi_cp *entry = &p->pool[i];
+        if (entry->class_name && strchr(entry->class_name, '[')) jvi_qualify_type(p, classes, count, entry->class_name);
+        jvi_qualify_type(p, classes, count, entry->symbol.type.name);
+        for (j = 0; j < entry->symbol.parameter_count; ++j) jvi_qualify_type(p, classes, count, entry->symbol.parameters[j].name);
+    }
+    for (i = 0; i < count; ++i) jvi_qualify(p, classes[i]->class_name, classes[i]);
+    free(classes);
+    return true;
+}
 static void jvi_destroy(void *context)
 {
     jvi_program *p = (jvi_program *)context;
@@ -677,6 +780,7 @@ static void jvi_destroy(void *context)
             for (j = 0; j < m->parameter_count; ++j) free((void *)m->parameters[j].type.name);
             free((void *)m->parameters);
             free((void *)m->selector);
+            free((void *)m->declared_exceptions);
         }
     free(p->pool);
     free(p->methods);
@@ -699,6 +803,13 @@ static size_t jvi_find(const void *context, const char *selector)
     const jvi_program *p = (const jvi_program *)context;
     size_t i, found = SIZE_MAX;
     if (!selector) return SIZE_MAX;
+    if (*selector == '#') {
+        char *end;
+        unsigned long long index;
+        if (selector[1] < '0' || selector[1] > '9') return SIZE_MAX;
+        index = strtoull(selector + 1, &end, 10);
+        return !*end && index < p->method_count ? (size_t)index : SIZE_MAX;
+    }
     for (i = 0; i < p->method_count; ++i) {
         if (!strcmp(p->methods[i].view.selector, selector)) return i;
         if (!strcmp(p->methods[i].view.name, selector)) {
@@ -758,7 +869,8 @@ xxdecompiler_status xdc_open_jvm(const uint8_t *bytes, size_t size, xdc_input_ad
         uint16_t index;
         if (!jvi_u2(&c, &index) || !jvi_tag(p, index, 7)) goto invalid;
     }
-    if (!jvi_members(&c, false) || !jvi_members(&c, true) || !jvi_attributes(&c, NULL) || c.offset != c.end || !jvi_symbols(p)) goto invalid;
+    if (!jvi_members(&c, false) || !jvi_members(&c, true) || !jvi_attributes(&c, NULL, true) ||
+        c.offset != c.end || !jvi_symbols(p) || !jvi_source_names(p)) goto invalid;
     out->context = p;
     out->destroy = jvi_destroy;
     out->method_count = jvi_count;

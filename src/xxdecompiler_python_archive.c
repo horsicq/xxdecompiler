@@ -28,14 +28,14 @@ typedef struct arc_entry {
     char *name;
     size_t blob, offset, packed, size, zip_index;
     uint32_t magic;
+    uint16_t zip_method;
     unsigned encoding; /* 0 stored, 1 zlib, 2 ZIP */
     bool bare;
 } arc_entry;
 struct xxdecompiler_python_archive {
     xxdecompiler_python_archive_limits limits;
     arc_blob blobs[ARC_BLOBS];
-    size_t blob_count, count, records, total;
-    uint64_t started;
+    size_t blob_count, count, total;
     arc_entry *entries;
 };
 typedef struct arc_work { uint64_t started; uint32_t milliseconds; bool stopped; } arc_work;
@@ -91,6 +91,7 @@ static xxdecompiler_status arc_add(xxdecompiler_python_archive *a, const char *p
     e->blob = blob; e->offset = record->data_offset >= 0 ? (size_t)record->data_offset : 0;
     e->packed = record->compressed_size >= 0 ? (size_t)record->compressed_size : 0;
     e->size = (size_t)size; e->magic = magic; e->encoding = encoding; e->bare = bare; e->zip_index = zip_index;
+    if (encoding == 2) e->zip_method = (uint16_t)xx_archive_record_get_meta_u64(record, XX_META_ID_COMPRESSION_METHOD, UINT16_MAX);
     ++a->count;
     return XXDECOMPILER_OK;
 }
@@ -141,6 +142,15 @@ static ssize_t arc_write(xx_io_device *device, const void *data, size_t size)
     memcpy(s->data + s->size, data, size); s->size += size;
     return (ssize_t)size;
 }
+/* A zipapp may get its interpreter line either before or after the ZIP
+ * writer runs. Let the ZIP reader validate the directory and its offsets. */
+static bool arc_zipapp(const arc_blob *b)
+{
+    if (b->size < 7 || memcmp(b->data, "#!", 2)) return false;
+    const uint8_t *end = (const uint8_t *)memchr(b->data, '\n', b->size - 4);
+    return end && !memcmp(end + 1, "PK\003\004", 4);
+}
+
 static xxdecompiler_status arc_zip_plain(const xxdecompiler_python_archive *a, const arc_entry *e, uint8_t **out, size_t *size, arc_work *work)
 {
     const arc_blob *b = &a->blobs[e->blob];
@@ -155,6 +165,7 @@ static xxdecompiler_status arc_zip_plain(const xxdecompiler_python_archive *a, c
     *out = NULL; *size = 0;
     if (!device) { xx_pd_set_observer(previous.progress, previous.callback, previous.user_data); return XXDECOMPILER_OUT_OF_MEMORY; }
     xx_zip_init(&zip, device, 0);
+    zip.allow_leading_data = arc_zipapp(b);
     state = xx_zip_create_archive_records_reading(&zip.format, NULL, &pd);
     for (size_t i = 0; state && state->has_record && i < e->zip_index; ++i)
         if (!xx_zip_archive_record_move_to_next(&zip.format, state, &pd)) break;
@@ -190,8 +201,9 @@ static xxdecompiler_status arc_index(xxdecompiler_python_archive *a, size_t blob
         kind = 1; magic = arc_magic(b->data + 4);
         if (!magic) goto done;
         xx_pyz_init(&pyz, device, 0); format = &pyz.format;
-    } else if (b->size >= 4 && !memcmp(b->data, "PK", 2)) {
+    } else if ((b->size >= 4 && !memcmp(b->data, "PK", 2)) || arc_zipapp(b)) {
         kind = 2; xx_zip_init(&zip, device, 0); format = &zip.format;
+        zip.allow_leading_data = arc_zipapp(b);
     } else {
         kind = 3; magic = a->limits.magic; xx_pyinstaller_one_executable_init(&pyi, device, 0); format = &pyi.format;
     }
@@ -199,10 +211,10 @@ static xxdecompiler_status arc_index(xxdecompiler_python_archive *a, size_t blob
     if (!(format->handle_base_info)(format, &pd)) goto done;
     state = (format->create_archive_records_reading)(format, NULL, &pd);
     if (!state) goto done;
-    if (state->total_records < 0 || (uint64_t)state->total_records > a->limits.max_members - a->records) {
-        status = XXDECOMPILER_LIMIT_REACHED; goto done;
-    }
-    a->records += (size_t)state->total_records;
+    /* The directory may have many more resources than Python modules.
+     * arc_add accounts for each selected module, including nested archives.
+     * All records remain subject to the input size and time budgets. */
+    if (state->total_records < 0) { status = XXDECOMPILER_LIMIT_REACHED; goto done; }
     status = XXDECOMPILER_OK;
     while (state->has_record) {
         const xx_archive_record *r = format->get_current_archive_record(format, state);
@@ -322,9 +334,8 @@ xxdecompiler_python_archive *xxdecompiler_python_archive_open_memory(const uint8
     a->blobs[0].data = (uint8_t *)malloc(size);
     a->blobs[0].size = size; a->blob_count = 1;
     if (!a->entries || !a->blobs[0].data) { s = XXDECOMPILER_OUT_OF_MEMORY; goto failed; }
-    a->started = arc_now();
+    work.started = arc_now(); work.milliseconds = a->limits.max_milliseconds; work.stopped = false;
     memcpy(a->blobs[0].data, data, size);
-    work.started = a->started; work.milliseconds = a->limits.max_milliseconds; work.stopped = false;
     s = arc_index(a, 0, "", &work);
     if (s != XXDECOMPILER_OK) goto failed;
     if (status) *status = XXDECOMPILER_OK;
@@ -360,10 +371,26 @@ xxdecompiler_status xxdecompiler_python_archive_member(const xxdecompiler_python
     member->name = a->entries[index].name; member->magic = a->entries[index].magic; member->size = a->entries[index].size;
     return XXDECOMPILER_OK;
 }
+uint32_t xxdecompiler_python_archive_member_magic(const xxdecompiler_python_archive *a, size_t index)
+{
+    if (!a || index >= a->count) return 0;
+    const arc_entry *e = &a->entries[index];
+    if (e->bare || e->encoding != 2) return e->magic;
+    xx_io_memory_only_scope scope = {0};
+    if (!xx_io_memory_only_begin(&scope, a->limits.max_member_bytes)) return 0;
+    arc_work work = {arc_now(), a->limits.max_milliseconds, false};
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    uint32_t magic = 0;
+    if (arc_zip_plain(a, e, &bytes, &size, &work) == XXDECOMPILER_OK && size >= 4)
+        magic = arc_magic(bytes);
+    free(bytes);
+    return xx_io_memory_only_end(&scope) ? magic : 0;
+}
 xxdecompiler_status xxdecompiler_python_archive_decompile(const xxdecompiler_python_archive *a, size_t index,
     const xxdecompiler_unit_options *options, const xxdecompiler_python_presentation *presentation, xxdecompiler_unit_result *result)
 {
-    arc_work work;
+    arc_work work = {0};
     xxdecompiler_status s;
     uint8_t *data = NULL; size_t size = 0;
     xxdecompiler_program *program = NULL;
@@ -377,9 +404,16 @@ xxdecompiler_status xxdecompiler_python_archive_decompile(const xxdecompiler_pyt
         (presentation && (presentation->struct_size != sizeof(*presentation) || presentation->version != 1))) goto done;
     if (!xx_io_memory_only_begin(&scope, a->limits.max_member_bytes)) { s = XXDECOMPILER_OUT_OF_MEMORY; goto done; }
     e = &a->entries[index];
-    work.started = a->started; work.milliseconds = a->limits.max_milliseconds; work.stopped = false;
-    if (arc_stop(NULL, &work)) { s = XXDECOMPILER_LIMIT_REACHED; goto done; }
+    /* Each request gets its own deadline. A slow earlier module or idle
+     * time after indexing must not consume this member's budget. */
+    work.started = arc_now(); work.milliseconds = a->limits.max_milliseconds;
     s = e->encoding == 2 ? arc_zip_plain(a, e, &data, &size, &work) : arc_plain(a, e, &data, &size, &work);
+    if (s == XXDECOMPILER_INVALID_IMAGE && e->encoding == 2 && e->zip_method != 92 && e->zip_method != 99 &&
+        !xx_zip_method_is_supported(e->zip_method)) {
+        const char *name = e->zip_method == 12 ? " (BZip2)" : e->zip_method == 14 ? " (LZMA)" : "";
+        snprintf(result->diagnostic, sizeof(result->diagnostic), "unsupported ZIP compression method %u%s", (unsigned)e->zip_method, name);
+        s = XXDECOMPILER_UNSUPPORTED;
+    }
     if (s != XXDECOMPILER_OK) goto done;
     if (e->bare && !e->magic) { s = XXDECOMPILER_UNSUPPORTED; goto done; }
     program = e->bare ? xxdecompiler_open_python_marshal(data, size, e->magic, &s) : xxdecompiler_open_memory(data, size, &open, &s);
@@ -390,7 +424,10 @@ xxdecompiler_status xxdecompiler_python_archive_decompile(const xxdecompiler_pyt
     if (scope.internal && !xx_io_memory_only_end(&scope)) { xxdecompiler_unit_result_free(result); s = XXDECOMPILER_LIMIT_REACHED; }
     result->struct_size = sizeof(*result); result->version = 1;
     result->status = s;
-    if (s != XXDECOMPILER_OK && !result->diagnostic[0]) {
+    if (work.stopped) {
+        s = result->status = XXDECOMPILER_LIMIT_REACHED;
+        snprintf(result->diagnostic, sizeof(result->diagnostic), "archive member timed out after %u ms", (unsigned)work.milliseconds);
+    } else if (s != XXDECOMPILER_OK && !result->diagnostic[0]) {
         if (e && e->bare && !e->magic)
             snprintf(result->diagnostic, sizeof(result->diagnostic), "archive member has no exact Python magic; provide an explicit override");
         else snprintf(result->diagnostic, sizeof(result->diagnostic), "archive member: %s", xxdecompiler_status_string(s));

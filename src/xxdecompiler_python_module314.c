@@ -213,34 +213,52 @@ bool py314_module_prepare(py_source *s, py_code *c, size_t index, unsigned depth
     if (!text_is(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], "<module>")
         || !text_is(s, c->view.members[XXBYTE_PYTHON_CODE_QUALNAME], "<module>")
         || c->view.metadata.fast_count != 1 || c->view.metadata.cell_count != 1 || c->view.metadata.local_count
-        || c->view.metadata.free_count || c->view.metadata.flags || ops[0].arg || c->kinds[0] != 64
+        || c->view.metadata.free_count || (c->view.metadata.flags & ~UINT32_C(0x1000000)) || ops[0].arg || c->kinds[0] != 64
         || c->norm.count < 9 || ops[1].id != OP(RESUME) || ops[1].arg
         || ops[0].offset || ops[1].offset != 2 || ops[2].offset != 4)
         return refuse(c, "3.14 module annotation cell prologue is not proven");
     uint32_t first = 2;
     const py_op *p = ops + first;
-    if (c->norm.count - first < 6 || p[0].id != OP(LOAD_CONST) || p[1].id != OP(MAKE_FUNCTION) || p[1].arg
+    /* Future annotations still allocate the hidden set, but the normal
+     * SETUP_ANNOTATIONS and subscription stores replace the deferred child. */
+    bool future = py_future_annotations(c);
+    if (future)
+    {
+        if (p[0].id != OP(BUILD_SET) || p[0].arg || p[1].id != OP(STORE_NAME)
+            || !name_is(s, c, p[1].arg, "__conditional_annotations__") || p[2].id != OP(SETUP_ANNOTATIONS)
+            || !indivisible(s, c, first, first + 3)) return refuse(c, "3.14 future annotation setup is not proven");
+    }
+    else if (c->norm.count - first < 6 || p[0].id != OP(LOAD_CONST) || p[1].id != OP(MAKE_FUNCTION) || p[1].arg
         || p[2].id != OP(STORE_NAME) || !name_is(s, c, p[2].arg, "__annotate__")
         || p[3].id != OP(BUILD_SET) || p[3].arg || p[4].id != OP(STORE_NAME)
         || !name_is(s, c, p[4].arg, "__conditional_annotations__")
         || !indivisible(s, c, first, first + 5)) return refuse(c, "3.14 module annotation creation prologue is not proven");
+    uint32_t setup_end = first + (future ? 3 : 5);
     for (size_t i = 0; i < c->norm.count; i++)
     {
         if (!s->work) return false;
         --s->work;
-        if ((ops[i].flags & PY_JUMP) && ops[i].target < first + 5)
+        if ((ops[i].flags & PY_JUMP) && ops[i].target < setup_end)
             return refuse(c, "3.14 module annotation prologue has another control-flow entry");
     }
     for (size_t i = 0; i < c->exception_count; i++)
     {
         if (!s->work) return false;
         --s->work;
-        if (c->exceptions[i].first < first + 5 || c->exceptions[i].target < first + 5)
+        if (c->exceptions[i].first < setup_end || c->exceptions[i].target < setup_end)
             return refuse(c, "3.14 module annotation prologue is exception-protected");
     }
     struct py314_module_annotations *m = (struct py314_module_annotations *)xdc_arena_alloc(&s->arena, sizeof(*m));
     if (!m) return false;
     memset(m, 0, sizeof(*m));
+    if (future)
+    {
+        m->child = SIZE_MAX;
+        m->prologue = first;
+        m->end = first + 2;
+        c->release314->module_annotations = m;
+        return true;
+    }
     m->entries = (module_entry *)xdc_arena_alloc(&s->arena, MAX_ENTRIES * sizeof(module_entry));
     m->child = SIZE_MAX; m->prologue = first; m->end = first + 5; m->constant_slot = p[0].arg;
     if (!m->entries) return false;
@@ -338,7 +356,7 @@ int py314_module_step(py_source *s, py_code *c, uint32_t *pc, uint32_t end, size
 }
 bool py314_module_tables(const py_code *c, uint32_t *child, uint32_t *none)
 {
-    if (!c->release314 || !c->release314->module_annotations) return false;
+    if (!c->release314 || !c->release314->module_annotations || c->release314->module_annotations->child == SIZE_MAX) return false;
     *child = c->release314->module_annotations->constant_slot;
     *none = c->release314->module_annotations->none_slot;
     return true;

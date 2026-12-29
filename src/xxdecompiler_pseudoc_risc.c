@@ -122,7 +122,7 @@ static void risc_reads(xdc_risc_effect *e, unsigned reg, unsigned bits, bool sto
     if (reg >= 64) return; /* Zero, the flag, a one-bit register. */
     for (unsigned i = 0; i < e->write_count; i++) /* Set by this same instruction. */
         if (e->write[i].reg == reg) {
-            e->tests = true;
+            e->write[i].tested = true;
             return;
         }
     if (e->read_count == 8) return;

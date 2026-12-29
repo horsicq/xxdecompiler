@@ -31,8 +31,19 @@ static bool fl_host_format(void)
     return f == UINT32_C(0x3f800000) && zf == UINT32_C(0x80000000) && d == UINT64_C(0x3ff0000000000000) && zd == UINT64_C(0x8000000000000000);
 }
 
-static bool fl_decimal(const char *text)
+/* printf and strto* must agree in the caller's locale. Normalize only the
+ * round-tripped text, without changing the thread or process locale. */
+static bool fl_decimal(char *text, int *length, const char *separator)
 {
+    char *point = strstr(text, separator);
+    if (point) {
+        size_t bytes = strlen(separator);
+        *point = '.';
+        if (bytes > 1) {
+            memmove(point + 1, point + bytes, strlen(point + bytes) + 1);
+            *length -= (int)(bytes - 1);
+        }
+    }
     const unsigned char *p = (const unsigned char *)text;
     bool digit = false;
     for (; *p; ++p) {
@@ -78,7 +89,7 @@ bool xdc_float_literal(uint64_t bits, unsigned width, char *out, size_t capacity
         goto finish;
     }
     locale = localeconv();
-    if (!fl_host_format() || !locale || !locale->decimal_point || strcmp(locale->decimal_point, ".") != 0) goto finish;
+    if (!fl_host_format() || !locale || !locale->decimal_point || !locale->decimal_point[0]) goto finish;
     if (fegetenv(&environment) != 0) goto finish;
     saved = true;
     /* Start with the host default control state, including gradual underflow
@@ -97,11 +108,11 @@ bool xdc_float_literal(uint64_t bits, unsigned width, char *out, size_t capacity
     }
     for (precision = 1; precision <= limit; ++precision) {
         length = snprintf(text, sizeof(text), "%.*g", (int)precision, value);
-        if (length <= 0 || (size_t)length >= sizeof(text) || !fl_decimal(text)) {
+        if (length <= 0 || (size_t)length >= sizeof(text)) {
             length = -1;
             break;
         }
-        if (fl_roundtrips(text, bits, width)) {
+        if (fl_roundtrips(text, bits, width) && fl_decimal(text, &length, locale->decimal_point)) {
             /* Fixed notation for 1e-4 <= |x| < 1e16 (Ghidra/shortest repr),
              * keeping exactly the shortest round-trip significant digits. */
             char *e = strchr(text, 'e');
@@ -111,7 +122,7 @@ bool xdc_float_literal(uint64_t bits, unsigned width, char *out, size_t capacity
                     int places = (int)precision - 1 - decimal;
                     char fixed[128];
                     int n = snprintf(fixed, sizeof(fixed), "%.*f", places > 0 ? places : 0, value);
-                    if (n > 0 && (size_t)n < sizeof(fixed) && fl_decimal(fixed) && fl_roundtrips(fixed, bits, width)) {
+                    if (n > 0 && (size_t)n < sizeof(fixed) && fl_roundtrips(fixed, bits, width) && fl_decimal(fixed, &n, locale->decimal_point)) {
                         memcpy(text, fixed, (size_t)n + 1);
                         length = n;
                     }

@@ -90,6 +90,7 @@ typedef struct xxdecompiler_cpp_thrown {
     const char *type; /* As a declaration has it. */
     char scalar;      /* As in xxdecompiler_eh_handler: 'i', 'u', 'f', 'b', 'p', 'e'; 'c': a class. */
     uint32_t size;
+    const char *key; /* Pointee's class, struct, union or enum key, if known. */
 } xxdecompiler_cpp_thrown;
 
 typedef struct xxdecompiler_cpp_program {

@@ -541,15 +541,48 @@ static bool py_project_objects(py_input *input)
     return true;
 }
 
+static xxbyte_python_reader_limits py_reader_limits(bool unit_input)
+{
+    xxbyte_python_reader_limits limits = {400000, 16u * 1024u * 1024u, 65536, 200000, 65, 200000, 65535, 16u * 1024u * 1024u, 200000};
+    if (unit_input)
+        limits.max_text_bytes = 16u * 1024u * 1024u;
+    return limits;
+}
+const char *xxdecompiler_python_pyc_error(const uint8_t *bytes, size_t size, size_t *offset)
+{
+    if (!offset || (!bytes && size) || size > 256u * 1024u * 1024u) return NULL;
+    *offset = size;
+    if (!size) return "empty .pyc file";
+    xxbyte_python_pyc_header header;
+    xxbyte_status status = xxbyte_python_parse_pyc_header(bytes, size, &header);
+    if (status == XXBYTE_STATUS_TRUNCATED) return "truncated .pyc header ends";
+    if (status != XXBYTE_STATUS_OK)
+    {
+        *offset = 0;
+        return "invalid .pyc header";
+    }
+    if (size == header.header_size) return "missing marshal data after .pyc header";
+    xxbyte_python_file *reader = NULL;
+    xxbyte_python_reader_limits limits = py_reader_limits(true);
+    status = xxbyte_python_open_pyc_bounded(XXBYTE_MODE_AUTO, bytes, size, &limits, &reader);
+    if (status == XXBYTE_STATUS_TRUNCATED) return "truncated marshal data ends";
+    if (status == XXBYTE_STATUS_INVALID_INSTRUCTION)
+    {
+        *offset = header.header_size;
+        return "invalid marshal stream beginning";
+    }
+    if (status != XXBYTE_STATUS_OK) return NULL;
+    *offset = xxbyte_python_file_end(reader);
+    xxbyte_python_close(reader);
+    return *offset < size ? "trailing data after marshal object" : NULL;
+}
 static xxdecompiler_status py_open(const uint8_t *bytes, size_t size, xdc_input_adapter *out, bool unit_input)
 {
     xxbyte_python_pyc_header header;
     xxbyte_status decoded;
     py_input *input;
     xxdecompiler_status status;
-    xxbyte_python_reader_limits limits = {400000, 16u * 1024u * 1024u, 65536, 200000, 65, 200000, 65535, 16u * 1024u * 1024u, 200000};
-    if (unit_input)
-        limits.max_text_bytes = 16u * 1024u * 1024u;
+    xxbyte_python_reader_limits limits = py_reader_limits(unit_input);
     if (!out)
         return XXDECOMPILER_INVALID_ARGUMENT;
     memset(out, 0, sizeof(*out));

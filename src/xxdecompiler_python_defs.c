@@ -48,6 +48,13 @@ static py_expr *annotation(py_source *s, py_expr *annotations, const char *name)
     }
     return NULL;
 }
+/* Python 3.8 shifted the compiler's future flags four bits left. */
+bool py_future_annotations(const py_code *c)
+{
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 7)) return false;
+    uint32_t mask = c->view.mode == XXBYTE_PYTHON_MODE(3, 7) ? UINT32_C(0x100000) : UINT32_C(0x1000000);
+    return (c->view.metadata.flags & mask) != 0;
+}
 static bool print_annotation(py_source *s, xdc_writer *w, py_expr *value, bool future, unsigned depth)
 {
     if (!future)
@@ -69,7 +76,7 @@ bool py_print_parameters(py_source *s, xdc_writer *w, py_expr *fn, bool lambda, 
     py_code *c = s->codes + fn->code;
     const xxbyte_python_code_object *m = &c->view.metadata;
     size_t defaults = tuple_count(s, fn->a), args = (size_t)m->argcount, kw = (size_t)m->kwonlyargcount;
-    bool comma = false, future = (m->flags & UINT32_C(0x1000000)) != 0;
+    bool comma = false, future = py_future_annotations(c);
     if (!py_syntax_parameters(s, c) || !py_damaged_signature(s, fn, lambda) || defaults == SIZE_MAX || defaults > args || depth > 64)
         return false;
     const uint8_t *breaks = NULL;
@@ -152,6 +159,18 @@ bool py_print_def(py_source *s, xdc_writer *w, const char *name, py_expr *e, uns
                 --s->print_work;
                 s->counted_lines += w->text.data[s->counted_bytes++] == '\n';
             }
+            /* Preserve existing slot sharing when the original class line
+             * is reachable. Bound padding on sparse or synthetic inputs. */
+            if (body->shared_class_line)
+            {
+                int64_t gap = (int64_t)body->view.metadata.first_line - (int64_t)s->counted_lines - 1;
+                if (gap > 0 && gap <= 4096)
+                {
+                    if (!wr(w, "\n")) return false;
+                    continue;
+                }
+                break;
+            }
             bool collision = false;
             for (uint32_t i = 0; i < body->view.metadata.const_count; i++)
             {
@@ -223,7 +242,7 @@ bool py_print_def(py_source *s, xdc_writer *w, const char *name, py_expr *e, uns
         py_expr *ret = annotation(s, e->c, "return");
         if (ret
             && (!wr(w, " -> ")
-                || !print_annotation(s, w, ret, (s->codes[e->code].view.metadata.flags & UINT32_C(0x1000000)) != 0, depth + 1)))
+                || !print_annotation(s, w, ret, py_future_annotations(s->codes + e->code), depth + 1)))
             return false;
     }
     if (!wr(w, ":\n") || !xdc_writer_indent(w, 1) || !py_print_code(s, w, e->code, depth + 1) || !xdc_writer_indent(w, -1))

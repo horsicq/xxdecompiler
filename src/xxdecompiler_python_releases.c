@@ -249,7 +249,7 @@ bool py_release_call(py_source *s, py_code *c, const py_op *p, py_expr **stack, 
             && xxbyte_python_object_info(s->file, positional->object, &d) == XXBYTE_STATUS_OK
             && d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && d.count)
         {
-            py_expr *tuple = py_legacy_proof_tuple(s, c, positional);
+            py_expr *tuple = py_legacy_proof_tuple(s, c, positional, p);
             if (!tuple)
             {
                 py_reason(c->result, p, "legacy folded positional tuple has unproven constant slots");
@@ -406,7 +406,7 @@ int py_release_expr(py_source *s, py_code *c, const py_op *p, py_expr **stack, s
             && d.kind == XXBYTE_PYTHON_OBJECT_TUPLE && d.count
             && !(c->view.mode == PY(6) && i > 0))
         {
-            py_expr *tuple = p->id == OP(BUILD_SET_UNPACK) ? NULL : py_legacy_proof_tuple(s, c, item);
+            py_expr *tuple = p->id == OP(BUILD_SET_UNPACK) ? NULL : py_legacy_proof_tuple(s, c, item, NULL);
             if (!tuple)
             {
                 py_reason(c->result, p, "legacy folded unpack tuple has unproven constant slots");

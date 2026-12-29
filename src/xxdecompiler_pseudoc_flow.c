@@ -311,6 +311,8 @@ static xdc_pc_bitvector fold(const xdc_ir_node *n, const xdc_pc_bitvector *a)
             uint64_t sign = UINT64_C(1) << (x.width - 1), high = mask & ~xdc_pc_width_mask(x.width);
             return xdc_pc_bits(w, x.defined | ((x.defined & sign) ? high : 0), x.known | ((x.known & sign) ? high : 0), x.value | ((x.value & sign) ? high : 0));
         }
+        case XDC_IR_RBIT:
+        case XDC_IR_CLZ: return xdc_pc_bits(w, x.defined == mask ? mask : 0, 0, 0);
         case XDC_IR_EXTRACT: return xdc_pc_bits(w, x.defined >> n->immediate, x.known >> n->immediate, x.value >> n->immediate);
         case XDC_IR_INSERT: {
             uint64_t field = xdc_pc_width_mask(y.width) << n->immediate;

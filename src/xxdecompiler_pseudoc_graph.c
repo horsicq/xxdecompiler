@@ -73,7 +73,8 @@ bool xdc_ir_same_fp_operand(const xdc_ir_graph *g, xdc_ir_id a, xdc_ir_id b)
 bool xdc_ir_is_fp_operation(xdc_ir_op op)
 {
     return op == XDC_IR_FP_I_TO_F || op == XDC_IR_FP_U_TO_F || op == XDC_IR_FP_MUL || op == XDC_IR_FP_ADD || op == XDC_IR_FP_SUB || op == XDC_IR_FP_DIV ||
-           op == XDC_IR_FP_F_TO_I || op == XDC_IR_FP_F_TO_F || op == XDC_IR_FP_COMPARE || op == XDC_IR_FP_FUSED;
+           op == XDC_IR_FP_F_TO_I || op == XDC_IR_FP_F_TO_F || op == XDC_IR_FP_COMPARE || op == XDC_IR_FP_FUSED ||
+           op == XDC_IR_FP_SQRT || op == XDC_IR_FP_FLOOR;
 }
 xdc_ir_id xdc_ir_make(xdc_ir_graph *g, xdc_ir_op op, xdc_ir_type type, const xdc_ir_id *inputs, size_t count, uint64_t immediate, xdc_ir_origin origin)
 {
@@ -219,7 +220,12 @@ xdc_ir_id xdc_ir_parameter(xdc_ir_graph *g, xdc_ir_type type, const char *name)
 static uint32_t ir_add_block(xdc_ir_graph *g, uint64_t address, uint32_t parent)
 {
     if (!g || g->error) return XDC_IR_NONE;
-    if (g->finalized || g->block_count >= g->block_limit) {
+    if (g->finalized) {
+        ir_error(g, "cannot add a block to a finalized graph");
+        return XDC_IR_NONE;
+    }
+    if (g->block_count >= g->block_limit) {
+        g->block_limit_hit = true;
         ir_error(g, "SSA block limit exceeded");
         return XDC_IR_NONE;
     }
@@ -577,6 +583,13 @@ static xdc_pc_bitvector ir_eval(const xdc_ir_node *n, const xdc_pc_bitvector *a)
         case XDC_IR_PARAMETER:
         case XDC_IR_STACK_ADDRESS:
         case XDC_IR_SEGMENT_BASE: defined = mask; break;
+        case XDC_IR_POPCOUNT:
+            if (ir_full(x)) defined = mask;
+            if (ir_constant(x)) {
+                known = mask;
+                for (uint64_t v = x.value; v; v &= v - 1) ++value;
+            }
+            break;
         case XDC_IR_CONSTANT:
             defined = known = mask;
             value = n->immediate;
@@ -715,12 +728,23 @@ static xdc_pc_bitvector ir_eval(const xdc_ir_node *n, const xdc_pc_bitvector *a)
             value = (x.value & ~field) | (y.value << n->immediate);
             break;
         }
+        case XDC_IR_RBIT:
+            if (ir_full(x)) defined = mask;
+            break;
+        case XDC_IR_CLZ:
+            if (ir_full(x)) {
+                defined = mask;
+                known = mask & ~(uint64_t)(width * 2 - 1);
+            }
+            break;
         case XDC_IR_LOAD:
             if (ir_full(y)) defined = mask;
             break;
         case XDC_IR_FP_I_TO_F:
         case XDC_IR_FP_U_TO_F:
         case XDC_IR_FP_F_TO_F:
+        case XDC_IR_FP_SQRT:
+        case XDC_IR_FP_FLOOR:
         case XDC_IR_FP_F_TO_I:
             if (ir_full(y)) defined = mask;
             break;
@@ -775,6 +799,9 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
                 if (g->nodes[n->inputs[i]].type.bits != w) return false;
             return true;
         case XDC_IR_COPY: return count == 1 && w == x && ((n->type.kind == XDC_IR_FLOAT) == (g->nodes[n->inputs[0]].type.kind == XDC_IR_FLOAT));
+        case XDC_IR_POPCOUNT:
+            return count == 1 && w == x && (w == 8 || w == 16 || w == 32 || w == 64) && n->immediate == 0 &&
+                   n->type.kind == XDC_IR_INTEGER && g->nodes[n->inputs[0]].type.kind == XDC_IR_INTEGER;
         case XDC_IR_BITCAST:
             return count == 1 && w == x && (w == 32 || w == 64) &&
                    ((n->type.kind == XDC_IR_FLOAT && g->nodes[n->inputs[0]].type.kind == XDC_IR_INTEGER) ||
@@ -806,6 +833,10 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_SUB_BORROW:
         case XDC_IR_SUB_OVERFLOW: return count == 2 && w == 1 && x == y && x > 0;
         case XDC_IR_SELECT: return count == 3 && x == 1 && y == w && g->nodes[n->inputs[2]].type.bits == w;
+        case XDC_IR_RBIT:
+        case XDC_IR_CLZ:
+            return count == 1 && (w == 32 || w == 64) && x == w && !n->immediate &&
+                   n->type.kind == XDC_IR_INTEGER && g->nodes[n->inputs[0]].type.kind == XDC_IR_INTEGER;
         case XDC_IR_EXTRACT: return count == 1 && w > 0 && n->immediate < x && w <= x - n->immediate;
         case XDC_IR_INSERT: return count == 2 && w == x && y > 0 && n->immediate < w && y <= w - n->immediate;
         case XDC_IR_BYTE_JOIN:
@@ -830,8 +861,13 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_FP_F_TO_F:
             return count == 2 && n->type.kind == XDC_IR_FLOAT && (w == 32 || w == 64 || w == 80) && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY &&
                    g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80) && y != w;
+        case XDC_IR_FP_SQRT:
+        case XDC_IR_FP_FLOOR:
+            return count == 2 && n->type.kind == XDC_IR_FLOAT && !n->immediate && (w == 32 || w == 64) &&
+                   g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && y == w;
         case XDC_IR_FP_F_TO_I:
-            return count == 2 && n->type.kind == XDC_IR_INTEGER && n->type.is_signed && (w == 32 || w == 64) && n->immediate == 1 &&
+            return count == 2 && n->type.kind == XDC_IR_INTEGER && (w == 32 || w == 64) &&
+                   (n->type.is_signed ? n->immediate == 1 : n->immediate == 2 && y != 80) &&
                    g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80);
         case XDC_IR_FP_COMPARE:
             return count == 3 && n->type.kind == XDC_IR_INTEGER && w == 8 && !n->type.is_signed && n->immediate <= 1 &&

@@ -543,6 +543,8 @@ static xdc_pc_bitvector mem_scalar(mem_query *q, xdc_ir_id id)
             out = xdc_pc_bits(w, defined, known, value);
             break;
         }
+        case XDC_IR_RBIT:
+        case XDC_IR_CLZ: out = xdc_pc_bits(w, mem_full(a[0]) ? mask : 0, 0, 0); break;
         case XDC_IR_EXTRACT: out = xdc_pc_bits(w, a[0].defined >> n->immediate, a[0].known >> n->immediate, a[0].value >> n->immediate); break;
         case XDC_IR_INSERT: {
             uint64_t field = xdc_pc_width_mask(a[1].width) << n->immediate;

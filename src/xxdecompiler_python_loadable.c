@@ -427,14 +427,40 @@ static bool starts_with(const uint8_t *p, size_t n, const char *text)
     return n >= m && !memcmp(p, text, m);
 }
 
+/* An explicit global declaration makes every assignment to that name a
+ * STORE_GLOBAL. Check the enclosing bytecode before accepting a bare name. */
+static bool stores_global(loadable_state *s, const xxbyte_python_code_view *v, const uint8_t *name, size_t size)
+{
+    if (!size || name[0] == '<') return false;
+    for (uint32_t off = 0; off < v->metadata.code_size;)
+    {
+        xxbyte_instruction op;
+        if (!spend(s, 1) || xxbyte_decode(XXBYTE_FAMILY_PYTHON, v->mode, v->code + off, v->metadata.code_size - off, off, &op)
+                != XXBYTE_STATUS_OK || !op.size || op.size > v->metadata.code_size - off)
+            return false;
+        off += op.size;
+        if (op.id != XXBYTE_PYTHON_ID_STORE_GLOBAL || !op.operand_count) continue;
+        xxbyte_python_object object;
+        const uint8_t *text;
+        size_t length;
+        if ((uint64_t)op.operands[0].value > UINT32_MAX
+            || xxbyte_python_object_child(s->file, v->members[XXBYTE_PYTHON_CODE_NAMES], (uint32_t)op.operands[0].value, &object)
+                != XXBYTE_STATUS_OK
+            || !member_text(s->file, object, &text, &length) || !spend(s, length)) return false;
+        if (length == size && !memcmp(name, text, size)) return true;
+    }
+    return false;
+}
+
 /* 3.11 to 3.13: co_qualname of a child equals the enclosing prefix plus its
  * co_name. The prefix is empty at module level, "<parent qualname>." in a
  * class body or comprehension and "<parent qualname>.<locals>." in a
  * function or lambda; a 3.12+
  * generic parameter scope is transparent for its children. */
-static bool qualname_follows(const xxbyte_python_file *file, const xxbyte_python_code_view *views, const uint32_t *parent,
+static bool qualname_follows(loadable_state *s, const xxbyte_python_code_view *views, const uint32_t *parent,
                              size_t root, size_t child)
 {
+    const xxbyte_python_file *file = s->file;
     const uint8_t *name, *qualname, *pname, *prefix;
     size_t name_size, qual_size, pname_size, prefix_size, up = parent[child];
     if (!member_text(file, views[child].members[XXBYTE_PYTHON_CODE_NAME], &name, &name_size) ||
@@ -447,8 +473,9 @@ static bool qualname_follows(const xxbyte_python_file *file, const xxbyte_python
         if (up == UINT32_MAX)
             return true;
     }
-    if (up == root)
-        return qual_size == name_size && !memcmp(qualname, name, name_size);
+    if (qual_size == name_size && !memcmp(qualname, name, name_size))
+        return up == root || stores_global(s, views + up, name, name_size);
+    if (up == root) return false;
     if (!member_text(file, views[up].members[XXBYTE_PYTHON_CODE_QUALNAME], &prefix, &prefix_size))
         return false;
     /* ".<locals>" below a function or lambda, not below a class body or a
@@ -588,7 +615,7 @@ bool xdc_python_compiler_headers(const xxbyte_python_file *file, char *reason, s
             snprintf(reason, cap, "input is not compiler output: comprehension at %u does not take one positional iterator",
                      (unsigned)v->metadata.offset);
         else if (!is_root && parent[i] != UINT32_MAX && v->mode >= XXBYTE_PYTHON_MODE(3, 11) && v->mode <= XXBYTE_PYTHON_MODE(3, 13) &&
-                 !qualname_follows(file, views, parent, root_index, i))
+                 !qualname_follows(&s, views, parent, root_index, i))
             snprintf(reason, cap, "input is not compiler output: co_qualname of the code object at %u does not follow the lexical nesting",
                      (unsigned)v->metadata.offset);
         else

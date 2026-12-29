@@ -781,7 +781,7 @@ static bool risc_walk(risc_scan *s, uint64_t entry, unsigned depth, xdc_x86_call
             state.solid |= bit;
             state.made |= bit;
             state.mine = e.write[i].bits ? state.mine | bit : state.mine & ~bit;
-            if (e.tests) state.solid &= ~bit, state.mine &= ~bit;
+            if (e.tests || e.write[i].tested) state.solid &= ~bit, state.mine &= ~bit;
             if (slots_rules && m->pair && reg == m->pair && e.moves && e.to == reg && e.from == reg) state.mine &= ~bit; /* A counter's last step. */
             state.carried = e.carries ? state.carried | bit : state.carried & ~bit;
             state.maybe = e.write[i].bits ? state.maybe | bit : state.maybe & ~bit;

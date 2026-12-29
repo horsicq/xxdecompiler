@@ -174,8 +174,9 @@ int py314_expr(py_source *s, py_code *c, const py_op *p, py_expr **stack, size_t
 static int py314_slice_object(py_source *s, xdc_writer *w, xxbyte_python_object object, unsigned depth)
 {
     xxbyte_python_object_desc d;
-    if (xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK
-        || d.kind != XXBYTE_PYTHON_OBJECT_SLICE || d.count != 3) return 1;
+    if (xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return -1;
+    if (d.kind != XXBYTE_PYTHON_OBJECT_SLICE) return 0;
+    if (d.count != 3) return -1;
     for (uint32_t i = 0; i < 3; ++i)
     {
         xxbyte_python_object child;
@@ -184,35 +185,41 @@ static int py314_slice_object(py_source *s, xdc_writer *w, xxbyte_python_object 
         if (i && (i == 1 || d.kind != XXBYTE_PYTHON_OBJECT_NONE) && !xdc_writer_write(w, ":")) return -1;
         if (d.kind != XXBYTE_PYTHON_OBJECT_NONE && !py_print_literal(s, w, child, depth + 1)) return -1;
     }
-    return 2;
+    return 1;
 }
 int py314_slice(py_source *s, xdc_writer *w, py_expr *e, unsigned depth)
 {
     xxbyte_python_object_desc d;
     if (!e || e->kind != PE_CONST || xxbyte_python_object_info(s->file, e->object, &d) != XXBYTE_STATUS_OK) return 0;
     if (s->codes[s->current_code].view.mode != PY(14) || depth > 64) return 0;
-    if (d.kind == XXBYTE_PYTHON_OBJECT_SLICE) return py314_slice_object(s, w, e->object, depth) > 0 ? 1 : -1;
+    if (d.kind == XXBYTE_PYTHON_OBJECT_SLICE) return py314_slice_object(s, w, e->object, depth);
     if (d.kind == XXBYTE_PYTHON_OBJECT_TUPLE)
     {
-        /* Subscript tuple key: slice members print as slice syntax without
-         * the tuple display parentheses. Mixed tuples keep their normal
-         * literal representation. */
+        /* Only a tuple containing a slice needs subscript syntax. Keep
+         * ordinary tuples on the existing literal path. */
         uint32_t count = d.count;
-        if (!count) return 0;
+        bool has_slice = false;
         for (uint32_t i = 0; i < count; ++i)
         {
             xxbyte_python_object child;
             if (xxbyte_python_object_child(s->file, e->object, i, &child) != XXBYTE_STATUS_OK) return -1;
             if (xxbyte_python_object_info(s->file, child, &d) != XXBYTE_STATUS_OK) return -1;
-            if (d.kind != XXBYTE_PYTHON_OBJECT_SLICE) return 0;
+            if (d.kind == XXBYTE_PYTHON_OBJECT_SLICE)
+            {
+                has_slice = true;
+                break;
+            }
         }
+        if (!has_slice) return 0;
         for (uint32_t i = 0; i < count; ++i)
         {
             xxbyte_python_object child;
             if (xxbyte_python_object_child(s->file, e->object, i, &child) != XXBYTE_STATUS_OK) return -1;
             if (i && !xdc_writer_write(w, ", ")) return -1;
-            if (py314_slice_object(s, w, child, depth + 1) < 0) return -1;
+            int slice = py314_slice_object(s, w, child, depth + 1);
+            if (slice < 0 || (!slice && !py_print_literal(s, w, child, depth + 1))) return -1;
         }
+        if (count == 1 && !xdc_writer_write(w, ",")) return -1;
         return 1;
     }
     return 0;

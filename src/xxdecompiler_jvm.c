@@ -798,7 +798,7 @@ xxdecompiler_status xdc_decompile_jvm(const xxdecompiler_method *method, const x
         jv_error(&c, output.status, "Cannot emit Java method declaration");
         goto done;
     }
-    xdc_append(&output, " throws Throwable\n{\n");
+    xdc_append(&output, "\n{\n");
     for (i = 0; i < method->local_count; ++i) {
         unsigned kind;
         for (kind = JV_I; kind <= JV_O; ++kind)

@@ -309,7 +309,8 @@ xxdecompiler_status xdc_python_decompile_unit(const void *context, size_t index,
         else if (!omit && failure == XXDECOMPILER_OK && py_source_module(context, options, result, &w))
             goto generated;
     }
-    xdc_writer_comment(&w, "INCOMPLETE Python module; fallback output is not recovered source");
+    if (syntax != XXDECOMPILER_UNIT_DIS || omit)
+        xdc_writer_comment(&w, "INCOMPLETE Python module; fallback output is not recovered source");
     for (i = 0; i < n && w.text.status == XXDECOMPILER_OK; ++i)
     {
         xxbyte_python_object object = xdc_python_method_object(context, i);
@@ -366,6 +367,15 @@ xxdecompiler_status xdc_python_decompile_unit(const void *context, size_t index,
             }
             continue;
         }
+        /* A requested listing is complete when every object validates and
+         * renders. A listing substituted for omitted output is a fallback. */
+        if (syntax == XXDECOMPILER_UNIT_DIS && !omit)
+        {
+            entry->outcome = XXDECOMPILER_CODE_DISASSEMBLED;
+            xdc_writer_comment(&w, entry->qualified_name);
+            disassemble_limited(&w, file, &view, &budget, max_literal, false);
+            continue;
+        }
         entry->outcome = XXDECOMPILER_CODE_FALLBACK;
         ++result->fallback_count;
         if (omit)
@@ -383,7 +393,8 @@ xxdecompiler_status xdc_python_decompile_unit(const void *context, size_t index,
                 break;
             }
             raw_options.max_output_bytes = cap;
-            raw_options.max_instructions = budget;
+            /* The unit budget spans all methods. Each call also has its own ceiling. */
+            raw_options.max_instructions = budget < XDC_METHOD_MAX_INSTRUCTIONS ? budget : XDC_METHOD_MAX_INSTRUCTIONS;
             budget -= cost;
             if (xxdecompiler_decompile_method(method, &raw_options, &raw) == XXDECOMPILER_OK)
                 xdc_writer_write(&w, raw.source);
@@ -451,7 +462,8 @@ generated:
     result->source_size = w.text.size;
     w.text.data = NULL;
     xdc_writer_free(&w);
-    result->complete = result->structured_count == n && !result->fallback_count && !result->failed_count;
+    result->complete = !result->fallback_count && !result->failed_count
+        && (result->structured_count == n || (syntax == XXDECOMPILER_UNIT_DIS && !omit));
     result->status = XXDECOMPILER_OK;
     return XXDECOMPILER_OK;
 }

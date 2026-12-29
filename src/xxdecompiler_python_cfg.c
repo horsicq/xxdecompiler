@@ -91,6 +91,29 @@ bool py_exception_entries(const xxbyte_python_code_view *v, const py_norm *n, xd
         }
     return py_k86_not_taken(v, n, r) && py_k86_else_zone(v, n, *entries, *count, r) && py_k86_entry_resume(v, r); /* K86 */
 }
+/* Ordered trees, such as a sequence of tests with early returns, have
+ * exactly one predecessor per non-entry block. Dominators are the parent
+ * path. A split has no common postdominator below it because the branches
+ * do not rejoin. Two passes suffice to populate the existing dense tables. */
+static void analyze_tree(xdc_graph *g, const size_t *parent, const size_t *only_child)
+{
+    size_t n = g->count;
+    for (size_t i = 0; i < n; ++i)
+    {
+        g->reachable[i] = g->exiting[i] = 1;
+        g->loop_parent[i] = SIZE_MAX;
+        if (i) memcpy(g->dom + i * n, g->dom + parent[i] * n, n);
+        g->dom[i * n + i] = 1;
+    }
+    for (size_t i = n; i-- > 0;)
+    {
+        if (only_child[i] != SIZE_MAX) memcpy(g->postdom + i * n, g->postdom + only_child[i] * n, n);
+        g->postdom[i * n + i] = 1;
+    }
+    g->work = 2 * n;
+    g->analyzed = g->reducible = true;
+}
+
 bool py_graphs(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a, py_cfg *g, xxdecompiler_unit_code_result *r)
 {
     uint8_t *split;
@@ -131,7 +154,7 @@ bool py_graphs(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a,
         blocks += split[i] != 0;
     if (!blocks || blocks > XDC_GRAPH_MAX_BLOCKS)
     {
-        py_reason(r, NULL, "normal graph exceeds 512 block analysis limit");
+        py_reason(r, NULL, "normal graph exceeds 1024 block analysis limit");
         return false;
     }
     g->blocks = (py_block *)xdc_arena_alloc(a, blocks * sizeof(*g->blocks));
@@ -156,15 +179,35 @@ bool py_graphs(const xxbyte_python_code_view *v, const py_norm *n, xdc_arena *a,
     }
     g->blocks[blocks - 1].end = (uint32_t)n->count;
     g->block_at[n->count] = (uint32_t)blocks;
+    bool tree = true;
+    size_t parent[XDC_GRAPH_MAX_BLOCKS], only_child[XDC_GRAPH_MAX_BLOCKS];
+    for (size_t i = 0; i < blocks; ++i) parent[i] = SIZE_MAX;
     for (size_t i = 0; i < blocks; i++)
     {
         const py_op *p = n->ops + g->blocks[i].end - 1;
+        size_t targets[2], count = 0;
         if (p->flags & PY_JUMP)
-            xdc_graph_edge(&g->normal, i, g->block_at[p->target]);
-        if (!(p->flags & PY_STOP) && (!(p->flags & PY_JUMP) || (p->flags & PY_COND)) && i + 1 < blocks)
-            xdc_graph_edge(&g->normal, i, i + 1);
+            targets[count++] = g->block_at[p->target];
+        if (!(p->flags & PY_STOP) && (!(p->flags & PY_JUMP) || (p->flags & PY_COND)) && i + 1 < blocks
+            && (!count || targets[0] != i + 1))
+            targets[count++] = i + 1;
+        if (i && parent[i] == SIZE_MAX) tree = false;
+        only_child[i] = count == 1 ? targets[0] : SIZE_MAX;
+        for (size_t j = 0; j < count; ++j)
+        {
+            size_t to = targets[j];
+            if (!xdc_graph_edge(&g->normal, i, to) || to <= i || parent[to] != SIZE_MAX) tree = false;
+            else parent[to] = i;
+        }
     }
-    if (xdc_graph_analyze(&g->normal) != XXDECOMPILER_OK)
+    if (tree)
+        analyze_tree(&g->normal, parent, only_child);
+    else if (blocks > XDC_GRAPH_ITERATIVE_MAX_BLOCKS)
+    {
+        py_reason(r, NULL, "normal graph exceeds 512 block iterative analysis limit");
+        return false;
+    }
+    else if (xdc_graph_analyze(&g->normal) != XXDECOMPILER_OK)
     {
         py_reason(r, NULL, "normal graph analysis work limit");
         return false;

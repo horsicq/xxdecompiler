@@ -134,18 +134,26 @@ int py_plain_value_tail(py_source *s, py_code *c, size_t index, uint32_t pc, uin
     if (finish >= end || ops[finish].id != ops[target - 1].id || ops[finish].arg != ops[target - 1].arg) return 0;
     ++finish;
     if (c->exception_count && !py_k80_plain_tail(s, c, pc, finish, loop)) return 0;
+    /* A duplicated ** call merges exactly one mapping into the pending
+     * keywords. Keep the merge and call together, after the selected
+     * operand, so neither branch mutates that shared dictionary. */
+    bool expanded = !c->exception_count && !raise_value && target > pc + 4 && finish > target + 3
+        && stack[*top - 2]->kind == PE_DICT
+        && ops[target - 2].id == OP(CALL_FUNCTION_EX)
+        && (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) || ops[target - 2].raw_arg == 1)
+        && ops[target - 3].id == OP(DICT_MERGE) && ops[target - 3].arg == 1;
     uint32_t length = 0;
-    while (length < target - pc - 2 && length < finish - target - 1)
+    while (length < target - pc - 2 && length < finish - target - 1 && (!expanded || length < 3))
     {
         if (!s->work) return -1;
         --s->work;
         const py_op *a = ops + target - length - 1, *b = ops + finish - length - 1;
-        if (!(continuation_op(a) || (raise_value && a->id == OP(RAISE_VARARGS) && a->arg == 1)
+        if (!(continuation_op(a) || expanded || (raise_value && a->id == OP(RAISE_VARARGS) && a->arg == 1)
                 || py_k53_tail_op(s, c, a, length)) /* K53 */
             || a->id != b->id || a->arg != b->arg || a->flags != b->flags || !same_raw(a, b)) break;
         ++length;
     }
-    if (!length) return 0;
+    if (!length || (expanded && length != 3)) return 0;
     if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && length > 4) return 0;
     for (uint32_t j = 0; j < c->norm.count; ++j)
     {

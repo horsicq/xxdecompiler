@@ -63,8 +63,8 @@ static uint32_t xdi_dex_u32(const uint8_t *p)
 #include <xxfclib/formats/executable/dotnet/xx_dotnet_inspect.h>
 #include <xxfclib/formats/executable/dotnet/xx_dotnet_reader.h>
 typedef struct xdi_net_type {
-    uint8_t element_type, array_element_type;
-    uint32_t token;
+    uint8_t element_type, array_element_type, unmodified_element_type;
+    uint32_t token, required_modifier;
     char *name;
     int supported;
 } xdi_net_type;

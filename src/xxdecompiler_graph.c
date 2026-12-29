@@ -55,6 +55,8 @@ xxdecompiler_status xdc_graph_analyze(xdc_graph *g)
         return g->status;
     if (!n)
         return g->status = XXDECOMPILER_INVALID_ARGUMENT;
+    if (n > XDC_GRAPH_ITERATIVE_MAX_BLOCKS)
+        return g->status = XXDECOMPILER_LIMIT_REACHED;
     g->work = 0;
     g->analyzed = false;
     memset(g->dom, 0, n * n * 3 + n * 2);

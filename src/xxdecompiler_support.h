@@ -28,7 +28,9 @@ bool xdc_writer_comment(xdc_writer *, const char *);
 /* Escaped comment payload, without a prefix or newline. */
 bool xdc_writer_comment_text(xdc_writer *, const char *);
 void xdc_writer_free(xdc_writer *);
-#define XDC_GRAPH_MAX_BLOCKS 512u
+/* Ordered trees can use a larger table without iterative analysis. */
+#define XDC_GRAPH_MAX_BLOCKS 1024u
+#define XDC_GRAPH_ITERATIVE_MAX_BLOCKS 512u
 typedef struct xdc_graph
 {
     size_t count, entry;

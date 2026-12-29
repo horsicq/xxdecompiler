@@ -59,7 +59,7 @@ bool py_legacy_assert_prepare(py_source *s, py_code *c)
             --s->work;
             if (c->norm.ops[j].flags & (PY_JUMP | PY_STOP)) { linear = false; break; }
         }
-        if (linear) load->id = OP(LOAD_ASSERTION_ERROR);
+        if (linear && !py_legacy_explicit_raise(s, c, load)) load->id = OP(LOAD_ASSERTION_ERROR);
     }
     return true;
 }

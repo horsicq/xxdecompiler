@@ -675,7 +675,28 @@ static py_expr *legacy_multi_proof_tuple(py_source *s, py_code *c, py_expr *e, u
     return tuple;
 }
 
-py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e)
+/* 3.6-3.9 share the expanded call after both keyword alternatives.
+ * A forward diamond after the folded tuple visits its operands in source
+ * order. Retain the scalar slot replay and reject any other transfer. */
+static bool keyword_choice(const py_code *c, const py_op *call, uint32_t tuple, size_t pc, size_t *skip)
+{
+    const py_op *ops = c->norm.ops;
+    if (!call || call->raw_arg != 1 || pc <= tuple || ops[pc].raw.id != OP(POP_JUMP_IF_FALSE)) return false;
+    uint32_t other = ops[pc].target;
+    if (other <= pc + 2 || other >= c->norm.count || ops[other - 1].raw.id != OP(JUMP_FORWARD)) return false;
+    uint32_t join = ops[other - 1].target;
+    if (join <= other || join >= c->norm.count) return false;
+    if (c->view.mode == PY(9))
+    {
+        if (ops[join].raw.id != OP(DICT_MERGE) || ops[join].arg != 1) return false;
+        ++join;
+    }
+    if (join >= c->norm.count || ops[join].offset != call->offset || ops[join].raw.id != OP(CALL_FUNCTION_EX)) return false;
+    *skip = other - 1;
+    return true;
+}
+
+py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e, const py_op *call)
 {
     xxbyte_python_object_desc d;
     uint32_t count = c->view.metadata.const_count;
@@ -740,12 +761,15 @@ py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e)
         memset(seen, 0, count);
         uint32_t next = 0, loads = 0;
         if ((c->view.metadata.flags & 1) && c != s->codes + s->root) seen[0] = 1, next = 1;
+        size_t skip = SIZE_MAX;
         for (size_t j = 0; j < c->norm.count; ++j)
         {
             const py_op *op = c->norm.ops + j;
             if (!s->work) return NULL;
             --s->work;
-            if ((op->flags & PY_JUMP) || op->raw.id == OP(SETUP_FINALLY) || op->raw.id == OP(SETUP_EXCEPT)) return NULL;
+            if (op->raw.id == OP(SETUP_FINALLY) || op->raw.id == OP(SETUP_EXCEPT)) return NULL;
+            if ((op->flags & PY_JUMP) && j != skip
+                && (skip != SIZE_MAX || !keyword_choice(c, call, e->first_op, j, &skip))) return NULL;
             if (op->id != OP(LOAD_CONST)) continue;
             bool expand = op->arg == slot;
             if (expand) ++loads;

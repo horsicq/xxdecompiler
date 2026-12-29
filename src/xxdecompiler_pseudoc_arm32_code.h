@@ -21,6 +21,7 @@ typedef enum xdc_a32_kind {
     XDC_A32_INSERT,        /* BFI; rn 15 for BFC. */
     XDC_A32_REVERSE,       /* `op` 0 REV, 1 REV16, 2 RBIT, 3 REVSH */
     XDC_A32_ZEROS,         /* CLZ */
+    XDC_A32_SATURATE,      /* SSAT, USAT: signed input rm, bits of signed or unsigned result. */
     XDC_A32_PACK,          /* PKHBT, PKHTB (`op`) */
     XDC_A32_ONE,           /* Load or store of one register. */
     XDC_A32_PAIR,          /* LDRD, STRD: rd and ra. */

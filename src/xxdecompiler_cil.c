@@ -457,6 +457,14 @@ static bool cil_resolve(cil_context *c, xxdecompiler_symbol_kind kind, xxdecompi
     if (c->compact) return cil_error(c, XXDECOMPILER_UNSUPPORTED, "CIL compact rendering requires the validated symbol snapshot");
     if (!c->method->resolve || !c->method->resolve(c->method->resolve_context, kind, (uint32_t)c->instructions[c->current].decoded.operands[0].value, symbol))
         return cil_error(c, XXDECOMPILER_UNSUPPORTED, "CIL metadata token cannot be resolved");
+    /* C# disallows explicit calls to the built-in string.Length getter.
+     * Record the accessor before caching it for the compact renderer. */
+    if (kind == XXDECOMPILER_SYMBOL_METHOD && !(symbol->flags & XXDECOMPILER_METHOD_STATIC) &&
+        !symbol->parameter_count && symbol->type.kind == XXDECOMPILER_TYPE_I4 && symbol->owner && symbol->name &&
+        !strcmp(symbol->owner, "string") && !strcmp(symbol->name, "get_Length")) {
+        symbol->flags |= XXDECOMPILER_SYMBOL_PROPERTY_GET;
+        symbol->property_name = "Length";
+    }
     if (c->options->syntax == XXDECOMPILER_SYNTAX_ILSPY) cil_cache_symbol(c, kind, symbol);
     return true;
 }
@@ -542,6 +550,7 @@ static bool cil_binary(cil_context *c, uint32_t op)
     if ((is_unsigned || checked || (op >= 0x5f && op <= 0x61)) && !cil_integer(a.kind))
         return cil_error(c, XXDECOMPILER_INVALID_IMAGE, "CIL integer arithmetic requires integer operands");
     if (!cil_begin_value(c, a.kind, &value)) return false;
+    value.is_boolean = op >= 0x5f && op <= 0x61 && a.is_boolean && b.is_boolean;
     if (is_unsigned) {
         const char *utype = a.kind == CIL_I4 ? "uint" : "ulong";
         xdc_printf(c->body, "unchecked((%s)%s(((%s)%s) %s ", cil_kind_name(a.kind), checked ? "checked" : "unchecked", utype, a.name, operator_text);
@@ -719,7 +728,8 @@ static bool cil_call(cil_context *c, uint32_t op)
             return cil_error(c, XXDECOMPILER_UNSUPPORTED, "CIL instance call with a potentially null receiver has no equivalent C# invocation");
     }
     has_result = symbol.type.kind != XXDECOMPILER_TYPE_VOID;
-    property_get = c->options->syntax == XXDECOMPILER_SYNTAX_ILSPY && (symbol.flags & XXDECOMPILER_SYMBOL_PROPERTY_GET) != 0;
+    property_get = (symbol.flags & XXDECOMPILER_SYMBOL_PROPERTY_GET) &&
+                   (c->options->syntax == XXDECOMPILER_SYNTAX_ILSPY || (symbol.owner && !strcmp(symbol.owner, "string")));
     property_set = c->options->syntax == XXDECOMPILER_SYNTAX_ILSPY && (symbol.flags & XXDECOMPILER_SYMBOL_PROPERTY_SET) != 0;
     indexer = c->options->syntax == XXDECOMPILER_SYNTAX_ILSPY && (symbol.flags & XXDECOMPILER_SYMBOL_INDEXER) != 0;
     if ((property_get && property_set) ||
@@ -1593,14 +1603,19 @@ static bool cil_pure_body(cil_context *c, xdc_buffer *body)
             if (!cil_integer(cil_type_kind(a->type)) || !cil_integer(cil_type_kind(b->type))) goto done;
             type.kind = cil_type_kind(a->type) == CIL_I8 ? XXDECOMPILER_TYPE_I8 : XXDECOMPILER_TYPE_I4;
             nesting = (a->nesting > b->nesting ? a->nesting : b->nesting) + 1;
-            if (op == 0x64)
-                xdc_printf(&text, "unchecked((%s)(((%s)(", type.kind == XXDECOMPILER_TYPE_I8 ? "long" : "int", type.kind == XXDECOMPILER_TYPE_I8 ? "ulong" : "uint");
-            else xdc_append(&text, "unchecked(");
-            cil_pure_eval(&text, a);
-            if (op == 0x64) xdc_append(&text, "))");
-            xdc_printf(&text, " %s ", operator_text);
-            cil_pure_eval(&text, b);
-            xdc_append(&text, op == 0x64 ? "))" : ")");
+            if (op >= 0x5f && op <= 0x61 && a->type.kind == XXDECOMPILER_TYPE_BOOL && b->type.kind == XXDECOMPILER_TYPE_BOOL) {
+                type.kind = XXDECOMPILER_TYPE_BOOL;
+                xdc_printf(&text, "(%s %s %s)", a->text, operator_text, b->text);
+            } else {
+                if (op == 0x64)
+                    xdc_printf(&text, "unchecked((%s)(((%s)(", type.kind == XXDECOMPILER_TYPE_I8 ? "long" : "int", type.kind == XXDECOMPILER_TYPE_I8 ? "ulong" : "uint");
+                else xdc_append(&text, "unchecked(");
+                cil_pure_eval(&text, a);
+                if (op == 0x64) xdc_append(&text, "))");
+                xdc_printf(&text, " %s ", operator_text);
+                cil_pure_eval(&text, b);
+                xdc_append(&text, op == 0x64 ? "))" : ")");
+            }
         } else if (op == 0x65 || op == 0x66) {
             a = cil_pure_pop(&p);
             if (!a) goto done;

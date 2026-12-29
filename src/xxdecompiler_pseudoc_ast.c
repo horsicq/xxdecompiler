@@ -928,6 +928,11 @@ static xdc_ast_id make(xdc_ast *a, unsigned op, xdc_ir_type type, const xdc_ast_
     /* Low bits below an inserted field, or below a term shifted past them,
      * are the base's (lane 0 of a packed register). */
     if (op == XDC_IR_TRUNC && x.op == XDC_IR_INSERT && x.immediate >= type.bits) return make(a, XDC_IR_TRUNC, type, x.inputs, 1, 0, source, depth + 1);
+    /* A narrow result assembled in pieces (AH and AL) only requires
+     * those pieces. Project the retained bits through the nested inserts. */
+    if (op == XDC_IR_TRUNC && type.kind == XDC_IR_INTEGER && type.bits == 16 && x.op == XDC_IR_INSERT &&
+        a->expressions[x.inputs[0]].op == XDC_IR_INSERT && a->expressions[x.inputs[1]].type.bits == 8)
+        return project_range(a, inputs[0], 0, 16, 16, depth + 1);
     if (op == XDC_IR_TRUNC && x.op == XDC_IR_OR && x.input_count == 2) {
         for (unsigned side = 0; side < 2; side++) {
             const xdc_ast_expression *shifted = a->expressions + x.inputs[side];

@@ -17,6 +17,9 @@ typedef struct xxdecompiler_python_presentation {
 } xxdecompiler_python_presentation;
 xxdecompiler_status xxdecompiler_decompile_python_unit(const xxdecompiler_program *, size_t,
     const xxdecompiler_unit_options *, const xxdecompiler_python_presentation *, xxdecompiler_unit_result *);
+/* Diagnose a failed .pyc read. Returns a static reason with a byte
+ * offset (first missing byte for truncation), or NULL if undetermined. */
+const char *xxdecompiler_python_pyc_error(const uint8_t *bytes, size_t size, size_t *offset);
 /* Copied bare marshal input. magic is the low 16-bit CPython magic number
  * (for example 3531 for final 3.12), never a release number or a guessed opcode
  * table. No input code is executed. Strict unit validation still applies. */
@@ -42,10 +45,10 @@ typedef struct xxdecompiler_python_archive xxdecompiler_python_archive;
 typedef struct xxdecompiler_python_archive_limits {
     size_t struct_size;
     uint32_t version; /* 1; zero limit fields select defaults */
-    size_t max_members; /* all records, including skipped data; default/hard cap 4096 */
+    size_t max_members; /* Python modules, including nested modules; default/hard cap 4096 */
     size_t max_member_bytes; /* default 16 MiB; hard cap 64 MiB */
     size_t max_total_bytes; /* declared/decoded unit bytes plus nested indexes; default/hard cap 256 MiB */
-    uint32_t max_milliseconds; /* cooperative wall-clock budget from open until close, including idle time; default 30000, maximum 120000 */
+    uint32_t max_milliseconds; /* cooperative budget for indexing and separately for each member; default 30000, maximum 120000 */
     uint32_t magic; /* optional explicit magic for CArchive scripts without a nested PYZ header */
 } xxdecompiler_python_archive_limits;
 typedef struct xxdecompiler_python_member {
@@ -57,7 +60,7 @@ typedef struct xxdecompiler_python_member {
  * nested PYZ/ZIP). Input is copied, capped at 256 MiB. Entries use xxfclib readers.
  * Only indexes and compressed archive bytes are retained; individual code
  * objects are opened and freed by each decompile call. Read-only calls may run
- * concurrently. The immutable archive deadline is shared by all calls; close requires exclusivity.
+ * concurrently. Each member request starts its own timer. Close requires exclusivity.
  * PYZ indexes omit decoded sizes. During open, xxfclib inflates each
  * non-directory member to measure its size, even if it is never selected.
  * This temporary allocation precedes the max_member_bytes and max_total_bytes
@@ -71,6 +74,9 @@ void xxdecompiler_python_archive_close(xxdecompiler_python_archive *);
 size_t xxdecompiler_python_archive_count(const xxdecompiler_python_archive *);
 xxdecompiler_status xxdecompiler_python_archive_member(const xxdecompiler_python_archive *, size_t,
     xxdecompiler_python_member *);
+/* Probe a member's exact Python magic for inventory display. ZIP members
+ * are decoded on demand. Zero means unavailable or invalid. */
+uint32_t xxdecompiler_python_archive_member_magic(const xxdecompiler_python_archive *, size_t);
 /* Returns ordinary owned unit results, including named member decode failures.
  * No archive-derived path is ever opened. */
 xxdecompiler_status xxdecompiler_python_archive_decompile(const xxdecompiler_python_archive *, size_t,

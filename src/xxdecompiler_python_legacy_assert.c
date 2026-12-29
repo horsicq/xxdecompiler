@@ -39,6 +39,21 @@ static py_expr *negated(py_source *s, py_expr *test, unsigned depth, bool *wrapp
     *wrapped = true;
     return inverse(s, test);
 }
+/* 3.8 emits a line-table entry at the beginning of a separate raise
+ * statement, even with zero line delta in a one-line suite. Preserve that
+ * statement under -O. A compiler-generated assertion shares the test line. */
+bool py_legacy_explicit_raise(py_source *s, const py_code *c, const py_op *load)
+{
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 8) || !(c->view.metadata.flags & 1u)) return false;
+    size_t address = 0;
+    for (size_t i = 0; i + 1 < c->view.line_table_size; i += 2)
+    {
+        if (!tick(s)) return true;
+        address += c->view.line_table[i];
+        if (address >= load->offset) return address == load->offset;
+    }
+    return !c->view.line_table_size;
+}
 static bool statements(py_source *s, py_code *c, py_stmt *first, unsigned depth)
 {
     if (depth > 64) return false;
@@ -61,6 +76,7 @@ static bool statements(py_source *s, py_code *c, py_stmt *first, unsigned depth)
             }
             if (!error || error->kind != PE_NAME || !error->text || strcmp(error->text, "AssertionError")
                 || error->first_op >= c->norm.count || c->norm.ops[error->first_op].raw.id != OP(LOAD_GLOBAL)) continue;
+            if (py_legacy_explicit_raise(s, c, c->norm.ops + error->first_op)) continue;
             size_t raise = SIZE_MAX;
             for (size_t i = 0; i < c->norm.count; i++)
             {

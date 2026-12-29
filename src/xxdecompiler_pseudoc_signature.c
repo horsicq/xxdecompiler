@@ -163,6 +163,8 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
             p->explicit_hint = explicit_hint;
             return ok;
         }
+        case XDC_IR_RBIT:
+        case XDC_IR_CLZ: return require_full(p, a[0], n->type, depth + 1);
         case XDC_IR_EXTRACT: return need(p, a[0], mask << n->immediate, none, depth + 1);
         case XDC_IR_BYTE_JOIN:
             for (size_t i = 0; i < n->input_count; i++) {
@@ -236,6 +238,7 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
             }
             return require_full(p, a[0], none, depth + 1) && require_full(p, a[1], none, depth + 1);
         }
+        case XDC_IR_POPCOUNT: return require_full(p, a[0], none, depth + 1);
         case XDC_IR_EQ:
         case XDC_IR_NE:
         case XDC_IR_ULT:
@@ -261,6 +264,8 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
         case XDC_IR_FP_I_TO_F:
         case XDC_IR_FP_U_TO_F:
         case XDC_IR_FP_F_TO_F:
+        case XDC_IR_FP_SQRT:
+        case XDC_IR_FP_FLOOR:
         case XDC_IR_FP_F_TO_I: return require_full(p, a[1], p->g->nodes[a[1]].type, depth + 1);
         case XDC_IR_FP_MUL:
         case XDC_IR_FP_ADD:

@@ -109,7 +109,7 @@ int main(int argc,char **argv) {
         if(!strcmp(arg,"--instance")){method.flags&=~XXDECOMPILER_METHOD_STATIC;continue;}
         if(*arg!='-'){if(path){fputs("Extra input path\n",stderr);goto done;}path=arg;continue;}
         if(++i==(size_t)argc){fprintf(stderr,"Missing value: %s\n",arg);goto done;}value=argv[i];
-        if(!strcmp(arg,"--family")){method.family=xxdecompiler_family_from_name(value);if(!method.family){fputs("Unknown bytecode family\n",stderr);goto done;}}
+        if(!strcmp(arg,"--family")){method.family=xxdecompiler_family_from_name(value);if(!method.family){fputs("Unknown bytecode family\n",stderr);exit_code=1;goto done;}}
         else if(!strcmp(arg,"--decompile"))selector=value;
         else if(!strcmp(arg,"--syntax")){if(!syntax_parse(value,&options.syntax))goto bad_value;}
         else if(!strcmp(arg,"--output"))output_path=value;

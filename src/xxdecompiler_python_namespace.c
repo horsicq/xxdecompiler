@@ -12,7 +12,7 @@ int py_class_namespace_op(py_source *s, py_code *c, uint32_t pc, py_expr **stack
 {
     const py_op *p = c->norm.ops + pc;
     if (!c->class_body || c->type_class || c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
-        || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)) return 0;
+        || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)) return 0;
     if (p->id == OP(LOAD_LOCALS)) {
         if (pc + 1 >= c->norm.count || c->norm.ops[pc + 1].id != OP(LOAD_FROM_DICT_OR_DEREF)) return 0;
         if (*top >= PY_MAX_STACK) return -1;

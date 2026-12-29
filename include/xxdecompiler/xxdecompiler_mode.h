@@ -236,7 +236,8 @@ typedef enum xxdecompiler_mode_system {
     XXDECOMPILER_SYSTEM_OS2_16,      /* NE of OS/2 1.x */
     XXDECOMPILER_SYSTEM_MACOS,       /* Mach-O; System V conventions on x64, Apple's own on ARM64 */
     XXDECOMPILER_SYSTEM_GO32,        /* DJGPP's COFF, 32-bit protected mode */
-    XXDECOMPILER_SYSTEM_OS2          /* LX, the conventions of GCC (EMX) */
+    XXDECOMPILER_SYSTEM_OS2,         /* LX, the conventions of GCC (EMX) */
+    XXDECOMPILER_SYSTEM_WINDOWS_TCC  /* Tiny C's PE images and relocatable ELF objects for Windows */
 } xxdecompiler_mode_system;
 
 /* How 16-bit code reaches code and data. NONE for every flat mode. */
@@ -423,6 +424,10 @@ typedef struct xxdecompiler_il xxdecompiler_il;
  * succeeds and records each failure on its IL function. Raw modes decode one
  * function with default metadata (name "decompiled", static, no parameters,
  * 32-bit integer return); a failure returns its status directly with no IL.
+ *
+ * Native 16-bit x86 C profiles select stack or Watcom register arguments.
+ * The raw bytes start at CS:0. Near and far returns are decoded from the
+ * function. For segment bases or external data use the source-function API.
  *
  * On success *il receives an owned list and result holds status OK and no
  * source. Call xxdecompiler_il_free. On failure *il is NULL and result holds

@@ -960,7 +960,7 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
                 }
                 break;
             }
-            if (!(o->c->view.metadata.flags & UINT32_C(0x1000000)) && !expr(o, st->b, depth + 1)) return false;
+            if (!py_future_annotations(o->c) && !expr(o, st->b, depth + 1)) return false;
             if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 6))
             {
                 if (!st->c && !expr(o, st->a, depth + 1)) return false;
@@ -1278,7 +1278,8 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
             || (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && !note(&order, "__firstlineno__")))) return false;
     uint32_t module_child = 0, module_none = 0;
     bool module_annotations = py314_module_tables(c, &module_child, &module_none);
-    if (module_annotations && (!order.check_constants || !note(&order, "__conditional_annotations__"))) return false;
+    if (c->release314 && c->release314->module_annotations
+        && (!order.check_constants || !note(&order, "__conditional_annotations__"))) return false;
     if ((c == s->codes + s->root || (c->class_body && order.check_constants))
         && c->first && c->first->kind == PS_EXPR && c->first->a->kind == PE_CONST)
     {
@@ -1378,6 +1379,14 @@ static bool while_one_collect(py_source *s, py_stmt *st, py_stmt **loops, unsign
     }
     return true;
 }
+static void while_one_restore(while_one_edit *edits, unsigned count)
+{
+    while (count)
+    {
+        --count;
+        edits[count].st->a = edits[count].saved;
+    }
+}
 static bool while_one_tables(py_source *s, py_code *c)
 {
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 12) && c->view.mode != XXBYTE_PYTHON_MODE(3, 13)) return false;
@@ -1407,7 +1416,11 @@ static bool while_one_tables(py_source *s, py_code *c)
     for (unsigned i = 0; i < count; i++)
     {
         py_expr *spelling = py_constant(s, one);
-        if (!spelling) { while (i) loops[--i]->a = edits[i].saved; return false; }
+        if (!spelling)
+        {
+            while_one_restore(edits, i);
+            return false;
+        }
         spelling->first_op = loops[i]->a->first_op;
         edits[i] = (while_one_edit){loops[i], loops[i]->a};
         loops[i]->a = spelling;
@@ -1430,7 +1443,7 @@ static bool while_one_tables(py_source *s, py_code *c)
     }
     if (!ok)
     {
-        for (unsigned i = count; i; i--) loops[i - 1]->a = edits[i - 1].saved;
+        while_one_restore(edits, count);
         *c->result = saved_result;
         c->table_failure = saved_failure;
         c->table_expected = saved_expected;

@@ -658,6 +658,30 @@ static bool dead_name_stmt(dead_name_scan *scan, const py_stmt *st, unsigned dep
 }
 static bool dead_names_place_holes(py_source *s, py_code *c)
 {
+    /* An initial NOP can carry a folded suite without adding instructions.
+     * Keep an unused prefix of co_names together in its original order. */
+    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)
+        && c->first && c->first->kind == PS_PASS && !c->first->flags && c->first->next)
+    {
+        size_t count = c->dead_names->count;
+        size_t i = 0;
+        while (i < count && c->dead_names->items[i]->arg == i) ++i;
+        if (i == count)
+        {
+            py_expr *test = py_new_expr(s, PE_NAME);
+            if (!test) return false;
+            test->text = "False";
+            test->flags = 1 | PY_EXPR_FOLDED_DEAD_TEST;
+            py_code body = {0};
+            for (i = 0; i < count; ++i)
+                if (!stmt(s, &body, PS_EXPR, c->dead_names->items[i], NULL)) return false;
+            c->first->kind = PS_IF;
+            c->first->flags = PY_STMT_DEAD_NAMES_GUARD;
+            c->first->a = test;
+            c->first->body = body.first;
+            return true;
+        }
+    }
     uint32_t name_count = c->view.metadata.name_count;
     uint8_t *seen = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)name_count + 1);
     uint8_t *present = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)name_count + 1);
@@ -1855,11 +1879,9 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                     line_uses += (literal.kind == XXBYTE_PYTHON_OBJECT_INT || literal.kind == XXBYTE_PYTHON_OBJECT_LONG)
                         && (literal.flags & XXBYTE_PYTHON_OBJECT_HAS_INT64) && literal.int64_value == c->view.metadata.first_line;
                 }
-            if (line->b->kind == PE_CONST && line_uses != 1)
-            {
-                py_reason(c->result, NULL, "class first-line integer shares a user constant slot");
-                return false;
-            }
+            /* Only the prologue owns this store. Other loads of the same
+             * pooled integer remain ordinary expressions in the body. */
+            c->shared_class_line = line->b->kind == PE_CONST && line_uses > 1;
             py_stmt **link = &c->first;
             while (*link)
             {
@@ -1987,8 +2009,8 @@ static int mixed_value_and(py_source *s, py_code *c, size_t index, uint32_t pc, 
             if (!s->work) return -1;
             --s->work; ++second_test;
         }
-        if (second_test >= target || second_test < second_test ||
-            second_test == first_test + 1 || ops[second_test].id != OP(POP_JUMP_IF_TRUE)
+        if (second_test >= target || second_test == first_test + 1
+            || ops[second_test].id != OP(POP_JUMP_IF_TRUE)
             || ops[second_test].target != target || second_test + 1 != clause3) return 0;
         uint32_t third_test = clause3;
         while (third_test < target && !(ops[third_test].flags & (PY_JUMP | PY_STOP)))

@@ -10,6 +10,7 @@
 #define JD_TYPE_LIMIT 4096U
 enum {
     JD_UNSET,
+    JD_CONFLICT,
     JD_INT,
     JD_ZERO,
     JD_NULL,
@@ -74,15 +75,12 @@ static int jd_is_int(uint16_t type)
 {
     return type == JD_INT || type == JD_ZERO;
 }
-static int jd_assignable(jd_context *c, uint16_t source, xxdecompiler_type destination)
+static int jd_assignable(uint16_t source, xxdecompiler_type destination)
 {
-    const char *a, *b;
     if (jd_int_type(destination)) return jd_is_int(source);
-    if (!jd_reference_type(destination) || !jd_is_reference(source)) return 0;
-    if (source == JD_ZERO || source == JD_NULL) return 1;
-    a = jd_type_text(c->types[source]);
-    b = jd_type_text(destination);
-    return a && b && (!strcmp(a, b) || !strcmp(b, "java.lang.Object"));
+    /* The hierarchy may live outside this DEX. Reference registers are
+       backed by Object and jd_expression casts to the declared type. */
+    return jd_reference_type(destination) && jd_is_reference(source);
 }
 static int jd_resolve(jd_context *c, jd_instruction *instruction, xxdecompiler_symbol_kind kind, uint32_t index)
 {
@@ -236,7 +234,9 @@ static uint16_t jd_merge(uint16_t a, uint16_t b)
     if ((a == JD_ZERO || a == JD_NULL) && jd_is_reference(b)) return b;
     if ((b == JD_ZERO || b == JD_NULL) && jd_is_reference(a)) return a;
     if (a >= JD_OBJECT && b >= JD_OBJECT) return JD_OBJECT;
-    return UINT16_MAX;
+    /* D8 reuses dead registers for unrelated values on different edges.
+       A conflict is neither integer nor reference until a write replaces it. */
+    return JD_CONFLICT;
 }
 static int jd_edge(jd_context *c, uint32_t target, const uint16_t *state, size_t *tail, size_t *pending)
 {
@@ -258,10 +258,6 @@ static int jd_edge(jd_context *c, uint32_t target, const uint16_t *state, size_t
     } else
         for (r = 0; r < c->method->registers_size; ++r) {
             uint16_t merged = jd_merge(destination[r], state[r]);
-            if (merged == UINT16_MAX) {
-                jd_error(c, XXDECOMPILER_UNSUPPORTED, (uint32_t)instruction->decoded.address, "incompatible register types meet at a control-flow join");
-                return 0;
-            }
             if (merged != destination[r]) {
                 destination[r] = merged;
                 changed = 1;
@@ -292,7 +288,7 @@ static int jd_need_ref(jd_context *c, uint16_t type, uint32_t pc)
 }
 static int jd_expected(jd_context *c, uint16_t type, xxdecompiler_type wanted, uint32_t pc)
 {
-    if (jd_assignable(c, type, wanted)) return 1;
+    if (jd_assignable(type, wanted)) return 1;
     jd_error(c, type == JD_UNSET ? XXDECOMPILER_INVALID_IMAGE : XXDECOMPILER_UNSUPPORTED, pc, "register type cannot be proven assignable to the required source type");
     return 0;
 }
@@ -469,7 +465,8 @@ static int jd_transfer(jd_context *c, size_t index, uint16_t *state)
         int is_static = op >= 0x60, store = (op >= 0x59 && op <= 0x5f) || op >= 0x67;
         xxdecompiler_type owner;
         if (!jd_resolve(c, in, XXDECOMPILER_SYMBOL_FIELD, is_static ? b : r)) return 0;
-        if (!jd_field_opcode(op, in->symbol.type) || !in->symbol.owner || !in->symbol.name || !!(in->symbol.flags & XXDECOMPILER_METHOD_STATIC) != !!is_static) {
+        if (!jd_field_opcode(op, in->symbol.type) || !in->symbol.owner || !in->symbol.name ||
+            (!(in->symbol.flags & XXDECOMPILER_METHOD_REFERENCE) && !!(in->symbol.flags & XXDECOMPILER_METHOD_STATIC) != !!is_static)) {
             jd_error(c, XXDECOMPILER_UNSUPPORTED, pc, "field opcode or staticness disagrees with resolved field type");
             return 0;
         }
@@ -591,10 +588,32 @@ static int jd_analyze(jd_context *c)
     return 1;
 }
 
+/* Distinguish invalid source components from a failed allocation. */
+static int jd_check_type_name(jd_context *c, xxdecompiler_type type)
+{
+    const char *part = type.name;
+    if ((type.kind != XXDECOMPILER_TYPE_OBJECT && type.kind != XXDECOMPILER_TYPE_ARRAY) || !part || !*part) return 1;
+    for (;;) {
+        size_t length = strcspn(part, ".+[]");
+        if (!length || length > 65536) break;
+        part += length;
+        if (*part == '.' || *part == '+') {
+            ++part;
+            continue;
+        }
+        while (*part == '[' && part[1] == ']') part += 2;
+        if (!*part) return 1;
+        break;
+    }
+    c->output.status = jd_error(c, XXDECOMPILER_UNSUPPORTED, 0, "type has no Java source spelling");
+    return 0;
+}
 static int jd_source_type(jd_context *c, xxdecompiler_type type)
 {
-    char *name = xdc_type_name(type, XXDECOMPILER_JAVA);
+    char *name;
     int okay;
+    if (!jd_check_type_name(c, type)) return 0;
+    name = xdc_type_name(type, XXDECOMPILER_JAVA);
     if (!name) {
         c->output.status = XXDECOMPILER_OUT_OF_MEMORY;
         jd_error(c, XXDECOMPILER_OUT_OF_MEMORY, 0, "cannot allocate Java type name");
@@ -613,7 +632,10 @@ static int jd_expression(jd_context *c, uint16_t source, uint32_t reg, xxdecompi
         }
         return xdc_printf(&c->output, "__xdc_v%u", reg);
     }
-    if (source == JD_ZERO || source == JD_NULL) return xdc_append(&c->output, "null");
+    /* Null must keep its declared type for overload resolution, and a
+       typed receiver must perform its null check at the access itself. */
+    if (source == JD_ZERO || source == JD_NULL)
+        return xdc_append(&c->output, "((") && jd_source_type(c, wanted) && xdc_append(&c->output, ")null)");
     return xdc_append(&c->output, "((") && jd_source_type(c, wanted) && xdc_printf(&c->output, ")__xdc_o%u)", reg);
 }
 static int jd_receiver(jd_context *c, uint16_t source, uint32_t reg, const char *owner)
@@ -621,9 +643,6 @@ static int jd_receiver(jd_context *c, uint16_t source, uint32_t reg, const char 
     xxdecompiler_type type;
     type.kind = XXDECOMPILER_TYPE_OBJECT;
     type.name = owner;
-    /* Keep an explicit cast for null receivers so method/field access retains
-       Java's ordinary null check at the access itself. */
-    if (source == JD_ZERO || source == JD_NULL) return xdc_append(&c->output, "((") && jd_source_type(c, type) && xdc_append(&c->output, ")null)");
     return jd_expression(c, source, reg, type);
 }
 static int jd_load_prefix(jd_context *c, uint32_t destination, xxdecompiler_type type)
@@ -756,8 +775,10 @@ static int jd_emit_instruction(jd_context *c, size_t index)
         return xdc_append(&c->output, ".length;\n");
     }
     if (op == 0x23) {
-        char *array = xdc_type_name(in->symbol.type, XXDECOMPILER_JAVA), *dimension;
+        char *array, *dimension;
         size_t length;
+        if (!jd_check_type_name(c, in->symbol.type)) return 0;
+        array = xdc_type_name(in->symbol.type, XXDECOMPILER_JAVA);
         if (!array) {
             jd_error(c, XXDECOMPILER_OUT_OF_MEMORY, (uint32_t)d->address, "cannot allocate array type name");
             return 0;
@@ -866,8 +887,10 @@ static int jd_emit(jd_context *c)
 {
     size_t r, p, i;
     int open = 0;
+    if (!jd_check_type_name(c, c->method->return_type)) return 0;
+    for (p = 0; p < c->method->parameter_count; ++p)
+        if (!jd_check_type_name(c, c->method->parameters[p].type)) return 0;
     if (!xdc_method_declaration(&c->output, c->method)) return 0;
-    if (c->calls) xdc_append(&c->output, " throws Throwable");
     xdc_append(&c->output, " {\n");
     for (r = 0; r < c->method->registers_size; ++r) xdc_printf(&c->output, "    int __xdc_v%zu = 0; Object __xdc_o%zu = null;\n", r, r);
     xdc_append(&c->output, "    int __xdc_literal = 0;\n");

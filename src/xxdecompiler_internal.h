@@ -7,6 +7,8 @@
 #include <xxbyte/xxbyte.h>
 #include <stdarg.h>
 
+#define XDC_METHOD_MAX_INSTRUCTIONS 1000000u
+
 typedef struct xdc_buffer {
     char *data;
     size_t size, capacity, limit;
@@ -25,6 +27,7 @@ char *xdc_string_literal(const char *text, size_t size, xxdecompiler_language la
 char *xdc_parameter_name(const xxdecompiler_method *method, size_t index);
 bool xdc_method_declaration(xdc_buffer *buffer, const xxdecompiler_method *method);
 xxdecompiler_status xdc_fail(xxdecompiler_result *result, xxdecompiler_status status, uint32_t offset, const char *format, ...);
+const char *xdc_source_only_processor(xxdecompiler_family family);
 xxdecompiler_options xdc_options(const xxdecompiler_options *options);
 xxdecompiler_status xdc_decompile_dex(const xxdecompiler_method *, const xxdecompiler_options *, xxdecompiler_result *);
 xxdecompiler_status xdc_decompile_cil(const xxdecompiler_method *, const xxdecompiler_options *, xxdecompiler_result *);
@@ -55,5 +58,6 @@ xxdecompiler_status xdc_open_python(const uint8_t *, size_t, xdc_input_adapter *
 xxdecompiler_status xdc_open_python_units(const uint8_t *, size_t, xdc_input_adapter *);
 /* File metadata may identify a selected CIL method as a property accessor.
  * The bytecode-only API deliberately keeps ordinary method semantics. */
+bool xdc_input_repeated_property(const xxdecompiler_program *, size_t, const xxdecompiler_options *);
 xxdecompiler_status xdc_input_decompile_property(const xxdecompiler_program *, size_t, const xxdecompiler_options *, xxdecompiler_result *, bool *handled);
 #endif

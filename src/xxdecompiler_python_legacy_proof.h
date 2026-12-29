@@ -18,7 +18,7 @@ bool py_legacy_proof_keyword_literal(const py_source *s, const py_expr *dict);
 bool py_legacy_proof_handler_return(const py_code *c, uint32_t first, uint32_t end);
 int py_legacy_proof_loop(py_source *s, py_code *c, size_t index, uint32_t first, uint32_t end,
     py_loop *outer, unsigned depth, uint32_t *after);
-py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e);
+py_expr *py_legacy_proof_tuple(py_source *s, py_code *c, py_expr *e, const py_op *call);
 /* 3.6-3.9: the compiler leaves the selected constant return of a truthy
  * constant conditional followed by its dead constant else return, while the
  * condition constant keeps the earlier pool slot. */

@@ -50,6 +50,11 @@ static bool terminal_tree(py_source *s, const py_code *c, const py_stmt *first, 
             if (!py_k95_chain_implicit(c)) return false;
             break;
         case PS_PASS:
+            /* CPython folds the last pass into an implicit None return. Keep
+             * the explicit return after a real NOP, including erased reads
+             * represented separately by a nonlocal declaration. */
+            if (depth == 0 && leading && st->next && !st->next->next && py_print_none_return(s, st->next))
+                return false;
             if (!py_clone_map(s, c) && !py_k95_copies(s, c) && depth == 0 && !leading) return false;
             break;
 

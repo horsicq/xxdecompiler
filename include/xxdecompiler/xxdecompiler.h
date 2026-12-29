@@ -152,7 +152,12 @@ enum {
     XXDECOMPILER_SYMBOL_INDEXER = 2048u,
     /* ILSPY CLI MemberAccess value (1..6); zero retains public raw API output. */
     XXDECOMPILER_METHOD_ACCESS_SHIFT = 12u,
-    XXDECOMPILER_METHOD_ACCESS_MASK = 7u << XXDECOMPILER_METHOD_ACCESS_SHIFT
+    XXDECOMPILER_METHOD_ACCESS_MASK = 7u << XXDECOMPILER_METHOD_ACCESS_SHIFT,
+    /* File inventories retain reference slots for resolution and stable selectors.
+       On a DEX field symbol this means staticness comes from the access opcode. */
+    XXDECOMPILER_METHOD_REFERENCE = 1u << 15,
+    XXDECOMPILER_METHOD_ABSTRACT = 1u << 16,
+    XXDECOMPILER_METHOD_NATIVE = 1u << 17
 };
 typedef enum xxdecompiler_symbol_kind {
     XXDECOMPILER_SYMBOL_TYPE,
@@ -198,6 +203,9 @@ typedef struct xxdecompiler_method {
     const xxdecompiler_parameter_metadata *parameter_metadata; /* ILSPY: optional parameter_count entries. */
     const xxdecompiler_exception_handler *exception_handlers;  /* ILSPY: optional CLI clauses; borrowed. */
     size_t exception_handler_count;
+    /* Java Exceptions attribute or dalvik.annotation.Throws, in declaration order. */
+    const char *const *declared_exceptions; /* Borrowed class names. */
+    size_t declared_exception_count;
 } xxdecompiler_method;
 /* Output syntax. Native (x86/ARM) code supports the source syntaxes below.
  * .NET accepts DEFAULT (stable C# output) and ILSPY; other bytecode families
@@ -246,11 +254,24 @@ typedef struct xxdecompiler_options {
     size_t max_instructions;        /* Zero selects 100000. */
     size_t max_blocks;              /* Zero selects 4096. */
     size_t max_output_bytes;        /* Zero selects 16 MiB. */
-    bool pseudoc_decimal_constants; /* Print recovered source constants in decimal. */
-    bool pseudoc_segment_bases;     /* x86-64 FS/GS via runtime load_le_fs_base/load_le_gs_base helpers. */
-    bool pseudoc_fp_nearest;        /* Assume nearest-even, DAZ/FTZ off, masked FP exceptions, and unobserved MXCSR status. */
-    bool pseudoc_infer_void;        /* Opt in to void inference for unwritten returns or results destroyed by explicit final void calls on every path. */
-    /* Require complete handling of nonzero global.radix contracts. Currently
+    /* The pseudoc_* options belong to the x64 pseudo-C API. Selecting
+     * XXDECOMPILER_SYNTAX_PSEUDO_C in xxdecompiler_decompile_method uses the
+     * shared source backend, which ignores these fields. Signature inference
+     * can also pass them to an internal xxdecompiler_decompile_pseudoc probe. */
+    /* xxdecompiler_decompile_pseudoc prefers decimal integer literals. Address
+     * displacements, masks and explicitly formatted literals can retain their radix. */
+    bool pseudoc_decimal_constants;
+    /* xxdecompiler_decompile_pseudoc emits FS/GS accesses through the runtime
+     * helpers load_le_fs_base and load_le_gs_base. */
+    bool pseudoc_segment_bases;
+    /* xxdecompiler_decompile_pseudoc assumes nearest-even, DAZ/FTZ off, masked
+     * FP exceptions and unobserved MXCSR status. */
+    bool pseudoc_fp_nearest;
+    /* xxdecompiler_infer_pseudoc_signature may infer void for unwritten returns
+     * or results destroyed by explicit final void calls on every path. */
+    bool pseudoc_infer_void;
+    /* xxdecompiler_decompile_pseudoc requires complete handling of nonzero
+     * global.radix contracts when this option is enabled. Currently
      * only exact-width constant MOV stores are supported. Reads, other writes,
      * offcut accesses, unsupported literal spellings and guest-memory accesses
      * that cannot be proven disjoint are rejected. False keeps radix as a
@@ -351,6 +372,7 @@ typedef struct xxdecompiler_result {
 
 const char *xxdecompiler_version(void);
 const char *xxdecompiler_family_name(xxdecompiler_family family);
+/* Native and bytecode family names ignore ASCII case. NULL and unknown names return AUTO. */
 xxdecompiler_family xxdecompiler_family_from_name(const char *name);
 xxdecompiler_language xxdecompiler_family_language(xxdecompiler_family family);
 bool xxdecompiler_family_enabled(xxdecompiler_family family);
@@ -587,7 +609,8 @@ typedef enum xxdecompiler_unit_syntax {
 typedef enum xxdecompiler_code_outcome {
     XXDECOMPILER_CODE_STRUCTURED = 0,
     XXDECOMPILER_CODE_FALLBACK = 1,
-    XXDECOMPILER_CODE_FAILED = 2
+    XXDECOMPILER_CODE_FAILED = 2,
+    XXDECOMPILER_CODE_DISASSEMBLED = 3
 } xxdecompiler_code_outcome;
 typedef struct xxdecompiler_unit_info {
     xxdecompiler_unit_kind kind;
@@ -616,7 +639,7 @@ typedef struct xxdecompiler_unit_result {
     xxdecompiler_status status;
     char *source;
     size_t source_size;
-    bool complete; /* false for fallbacks, failures, RAW and DIS */
+    bool complete; /* complete requested SOURCE or DIS, false for RAW, fallbacks and failures */
     size_t structured_count, fallback_count, failed_count;
     xxdecompiler_unit_code_result *code_objects;
     size_t code_object_count;

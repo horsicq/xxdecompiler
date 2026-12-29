@@ -55,7 +55,9 @@ typedef struct xxdecompiler_prototype_target {
 bool xxdecompiler_prototype_find(xxdecompiler_prototype_set set, const char *name, xxdecompiler_prototype *found);
 /* `double name(int, const char *, ...)`, `int (*)(double)@0x401020`: one C
  * declaration at *text, which is moved past it. The names of parameters are
- * optional. An address after @ is an unsigned 64-bit hexadecimal number
+ * optional. For time_t passed or returned by value, specify the runtime's
+ * width with __time32_t or __time64_t. A time_t pointer needs no width.
+ * An address after @ is an unsigned 64-bit hexadecimal number
  * with an optional 0x or 0X prefix. @401000 and @0x401000 are equivalent.
  * __attribute__((format(printf, N, M))) says how a function reads its
  * variable arguments. NULL, or why it was not understood. */

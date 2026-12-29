@@ -100,10 +100,26 @@ static bool r_more(risc_lifter *l, const xdc_rop *p)
         case XDC_ROP_MOVE: /* The low word between the register files; `sign`: extended with its sign. */
             return r_write(l, p->rd, r_resize(l, r_read(l, p->rs, 32), 32, 64, p->sign), 64, false);
         case XDC_ROP_RESIZE: return r_more_set_real(l, p->rd, r_more_real(l, p->rs, 32), 32);
+        case XDC_ROP_COUNT:
+            if (p->ir == XDC_IR_CLZ) {
+                a = r_read(l, p->rs, bits);
+                /* Keep the zero-test projection used by PowerPC mask idioms. */
+                if (p->sign && !r_write(l, XDC_ROP_SHADOW, r_binary(l, XDC_IR_EQ, 1, a, r_constant(l, bits, 0)), 1, false)) return false;
+                return r_write(l, p->rd, r_make(l, XDC_IR_CLZ, bits, &a, 1, 0), bits, false);
+            }
+            /* popcntw counts both lanes of a 64-bit register independently. */
+            a = r_read(l, p->rs, whole);
+            value = r_constant(l, whole, 0);
+            for (unsigned offset = 0; offset < whole; offset += bits) {
+                b = offset ? r_binary(l, XDC_IR_LSHR, whole, a, r_constant(l, whole, offset)) : a;
+                b = r_resize(l, b, whole, bits, false);
+                b = r_resize(l, r_make(l, XDC_IR_POPCOUNT, bits, &b, 1, 0), bits, whole, false);
+                if (offset) b = r_binary(l, XDC_IR_SHL, whole, b, r_constant(l, whole, offset));
+                value = r_binary(l, XDC_IR_OR, whole, value, b);
+            }
+            return r_write(l, p->rd, value, whole, false);
         case XDC_ROP_UNKNOWN:
             if (r_bit(l, p->rd) != XDC_IR_NONE) return r_write(l, p->rd, r_more_unknown(l, 1), 1, false);
-            /* A count of leading zeros: whether it is the whole width is kept. */
-            if (p->sign && !r_write(l, XDC_ROP_SHADOW, r_binary(l, XDC_IR_EQ, 1, r_read(l, p->rs, bits), r_constant(l, bits, 0)), 1, false)) return false;
             return p->rd < 32 ? r_write(l, p->rd, r_more_unknown(l, whole), whole, false) : r_write(l, p->rd, r_more_unknown(l, 64), 64, false);
         case XDC_ROP_RELATE: {
             xdc_ir_id less, more, equal, last;
@@ -180,7 +196,9 @@ static bool r_more(risc_lifter *l, const xdc_rop *p)
             return !keeps || r_write(l, XDC_ROP_CARRY, carry, 1, false);
         }
         case XDC_ROP_MASK: {
-            const uint64_t full = xdc_pc_width_mask(bits), mask = (uint64_t)p->imm & full;
+            const uint64_t full = xdc_pc_width_mask(bits);
+            const bool wrap = bits == 32 && whole == 64 && (uint64_t)p->imm >> 32;
+            const uint64_t mask = wrap ? full : (uint64_t)p->imm & full;
             a = r_read(l, p->rs, bits);
             if (p->sign2) {
                 const xdc_ir_id low = r_constant(l, bits, bits - 1), by = r_binary(l, XDC_IR_AND, bits, r_read(l, p->rt, bits), low);
@@ -197,6 +215,19 @@ static bool r_more(risc_lifter *l, const xdc_rop *p)
                 else if (!(mask & ~right)) value = r_binary(l, XDC_IR_LSHR, bits, a, r_constant(l, bits, bits - by)), can = right;
                 else value = r_binary(l, XDC_IR_OR, bits, r_binary(l, XDC_IR_SHL, bits, a, r_constant(l, bits, by)), r_binary(l, XDC_IR_LSHR, bits, a, r_constant(l, bits, bits - by)));
                 if ((mask & can) != can) value = r_binary(l, XDC_IR_AND, bits, value, r_constant(l, bits, mask));
+            }
+            if (wrap) {
+                /* A word rotation replicates into both halves before applying
+                 * the wrapping mask, whose upper 32 bits are all selected. */
+                value = r_resize(l, value, 32, 64, false);
+                const xdc_ir_id high = r_binary(l, XDC_IR_SHL, 64, value, r_constant(l, 64, 32));
+                const xdc_ir_id low = r_binary(l, XDC_IR_AND, 64, value, r_constant(l, 64, (uint32_t)p->imm));
+                value = r_binary(l, XDC_IR_OR, 64, high, low);
+                if (p->sign) {
+                    const xdc_ir_id keep = r_binary(l, XDC_IR_AND, 64, r_read(l, p->rd, 64), r_constant(l, 64, ~(uint64_t)p->imm));
+                    value = r_binary(l, XDC_IR_OR, 64, keep, value);
+                }
+                return r_write(l, p->rd, value, 64, false);
             }
             if (!p->sign) return r_write(l, p->rd, value, bits, false);
             value = r_resize(l, value, bits, whole, false);

@@ -396,6 +396,19 @@ static int intrinsic_instruction(x64_lifter *l)
             }
             return 1;
         }
+        case CDISASM_X86_NAME_POPCNT: {
+            const cdisasm_opcode *p = d->opcode;
+            const unsigned bits = p->size * 8;
+            if (d->operand_count != 2 || p->type != CDISASM_OPERAND_REGISTER || (bits != 16 && bits != 32 && !(bits == 64 && l->gpr == 64))) return -1;
+            const xdc_ir_id source = read_operand(l, p + 1, bits);
+            if (source == XDC_IR_NONE) return -1;
+            const xdc_ir_id count = make(l, XDC_IR_POPCOUNT, bits, &source, 1, 0, 0);
+            const xdc_ir_id clear = xdc_ir_constant(l->graph, 1, 0);
+            const xdc_ir_id zero = binary(l, XDC_IR_EQ, 1, source, xdc_ir_constant(l->graph, bits, 0));
+            return count != XDC_IR_NONE && write_register(l, p->reg, count) && xdc_ir_write(l->graph, XDC_X64_ZF, zero) &&
+                   xdc_ir_write(l->graph, XDC_X64_CF, clear) && xdc_ir_write(l->graph, XDC_X64_PF, clear) &&
+                   xdc_ir_write(l->graph, XDC_X64_SF, clear) && xdc_ir_write(l->graph, XDC_X64_OF, clear) ? 1 : -1;
+        }
         case CDISASM_X86_NAME_BSR:
         case CDISASM_X86_NAME_BSF:
         case CDISASM_X86_NAME_TZCNT:

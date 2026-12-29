@@ -44,8 +44,8 @@ static bool leading_raise_exit(const py_code *c, uint32_t first)
 /* A run of leading NOPs before straight-line code is the compiler's
  * spelling of one or more pass statements (or folded constant tests whose
  * suites are empty). Emitting them as pass keeps the exact bytecode when the
- * folded block allocated no name and every remaining constant/local is still
- * referenced by the following body. */
+ * folded block left no unused names, constants or locals. The same shape
+ * occurs when -OO strips a function docstring before a branch. */
 static bool leading_pass_nops(py_source *s, const py_code *c, uint32_t first)
 {
     if (!s || !c || first >= c->norm.count
@@ -57,7 +57,25 @@ static bool leading_pass_nops(py_source *s, const py_code *c, uint32_t first)
         --s->work;
         ++end;
     }
-    if (end >= c->norm.count || c->view.metadata.name_count) return false;
+    if (end >= c->norm.count) return false;
+    if (c->view.metadata.name_count)
+    {
+        if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 12)
+            || !(c->view.metadata.flags & 1u)) return false;
+        for (uint32_t slot = 0; slot < c->view.metadata.name_count; ++slot)
+        {
+            bool used = false;
+            for (uint32_t i = end; i < c->norm.count && !used; ++i)
+            {
+                if (!s->work) return false;
+                --s->work;
+                const py_op *p = c->norm.ops + i;
+                used = p->raw.operand_count && p->raw.operands[0].type == XXBYTE_OPERAND_INDEX
+                    && p->raw.operands[0].kind == XXBYTE_INDEX_NAME && p->arg == slot;
+            }
+            if (!used) return false;
+        }
+    }
     for (uint32_t i = 0; i < c->norm.count; ++i)
     {
         if (!s->work) return false;

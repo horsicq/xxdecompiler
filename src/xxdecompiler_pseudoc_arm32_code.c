@@ -296,6 +296,17 @@ static void thumb_long(xdc_a32_op *o, uint32_t w)
                 o->rd = (uint8_t)rd;
                 code_constant(o, rn << 12 | imm12);
                 return;
+            case 16: case 18: case 24: case 26: { /* SSAT and USAT */
+                unsigned amount = (w >> 10 & 28) | (w >> 6 & 3);
+                if (w & 32 || rd == 15 || rn == 15 || ((w >> 21 & 1) && !amount)) return; /* SSAT16, USAT16 */
+                o->kind = XDC_A32_SATURATE;
+                o->rd = (uint8_t)rd, o->rm = (uint8_t)rn;
+                o->shift = w >> 21 & 1 ? 2 : 0;
+                o->amount = (uint8_t)amount;
+                o->sign = !(w >> 23 & 1);
+                o->bits = (uint8_t)((w & 31) + o->sign);
+                return;
+            }
             case 20:
             case 28:
             case 22: {
@@ -499,6 +510,13 @@ static void arm_word(xdc_a32_op *o, uint32_t w)
                     o->bytes = which & 1 ? 2 : 1;
                     o->sign = !(which >> 2 & 1);
                     o->amount = (uint8_t)((w >> 10 & 3) * 8);
+                } else if ((w & 0x0fa00030u) == 0x06a00010u && rd != 15 && rm != 15) {
+                    o->kind = XDC_A32_SATURATE;
+                    o->shift = w >> 6 & 1 ? 2 : 0;
+                    o->amount = (uint8_t)(w >> 7 & 31);
+                    if (o->shift && !o->amount) o->amount = 32;
+                    o->sign = !(w >> 22 & 1);
+                    o->bits = (uint8_t)((w >> 16 & 31) + o->sign);
                 } else if (which == 8 && !(w >> 5 & 1)) {
                     o->kind = XDC_A32_PACK;
                     o->op = w >> 6 & 1;
@@ -1145,6 +1163,7 @@ static bool a32_effect(const xdc_arm32_code *c, const xdc_a32_op *o, xdc_risc_ef
             return true;
         case XDC_A32_REVERSE:
         case XDC_A32_ZEROS:
+        case XDC_A32_SATURATE:
             a32_reads(e, o->rm, 32, false);
             a32_writes(e, o->rd, 32);
             return true;

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_internal.h"
 #include "xxdecompiler/xxdecompiler_source.h"
+#include <xxfclib/strings/xx_string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,35 +11,40 @@ const char *xxdecompiler_version(void)
 {
     return "0.3.0";
 }
+static const struct {
+    xxdecompiler_family family;
+    const char *name;
+    const char *source_only; /* Processor name when a C source mode is required. */
+} native_families[] = {
+    {XXDECOMPILER_FAMILY_X86, "x86", NULL}, {XXDECOMPILER_FAMILY_ARM, "arm", NULL},
+    {XXDECOMPILER_FAMILY_RISCV, "riscv", "RISC-V"}, {XXDECOMPILER_FAMILY_MIPS, "mips", "MIPS"},
+    {XXDECOMPILER_FAMILY_M68K, "m68k", "Motorola 68000"}, {XXDECOMPILER_FAMILY_Z80, "z80", "Z80"},
+    {XXDECOMPILER_FAMILY_AVR, "avr", "AVR"}, {XXDECOMPILER_FAMILY_MOS65XX, "mos65xx", "MOS 6502"},
+    {XXDECOMPILER_FAMILY_MCS51, "mcs51", "Intel 8051"}, {XXDECOMPILER_FAMILY_PPC, "ppc", "PowerPC"},
+    {XXDECOMPILER_FAMILY_SPARC, "sparc", "SPARC"}
+};
+
+const char *xdc_source_only_processor(xxdecompiler_family family)
+{
+    for (size_t i = 0; i < sizeof(native_families) / sizeof(*native_families); ++i)
+        if (native_families[i].family == family) return native_families[i].source_only;
+    return NULL;
+}
 const char *xxdecompiler_family_name(xxdecompiler_family family)
 {
-    if (family == XXDECOMPILER_FAMILY_X86) return "x86";
-    if (family == XXDECOMPILER_FAMILY_ARM) return "arm";
-    if (family == XXDECOMPILER_FAMILY_RISCV) return "riscv";
-    if (family == XXDECOMPILER_FAMILY_MIPS) return "mips";
-    if (family == XXDECOMPILER_FAMILY_M68K) return "m68k";
-    if (family == XXDECOMPILER_FAMILY_Z80) return "z80";
-    if (family == XXDECOMPILER_FAMILY_AVR) return "avr";
-    if (family == XXDECOMPILER_FAMILY_MOS65XX) return "mos65xx";
-    if (family == XXDECOMPILER_FAMILY_MCS51) return "mcs51";
-    if (family == XXDECOMPILER_FAMILY_PPC) return "ppc";
-    if (family == XXDECOMPILER_FAMILY_SPARC) return "sparc";
+    for (size_t i = 0; i < sizeof(native_families) / sizeof(*native_families); ++i)
+        if (native_families[i].family == family) return native_families[i].name;
     return xxbyte_family_name((xxbyte_family)family);
 }
 xxdecompiler_family xxdecompiler_family_from_name(const char *name)
 {
-    if (name && !strcmp(name, "x86")) return XXDECOMPILER_FAMILY_X86;
-    if (name && !strcmp(name, "arm")) return XXDECOMPILER_FAMILY_ARM;
-    if (name && !strcmp(name, "riscv")) return XXDECOMPILER_FAMILY_RISCV;
-    if (name && !strcmp(name, "mips")) return XXDECOMPILER_FAMILY_MIPS;
-    if (name && !strcmp(name, "m68k")) return XXDECOMPILER_FAMILY_M68K;
-    if (name && !strcmp(name, "z80")) return XXDECOMPILER_FAMILY_Z80;
-    if (name && !strcmp(name, "avr")) return XXDECOMPILER_FAMILY_AVR;
-    if (name && !strcmp(name, "mos65xx")) return XXDECOMPILER_FAMILY_MOS65XX;
-    if (name && !strcmp(name, "mcs51")) return XXDECOMPILER_FAMILY_MCS51;
-    if (name && !strcmp(name, "ppc")) return XXDECOMPILER_FAMILY_PPC;
-    if (name && !strcmp(name, "sparc")) return XXDECOMPILER_FAMILY_SPARC;
-    return (xxdecompiler_family)xxbyte_family_from_name(name);
+    if (!name) return XXDECOMPILER_FAMILY_AUTO;
+    for (size_t i = 0; i < sizeof(native_families) / sizeof(*native_families); ++i)
+        if (!xx_str_icmp(name, native_families[i].name)) return native_families[i].family;
+    /* Only the bytecode range through AVM2 shares numeric identifiers.
+     * Higher values in this API name processors, not extra xxbyte formats. */
+    const xxbyte_family bytecode = xxbyte_family_from_name(name);
+    return bytecode <= XXBYTE_FAMILY_AVM2 ? (xxdecompiler_family)bytecode : XXDECOMPILER_FAMILY_AUTO;
 }
 xxdecompiler_language xxdecompiler_family_language(xxdecompiler_family family)
 {
@@ -229,8 +235,9 @@ xxdecompiler_status xxdecompiler_decompile_method(const xxdecompiler_method *met
         method->local_count > 65536 || method->code_size > UINT32_MAX)
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "invalid method view");
     normalized = *method;
-    if (normalized.family == XXDECOMPILER_FAMILY_RISCV || normalized.family == XXDECOMPILER_FAMILY_MIPS || normalized.family == XXDECOMPILER_FAMILY_PPC || normalized.family == XXDECOMPILER_FAMILY_SPARC)
-        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "RISC-V and MIPS code is decompiled by the C modes");
+    const char *processor = xdc_source_only_processor(normalized.family);
+    if (processor)
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "%s code needs a C mode. Use xxdecompiler_decompile_source_function.", processor);
     if (normalized.family == XXDECOMPILER_FAMILY_AUTO) {
         if (normalized.language == XXDECOMPILER_JAVA) normalized.family = XXDECOMPILER_FAMILY_DEX;
         else if (normalized.language == XXDECOMPILER_CSHARP) normalized.family = XXDECOMPILER_FAMILY_DOTNET;
@@ -266,24 +273,37 @@ xxdecompiler_status xxdecompiler_decompile_method(const xxdecompiler_method *met
     method = &normalized;
     if (method->local_count && !method->locals && (method->family == XXDECOMPILER_FAMILY_DEX || method->family == XXDECOMPILER_FAMILY_DOTNET))
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "missing local variable types");
-    if (limits.max_instructions > 1000000 || limits.max_blocks > 65536 || limits.max_output_bytes > 256u * 1024u * 1024u)
+    if (limits.max_instructions > XDC_METHOD_MAX_INSTRUCTIONS || limits.max_blocks > 65536 || limits.max_output_bytes > 256u * 1024u * 1024u)
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "requested limits exceed library bounds");
-    if ((method->flags & (XXDECOMPILER_METHOD_UNSUPPORTED | XXDECOMPILER_METHOD_CONSTRUCTOR)) ||
-        ((method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS) && limits.syntax != XXDECOMPILER_SYNTAX_ILSPY))
-        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "method has unsupported metadata, constructor semantics or exception handlers");
+    if ((method->flags & (XXDECOMPILER_METHOD_CONSTRUCTOR | XXDECOMPILER_METHOD_UNSUPPORTED)) &&
+        (!strcmp(method->name, "<clinit>") || !strcmp(method->name, ".cctor")))
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "static initializer semantics are unsupported");
+    if (method->flags & XXDECOMPILER_METHOD_CONSTRUCTOR)
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "constructor semantics are unsupported");
+    if ((method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS) && limits.syntax != XXDECOMPILER_SYNTAX_ILSPY) {
+        if (method->family == XXDECOMPILER_FAMILY_DOTNET && method->exception_handler_count && method->exception_handlers &&
+            !(method->flags & XXDECOMPILER_METHOD_UNSUPPORTED))
+            return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "CIL exception handlers require --syntax ilspy");
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "exception handlers are unsupported in this syntax");
+    }
     if ((method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS) &&
         (method->family != XXDECOMPILER_FAMILY_DOTNET || !method->exception_handler_count || !method->exception_handlers))
         return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "exception handlers require complete CIL clause metadata");
     if (method->exception_handler_count &&
         (method->family != XXDECOMPILER_FAMILY_DOTNET || !method->exception_handlers || !(method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS)))
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "invalid CIL exception clause metadata");
-    if ((unsigned)method->return_type.kind >= XXDECOMPILER_TYPE_UNSUPPORTED) return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported return type");
+    if ((unsigned)method->return_type.kind >= XXDECOMPILER_TYPE_UNSUPPORTED)
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported return type %s", method->return_type.name ? method->return_type.name : "(unnamed)");
     for (i = 0; i < method->parameter_count; ++i)
         if (method->parameters[i].type.kind == XXDECOMPILER_TYPE_VOID || (unsigned)method->parameters[i].type.kind >= XXDECOMPILER_TYPE_UNSUPPORTED)
-            return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported parameter type");
+            return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported parameter type %s at index %zu",
+                            method->parameters[i].type.name ? method->parameters[i].type.name : "(unnamed)", i);
     for (i = 0; method->locals && i < method->local_count; ++i)
         if (method->locals[i].kind == XXDECOMPILER_TYPE_VOID || (unsigned)method->locals[i].kind >= XXDECOMPILER_TYPE_UNSUPPORTED)
-            return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported local type");
+            return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported local type %s at index %zu",
+                            method->locals[i].name ? method->locals[i].name : "(unnamed)", i);
+    if (method->flags & XXDECOMPILER_METHOD_UNSUPPORTED)
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "method has unsupported metadata");
 #if XXDECOMPILER_ENABLE_X86 || XXDECOMPILER_ENABLE_ARM
     if ((method->family == XXDECOMPILER_FAMILY_X86 || method->family == XXDECOMPILER_FAMILY_ARM) && limits.syntax != XXDECOMPILER_SYNTAX_DEFAULT &&
         limits.syntax != XXDECOMPILER_SYNTAX_CPU_STATE)
@@ -595,8 +615,10 @@ char *xdc_type_name(xxdecompiler_type type, xxdecompiler_language language)
         }
         memcpy(part, start, length);
         part[length] = 0;
-        /* Array element aliases are emitted as primitive source types. */
-        if (start == name && (*end == '[' || !*end) && type.kind == XXDECOMPILER_TYPE_ARRAY &&
+        /* Metadata uses C# aliases for both primitive call owners and
+         * signatures. Qualified user types still escape each component. */
+        if (start == name && (*end == '[' || !*end) &&
+            (type.kind == XXDECOMPILER_TYPE_ARRAY || (language == XXDECOMPILER_CSHARP && !*end)) &&
             (!strcmp(part, "int") || !strcmp(part, "long") || !strcmp(part, "float") || !strcmp(part, "double") || !strcmp(part, "boolean") || !strcmp(part, "bool") ||
              !strcmp(part, "byte") || !strcmp(part, "sbyte") || !strcmp(part, "short") || !strcmp(part, "char") || !strcmp(part, "ushort") || !strcmp(part, "uint") ||
              !strcmp(part, "ulong") || !strcmp(part, "string") || !strcmp(part, "object")))
@@ -766,7 +788,26 @@ bool xdc_method_declaration(xdc_buffer *buffer, const xxdecompiler_method *metho
         free(name);
         free(type);
     }
-    return xdc_append(buffer, ")");
+    if (!xdc_append(buffer, ")")) return false;
+    if (method->language == XXDECOMPILER_JAVA && method->declared_exception_count) {
+        if (!method->declared_exceptions || method->declared_exception_count > UINT16_MAX) {
+            buffer->status = XXDECOMPILER_INVALID_ARGUMENT;
+            return false;
+        }
+        for (i = 0; i < method->declared_exception_count; ++i) {
+            xxdecompiler_type exception = {XXDECOMPILER_TYPE_OBJECT, method->declared_exceptions[i]};
+            bool ok;
+            if (!exception.name || !*exception.name || strchr(exception.name, '[') ||
+                !(type = xdc_type_name(exception, XXDECOMPILER_JAVA))) {
+                buffer->status = XXDECOMPILER_UNSUPPORTED;
+                return false;
+            }
+            ok = xdc_append(buffer, i ? ", " : " throws ") && xdc_append(buffer, type);
+            free(type);
+            if (!ok) return false;
+        }
+    }
+    return true;
 }
 
 xxdecompiler_status xxdecompiler_decompile_native_function(xxdecompiler_family family, uint32_t mode, const char *name,
