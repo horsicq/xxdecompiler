@@ -54,6 +54,7 @@ typedef struct xdc_source_callee_binding {
     const char *convention;
     const char *leading_registers; /* Private x86 argument locations in declaration order. */
     unsigned narrow_format; /* A local printf wrapper's format argument, counted from one. */
+    uint16_t structure16_bytes[8]; /* Size of each SPUSH@ parameter, or zero for an ordinary word. */
 } xdc_source_callee_binding;
 /* Validated named SSA definitions, materialized at their original node. */
 typedef struct xdc_source_value_binding {
@@ -144,6 +145,7 @@ typedef struct xdc_source_print_options {
     const void *data_context;
     bool data_slot_needs_access;
     size_t returned_tls; /* Proven address of a thread-local global, index plus one. */
+    const uint16_t *structure16_bytes; /* Sizes of the incoming real-mode stack parameters. */
 } xdc_source_print_options;
 
 /* Shared source lowering, after finalize/analyze. On failure no source escapes.

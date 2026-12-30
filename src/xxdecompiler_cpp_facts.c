@@ -291,6 +291,56 @@ cpp_class_use *cpp_use_named(cpp_lifter *l, const char *name)
         if (use->index == CPP_NONE && !strcmp(use->stated ? use->stated : use->name, name)) return use;
     return new_use(l, name);
 }
+/* The exception classes of the standard library that its headers declare: a
+ * destructor and what(), and nothing else a handler can use by its name. */
+static const struct {
+    const char *name, *header;
+    unsigned char itanium, microsoft; /* The size in pointers; 0: it depends on the version. */
+} standard_classes[] = {
+    {"std::exception", "exception", 1, 3},       {"std::bad_exception", "exception", 1, 3},   {"std::bad_alloc", "new", 1, 3},
+    {"std::bad_array_new_length", "new", 1, 3},  {"std::bad_cast", "typeinfo", 1, 3},         {"std::bad_typeid", "typeinfo", 1, 3},
+    {"std::logic_error", "stdexcept", 2, 0},     {"std::domain_error", "stdexcept", 2, 0},    {"std::invalid_argument", "stdexcept", 2, 0},
+    {"std::length_error", "stdexcept", 2, 0},    {"std::out_of_range", "stdexcept", 2, 0},    {"std::runtime_error", "stdexcept", 2, 0},
+    {"std::range_error", "stdexcept", 2, 0},     {"std::overflow_error", "stdexcept", 2, 0},  {"std::underflow_error", "stdexcept", 2, 0},
+};
+/* The class goes by its real name from now on, unless the text already says
+ * something of its contents that the header may not. A part of another class
+ * needs a known size. */
+bool cpp_use_standard(cpp_lifter *l, cpp_class_use *use, bool part)
+{
+    const char *const stated = use->stated ? use->stated : use->name;
+    if (use->header) return true;
+    if (use->exact || use->library || use->methods || use->fields || use == l->owner) return false;
+    for (size_t i = 0; use->slots && use->index != CPP_NONE && i < use->slot_count; ++i)
+        if (use->slots[i].used || use->slots[i].conflict) return false;
+    for (const cpp_name *n = l->f ? l->f->names : NULL; n; n = n->next)
+        if (!strcmp(n->text, "std")) return false;
+    for (size_t i = 0; i < sizeof(standard_classes) / sizeof(standard_classes[0]); ++i) {
+        if (strcmp(stated, standard_classes[i].name)) continue;
+        const unsigned words = l->p->itanium ? standard_classes[i].itanium : standard_classes[i].microsoft;
+        const uint64_t end = words ? words * l->pointer : use->size;
+        if (part && (!end || (use->size && use->size != end))) return false;
+        use->name = standard_classes[i].name;
+        use->last = use->name + 5;
+        use->scope = "std";
+        use->stated = NULL;
+        use->header = standard_classes[i].header;
+        use->exact = use->laid = true;
+        use->text = "";
+        /* What follows a part of this class in a derived one. */
+        use->align = l->pointer;
+        use->end = end;
+        use->unfit = !end || (use->size && use->size != end);
+        if (use->index == CPP_NONE) {
+            use->slot_count = l->p->itanium ? 3 : 2;
+            use->slots = cpp_new(l->arena, use->slot_count * sizeof(*use->slots));
+            if (!use->slots) return false;
+        }
+        for (size_t k = 0; k < use->slot_count; ++k) use->slots[k].name = NULL;
+        return true;
+    }
+    return false;
+}
 /* One whose name nobody states: key tells it from others. */
 cpp_class_use *cpp_use_neutral(cpp_lifter *l, const char *key, const char *note)
 {
@@ -556,6 +606,24 @@ static cpp_slot *describe_slot(cpp_lifter *l, cpp_class_use *use, size_t slot)
     if (s->name) return s;
     s->stated_count = CPP_NONE;
     s->result = cpp_scalar(l->f, "void");
+    if (use->header) {
+        /* The destructor, which has two places in the Itanium ABI, then what(). */
+        const size_t what = l->p->itanium ? 2 : 1;
+        s->destructor = slot == 0;
+        s->deleting = l->p->itanium && slot == 1;
+        s->is_const = s->stated = s->used = s->declared = slot == what;
+        if (slot == what) {
+            s->stated_count = 0;
+            cpp_type *character = cpp_new(l->arena, sizeof(*character));
+            const cpp_type *const plain = cpp_scalar(l->f, "char");
+            if (!character || !plain) return NULL;
+            *character = *plain;
+            character->is_const = true;
+            s->result = cpp_pointer_to(l->f, character);
+        }
+        s->name = slot < what ? "~" : slot == what ? "what" : cpp_text(l->arena, "slot_%u", (unsigned)slot);
+        return s->result ? s : NULL;
+    }
     if (use->index == CPP_NONE) {
         s->name = cpp_text(l->arena, "slot_%u", (unsigned)slot);
         return s;
@@ -596,7 +664,7 @@ cpp_slot *cpp_slot_of(cpp_lifter *l, cpp_class_use *use, size_t slot)
 {
     if (slot >= use->slot_count) return NULL;
     if (use->index != CPP_NONE)
-        for (size_t base; (base = cpp_primary_base(l, use->index)) != CPP_NONE && cpp_slot_count(l, base) > slot;)
+        for (size_t base; !use->header && (base = cpp_primary_base(l, use->index)) != CPP_NONE && cpp_slot_count(l, base) > slot;)
             if ((use = cpp_use_class(l, base)) == NULL) return NULL;
     cpp_slot *s = describe_slot(l, use, slot);
     if (!s || !s->stated || use->index == CPP_NONE) return s;
@@ -829,7 +897,7 @@ cpp_field *cpp_field_at(cpp_lifter *l, cpp_class_use *use, int64_t offset, const
     }
     if (!type || !type->size || type->size > 8 || offset < 0 || offset > 0xfffff || offset % type->size || (type->kind != CPP_INTEGER && type->kind != CPP_BOOL && type->kind != CPP_REAL && type->kind != CPP_POINTER))
         return NULL;
-    if ((use = field_owner(l, use, &offset, type->size)) == NULL || (use->size && (uint64_t)offset + type->size > use->size)) return NULL;
+    if ((use = field_owner(l, use, &offset, type->size)) == NULL || use->header || (use->size && (uint64_t)offset + type->size > use->size)) return NULL;
     *owner = use;
     for (at = &use->fields; *at; at = &(*at)->next) {
         f = *at;

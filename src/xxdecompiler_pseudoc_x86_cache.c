@@ -24,7 +24,7 @@ void xxdecompiler_code_cache_ends(xxdecompiler_code_cache *c, const uint64_t *en
 #define DECODED_BITS 13u /* Places at first, */
 #define DECODED_MOST 18u /* and at most (70 MB). */
 #define ROOMS 6u
-#define ROOM_SPAN 69632u /* What the largest scan asks for (xxdecompiler_pseudoc_x86_callee.c). */
+#define ROOM_SPAN 73728u /* What the largest scan asks for (xxdecompiler_pseudoc_x86_callee.c). */
 
 typedef struct decoded {
     uint64_t address, segment;

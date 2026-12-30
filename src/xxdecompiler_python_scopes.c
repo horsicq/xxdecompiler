@@ -18,13 +18,14 @@
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_module314.h"
 #include "xxdecompiler_python_k91.h"
+#include <stdlib.h>
 #include <string.h>
 typedef struct name_order
 {
     py_source *s;
     py_code *c;
     uint8_t *seen, *locals, *constants;
-    uint32_t next, next_local, next_constant;
+    uint32_t next, next_local, next_constant, last_set, static_slot;
     uint32_t legacy_limit;
     bool check_constants, dead, atomic_constant, legacy, map_keys, generated;
     bool legacy_prefix;
@@ -39,6 +40,7 @@ typedef struct name_order
     const uint8_t *late_tuples;
     uint32_t late_next;
 } name_order;
+enum { CONSTANT_GENERATED = 1, CONSTANT_FOLDED = 2 };
 static bool pool_entry(py_source *s, xxbyte_python_object object)
 {
     xxbyte_python_object_desc d;
@@ -50,7 +52,7 @@ static bool constant_claim(name_order *o, uint32_t slot)
 {
     if (o->pool)
     {
-        o->constants[slot] = 1; o->next_constant = slot + 1;
+        o->constants[slot] = CONSTANT_GENERATED; o->next_constant = slot + 1;
         return true;
     }
     for (uint32_t j = o->next_constant; j < slot; j++)
@@ -59,13 +61,13 @@ static bool constant_claim(name_order *o, uint32_t slot)
         if (!o->s->work) return false;
         --o->s->work;
         if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_CONSTS], j, &prior) != XXBYTE_STATUS_OK) return false;
-        if (!o->constants[j] && pool_entry(o->s, prior))
+        if (o->constants[j] != CONSTANT_GENERATED && pool_entry(o->s, prior))
         {
             o->c->table_failure = 1; o->c->table_expected = j; o->c->table_actual = slot;
             return false;
         }
     }
-    o->constants[slot] = 1;
+    o->constants[slot] = CONSTANT_GENERATED;
     o->next_constant = slot + 1;
     return true;
 }
@@ -169,26 +171,8 @@ static bool constant(name_order *o, xxbyte_python_object object, unsigned depth)
 static bool ordered(name_order *o, uint32_t slot)
 {
     if (!py_k68_pool_record(o->pool, slot, false)) return false;
-    if (o->pool)
-    {
-        o->constants[slot] = 1; o->next_constant = slot + 1; o->generated = true;
-        return true;
-    }
-    if (o->constants[slot]) return true;
-    for (uint32_t j = o->next_constant; j < slot; j++)
-    {
-        xxbyte_python_object prior;
-        if (!o->s->work) return false;
-        --o->s->work;
-        if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_CONSTS], j, &prior) != XXBYTE_STATUS_OK) return false;
-        if (!o->constants[j] && pool_entry(o->s, prior))
-        {
-            o->c->table_failure = 1; o->c->table_expected = j; o->c->table_actual = slot;
-            return false;
-        }
-    }
-    o->constants[slot] = 1;
-    o->next_constant = slot + 1;
+    if (!o->pool && o->constants[slot] == CONSTANT_GENERATED) return true;
+    if (!constant_claim(o, slot)) return false;
     o->generated = true;
     return true;
 }
@@ -205,6 +189,29 @@ static bool generated(name_order *o, xxbyte_python_object object)
         return true;
     }
     return ordered(o, slot);
+}
+static bool folded_slot(name_order *o, xxbyte_python_object object, bool set)
+{
+    uint32_t slot = py314_pool_find(o->s, o->c, object);
+    if (slot == UINT32_MAX - 1) return false;
+    if (slot != UINT32_MAX && slot != o->static_slot)
+    {
+        if (!o->pool && !o->constants[slot])
+        {
+            /* Equal members can collapse to one key even when their folded
+             * constants differ (e.g. 0.0 and -0.0). A new fold before a
+             * previously emitted set cannot be recovered by repeating its
+             * surviving member. */
+            if (slot < o->last_set) return false;
+            if (set) o->last_set = slot;
+        }
+        if (!py_k68_pool_record(o->pool, slot, true)) return false;
+        /* A folded result is seen for table coverage, but cannot fill a
+         * gap in code-generation order. A later generated use of the
+         * same key still has to claim the slot in that order. */
+        if (!o->constants[slot]) o->constants[slot] = CONSTANT_FOLDED;
+    }
+    return true;
 }
 /* 3.14: a printed literal. The flow-graph optimizer folds constant tuples,
  * sets and negations after code generation: their parts are generated in
@@ -252,14 +259,158 @@ static bool literal(name_order *o, xxbyte_python_object object, unsigned depth)
         folded = true;
     }
     else return generated(o, object);
-    uint32_t slot = py314_pool_find(o->s, o->c, object);
+    return folded_slot(o, object, d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET);
+}
+/* Marshal discards the display order. CPython 3.14 allocates operands
+ * during code generation and appends folded values (negations and
+ * tuples) later. Both sequences must retain their first-use order,
+ * even when a member survives in just one of them. */
+typedef struct set_use314
+{
+    struct set_use314 *next;
+    uint32_t slot;
+    bool folded;
+} set_use314;
+typedef struct set_member314
+{
+    py_expr *item;
+    set_use314 *uses;
+    size_t index;
+    bool leading;
+} set_member314;
+
+static bool record_set_use314(name_order *o, set_member314 *member, uint32_t slot, bool folded)
+{
     if (slot == UINT32_MAX - 1) return false;
-    if (slot != UINT32_MAX)
-    {
-        if (!py_k68_pool_record(o->pool, slot, true)) return false;
-        o->constants[slot] = 1;
-    }
+    if (slot == UINT32_MAX || o->constants[slot]) return true;
+    set_use314 *use = xdc_arena_alloc(&o->s->arena, sizeof(*use));
+    if (!use) return false;
+    use->next = member->uses;
+    use->slot = slot;
+    use->folded = folded;
+    member->uses = use;
     return true;
+}
+
+/* Prepend uses in reverse traversal order so a tuple follows its parts. */
+static bool member_slots314(name_order *o, set_member314 *member, xxbyte_python_object object, unsigned depth)
+{
+    xxbyte_python_object_desc d;
+    if (depth > 64 || !o->s->work || xxbyte_python_object_info(o->s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+    --o->s->work;
+    uint32_t slot = py314_pool_find(o->s, o->c, object);
+    bool tuple = d.kind == XXBYTE_PYTHON_OBJECT_TUPLE;
+    bool negative = !tuple && py314_negative(o->s, object);
+    if (slot != o->static_slot && !record_set_use314(o, member, slot, tuple || negative)) return false;
+    if (tuple)
+    {
+        for (uint32_t i = d.count; i; --i)
+        {
+            xxbyte_python_object child;
+            if (xxbyte_python_object_child(o->s->file, object, i - 1, &child) != XXBYTE_STATUS_OK
+                || !member_slots314(o, member, child, depth + 1)) return false;
+        }
+        return true;
+    }
+    if (negative)
+    {
+        slot = py314_negation_operand(o->s, o->c, object);
+        if (!record_set_use314(o, member, slot, false)) return false;
+    }
+    member->leading = slot == 0;
+    return true;
+}
+
+static int use_order314(const void *a, const void *b)
+{
+    const set_use314 *x = *(set_use314 *const *)a, *y = *(set_use314 *const *)b;
+    return (x->slot > y->slot) - (x->slot < y->slot);
+}
+
+static int member_order314(const void *a, const void *b)
+{
+    const set_member314 *x = a, *y = b;
+    uint32_t i = x->uses ? x->uses->slot : UINT32_MAX;
+    uint32_t j = y->uses ? y->uses->slot : UINT32_MAX;
+    if (i != j) return i < j ? -1 : 1;
+    return (x->index > y->index) - (x->index < y->index);
+}
+
+static bool set_display314(name_order *o, py_expr *e, unsigned depth)
+{
+    if (!o->check_constants || o->dead) return true;
+    size_t n = 0;
+    while (n < e->count && e->items[n]->kind == PE_CONST && (e->items[n]->flags & 0x800)) ++n;
+    if (!n || n > PY_MAX_OPS) return false;
+    set_member314 *members = xdc_arena_alloc(&o->s->arena, n * sizeof(*members));
+    if (!members) return false;
+    size_t count = 0;
+    for (size_t i = 0; i < n; ++i)
+    {
+        members[i].item = e->items[i];
+        members[i].index = i;
+        members[i].uses = NULL;
+        /* Empty tuples fold without generating a scalar operand. */
+        members[i].leading = true;
+        if (!member_slots314(o, members + i, e->items[i]->object, depth + 1)) return false;
+        for (set_use314 *u = members[i].uses; u; u = u->next) ++count;
+    }
+    if (count)
+    {
+        /* Assign consecutive ranks per sequence, sharing a rank for
+         * repeated uses. Sorting members is only a fast path for flat sets. */
+        set_use314 **uses = xdc_arena_alloc(&o->s->arena, count * sizeof(*uses));
+        if (!uses) return false;
+        size_t k = 0;
+        for (size_t i = 0; i < n; ++i)
+            for (set_use314 *u = members[i].uses; u; u = u->next) uses[k++] = u;
+        qsort(uses, count, sizeof(*uses), use_order314);
+        uint32_t rank[2] = {0, 0}, last = UINT32_MAX;
+        for (size_t i = 0; i < count; ++i)
+        {
+            set_use314 *u = uses[i];
+            if (last != u->slot) ++rank[u->folded];
+            last = u->slot;
+            u->slot = rank[u->folded];
+        }
+        qsort(members, n, sizeof(*members), member_order314);
+    }
+    /* A member can go next if it consumes a prefix of each remaining
+     * sequence. Earlier ranks have already been generated and are free
+     * to reuse. Commit the order only after the normal literal walk. */
+    uint32_t seen[2] = {0, 0};
+    for (size_t i = 0; i < n; ++i)
+    {
+        size_t j = i;
+        for (; j < n; ++j)
+        {
+            if (!o->s->work) return false;
+            --o->s->work;
+            if (!o->generated && !members[j].leading) continue;
+            uint32_t trial[2] = {seen[0], seen[1]};
+            set_use314 *u = members[j].uses;
+            for (; u; u = u->next)
+            {
+                if (!o->s->work) return false;
+                --o->s->work;
+                if (u->slot > trial[u->folded] + 1) break;
+                if (u->slot > trial[u->folded]) ++trial[u->folded];
+            }
+            if (u) continue;
+            seen[0] = trial[0];
+            seen[1] = trial[1];
+            break;
+        }
+        if (j == n || !literal(o, members[j].item->object, depth + 1)) return false;
+        if (j != i)
+        {
+            set_member314 next = members[j];
+            memmove(members + i + 1, members + i, (j - i) * sizeof(*members));
+            members[i] = next;
+        }
+    }
+    for (size_t i = 0; i < n; ++i) e->items[i] = members[i].item;
+    return folded_slot(o, e->object, true);
 }
 /* 3.14: a with statement's exit call loads None (also the await after
  * __aenter__); the code generator allocates it where the exit is emitted. */
@@ -516,7 +667,11 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
     if (o->check_constants && (e->kind == PE_LIST || e->kind == PE_SET || e->kind == PE_TUPLE) && (e->flags & 0x400)) return false;
     if ((e->kind == PE_LIST || e->kind == PE_SET || e->kind == PE_TUPLE) && e->object && !expanded_call_tuple(e))
     {
-        if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && e->kind != PE_SET)
+        if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && e->kind == PE_SET)
+        {
+            if (!set_display314(o, e, depth)) return false;
+        }
+        else if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
         {
             /* The 3.14 folder retains any display members used by later
              * expressions. Generate those members before marking the late
@@ -1239,6 +1394,7 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
     order.legacy = legacy;
     c->table_failure = 0;
     order.c = c;
+    order.static_slot = UINT32_MAX;
     order.late_tuples = c->late_tuples;
     if (c->late_tuples)
     {
@@ -1263,8 +1419,35 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
     memset(order.locals, 0, (size_t)c->view.metadata.fast_count + 1);
     memset(order.locals, 1, parameters);
     order.next_local = parameters;
+    /* The compiler generates __static_attributes__ at the end of a class
+     * body. If the suite also uses that tuple (often empty), its first
+     * LOAD_CONST does not prove when the compiler allocated the slot. */
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && c->class_body && c->static_attributes)
+    {
+        order.static_slot = py314_pool_find(s, c, c->static_attributes);
+        if (order.static_slot == UINT32_MAX - 1) return false;
+    }
+    bool static_seen = false;
     for (size_t i = 0; i < c->norm.count; i++)
-        if (c->norm.ops[i].flags & PY_JUMP) order.check_constants = true;
+    {
+        const py_op *op = c->norm.ops + i;
+        if (op->flags & PY_JUMP) order.check_constants = true;
+        if (order.static_slot != UINT32_MAX && op->id == XXBYTE_PYTHON_ID_LOAD_CONST && op->arg == order.static_slot)
+        {
+            if (static_seen) order.check_constants = true;
+            static_seen = true;
+        }
+    }
+    if (!order.check_constants && c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && c->class_body)
+        for (uint32_t i = 0; i < c->view.metadata.const_count && !order.check_constants; ++i)
+        {
+            xxbyte_python_object object;
+            xxbyte_python_object_desc d;
+            if (!s->work || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], i, &object) != XXBYTE_STATUS_OK
+                || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK) return false;
+            --s->work;
+            order.check_constants = d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET;
+        }
     if (order.check_constants)
     {
         order.constants = (uint8_t *)xdc_arena_alloc(&s->arena, (size_t)c->view.metadata.const_count + 1);

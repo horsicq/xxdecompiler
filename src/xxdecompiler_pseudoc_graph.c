@@ -807,8 +807,8 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_STACK_ADDRESS: return count == 0 && w > 0;
         case XDC_IR_RETURN_ADDRESS: return !count && (w == 32 || w == 64) && n->type.kind == XDC_IR_INTEGER;
         case XDC_IR_SEGMENT_BASE:
-            /* In real mode only the variadic argument area has a 16-bit base. */
-            return count == 0 && (((w == 64 || w == 32) && n->immediate < 6) || (w == 16 && n->immediate == XDC_VARIADIC_AREA));
+            return count == 0 && (((w == 64 || w == 32) && n->immediate < 6) ||
+                                  (w == 16 && (n->immediate == XDC_VARIADIC_AREA || n->immediate == XDC_SEGMENT_DS16)));
         case XDC_IR_MEMORY_ENTRY:
         case XDC_IR_FP_STATE_ENTRY: return count == 0 && n->type.kind == XDC_IR_MEMORY;
         case XDC_IR_PHI:

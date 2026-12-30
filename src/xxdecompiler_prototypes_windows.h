@@ -1114,7 +1114,7 @@ static const char *const windows_functions[] = {
     "__conio_common_vcwscanf ci:Qppp", "__daylight cp:", "__dllonexit cp:ppp", "__doserrno cp:", "__dstbias cp:", "__fpe_flt_rounds ci:", "__fpecode cp:", "__getmainargs ci:pppip",
     "__iob_func cp:", "__isascii ci:i", "__iscsym ci:i", "__iscsymf ci:i", "__iswcsym ci:H", "__iswcsymf ci:H", "__p___argc cp:", "__p___argv cp:", "__p___wargv cp:",
     "__p__acmdln cp:", "__p__commode cp:", "__p__environ cp:", "__p__fmode cp:", "__p__iob cp:", "__p__pgmptr cp:", "__p__wcmdln cp:", "__p__wenviron cp:", "__p__wpgmptr cp:",
-    "__pctype_func cp:", "__pwctype_func cp:", "__pxcptinfoptrs cp:", "__report_gsfailure c!:z", "__set_app_type cv:i", "__setusermatherr cv:p", "__stdio_common_vfprintf ci:Qpppp",
+    "__pctype_func cp:", "__pwctype_func cp:", "__pxcptinfoptrs cp:", "__report_gsfailure c!:z", "__security_check_cookie cv:p", "__set_app_type cv:i", "__setusermatherr cv:p", "__stdio_common_vfprintf ci:Qpppp",
     "__stdio_common_vfprintf_p ci:Qpppp", "__stdio_common_vfprintf_s ci:Qpppp", "__stdio_common_vfscanf ci:Qpppp", "__stdio_common_vfwprintf ci:Qpppp",
     "__stdio_common_vfwprintf_p ci:Qpppp", "__stdio_common_vfwprintf_s ci:Qpppp", "__stdio_common_vfwscanf ci:Qpppp", "__stdio_common_vsnprintf_s ci:Qpzzppp",
     "__stdio_common_vsnwprintf_s ci:Qpzzppp", "__stdio_common_vsprintf ci:Qpzppp", "__stdio_common_vsprintf_p ci:Qpzppp", "__stdio_common_vsprintf_s ci:Qpzppp",

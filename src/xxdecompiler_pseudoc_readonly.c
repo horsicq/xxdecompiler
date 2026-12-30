@@ -53,9 +53,15 @@ bool xdc_readonly_x87(const xdc_ir_graph *g, xdc_ir_id id, const xxdecompiler_ps
 }
 bool xdc_readonly_apply(xdc_ir_graph *g, const xxdecompiler_pseudoc_readonly *regions, size_t count, unsigned bits, size_t work_limit, const char **error)
 {
+    return xdc_readonly_apply_slots(g, regions, count, bits, work_limit, NULL, NULL, error);
+}
+bool xdc_readonly_apply_slots(xdc_ir_graph *g, const xxdecompiler_pseudoc_readonly *regions, size_t count, unsigned bits, size_t work_limit,
+                              xdc_function_slot slot, const void *context, const char **error)
+{
     if (!xdc_readonly_validate(regions, count, bits, error)) return false;
     if (!g || !g->finalized || g->error) return ro_error(error, "immutable folding requires analyzed SSA");
-    if (!count) return true;
+    if (bits != 64) slot = NULL;
+    if (!count && !slot) return true;
     if (!work_limit) work_limit = 10000000;
     uint64_t mask = xdc_pc_width_mask(bits);
     bool changed = true;
@@ -77,12 +83,19 @@ bool xdc_readonly_apply(xdc_ir_graph *g, const xxdecompiler_pseudoc_readonly *re
             bool complete = true;
             for (unsigned b = 0; b < bytes; b++) {
                 uint8_t byte = 0;
-                bool found = byte_region(regions, count, (at + b) & mask, &byte);
-                if (n->op == XDC_IR_STORE && found) return ro_error(error, "write overlaps immutable region");
+                const uint64_t pos = (at + b) & mask;
+                bool found = byte_region(regions, count, pos, &byte);
+                if (n->op == XDC_IR_STORE) {
+                    /* Check the first touched slot and each one crossed. */
+                    if (!found && slot && (!b || !(pos & 7))) found = slot(context, pos & ~UINT64_C(7), &value);
+                    if (found) return ro_error(error, "write overlaps immutable region");
+                    continue;
+                }
                 complete &= found;
-                if (n->op == XDC_IR_LOAD) value |= (uint64_t)byte << ((g->big_endian ? bytes - 1 - b : b) * 8);
+                value |= (uint64_t)byte << ((g->big_endian ? bytes - 1 - b : b) * 8);
             }
-            if (n->op != XDC_IR_LOAD || !complete || bytes - 1 > mask - at || (n->effects & XDC_IR_EFFECT_VOLATILE)) continue;
+            if (n->op != XDC_IR_LOAD || bytes - 1 > mask - at || (n->effects & XDC_IR_EFFECT_VOLATILE)) continue;
+            if (!complete && (!slot || bytes != 8 || (at & 7) || !slot(context, at, &value))) continue;
             free(n->inputs);
             n->inputs = NULL;
             n->input_count = 0;

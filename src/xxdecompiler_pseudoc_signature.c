@@ -1170,6 +1170,61 @@ static bool result_alone(signature_context *p)
     }
     return true;
 }
+/* C: a call whose result nothing in the body works from is the call's own
+ * result, not a demand of this function's return (a void body whose last
+ * call leaves its result in the return register, FILL(buf, n)). A value the
+ * body computes from the call's result (a non-view definition, a branch or
+ * store reading it) makes the call a demand: return strlen(s), strlen(s)+1.
+ * The call's own value is live (as its effect seed) but no other node reads
+ * it except as a register-half insert (a declared high half of a narrow
+ * call result). */
+static bool call_value_unread(const xdc_ir_graph *g, xdc_ir_id call, xdc_ir_id value, unsigned depth)
+{
+    if (depth > 24 || call >= g->node_count || value >= g->node_count) return false;
+    for (size_t i = 0; i < g->node_count; i++) {
+        const xdc_ir_node *q = g->nodes + i;
+        if (i == call || i == value) continue;
+        if (q->block == XDC_IR_NONE || q->block >= g->block_count || !g->blocks[q->block].reachable) continue;
+        if (q->op == XDC_IR_MEMORY_CLOBBER || q->op == XDC_IR_FP_STATE_CLOBBER || q->op == XDC_IR_FP_STATE_AFTER || q->op == XDC_IR_UNDEFINED) continue;
+        if ((q->op == XDC_IR_ZEXT || q->op == XDC_IR_SEXT || q->op == XDC_IR_TRUNC) && q->effects) continue;
+        bool reads_call = false, reads_value = false;
+        for (size_t a = 0; a < q->input_count; a++) {
+            xdc_ir_id in = xdc_ir_resolve(g, q->inputs[a]);
+            if (in == call) reads_call = true;
+            if (in == value) reads_value = true;
+        }
+        if (!reads_call && !reads_value) continue;
+        if (q->op == XDC_IR_INSERT && q->input_count == 2) {
+            /* A register-half insert is the declared half of the result (or
+             * of a narrow call value): the old half stays, the new word is
+             * the call's own value. Neither consumes the result. */
+            continue;
+        }
+        if (q->op == XDC_IR_COPY || q->op == XDC_IR_TRUNC || q->op == XDC_IR_ZEXT || q->op == XDC_IR_SEXT || q->op == XDC_IR_PHI) {
+            if (reads_value || reads_call)
+                if (!call_value_unread(g, call, (xdc_ir_id)i, depth + 1)) return false;
+            continue;
+        }
+        /* Any other value-producing node (or a store/branch) that reads the
+         * call's result makes it a demand: a value the body worked from. */
+        return false;
+    }
+    return true;
+}
+static bool call_result_unread(const xdc_ir_graph *g, xdc_ir_id call)
+{
+    if (call >= g->node_count || g->nodes[call].op != XDC_IR_CALL) return false;
+    /* A call whose own value is returned by an exit (return strlen(s)) is a
+     * demand of the body: only a call whose value no exit names is left
+     * behind by the epilogue. */
+    for (size_t b = 0; b < g->block_count; b++) {
+        const xdc_ir_block *block = g->blocks + b;
+        if (!block->reachable || block->terminator != XDC_IR_RETURN) continue;
+        for (unsigned r = 0; r < 16; r++)
+            if (xdc_ir_resolve(g, block->output[r]) == call) return false;
+    }
+    return call_value_unread(g, call, call, 0);
+}
 /* A demand model recovers an ABI result only where the function's own code
  * puts a value in the result register FOR the return. Where every definition
  * that can reach the result register at a return is already accounted for by
@@ -1181,7 +1236,7 @@ static bool result_alone(signature_context *p)
  * value, and the result stands. Mixed paths keep the result.
  * This never applies to a declared result or to a separately proved floating
  * one, and an allocation failure keeps the result rather than withdrawing it. */
-static bool result_undemanded(const xdc_ir_graph *g, const xdc_signature_contract *c, xdc_memory *memory)
+static bool result_undemanded(const xdc_ir_graph *g, const xdc_signature_contract *c, xdc_memory *memory, bool call_temporaries)
 {
     result_uses u;
     unsigned char *reach = NULL;
@@ -1205,7 +1260,7 @@ static bool result_undemanded(const xdc_ir_graph *g, const xdc_signature_contrac
     /* Reaching definitions: down through the carry/view structure only. */
     while (head < tail) {
         const xdc_ir_node *q = g->nodes + queue[head++];
-        if (!result_view(q->op)) continue;
+        if (!result_view(q->op) && q->op != XDC_IR_INSERT) continue;
         for (size_t a = 0; a < q->input_count; a++) {
             xdc_ir_id in = xdc_ir_resolve(g, q->inputs[a]);
             if (in < g->node_count && !reach[in]) {
@@ -1216,15 +1271,26 @@ static bool result_undemanded(const xdc_ir_graph *g, const xdc_signature_contrac
     }
     for (size_t i = 0; i < g->node_count; i++) {
         if (!reach[i] || result_view(g->nodes[i].op)) continue;
+        if (call_temporaries && g->nodes[i].op == XDC_IR_INSERT && g->nodes[i].input_count == 2) {
+            const xdc_ir_id hi = xdc_ir_resolve(g, g->nodes[i].inputs[0]), lo = xdc_ir_resolve(g, g->nodes[i].inputs[1]);
+            if (hi < g->node_count && g->nodes[hi].op == XDC_IR_UNDEFINED && lo < g->node_count && g->nodes[lo].op == XDC_IR_CALL) continue;
+        }
         /* An incoming register value is not a definition this function made.
          * Whether the result register still holding one is a result is decided
          * by result_type's own rules (untouched storage, an incoming register
          * carried through), which this test never overrides. */
         if (g->nodes[i].op == XDC_IR_UNDEFINED || g->nodes[i].op == XDC_IR_PARAMETER) {
+            /* A declared high half above a narrow call result is the call's
+             * own register, not a new definition; an ordinary undefined
+             * (entry-state) value is no result the body materialized. */
+            if (call_temporaries && g->nodes[i].op == XDC_IR_UNDEFINED &&
+                (g->nodes[i].immediate == XDC_X64_DECLARED_HALF || g->nodes[i].immediate == 0)) continue;
             defs = 0;
             break;
         }
         defs++;
+        if (call_temporaries && g->nodes[i].op == XDC_IR_CALL && !result_kept_aside(g, &u, (xdc_ir_id)i) && !result_initializes_object(g, &u, (xdc_ir_id)i) &&
+            call_result_unread(g, (xdc_ir_id)i)) { accounted++; continue; }
         if (result_accounted(g, &u, (xdc_ir_id)i) && !result_kept_aside(g, &u, (xdc_ir_id)i) && !result_initializes_object(g, &u, (xdc_ir_id)i) &&
             !(c->stored_result && result_used_by_store(g, &u, (xdc_ir_id)i, memory))) accounted++;
     }
@@ -1341,7 +1407,8 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
      * and never of one the caller asked to have inferred. See
      * result_undemanded. */
     if (ok && chosen && !c->settled && result->return_type.bits &&
-        ((!c->keep_result && !p.alone && result_undemanded(g, c, &p.memory)) ||
+        ((!c->keep_result && !p.alone && result_undemanded(g, c, &p.memory, false)) ||
+         (c->call_result_temporary && result_undemanded(g, c, &p.memory, true)) ||
          (c->transfer_temporaries && transfer_temporary(&p, result->return_type.bits))))
         result->return_type = integer(0);
     for (size_t b = 0; ok && b < g->block_count; b++)

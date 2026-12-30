@@ -90,6 +90,9 @@ bool xxdecompiler_prototype_describe(const xxdecompiler_prototype *prototype, co
  * calls the code makes directly). Windows x86-32/x64 and Linux SysV x64. */
 typedef bool (*xxdecompiler_prototype_lookup)(void *user, uint64_t address, xxdecompiler_prototype *known);
 bool xxdecompiler_prototype_of_wrapper(const xxdecompiler_source_function *image, uint64_t address, xxdecompiler_prototype_lookup lookup, void *user, xxdecompiler_prototype *found);
+/* Does a Windows x64 definition of vfprintf forward its stream, format
+ * and va_list to __stdio_common_vfprintf? */
+bool xxdecompiler_prototype_body_is_vfprintf(const xxdecompiler_source_function *image, uint64_t address, xxdecompiler_prototype_lookup lookup, void *user);
 /* Canonical direct call targets for the shared RISC lifter, including
  * instruction pairs and local entries. The collector accepts up to 64. */
 bool xxdecompiler_prototype_risc_targets(const xxdecompiler_source_function *function, uint64_t targets[64], size_t *count);

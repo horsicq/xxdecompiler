@@ -383,13 +383,27 @@ static void add_resume(xxdecompiler_eh_handler *h, uint64_t address, bool *all)
 }
 /* The funclet returns the address in EAX, RAX or X0. The constant is looked
  * for on the straight line that ends in the return: compilers put it there. */
-static bool funclet_resumes(xxdecompiler_eh_handler *h, const xxdecompiler_eh_code *code)
+static bool funclet_resumes(xxdecompiler_eh_handler *h, const xxdecompiler_eh_code *code, const xxdecompiler_eh_function *eh)
 {
     walker w;
     bool memory = true, all = true;
     if (h->address < code->address || h->address - code->address >= code->size) return true;
     if (!open_walker(&w, code, h->address)) return false;
     (void)add_work(&w, h->address, 1, &memory);
+    /* A nested catch can resume inside this funclet. The normal path
+     * skips those blocks, each of which can return a different address. */
+    if (!code->arm && code->mode == 64 && h->end > h->address) {
+        for (size_t i = 0; i < eh->handler_count; ++i) {
+            const xxdecompiler_eh_handler *inner = eh->handlers + i;
+            if (!inner->funclet || inner->kind != XXDECOMPILER_EH_CATCH || inner->group == h->group) continue;
+            for (unsigned j = 0; j < inner->resume_count; ++j) {
+                const uint64_t entry = inner->resume[j];
+                if (entry <= h->address || entry >= h->end) continue;
+                if (entry < w.base || entry - w.base >= w.size) all = false;
+                else (void)add_work(&w, entry, 1, &memory);
+            }
+        }
+    }
     while (memory && w.work_count) {
         uint64_t at = w.work[--w.work_count], value = 0, page = 0;
         bool known = false;
@@ -670,8 +684,53 @@ static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code 
     return memory;
 }
 
+/* A compiler may put continuation addresses in the table or compute
+ * them in the catch code. In the latter case the enclosing catch might
+ * already have been read when a new entry into it becomes known. */
+static bool complete_funclets(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code *code)
+{
+    enum { FROM_TABLE, PENDING, VISITED };
+    unsigned char *state = calloc(eh->handler_count, 1);
+    if (!state) return false;
+    for (size_t i = 0; i < eh->handler_count; ++i) {
+        xxdecompiler_eh_handler *h = eh->handlers + i;
+        if (!h->funclet || h->kind != XXDECOMPILER_EH_CATCH) continue;
+        if (h->resume_count) h->resume_complete = true;
+        else state[i] = PENDING;
+    }
+    bool again;
+    do {
+        again = false;
+        for (size_t i = 0; i < eh->handler_count; ++i) {
+            if (state[i] != PENDING) continue;
+            xxdecompiler_eh_handler *h = eh->handlers + i;
+            const unsigned before = h->resume_count;
+            if (!funclet_resumes(h, code, eh)) {
+                free(state);
+                return false;
+            }
+            state[i] = VISITED;
+            if (h->resume_count == before) continue;
+            for (size_t j = 0; j < eh->handler_count; ++j) {
+                const xxdecompiler_eh_handler *outer = eh->handlers + j;
+                if (state[j] != VISITED || outer->group == h->group) continue;
+                for (unsigned k = 0; k < h->resume_count; ++k)
+                    if (h->resume[k] > outer->address && h->resume[k] < outer->end) {
+                        state[j] = PENDING;
+                        again = true;
+                        break;
+                    }
+            }
+        }
+    } while (again);
+    free(state);
+    return true;
+}
+
 bool xxdecompiler_eh_complete(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code *code)
 {
+    const bool nested = !eh->itanium && !code->arm && code->mode == 64 && eh->handler_count > 1;
+    if (nested && !complete_funclets(eh, code)) return false;
     for (size_t i = 0; i < eh->handler_count; i++) {
         xxdecompiler_eh_handler *h = eh->handlers + i;
         if (h->kind != XXDECOMPILER_EH_CATCH) {
@@ -680,8 +739,10 @@ bool xxdecompiler_eh_complete(xxdecompiler_eh_function *eh, const xxdecompiler_e
         }
         if (h->funclet) {
             h->body = h->address;
-            if (h->resume_count) h->resume_complete = true; /* The table's own words. */
-            else if (!funclet_resumes(h, code)) return false;
+            if (!nested) {
+                if (h->resume_count) h->resume_complete = true;
+                else if (!funclet_resumes(h, code, eh)) return false;
+            }
         } else if (!h->type_known && !h->type_address && only_terminates(code, h->address)) h->kind = XXDECOMPILER_EH_TERMINATE;
         else {
             bool first = true;

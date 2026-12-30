@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "xxdecompiler_pseudoc_x86_cache.h"
+#include <xxdecompiler/xxdecompiler_source.h>
 
 /* Caller-side System V AMD64 prototype recovery for a direct callee whose
  * declaration is unavailable. This is an explicit opt-in presentation model:
@@ -64,7 +65,7 @@ bool xdc_x64_call_site_registers(const uint8_t *code, const uint8_t *code_valid,
  * both fail rather than choosing. */
 bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                   size_t call_return_count, uint64_t target, unsigned caller_return_bits, bool caller_return_float,
-                                  const unsigned caller_parameter_bits[16], bool microsoft, const uint64_t *dest_overrides, size_t dest_override_count,
+                                  const unsigned caller_parameter_bits[16], bool microsoft, const xxdecompiler_source_dest_override *dest_overrides, size_t dest_override_count,
                                   xdc_x64_call_prototype *out, const char **error, xdc_x86_cache *cache);
 /* x86-32 (cdecl) counterparts: 32-bit decoding; stack-slot arguments. */
 typedef struct xdc_x86_call_prototype {

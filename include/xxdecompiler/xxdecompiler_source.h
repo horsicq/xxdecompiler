@@ -82,6 +82,9 @@ typedef struct xxdecompiler_source_parameter {
     bool unread; /* x86 callees: the body never looks at it, so a call that leaves the register undefined passes any value. */
     bool variadic_only; /* Windows on x64 callees: only a variadic body looks at it, past what it names. A register
                          * that a call destroyed before is no argument there: it is passed as 0. */
+    uint16_t structure16_bytes; /* Real-mode callees only. A stack parameter may stand for
+                                   this many bytes passed by value by SPUSH@. Later stack indices
+                                   count the copy as one parameter. Zero for ordinary words. */
 } xxdecompiler_source_parameter;
 enum {
     XXDECOMPILER_SOURCE_MEMORY_READ = 1u,
@@ -139,7 +142,8 @@ typedef struct xxdecompiler_source_callee {
                                    * stack check, which changes nothing. 15 is __dtol3,
                                    * XMM0 converted to signed EDX:EAX.
                                    * Windows x64: 1 __umodti3, two unsigned 128-bit arguments
-                                   * by reference, result in XMM0. 2 setjmp with an implicit frame.
+                                   * by reference, result in XMM0. 2 setjmp with an implicit frame,
+                                   * 5 __security_check_cookie, which leaves only the flags.
                                    * 32-bit ARM: 1 __aeabi_idiv(mod), 2 __aeabi_uidiv(mod),
                                    * 3 __aeabi_ldivmod, 4 __aeabi_uldivmod, 5 __aeabi_lasr,
                                    * 6 __aeabi_llsr, 7 __aeabi_llsl, 8 __aeabi_d2ulz. */
@@ -436,7 +440,7 @@ typedef struct xxdecompiler_source_function {
     const xxdecompiler_source_indirect_call *indirect_calls;
     size_t indirect_call_count;
     const xxdecompiler_source_dest_override *dest_overrides;
-    size_t dest_override_count; /* At most 64; every address must decode. */
+    size_t dest_override_count; /* Distinct decoded addresses. At most 64 on ARM64. */
     /* x64/x86 DISPLAY: print the analyzed data flow in Ghidra's `print raw`
      * notation instead of source. Varnodes are named by storage and defining
      * operation; memory is named by location, with SUBPIECE/PIECE across
@@ -583,9 +587,24 @@ typedef struct xxdecompiler_source_function {
     bool data_slot_needs_access;
     /* X86_16 only, for a DOS runtime using INT 34h..3Dh for x87 operations. */
     bool dos_fp_emulator;
+    /* A complete x64 function, unlike a display snippet, must honor the
+     * ABI even when no path reloads a particular callee-saved register. */
+    bool require_preserved_registers;
     /* A flattened Microsoft x86 function keeps its original frame layout
      * but no handler table. See xxdecompiler_eh_function. */
     uint32_t x86_registration_depth;
+    /* Optional parsed form of options->prototypes for a translation unit.
+     * The image can assign local C names after parsing. Borrowed, in the
+     * original declaration order, ignored when prototypes are disabled. */
+    const struct xxdecompiler_prototype *unit_prototypes;
+    size_t unit_prototype_count;
+    /* AArch64: optional code_size bytes at address before resolving BR/BLR
+     * to direct imports. The target register limits argument inference. */
+    const uint8_t *a64_original_code;
+    /* Optional immutable, aligned 64-bit function pointers supplied by
+     * the loader. With data_context, return true and the target address
+     * for an exact slot, false elsewhere. Must agree with readonly_regions. */
+    bool (*function_slot)(const void *context, uint64_t address, uint64_t *target);
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

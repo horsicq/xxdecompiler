@@ -16,6 +16,7 @@ typedef struct cpp_slot {
     bool is_const;
     bool conflict;    /* Used in ways one declaration cannot hold. */
     bool used;        /* result and parameters come from a use. */
+    bool declared;    /* A header of the standard library declares it so. */
     const cpp_type *result;
     const cpp_type **parameters;
     size_t parameter_count;
@@ -55,6 +56,7 @@ typedef struct cpp_class_use {
     const char *stated; /* The program's name for it where the text's differs, or NULL. */
     const char *key;
     bool exact;        /* The name is the program's own: tables and types bear it. */
+    const char *header; /* An exception class of the standard library is declared there, or NULL. */
     bool complete;     /* It is declared with its contents. */
     bool printed;
     bool base_unsure;  /* A field may belong to the last base. */
@@ -155,6 +157,7 @@ size_t cpp_part_at(const cpp_lifter *l, size_t type, int64_t offset); /* The cla
 cpp_class_use *cpp_use_class(cpp_lifter *l, size_t type);
 cpp_class_use *cpp_use_named(cpp_lifter *l, const char *name); /* Of the program where it describes one so called. */
 cpp_class_use *cpp_use_neutral(cpp_lifter *l, const char *key, const char *note);
+bool cpp_use_standard(cpp_lifter *l, cpp_class_use *use, bool part);
 cpp_slot *cpp_slot_of(cpp_lifter *l, cpp_class_use *use, size_t slot); /* NULL: no such place. */
 bool cpp_slot_says(cpp_lifter *l, cpp_slot *s, const cpp_type *result, const cpp_type **parameters, size_t count);
 const cpp_life *cpp_life_of(cpp_lifter *l, uint64_t address);

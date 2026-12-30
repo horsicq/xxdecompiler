@@ -212,6 +212,10 @@ static bool nonzero_at(const xdc_ir_graph *g, xdc_ir_id value, unsigned bits, ui
     }
     return false;
 }
+bool xdc_x86_nonzero_at(const xdc_ir_graph *g, xdc_ir_id value, uint32_t block)
+{
+    return nonzero_at(g, value, g->nodes[value].type.bits, block, 0);
+}
 static void prove_scans(x64_lifter *l)
 {
     const xdc_ir_graph *g = l->graph;

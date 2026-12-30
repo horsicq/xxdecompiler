@@ -302,13 +302,14 @@ static cpp_node *virtual_call(cpp_lifter *l, const cpp_node *x, bool describe_on
             if (cpp_has_effect(x->items[skipped + i])) return NULL;
         count = s->stated_count;
     }
-    if (!cpp_slot_says(l, s, t->to, types, count) || describe_only) return NULL;
+    /* What a header declares does not follow from the call. */
+    if ((use->header && !s->declared) || (!s->declared && !cpp_slot_says(l, s, t->to, types, count)) || describe_only) return NULL;
     cpp_node *y = cpp_node_new(l->f, CPP_METHOD, s->result);
     if (y) y->constant = &s->is_const;
     if (!y || !arguments(l, y, x->items + skipped, count, s->parameters, false)) return NULL;
     y->a = of;
     y->text = s->name;
-    return y;
+    return s->declared && t->to->kind != CPP_VOID ? cpp_cast_to(l->f, t->to, y) : y;
 }
 cpp_class_use *cpp_class_of_function(cpp_lifter *l, const cpp_name *callee, xxdecompiler_cpp_known *k, xxdecompiler_cpp_role *role)
 {

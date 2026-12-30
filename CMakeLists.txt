@@ -166,6 +166,14 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(xxdecompiler PRIVATE m)
 endif()
 if(XXDECOMPILER_ENABLE_ARM)
+    # MSVC 19.44 x64 hits C1001 in risc_walk with /O2 /Ob2. Limit
+    # automatic inlining to explicitly inline functions in this file only.
+    if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND MSVC_VERSION EQUAL 1944
+       AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64"
+       AND CMAKE_C_FLAGS_RELEASE MATCHES "[/-]Ob2")
+        set_property(SOURCE src/xxdecompiler_pseudoc_risc_callee.c APPEND PROPERTY
+                     COMPILE_OPTIONS "$<$<CONFIG:Release>:/Ob1>")
+    endif()
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_arm.c src/xxdecompiler_pseudoc_risc_callee.c src/xxdecompiler_pseudoc_arm64.c src/xxdecompiler_pseudoc_arm64_calls.c src/xxdecompiler_pseudoc_arm32.c src/xxdecompiler_pseudoc_arm32_calls.c src/xxdecompiler_pseudoc_arm32_code.c src/xxdecompiler_pseudoc_arm32_c.c)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_pseudoc_risc.c src/xxdecompiler_pseudoc_riscv.c src/xxdecompiler_pseudoc_mips.c src/xxdecompiler_pseudoc_ppc.c src/xxdecompiler_pseudoc_sparc.c)
     target_link_libraries(xxdecompiler PRIVATE cdisasm::cdisasm_arm)
@@ -480,6 +488,10 @@ if(XXDECOMPILER_BUILD_TESTS)
     if(XXDECOMPILER_ENABLE_X86 OR XXDECOMPILER_ENABLE_ARM)
         add_executable(xxdecompiler_native_tests tests/test_native.c)
         target_link_libraries(xxdecompiler_native_tests PRIVATE xxdecompiler::xxdecompiler)
+        if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+            # With /Od the native tests exceed the default 1 MiB stack reserve.
+            target_link_options(xxdecompiler_native_tests PRIVATE /STACK:8388608)
+        endif()
         add_test(NAME xxdecompiler_native COMMAND xxdecompiler_native_tests)
     endif()
     if(XXDECOMPILER_ENABLE_X86)
@@ -619,6 +631,10 @@ if(XXDECOMPILER_BUILD_TESTS)
     if(XXDECOMPILER_ENABLE_X86)
         add_executable(xxdecompiler_c_text_tests tests/test_c_text.c)
         target_link_libraries(xxdecompiler_c_text_tests PRIVATE xxdecompiler::xxdecompiler)
+        if(CMAKE_C_COMPILER_ID STREQUAL "MSVC" AND CMAKE_C_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+            # With /Od the C text tests exceed the default 1 MiB stack reserve.
+            target_link_options(xxdecompiler_c_text_tests PRIVATE /STACK:8388608)
+        endif()
         add_test(NAME xxdecompiler_c_text COMMAND xxdecompiler_c_text_tests)
     endif()
     add_executable(xxdecompiler_prototype_tests tests/test_prototypes.c)

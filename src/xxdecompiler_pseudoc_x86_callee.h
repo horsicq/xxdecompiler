@@ -83,6 +83,7 @@ typedef struct xdc_x86_callee_contract {
     unsigned x87_result;    /* 1 when every return leaves exactly one x87 value. */
     bool x87_input;         /* An x87 instruction reads a value already present at entry. */
     bool x87_unknown;       /* The x87 stack effect is not that: a helper taking ST0, say. */
+    bool indirect_frame16;  /* Real mode: a call or memory operand could observe a stack byte outside the directly addressed slots. */
     bool far_return;        /* Real mode: the body returns with RETF, so its arguments start 4 bytes up. */
     bool far_mixed;         /* Real mode: some returns are far and some near. */
     bool high_popped;       /* EDX is popped from the upper word of a result pair. */
@@ -155,6 +156,8 @@ typedef struct xdc_x86_image {
     bool site_reads; /* x64: a call stated in `sites` reads what it is stated to take, and nothing else (C++). */
     bool plain_cookie; /* The stack cookie need not be XORed with the frame: cl 14.00.40310 for x64 and Clang before 5 store it as it is (C++, so far). */
     bool site_pairs; /* x86-32: a result of 64 bits stated there is one, in EDX:EAX (C++, where the virtual functions say so). */
+    bool cookie_import; /* Windows x64 COFF: the check is a call to an imported __security_check_cookie, not a body in the image. */
+    uint64_t cookie_target; /* The address of that imported check (its stand-in), or 0. */
     /* Direct jumps stated to be calls whose result the body returns: what
      * they reach is another function, not more of this body. */
     const struct xxdecompiler_source_dest_override *dests; /* Where a tail in `tails` through a slot goes. */
@@ -202,6 +205,8 @@ unsigned xdc_x86_watcom_helper(const xdc_x86_image *, uint64_t address);
  * Without `removes` a body that calls anything has no such proof. */
 bool xdc_x86_watcom_saved(const xdc_x86_image *, uint64_t at, int r, int32_t before, unsigned (*removes)(const xdc_x86_image *, uint64_t callee));
 uint32_t xdc_x86_watcom_live(const xdc_x86_image *, uint64_t at); /* Bit r + 8: r is used as an address or a counter. */
+/* A MOV AL / PUSH AX argument whose high byte is provably unused. */
+bool xdc_x86_byte_argument16(const xdc_x86_image *, uint64_t at, uint64_t target);
 /* Real mode (image mode 16): the long-arithmetic routines of the 16-bit
  * compilers' libraries, recognized by their exact bytes as well. The low byte
  * is the operation; bits 8..15 are the registers (variables 0..7) it leaves
@@ -213,7 +218,11 @@ uint32_t xdc_x86_watcom_live(const xdc_x86_image *, uint64_t at); /* Bit r + 8: 
  *   MUL_STACK  DX:AX = the product of those two
  *   SDIV_REG, UDIV_REG  DX:AX = DX:AX / CX:BX and CX:BX = the remainder
  *              unless the code calls CX or BX lost
- *   SREM_REG, UREM_REG  DX:AX = the remainder */
+ *   SREM_REG, UREM_REG  DX:AX = the remainder
+ *   COPY       Borland's SCOPY@: CX bytes from the far pointer at SP + 0 to
+ *              the one at SP + 4, both removed by the routine
+ *   PUSH       Borland's SPUSH@: SP -= CX, then CX bytes from DX:AX to SS:SP,
+ *              which the routine leaves there for the caller to remove */
 enum {
     XDC_X86_HELPER16_MUL = 16,
     XDC_X86_HELPER16_SHL,
@@ -228,6 +237,10 @@ enum {
     XDC_X86_HELPER16_UDIV_REG,
     XDC_X86_HELPER16_SREM_REG,
     XDC_X86_HELPER16_UREM_REG,
+    XDC_X86_HELPER16_COPY,
+    XDC_X86_HELPER16_PUSH,
+    /* An entry for a near call, which the routine turns into its far one. */
+    XDC_X86_HELPER16_NEAR = 0x40000,
     /* The second operand (and the remainder) is in BX:CX, not CX:BX. */
     XDC_X86_HELPER16_PAIR_BC = 0x20000,
     /* A shift whose count is the whole of CX, not CL (Turbo C 1.0). */
@@ -237,6 +250,12 @@ enum {
  * CMP SP, [limit] with the length of the whole probe; 0 when there is none
  * (xxdecompiler_pseudoc_x86_real.c). */
 uint32_t xdc_x86_real_probe(const xdc_x86_image *, uint64_t address, cdisasm_instruction *);
+/* Whether a routine of the 16-bit run-time library that checks the stack, or
+ * ends the program when it is full, starts at the address. */
+bool xdc_x86_real_check(const xdc_x86_image *, uint64_t address);
+/* The length of the start [PUSH AX] MOV AX, N; CALL __STK [POP AX] of a
+ * 16-bit Watcom function, or 0. */
+unsigned xdc_x86_real_check_entry(const xdc_x86_image *, uint64_t address);
 /* The kind of Watcom's __CHP: ST0 truncated to an integer, nothing else. */
 #define XDC_X86_HELPER_CHOP 5
 /* __ftol: EDX:EAX = ST0 truncated to a signed 64-bit integer, ST0 popped; ECX
@@ -297,6 +316,44 @@ typedef struct xdc_x86_shared_calls {
 /* Direct call targets in the code another function shares with the one of
  * `size` bytes at `entry`, which jumps into it: added to targets[]. */
 bool xdc_x86_shared_end_calls(const xdc_x86_image *, uint64_t entry, uint64_t size, uint64_t *targets, size_t capacity, size_t *count, xdc_x86_shared_calls *shared);
+/* Borland can inline a four-byte copy by pushing the high word
+ * first. Require adjacent direct DS operands within one segment. */
+static inline bool xdc_x86_word_pair16(const uint8_t *code, size_t at, uint16_t *offset)
+{
+    if (at < 8) return false;
+    const uint8_t *p = code + at - 8;
+    if (p[0] != 0xff || p[1] != 0x36 || p[4] != 0xff || p[5] != 0x36) return false;
+    const unsigned high = p[2] | (unsigned)p[3] << 8;
+    const unsigned low = p[6] | (unsigned)p[7] << 8;
+    if (low > 0xfffc || high != low + 2) return false;
+    *offset = (uint16_t)low;
+    return true;
+}
+/* Keep the established word signature when a small argument is consumed
+ * in full. A read of the last word alone says nothing about holes. */
+static inline bool xdc_x86_structure16_needed(const xdc_x86_callee_contract *body, unsigned size, unsigned trailing)
+{
+    if (body->stack_pop || body->stack_slots > size / 2 + trailing || body->x87_slots) return false;
+    if (trailing || body->frame_address || size > 16) return true;
+    for (unsigned i = 0; i < size / 2; i++)
+        if (!body->stack_bits[i] && !(body->stack_spanned >> i & 1)) return true;
+    return false;
+}
+/* Borland pushes arguments right to left. Keep their declaration order here.
+ * Each nonzero entry is a by-value copy, a zero is an ordinary word. */
+typedef struct xdc_x86_arguments16 {
+    unsigned count;
+    uint16_t bytes[8];
+} xdc_x86_arguments16;
+bool xdc_x86_arguments16_infer(const xdc_x86_image *, uint64_t target, xdc_x86_arguments16 *);
+static inline bool xdc_x86_arguments16_needed(const xdc_x86_callee_contract *body, const xdc_x86_arguments16 *args)
+{
+    if (!args->count) return false;
+    unsigned words = 0;
+    for (unsigned i = 0; i < args->count; i++) words += args->bytes[i] ? (args->bytes[i] + 1u) / 2 : 1;
+    if (args->count == 1) return xdc_x86_structure16_needed(body, args->bytes[0], 0);
+    return !body->stack_pop && body->stack_slots <= words && !body->x87_slots;
+}
 /* False only on allocation failure. */
 bool xdc_x86_callee_scan(const xdc_x86_image *, uint64_t target, xdc_x86_callee_contract *);
 /* Win64: complete _JUMP_BUFFER save returning zero. */

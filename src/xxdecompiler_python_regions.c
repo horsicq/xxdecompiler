@@ -192,6 +192,25 @@ static bool constant_contains(py_source *s, xxbyte_python_object root, xxbyte_py
     }
     return false;
 }
+/* Only the outer display can be folded to a frozenset by its consumer.
+ * A nested display would instead construct a mutable (unhashable) set. */
+static bool display_constants(py_source *s, xxbyte_python_object root, const xxbyte_python_object_desc *d, unsigned depth)
+{
+    if (d->kind != XXBYTE_PYTHON_OBJECT_TUPLE && d->kind != XXBYTE_PYTHON_OBJECT_FROZENSET
+        && d->kind != XXBYTE_PYTHON_OBJECT_SLICE) return true;
+    if (depth > 64) return false;
+    for (uint32_t i = 0; i < d->count; ++i)
+    {
+        xxbyte_python_object child;
+        xxbyte_python_object_desc part;
+        if (!s->work) return false;
+        --s->work;
+        if (xxbyte_python_object_child(s->file, root, i, &child) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, child, &part) != XXBYTE_STATUS_OK
+            || part.kind == XXBYTE_PYTHON_OBJECT_FROZENSET || !display_constants(s, child, &part, depth + 1)) return false;
+    }
+    return true;
+}
 static py_expr *binary(py_source *s, py_expr_kind kind, py_expr *a, py_expr *b)
 {
     py_expr *e = py_new_expr(s, kind);
@@ -205,6 +224,22 @@ static py_expr *binary(py_source *s, py_expr_kind kind, py_expr *a, py_expr *b)
 static bool extend(py_source *s, py_expr *e, py_expr **items, size_t count)
 {
     return py_shape_extend(s, e, items, count);
+}
+
+/* Share the member nodes used by SET_UPDATE and the 3.14 membership
+ * and iteration displays. Only SET_UPDATE needs padding to three items. */
+static bool display_items(py_source *s, py_expr *e, xxbyte_python_object object, uint32_t count)
+{
+    if (count > PY_MAX_OPS - e->count) return false;
+    for (uint32_t j = 0; j < count; ++j)
+    {
+        xxbyte_python_object child;
+        if (xxbyte_python_object_child(s->file, object, j, &child) != XXBYTE_STATUS_OK) return false;
+        py_expr *item = py_constant(s, child);
+        if (!item || !extend(s, e, &item, 1)) return false;
+        item->flags |= 0x800;
+    }
+    return true;
 }
 
 static bool same_target(py_expr *a, py_expr *b)
@@ -1640,6 +1675,8 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                             != XXBYTE_STATUS_OK)
                         goto resource;
                     if (constant_contains(s, loaded, wanted, 0)
+                        || (!constant && !used && c->view.mode == XXBYTE_PYTHON_MODE(3, 14)
+                            && py314_set_negation_zero(s, c, i, loaded))
                         || (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && py314_contains_value(s, loaded, wanted, 0)))
                         used = true;
                 }
@@ -3068,6 +3105,20 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     py_reason(c->result, p, "a standalone frozenset constant has no set display spelling");
                     return false;
                 }
+                if (!display_constants(s, o, &d, 0))
+                {
+                    py_reason(c->result, p, "a nested constant cannot be represented by a set display");
+                    return false;
+                }
+                if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET && p[1].id != OP(SET_UPDATE))
+                {
+                    if (!d.count) goto shape;
+                    e = py_new_expr(s, PE_SET);
+                    if (!e || !display_items(s, e, o, d.count)) goto resource;
+                    e->object = o;
+                    PUSH(e);
+                    break;
+                }
             }
             PUSH(c->view.mode == XXBYTE_PYTHON_MODE(3, 14) ? py314_fold_load(s, c, (uint32_t)pc, o)
                 : s->fold36 ? py_fold36_constant(s, index, (uint32_t)pc, o) : py_constant(s, o));
@@ -3342,18 +3393,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                         e->flags |= 0x400;
                     else
                         e->object = a->object;
-                    if (d.count > PY_MAX_OPS - e->count)
-                        goto shape;
-                    for (uint32_t j = 0; j < d.count; j++)
-                    {
-                        xxbyte_python_object child;
-                        if (xxbyte_python_object_child(s->file, a->object, j, &child) != XXBYTE_STATUS_OK)
-                            goto shape;
-                        b = py_constant(s, child);
-                        if (b) b->flags |= 0x800; /* Member of the recorded folded display constant. */
-                        if (!b || !extend(s, e, &b, 1))
-                            goto resource;
-                    }
+                    if (!display_items(s, e, a->object, d.count)) goto resource;
                     if (d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET && e->count < 3)
                     {
                         xxbyte_python_object first;

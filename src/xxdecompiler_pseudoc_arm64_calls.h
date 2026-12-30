@@ -30,8 +30,9 @@ typedef struct xdc_a64_call_prototype {
  * site. Undecodable words end a path. */
 bool xdc_a64_direct_call_targets(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                  size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error);
-bool xdc_a64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                  size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_a64_call_prototype *out, const char **error);
+bool xdc_a64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint8_t *original,
+                                  const uint64_t *call_returns, size_t call_return_count, uint64_t target, unsigned caller_return_bits,
+                                  xdc_a64_call_prototype *out, const char **error);
 /* The addresses of reachable BLR instructions, in address order. */
 bool xdc_a64_indirect_call_sites(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                  size_t call_return_count, uint64_t *sites, size_t capacity, size_t *count, const char **error);

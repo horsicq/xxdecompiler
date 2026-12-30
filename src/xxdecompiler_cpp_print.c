@@ -712,7 +712,7 @@ static bool print_class(cpp_lifter *l, xdc_buffer *o, cpp_class_use *use);
 static bool say_name(void *context, cpp_class_use *use)
 {
     speaker *s = context;
-    if (use->printed || use->laying) return true;
+    if (use->printed || use->laying || use->header) return true;
     use->laying = true; /* Its name is said now. */
     if (use->scope && !xdc_printf(s->o, "namespace%s%s { ", *use->scope ? " " : "", use->scope)) return false;
     return xdc_printf(s->o, "%s %s;%s\n", use->key && !strcmp(use->key, "class") ? "class" : "struct", use->last, use->scope ? " }" : "");
@@ -720,6 +720,7 @@ static bool say_name(void *context, cpp_class_use *use)
 static bool print_class(cpp_lifter *l, xdc_buffer *o, cpp_class_use *use)
 {
     speaker s = {l, o};
+    if (use->header) use->printed = true;
     if (use->printed) return true;
     const xxdecompiler_cpp_class *k = use->index == CPP_NONE ? NULL : l->p->classes + use->index;
     const char *key = use->key && !strcmp(use->key, "class") ? "class" : "struct";
@@ -858,13 +859,21 @@ bool cpp_print(cpp_lifter *l, xdc_buffer *out)
     }
     if (!legal(f, &f->body)) return cpp_give_up(l, "a call without a prototype");
     if (has_label(f->body) && !split_starts(l, f->body, true)) return cpp_give_up(l, "a jump past an array with values");
+    bool uses_stdexcept = false;
+    for (const cpp_class_use *use = l->uses; use; use = use->next) {
+        if (!use->header) continue;
+        if (!strcmp(use->header, "new")) l->uses_new = true;
+        else if (!strcmp(use->header, "typeinfo")) l->uses_typeinfo = true;
+        else if (!strcmp(use->header, "exception")) l->uses_exception = true;
+        else uses_stdexcept = true;
+    }
     xdc_buffer_init(&text, out->limit);
     bool good = print_definition(l, &text);
     for (size_t i = 0; good && i < f->header_count; ++i) {
         const char *h = f->headers[i];
         good = !strcmp(h, "#include <stdbool.h>") || xdc_printf(out, "%s\n", h);
     }
-    good = good && (l->plain || xdc_append(out, "#include <stddef.h>\n")) && (!l->uses_new || xdc_append(out, "#include <new>\n")) && (!l->uses_typeinfo || xdc_append(out, "#include <typeinfo>\n")) && (!l->uses_exception || xdc_append(out, "#include <exception>\n")) && (!l->uses_runtime || xdc_append(out, "#include <cxxabi.h>\n#include <typeinfo>\n")) &&
+    good = good && (l->plain || xdc_append(out, "#include <stddef.h>\n")) && (!l->uses_new || xdc_append(out, "#include <new>\n")) && (!l->uses_typeinfo || xdc_append(out, "#include <typeinfo>\n")) && (!l->uses_exception || xdc_append(out, "#include <exception>\n")) && (!uses_stdexcept || xdc_append(out, "#include <stdexcept>\n")) && (!l->uses_runtime || xdc_append(out, "#include <cxxabi.h>\n#include <typeinfo>\n")) &&
            (!l->uses_intrinsics || xdc_append(out, "#include <intrin.h>\n")) && (!l->helpers || xdc_append(out, "#include <string.h>\n")) && xdc_append(out, "\n");
     for (size_t i = 0; good && i < sizeof(helpers) / sizeof(*helpers); ++i)
         if (l->helpers >> i & 1) good = xdc_append(out, helpers[i].text);

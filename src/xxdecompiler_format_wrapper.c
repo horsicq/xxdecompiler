@@ -72,6 +72,7 @@ typedef struct walk {
     int format, list_kind;
     uint64_t literal; /* A constant format substituted by the compiler in a local clone. */
     int list;     /* A function that was handed a va_list: which parameter it is. */
+    bool check_vfprintf; /* Also require the stream to reach the UCRT reader. */
     char result;
     unsigned depth;
     const xxdecompiler_source_function *image_of;
@@ -229,11 +230,13 @@ static bool known_call(walk *w, const xxdecompiler_prototype *p, unsigned format
         !xxdecompiler_prototype_place(p, NULL, w->target, places, XXDECOMPILER_PROTOTYPE_PARAMETERS, &count))
         return false;
     if (list_at && (count < list_at || count < format_at || p->parameters[format_at - 1] != 'p' || p->parameters[list_at - 1] != 'p')) return false;
+    if (w->check_vfprintf && list_at && strcmp(p->name, "__stdio_common_vfprintf")) return false;
     for (size_t i = 0; i < count; ++i) {
         const bool wide = w->word == 4 && strchr("qQd", p->parameters[i]) != NULL;
         for (unsigned part = 0; part <= wide; ++part) {
             held v;
             if (!passed(w, places[i].register_index + part, &v) || v.is == HANDED) return false; /* An argument in a register: a static function's own convention. */
+            if (w->check_vfprintf && list_at && i == 1 && (v.is != ENTRY || v.value != 0)) return false;
             if (list_at && i + 1 == list_at) {
                 if (v.is == ENTRY && w->depth) {
                     w->list = (int)v.value + 1;
@@ -670,6 +673,25 @@ static bool sysv_wrapper(walk *w, uint64_t address)
     return false;
 }
 #endif
+
+bool xxdecompiler_prototype_body_is_vfprintf(const xxdecompiler_source_function *image, uint64_t address, xxdecompiler_prototype_lookup lookup, void *user)
+{
+#if XXDECOMPILER_ENABLE_X86
+    if (!image || !lookup || !image->image_code || image->family != XXDECOMPILER_FAMILY_X86 ||
+        image->mode != XXDECOMPILER_X86_64 || image->abi != XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ||
+        image->system != XXDECOMPILER_SOURCE_SYSTEM_WINDOWS) return false;
+    xxdecompiler_prototype_target target;
+    xxdecompiler_prototype_target_of(image, &target);
+    uint32_t paths = 48;
+    /* As in passing_call, the list itself must be an incoming parameter. */
+    walk w = {.paths = &paths, .image_of = image, .target = &target, .lookup = lookup, .user = user, .depth = 1, .check_vfprintf = true};
+    return follow(&w, address) && !w.fixed && w.list_kind == 'P' && w.format == 2 && w.list == 3 &&
+           w.used == 3 && w.letters[0] == 'p' && w.result == 'i';
+#else
+    (void)image, (void)address, (void)lookup, (void)user;
+    return false;
+#endif
+}
 
 bool xxdecompiler_prototype_of_wrapper(const xxdecompiler_source_function *image, uint64_t address, xxdecompiler_prototype_lookup lookup, void *user, xxdecompiler_prototype *found)
 {

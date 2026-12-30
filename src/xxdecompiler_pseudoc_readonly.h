@@ -18,4 +18,7 @@ bool xdc_readonly_x87(const xdc_ir_graph *, xdc_ir_id, const xxdecompiler_pseudo
  * dynamic. On failure the caller must discard the graph, including partial
  * changes; no output may be emitted from it. */
 bool xdc_readonly_apply(xdc_ir_graph *, const xxdecompiler_pseudoc_readonly *, size_t, unsigned address_bits, size_t work_limit, const char **error);
+typedef bool (*xdc_function_slot)(const void *context, uint64_t address, uint64_t *target);
+bool xdc_readonly_apply_slots(xdc_ir_graph *, const xxdecompiler_pseudoc_readonly *, size_t, unsigned address_bits, size_t work_limit,
+                              xdc_function_slot, const void *context, const char **error);
 #endif

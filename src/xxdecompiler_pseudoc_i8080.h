@@ -59,7 +59,24 @@
  * results for a divisor of 0 are the routine's own, stay calls of the
  * routine. CALL .swt with its table is the switch it performs. A CALL to
  * PCHL uses the address in HL and the pushed arguments discarded at the
- * return site. Each such call site has its own signature. */
+ * return site. Each such call site has its own signature.
+ *
+ * A long is worked on in two accumulators the library holds in its memory,
+ * the primary (the left operand and the result) and the secondary: its
+ * routines load them from the address in HL or from the four bytes after the
+ * call, store the primary, push it as an argument and work on the two.
+ * They are recognised by their bytes like the others, the addresses of the
+ * accumulators being wherever the program has them, and the accumulators
+ * are two more registers of the lifted code. A function that returns a long
+ * leaves it in the primary, which is what its RET is given when no path
+ * leaves a value in HL; a long argument is two cells and one argument.
+ * Shifts take the count modulo 64 and leave nothing (or the sign) from 32
+ * on. The four division routines stay calls, of the two accumulators.
+ * Refused: an accumulator read before it is written (the result of a call
+ * through a pointer), an argument read both as a long and as an int,
+ * functions that call each other and return a long, and the unsigned shift
+ * right (.lur, which fills with the carry it is entered with) where that
+ * carry is not known to be clear. */
 enum { XDC_I80_ABI_AZTEC = 1 };
 #define XDC_I80_MEMORY UINT32_C(0x21000000)
 #define XDC_I80_INDIRECT UINT32_C(0x21010000) /* plus the 16-bit CALL address */
@@ -67,6 +84,7 @@ enum { XDC_I80_ABI_AZTEC = 1 };
  * and HL (a support routine left as a call); it returns through cret. */
 #define XDC_I80_CALLEE_REGISTERS 0x200u
 #define XDC_I80_CALLEE_CRET 0x400u
+#define XDC_I80_CALLEE_LONG 0x800u /* Its result is a long, in the primary accumulator. */
 typedef struct xdc_i80_image {
     const uint8_t *code, *valid;
     size_t size;
@@ -83,9 +101,12 @@ bool xdc_i80_lift(const xdc_i80_input *, const xxdecompiler_options *, xdc_ir_gr
 uint32_t xdc_i80_volatile(void);
 uint32_t xdc_i80_preserved(void);
 extern const char *const xdc_i80_register_names[16];
-/* What the body at target takes and leaves. *how is XDC_I80_CALLEE_REGISTERS
- * for a division routine of the library, XDC_I80_CALLEE_CRET for a function
- * that returns through cret, or 0. False only on allocation failure. */
+/* What the body at target takes and leaves. *how has XDC_I80_CALLEE_REGISTERS
+ * for a division routine of the library (with XDC_I80_CALLEE_LONG: its
+ * arguments are the two accumulators), XDC_I80_CALLEE_CRET for a function
+ * that returns through cret and XDC_I80_CALLEE_LONG for one that returns a
+ * long. stack_bits is 32 for an argument that is a long: one x86 argument
+ * for its two cells. False only on allocation failure. */
 /* callee: it is followed as a function another calls, its own calls with it;
  * what a prototype of stack cells cannot state (an argument in a register, a
  * cell of its caller's taken by what it calls) leaves the contract incomplete,

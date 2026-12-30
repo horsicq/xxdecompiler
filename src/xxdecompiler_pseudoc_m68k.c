@@ -26,6 +26,7 @@ typedef struct m68k_insn {
      * registers. */
     uint8_t kind;
     bool direct;     /* JMP and JSR: target is the destination. */
+    uint8_t jumps;   /* Incoming jumps, saturated at two. */
     uint16_t mask;   /* MOVEM: D0 in bit 0, A7 in bit 15. */
     uint32_t target; /* BCC, BSR, DBF, and JMP or JSR when direct. */
     m68k_ea src, dst;
@@ -538,10 +539,16 @@ static bool m68k_walk(m68k_code *c, size_t limit)
         }
         if (falls && !m68k_enqueue(c, at + x->length, at)) return m68k_problem(c, "missing instruction after fallthrough", at);
     }
-    /* A branch into the middle of an instruction. */
-    for (size_t i = 0; i < c->count; i++)
+    /* Count branch targets and reject jumps into an instruction. */
+    for (size_t i = 0; i < c->count; i++) {
+        const m68k_insn *x = c->insns + i;
+        if (x->op == OP_BCC || x->op == OP_DBF || x->op == OP_JMP) {
+            m68k_insn *to = c->insns + m68k_index(c, x->target);
+            if (to->jumps < 2) ++to->jumps;
+        }
         for (unsigned half = 1; half < c->insns[i].length / 2u; half++)
             if (c->map[(c->where[i] - c->address) / 2 + half] != XDC_IR_NONE) return m68k_problem(c, "overlapping instructions", c->where[i]);
+    }
     return true;
 }
 static void m68k_escape(m68k_code *c, int32_t at)
@@ -593,7 +600,9 @@ static bool frame_operand(m68k_code *c, m68k_frame *s, const m68k_ea *e, unsigne
         }
         if (e->index == 15 || (state == FRAME_KNOWN && record)) {
             if (e->index == 15) return m68k_problem(c, "the stack pointer as an index", where);
-            m68k_escape(c, at + e->disp);
+            /* An index can leave the argument area even when its constant
+             * displacement alone would put it below the return address. */
+            m68k_escape(c, at >= 4 && (s->via0 >> e->reg & 1) ? at : at + e->disp);
         }
         return true;
     }
@@ -1112,7 +1121,10 @@ static bool frame_move(m68k_code *c, size_t i, m68k_frame *s, bool record)
                 state = frame_state(s, x->src.reg, &at);
                 at += x->src.mode == EA_DISP ? x->src.disp : 0;
             }
-            if (copy && x->size != 4) state = FRAME_UNKNOWN;
+            if (copy && x->size != 4) {
+                if (state == FRAME_KNOWN && at >= 4 && (s->via0 >> x->src.reg & 1) && record) m68k_escape(c, at);
+                state = FRAME_UNKNOWN;
+            }
             if (x->op == OP_PEA) {
                 if (state == FRAME_KNOWN && record) m68k_escape(c, at);
                 s->sp -= 4;
@@ -1124,9 +1136,11 @@ static bool frame_move(m68k_code *c, size_t i, m68k_frame *s, bool record)
                 return true;
             }
             if (state == FRAME_KNOWN) {
-                /* CC68K's argument pointer, taken by the callee and given at a call. */
+                /* LEA disp(An),Am and MOVEA.L can leave a fixed alias of
+                 * CC68K's argument pointer. Keep counting the cells through
+                 * it. A use as a value or a variable offset still escapes. */
                 const size_t next = m68k_index(c, where + x->length);
-                const bool taken = c->abi == XDC_M68K_ABI_CC68K && copy && x->dst.reg == 6 && x->src.reg == 0 && at == 4;
+                const bool taken = c->abi == XDC_M68K_ABI_CC68K && at >= 4 && x->src.reg != 7 && (s->via0 >> x->src.reg & 1);
                 const bool given = c->abi == XDC_M68K_ABI_CC68K && copy && x->dst.reg == 0 && x->src.reg == 7 && next != SIZE_MAX &&
                                    (c->insns[next].op == OP_BSR || c->insns[next].op == OP_JSR);
                 if (!taken && !given && record) m68k_escape(c, at);
@@ -1223,9 +1237,68 @@ static bool frame_merge(m68k_code *c, size_t to, const m68k_frame *s, bool *chan
     }
     return true;
 }
+static int32_t m68k_local_room(m68k_code *c)
+{
+    /* The registers the entry saves end the locals: MOVEM or MOVE to -(A7),
+     * LINK's own push, and CC68K's copy of the argument pointer between them. */
+    int32_t top = 0;
+    int64_t room = 0;
+    for (size_t i = m68k_index(c, c->address); i != SIZE_MAX; i = m68k_index(c, c->where[i] + c->insns[i].length)) {
+        const m68k_insn *x = c->insns + i;
+        if (x->op == OP_MOVEM && !x->kind && x->dst.mode == EA_PREDEC && x->dst.reg == 7) {
+            for (unsigned r = 0; r < 16; r++) top -= 4 * (int32_t)(x->mask >> r & 1);
+        } else if (x->op == OP_MOVE && x->size == 4 && x->dst.mode == EA_PREDEC && x->dst.reg == 7 && (x->src.mode == EA_DREG || x->src.mode == EA_AREG)) top -= 4;
+        else if (x->op == OP_LINK) {
+            top -= 4;
+            if ((int32_t)x->src.value < 0) room = -(int64_t)(int32_t)x->src.value;
+            break;
+        } else if (!(x->op == OP_MOVEA && x->src.mode == EA_AREG && x->src.reg == 0 && x->dst.reg == 6)) {
+            /* The room for the locals, made next. */
+            if ((x->op == OP_SUBA || x->op == OP_ADDA) && x->dst.reg == 7 && x->src.mode == EA_IMM) {
+                const int64_t by = x->size == 2 ? (int32_t)(int16_t)x->src.value : (int32_t)x->src.value;
+                if (x->op == OP_SUBA ? by > 0 : by < 0) room = by < 0 ? -by : by;
+            }
+            break;
+        }
+    }
+    c->be_top = top;
+    return room > INT32_MAX || top - room < INT32_MIN ? 0 : (int32_t)room;
+}
+/* CC68K returns an aggregate by copying a local into the caller's buffer:
+ * MOVEQ #n,Dn; MOVE.B (As)+,(Ad)+; SUBQ.L #1,Dn; BNE to the MOVE.B.
+ * The source walks one big-endian object. Prove the trip count and the
+ * entire extent before treating the back edge as a cursor in that object. */
+static unsigned m68k_copy_span(const m68k_code *c, size_t i, size_t to, int32_t room)
+{
+    const m68k_insn *branch = c->insns + i, *move = c->insns + to;
+    if (c->abi != XDC_M68K_ABI_CC68K || room <= 0 || branch->op != OP_BCC || branch->cc != 6 || branch->jumps ||
+        move->op != OP_MOVE || move->jumps != 1 || move->src.mode != EA_POSTINC || move->dst.mode != EA_POSTINC ||
+        move->src.reg == 7 || move->dst.reg == 7 || move->src.reg == move->dst.reg) return 0;
+    const size_t dec = m68k_index(c, branch->target + move->length);
+    if (dec == SIZE_MAX) return 0;
+    const m68k_insn *sub = c->insns + dec;
+    if (sub->jumps || sub->op != OP_SUB || sub->size != 4 || sub->dst.mode != EA_DREG || sub->src.mode != EA_IMM ||
+        sub->src.value != 1 || c->where[dec] + sub->length != c->where[i]) return 0;
+    /* The immediate count is a two-byte MOVEQ or a six-byte MOVE.L. */
+    size_t set = m68k_index(c, branch->target - 2);
+    if (set == SIZE_MAX) set = m68k_index(c, branch->target - 6);
+    if (set == SIZE_MAX) return 0;
+    const m68k_insn *init = c->insns + set;
+    if ((init->op != OP_MOVEQ && init->op != OP_MOVE) || init->size != 4 || init->src.mode != EA_IMM || init->dst.mode != EA_DREG ||
+        init->dst.reg != sub->dst.reg || c->where[set] + init->length != branch->target) return 0;
+    const m68k_frame *head = c->frames + to;
+    const unsigned r = move->src.reg;
+    if (head->state[r] != FRAME_KNOWN || (head->via0 >> r & 1) || head->state[move->dst.reg] != FRAME_UNKNOWN) return 0;
+    const int32_t at = head->at[r];
+    if (at < head->sp || at < c->be_top - room || at >= c->be_top || init->src.value > (unsigned)(c->be_top - at) / move->size) return 0;
+    const unsigned span = init->src.value * move->size;
+    if (head->dead_low < head->dead_high && at < head->dead_high && at + (int32_t)span > head->dead_low) return 0;
+    return span;
+}
 /* Where A7 and the registers copied from it stand before every instruction. */
 static bool m68k_frames(m68k_code *c)
 {
+    const int32_t room = m68k_local_room(c), top = c->be_top;
     m68k_frame entry = {0};
     bool changed = true;
     entry.reached = true;
@@ -1249,7 +1322,19 @@ static bool m68k_frames(m68k_code *c)
                 if (x->op == OP_JMP && !frame_merge(c, m68k_index(c, x->target), &s, &changed)) return false;
                 continue;
             }
-            if ((x->op == OP_BCC || x->op == OP_DBF) && !frame_merge(c, m68k_index(c, x->target), &s, &changed)) return false;
+            if (x->op == OP_BCC || x->op == OP_DBF) {
+                const size_t to = m68k_index(c, x->target);
+                const unsigned span = m68k_copy_span(c, i, to, room);
+                const unsigned r = c->insns[to].src.reg;
+                if (span) {
+                    /* Keep the object's base for frame classification. The
+                     * lifted MOVE still increments both actual pointers. */
+                    s.state[r] = FRAME_KNOWN;
+                    s.at[r] = c->frames[to].at[r];
+                }
+                if (!frame_merge(c, to, &s, &changed)) return false;
+                if (span) s.at[r] += (int32_t)span;
+            }
             if (x->op == OP_BCC && !x->cc) continue;
             if (!frame_merge(c, m68k_index(c, c->where[i] + x->length), &s, &changed)) return false;
         }
@@ -1259,29 +1344,7 @@ static bool m68k_frames(m68k_code *c)
         m68k_frame s = c->frames[i];
         if (!frame_step(c, i, &s, true)) return false;
     }
-    /* The registers the entry saves end the locals: MOVEM or MOVE to -(A7),
-     * LINK's own push, and CC68K's copy of the argument pointer between them. */
-    int32_t top = 0, room = 0;
-    for (size_t i = m68k_index(c, c->address); i != SIZE_MAX; i = m68k_index(c, c->where[i] + c->insns[i].length)) {
-        const m68k_insn *x = c->insns + i;
-        if (x->op == OP_MOVEM && !x->kind && x->dst.mode == EA_PREDEC && x->dst.reg == 7) {
-            for (unsigned r = 0; r < 16; r++) top -= 4 * (int32_t)(x->mask >> r & 1);
-        } else if (x->op == OP_MOVE && x->size == 4 && x->dst.mode == EA_PREDEC && x->dst.reg == 7 && (x->src.mode == EA_DREG || x->src.mode == EA_AREG)) top -= 4;
-        else if (x->op == OP_LINK) {
-            top -= 4;
-            if ((int32_t)x->src.value < 0) room = -(int32_t)x->src.value;
-            break;
-        } else if (!(x->op == OP_MOVEA && x->src.mode == EA_AREG && x->src.reg == 0 && x->dst.reg == 6)) {
-            /* The room for the locals, made next. */
-            if ((x->op == OP_SUBA || x->op == OP_ADDA) && x->dst.reg == 7 && x->src.mode == EA_IMM) {
-                const int32_t by = x->size == 2 ? (int32_t)(int16_t)x->src.value : (int32_t)x->src.value;
-                if (x->op == OP_SUBA ? by > 0 : by < 0) room = by < 0 ? -by : by;
-            }
-            break;
-        }
-    }
     if (c->stale) return m68k_problem(c, "a cell that went to a callee as its argument is read after the call", c->stale_at);
-    c->be_top = top;
     if (!c->escaped) c->be_low = top;
     else if (c->be_high >= 0) return m68k_problem(c, "the address of an argument is taken", c->address);
     else if (c->be_high >= top) return m68k_problem(c, "the address of the saved registers is taken", c->address);

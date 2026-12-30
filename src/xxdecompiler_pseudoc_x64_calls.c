@@ -19,14 +19,10 @@ typedef struct call_scan {
     unsigned char *target;             /* A branch other than fallthrough enters here. */
     const uint64_t *call_returns;      /* Override addresses: a direct CALL/JMP that then returns. */
     size_t call_return_count;
-    /* Stated call destinations (Ghidra `override dest ... CALL_CALL`): pairs of
-     * instruction address and destination. The lifter takes the destination of
-     * such a call from the statement rather than from the operand, so the scan
-     * that reads its arguments must read the same destination -- otherwise an
-     * indirect call whose destination is stated looks like no call site at all
-     * and the callee's prototype is inferred from nothing. */
-    const uint64_t *dest_overrides; /* address, target, address, target, ... */
-    size_t dest_override_count;     /* Pairs. */
+    /* Read the same CALL_CALL destinations as the lifter, so that each
+     * indirect call contributes its arguments to the callee's prototype. */
+    const xxdecompiler_source_dest_override *dest_overrides;
+    size_t dest_override_count;
     unsigned mode;                  /* 64, 32 for x86-32, or 16 for real mode. */
     uint64_t segment;               /* Real mode: the code segment's linear address. */
     xdc_x86_cache *cache;           /* Or NULL. */
@@ -42,8 +38,8 @@ static bool call_return_site(const call_scan *s, uint64_t address)
 static bool stated_destination(const call_scan *s, uint64_t address, uint64_t *target)
 {
     for (size_t i = 0; i < s->dest_override_count; i++)
-        if (s->dest_overrides[i * 2] == address) {
-            *target = s->dest_overrides[i * 2 + 1];
+        if (s->dest_overrides[i].kind == XXDECOMPILER_SOURCE_DEST_CALL_CALL && s->dest_overrides[i].address == address) {
+            *target = s->dest_overrides[i].target;
             return true;
         }
     return false;
@@ -533,7 +529,7 @@ bool xdc_x64_call_site_registers(const uint8_t *code, const uint8_t *code_valid,
 }
 bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                   size_t call_return_count, uint64_t target, unsigned caller_return_bits, bool caller_return_float,
-                                  const unsigned caller_parameter_bits[16], bool microsoft, const uint64_t *dest_overrides, size_t dest_override_count,
+                                  const unsigned caller_parameter_bits[16], bool microsoft, const xxdecompiler_source_dest_override *dest_overrides, size_t dest_override_count,
                                   xdc_x64_call_prototype *out, const char **error, xdc_x86_cache *cache)
 {
     const char *ignored;

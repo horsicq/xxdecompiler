@@ -354,7 +354,11 @@ xxdecompiler_status xdc_decompile_with_prototypes(const xxdecompiler_source_func
     if (sites) memcpy(h->sites, f->indirect_calls, sites * sizeof(*h->sites));
     if (callees) memcpy(h->callees, f->callees, callees * sizeof(*h->callees));
     const bool ne = f->family == XXDECOMPILER_FAMILY_X86 && f->mode == XXDECOMPILER_X86_16 && f->import_slot_count;
-    while ((ne ? xxdecompiler_prototype_next_ne : xxdecompiler_prototype_next)(&text, &h->parsed, &problem)) {
+    for (size_t declaration = 0;; ++declaration) {
+        if (f->unit_prototypes) {
+            if (declaration == f->unit_prototype_count) break;
+            h->parsed = f->unit_prototypes[declaration];
+        } else if (!(ne ? xxdecompiler_prototype_next_ne : xxdecompiler_prototype_next)(&text, &h->parsed, &problem)) break;
         const xxdecompiler_prototype *const p = &h->parsed;
         size_t count = 0;
         if (p->pointer) {

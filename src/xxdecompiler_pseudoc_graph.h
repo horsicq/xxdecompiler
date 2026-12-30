@@ -9,6 +9,8 @@
  * identifiers here never alias an architecture's register enumeration. */
 typedef uint32_t xdc_ir_id;
 #define XDC_IR_NONE UINT32_MAX
+/* SEGMENT_BASE.immediate for the 16-bit value of DS on entry. */
+#define XDC_SEGMENT_DS16 6u
 /* STORE.immediate of an x87 control word put into a local: its value is undefined, which is no error by itself. */
 #define XDC_IR_STORE_CONTROL_WORD UINT64_C(1)
 typedef enum xdc_ir_type_class {
@@ -100,8 +102,8 @@ typedef enum xdc_ir_op {
     XDC_IR_FP_F_TO_I,
     /* Number of set bits in one integer, with the same width as the input. */
     XDC_IR_POPCOUNT,
-    /* Opaque thread segment base (immediate 0=FS, 1=GS): a pure 64-bit
-     * incoming value that never designates this activation's frame. */
+    /* Opaque incoming value: thread segment base (0=FS, 1=GS),
+     * a variadic argument area or the real-mode data segment word. */
     XDC_IR_SEGMENT_BASE,
     /* The return PC read from the x86 incoming stack (C display only). */
     XDC_IR_RETURN_ADDRESS,

@@ -131,6 +131,15 @@ static int stack_indexed(const stack_analysis *a, xdc_ir_id id, uint64_t *offset
         *offset = l ? left : right;
         return 1;
     }
+    if (n->op == XDC_IR_SUB && n->input_count == 2 && n->type.bits == a->contract.address_bits) {
+        const xdc_ir_id base_id = xdc_ir_resolve(g, n->inputs[0]);
+        uint64_t right = 0;
+        if (base_id >= g->node_count || !a->values[base_id].based || a->values[base_id].state != STACK_AFFINE ||
+            stack_indexed(a, n->inputs[1], &right, depth + 1) != 0)
+            return -1;
+        *offset = a->values[base_id].offset;
+        return 1;
+    }
     /* A pointer induction: every input is the same frame address or this PHI
      * plus a value without stack provenance (C object model: it stays an
      * index into the object at that address). */

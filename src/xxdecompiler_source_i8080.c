@@ -80,11 +80,11 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
         c->name = bound->names[t];
         for (unsigned j = 0; j < contract.stack_slots; j++) {
             bound->parameters[t][j].register_index = XXDECOMPILER_SOURCE_X64_STACK0 + j;
-            bound->parameters[t][j].type.kind = XXDECOMPILER_TYPE_U2;
+            bound->parameters[t][j].type.kind = j < 16 && contract.stack_bits[j] == 32 ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U2;
         }
         c->parameters = contract.stack_slots ? bound->parameters[t] : NULL;
         c->parameter_count = contract.stack_slots;
-        c->return_type.kind = contract.result_bits && contract.returns ? XXDECOMPILER_TYPE_U2 : XXDECOMPILER_TYPE_VOID;
+        c->return_type.kind = !contract.result_bits || !contract.returns ? XXDECOMPILER_TYPE_VOID : how & XDC_I80_CALLEE_LONG ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U2;
         c->does_not_return = !contract.returns;
         c->memory_effects = XXDECOMPILER_SOURCE_MEMORY_READ | XXDECOMPILER_SOURCE_MEMORY_WRITE | XXDECOMPILER_SOURCE_MEMORY_UNKNOWN;
         c->runtime_helper = how;

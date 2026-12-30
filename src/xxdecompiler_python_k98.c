@@ -390,6 +390,7 @@ int py_k98_pool314(py_source *s, py_code *c, size_t index, bool class_body, bool
         {
             if (op->arg >= n || !uses(p, op->arg)) return -1;
             for (uint32_t k = 0; k < p->marked_count; k++) used[p->marked[k]] = 1;
+            if (!used[0] && py314_set_negation_zero(s, c, i, p->objects[op->arg])) used[0] = 1;
             clear(p);
         }
     }

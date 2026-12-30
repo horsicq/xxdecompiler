@@ -577,6 +577,34 @@ uint32_t py314_negation_operand(py_source *s, py_code *c, xxbyte_python_object o
     return UINT32_MAX;
 }
 
+/* A leading negative set member can leave its positive operand at
+ * slot zero. Scope order still has to generate that operand first. */
+bool py314_set_negation_zero(py_source *s, py_code *c, size_t i, xxbyte_python_object object)
+{
+    xxbyte_python_object_desc d;
+    if (i + 1 >= c->norm.count || (c->norm.ops[i + 1].id != OP(SET_UPDATE)
+        && c->norm.ops[i + 1].id != OP(CONTAINS_OP) && c->norm.ops[i + 1].id != OP(GET_ITER))
+        || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK
+        || d.kind != XXBYTE_PYTHON_OBJECT_FROZENSET) return false;
+    for (uint32_t j = 0; j < d.count; ++j)
+    {
+        xxbyte_python_object child;
+        if (!s->work || xxbyte_python_object_child(s->file, object, j, &child) != XXBYTE_STATUS_OK) return false;
+        --s->work;
+        /* A tuple member starts with the operand of its first leaf. */
+        for (unsigned depth = 0; ; ++depth)
+        {
+            xxbyte_python_object_desc item;
+            if (depth > 64 || !s->work || xxbyte_python_object_info(s->file, child, &item) != XXBYTE_STATUS_OK) return false;
+            --s->work;
+            if (item.kind != XXBYTE_PYTHON_OBJECT_TUPLE || !item.count) break;
+            if (xxbyte_python_object_child(s->file, child, 0, &child) != XXBYTE_STATUS_OK) return false;
+        }
+        if (py314_negation_operand(s, c, child) == 0) return true;
+    }
+    return false;
+}
+
 bool py314_negative(py_source *s, xxbyte_python_object object)
 {
     xxbyte_python_object_desc d;

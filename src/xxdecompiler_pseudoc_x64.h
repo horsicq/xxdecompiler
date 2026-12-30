@@ -4,7 +4,7 @@
 #define XXDECOMPILER_PSEUDOC_X64_H
 #include "xxdecompiler_pseudoc_graph.h"
 #include "xxdecompiler_pseudoc_stack.h"
-#include <xxdecompiler/xxdecompiler.h>
+#include <xxdecompiler/xxdecompiler_source.h>
 
 enum {
     XDC_X64_SP = 4,
@@ -31,6 +31,7 @@ typedef struct xdc_x64_parameter {
     xdc_ir_type type;
     const char *name;
     bool unread; /* By the callee's body: an undefined register is passed as 0. */
+    uint16_t structure16_bytes;
 } xdc_x64_parameter;
 typedef struct xdc_x64_callee {
     uint64_t address;
@@ -63,26 +64,13 @@ typedef struct xdc_x64_callee {
     /* x86-32: bytes the callee's RET removes beyond the return address. */
     uint32_t stack_pop;
     uint32_t preserved_xmm; /* Bit n: the callee never writes XMMn. */
-    unsigned runtime_helper; /* Win64: 1 __umodti3, 2 setjmp. x86-32 shift of EDX:EAX by CL: 1 left, 2 logical, 3 arithmetic right. */
+    unsigned runtime_helper; /* Win64: 1 __umodti3, 2 setjmp, 5 __security_check_cookie. x86-32 shift of EDX:EAX by CL: 1 left, 2 logical, 3 arithmetic right. */
     bool xmm_result; /* x86-32 __vectorcall: a floating result is in XMM0, not ST0. */
     bool upper_zero; /* x64: a 32-bit result leaves the upper half of RAX zero. */
     bool imported; /* A function of another file. */
     bool by_format; /* With variadic: a call passes what xdc_x64_input.call_sites
                      * states for it, else the fixed parameters alone. */
 } xdc_x64_callee;
-/* Ghidra `override dest`: the destination of the call, or of the other
- * operation (SYSCALL), at address becomes target. CALL_CALL replaces a
- * call's destination; CALLOTHER_CALL turns the operation into a call;
- * CALLOTHER_BRANCH turns it into a branch to target inside this function. */
-typedef enum xdc_x64_dest_kind {
-    XDC_X64_DEST_CALL_CALL = 1,
-    XDC_X64_DEST_CALLOTHER_CALL = 2,
-    XDC_X64_DEST_CALLOTHER_BRANCH = 3
-} xdc_x64_dest_kind;
-typedef struct xdc_x64_dest_override {
-    uint64_t address, target;
-    xdc_x64_dest_kind kind;
-} xdc_x64_dest_override;
 /* Optional per-node storage report for a raw p-code dump: the architectural
  * register a value was written to, as the lifter wrote it. variable indexes
  * the graph's register variables, bits is the written width and shift the bit
@@ -157,8 +145,8 @@ typedef struct xdc_x64_input {
     const xdc_x64_callee *indirect_calls;
     size_t indirect_call_count; /* At most 64. */
     bool opaque_indirect;
-    /* Destination overrides (at most 64); every address must decode. */
-    const xdc_x64_dest_override *dest_overrides;
+    /* Destination overrides at distinct decoded addresses. */
+    const xxdecompiler_source_dest_override *dest_overrides;
     size_t dest_override_count;
     /* Optional: on success receives an owned array of node_storage_count
      * entries, indexed by node id, reporting the register each value was
@@ -186,8 +174,12 @@ typedef struct xdc_x64_input {
     uint32_t saved_registers;
     /* The compiler's stack cookie: its variable, and the function that checks
      * it. A value loaded from the variable is never used for anything but the
-     * check, so both are lifted as nothing. */
+     * check, so both are lifted as nothing. When the check is a call of
+     * an imported symbol, cookie_address stays 0 and the lifter names the
+     * cookie by the 64-bit RIP-relative load before its XOR (COFF). */
     uint64_t cookie_address, cookie_check;
+    bool *cookie_preserves_result; /* Out: prologue/epilogue deliberately keeps the integer result. */
+    bool linux_guard; /* Linux C stack protector: MOV r, fs:[0x28] (x64) / MOV r, gs:[0x14] (x86-32) is a guard load. */
     bool plain_cookie; /* It may be stored as it is, not XORed with the frame. */
     struct xxdecompiler_code_cache *cache; /* Or NULL (xxdecompiler_pseudoc_x86_cache.h). */
     /* Out, may be NULL: the edges of the jump tables proven. The caller frees them. */
@@ -229,6 +221,8 @@ bool xdc_x64_vector_body(const struct xxdecompiler_source_function *, const xxde
  * graph remains unfinalized, as for the ARM lifters; caller owns it on failure.
  * No legacy emitted text or instruction-fixture recognition is consulted. */
 bool xdc_x64_lift(const xdc_x64_input *, const xxdecompiler_options *, xdc_ir_graph *, xxdecompiler_result *);
+/* Whether the tests leading to this block exclude zero on every incoming path. */
+bool xdc_x86_nonzero_at(const xdc_ir_graph *, xdc_ir_id, uint32_t block);
 /* Ordinary RET uses the ABI continuation only after balanced SP, preserved
  * callee-save registers, and proof that all stores stay inside an unescaped
  * allocated frame. This bounded contract excludes explicit return-slot writes

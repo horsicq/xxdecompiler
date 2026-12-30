@@ -27,6 +27,7 @@ bool py314_late_constant(py_source *, py_code *, uint32_t);
 uint32_t py314_small_index(py_source *, py_code *, uint32_t);
 uint32_t py314_negation_operand(py_source *, py_code *, xxbyte_python_object);
 bool py314_negative(py_source *, xxbyte_python_object);
+bool py314_set_negation_zero(py_source *, py_code *, size_t, xxbyte_python_object);
 bool py314_none_slot(py_source *, py_code *, uint32_t);
 bool py314_same_value(py_source *, xxbyte_python_object, xxbyte_python_object, unsigned);
 uint32_t py314_pool_find(py_source *, py_code *, xxbyte_python_object);

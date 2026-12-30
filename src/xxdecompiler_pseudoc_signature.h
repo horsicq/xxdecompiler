@@ -38,6 +38,9 @@ typedef struct xdc_signature_contract {
     bool empty_return;       /* The ABI and body scan permit an untouched entry result to rule out any scalar return. */
     bool transfer_temporaries; /* x86 C inference can distinguish scratch values used to transfer data. */
     bool stored_result;      /* A computed scalar reused by an external store can still be returned. */
+    /* C: what a call left in the result register is the call's own result,
+     * not a value this function returns (FILL(buf, n) in a void body). */
+    bool call_result_temporary;
     uint64_t partial_temporaries; /* GPRs whose entry high bits above a narrow write are not arguments. */
 } xdc_signature_contract;
 /* Some bit of the value may come from a register that a call destroyed: no C

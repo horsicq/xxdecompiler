@@ -280,8 +280,15 @@ bool xdc_a64_indirect_call_sites(const uint8_t *code, const uint8_t *code_valid,
     if (!ok) *count = 0;
     return ok;
 }
-bool xdc_a64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
-                                  size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_a64_call_prototype *out, const char **error)
+static unsigned a64_argument_limit(const cdisasm_arm_instruction *d)
+{
+    unsigned bits;
+    int target = d->operand_count && d->operand[0].type == CDISASM_OPERAND_REGISTER ? a64_argument(d->operand[0].reg, &bits) : -1;
+    return target >= 0 ? (unsigned)target : 8;
+}
+bool xdc_a64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint8_t *original,
+                                  const uint64_t *call_returns, size_t call_return_count, uint64_t target, unsigned caller_return_bits,
+                                  xdc_a64_call_prototype *out, const char **error)
 {
     const char *ignored;
     if (!error) error = &ignored;
@@ -297,7 +304,17 @@ bool xdc_a64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid
         const cdisasm_arm_instruction *d = a64_at(&s, w);
         uint64_t callee;
         if (!d || !a64_site(&s, d, &callee) || callee != target) continue;
-        a64_analyze_site(&s, w, caller_return_bits, 8, out);
+        /* Resolving a GOT call changes the branch, but the code that loaded
+         * its target still writes a register in the caller's segment. */
+        unsigned limit = 8;
+        if (original && memcmp(original + 4 * w, code + 4 * w, 4)) {
+            cdisasm_arm_instruction branch;
+            if (cdisasm_arm_decode(CDISASM_ARM_CPU_ANY, CDISASM_ARM_MODE_A64, original + 4 * w, 4, d->address, NULL, &branch) == 4 && !branch.last_error_id &&
+                ((d->name_id == CDISASM_ARM_NAME_B && branch.name_id == CDISASM_ARM_NAME_BR) ||
+                 (d->name_id == CDISASM_ARM_NAME_BL && branch.name_id == CDISASM_ARM_NAME_BLR)))
+                limit = a64_argument_limit(&branch);
+        }
+        a64_analyze_site(&s, w, caller_return_bits, limit, out);
     }
     a64_free(&s);
     if (!ok) memset(out, 0, sizeof(*out));
@@ -319,10 +336,7 @@ bool xdc_a64_infer_site_prototype(const uint8_t *code, const uint8_t *code_valid
     for (size_t w = 0; ok && w < s.words; w++) {
         const cdisasm_arm_instruction *d = a64_at(&s, w);
         if (!d || !xdc_a64_call_name(d->name_id) || d->address != site) continue;
-        unsigned limit = 8, target_bits;
-        int target = d->operand_count && d->operand[0].type == CDISASM_OPERAND_REGISTER ? a64_argument(d->operand[0].reg, &target_bits) : -1;
-        if (target >= 0) limit = (unsigned)target;
-        a64_analyze_site(&s, w, caller_return_bits, limit, out);
+        a64_analyze_site(&s, w, caller_return_bits, a64_argument_limit(d), out);
     }
     a64_free(&s);
     if (!ok) memset(out, 0, sizeof(*out));
