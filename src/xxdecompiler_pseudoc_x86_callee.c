@@ -1433,6 +1433,10 @@ static bool floating_access(const cdisasm_instruction *d)
         default: return false;
     }
 }
+bool xdc_x86_real_floating_access(const cdisasm_instruction *d)
+{
+    return d->name_id == CDISASM_X86_NAME_FCOM || d->name_id == CDISASM_X86_NAME_FCOMP || floating_access(d);
+}
 static bool word_there(const xdc_x86_image *image, uint64_t address, uint32_t *value)
 {
     const uint64_t at = address - image->address;
@@ -1538,13 +1542,16 @@ static void incoming_slot(scan *s, const scan_state *state, const cdisasm_instru
     if ((at - first) / slot < 16) {
         unsigned index = (unsigned)((at - first) / slot), width = (unsigned)((at - first) % slot + size) * 8;
         if (size == 10 && slot == 8 && s->image->sysv && !((at - first) & 15) && d->name_id == CDISASM_X86_NAME_FLD) s->out->x87_slots |= 1u << index;
-        if (size == 8 && slot == 4) s->out->wide_slots |= 1u << index;
+        const bool fp = slot == 2 ? !(at % slot) && (size == 4 || size == 8) && xdc_x86_real_floating_access(d) : floating_access(d);
+        if (slot == 2 && fp && (s->out->float_slots >> index & 1) && (s->out->wide_slots >> index & 1) != (size == 8))
+            s->out->integer_slots |= 1u << index; /* Conflicting widths cannot describe a single floating argument. */
+        if (size == 8 && (slot == 4 || (slot == 2 && fp))) s->out->wide_slots |= 1u << index;
         if (size == 8 && slot == 4 && d->name_id == CDISASM_X86_NAME_FILD) s->out->integer_pairs |= 1u << index;
         if (o->access & CDISASM_OPERAND_ACCESS_WRITE) {
-            s->out->stack_written |= 1u << index;
-            if ((unsigned)((at - first) % slot) + size > (unsigned)slot && index + 1 < 16) s->out->stack_written |= 1u << (index + 1);
+            /* A real-mode double can overwrite four words. */
+            for (unsigned i = index; i < 16 && (slot == 2 || i < index + 2) && first + i * slot < at + (int64_t)size; i++) s->out->stack_written |= 1u << i;
         }
-        if (o->access & CDISASM_OPERAND_ACCESS_READ) *(floating_access(d) ? &s->out->float_slots : &s->out->integer_slots) |= 1u << index;
+        if (o->access & CDISASM_OPERAND_ACCESS_READ) *(fp ? &s->out->float_slots : &s->out->integer_slots) |= 1u << index;
         if (width > s->image->mode) width = s->image->mode;
         if (width > s->out->stack_bits[index]) s->out->stack_bits[index] = width;
         for (unsigned i = index + 1; i < 16 && first + i * slot < at + (int64_t)size; i++) s->out->stack_spanned |= 1u << i;
@@ -2632,7 +2639,7 @@ static bool step(scan *s, size_t at)
     for (size_t i = 0; s->image->valid && i < left; i++)
         if (!s->image->valid[offset + i]) left = i;
     cdisasm_instruction d;
-    uint32_t length = !left ? 0 : xdc_x86_cached_decode(s->image->cache, s->image->mode, s->image->segment, s->image->code + offset, left, address, &d);
+    uint32_t length = !left ? 0 : xdc_x86_cached_decode(s->image->cache, s->image->mode, s->image->segment, s->image->dos_fp_emulator, s->image->code + offset, left, address, &d);
     if (s->image->mode == 16) {
         cdisasm_instruction probed;
         const uint32_t probe = xdc_x86_real_probe(s->image, address, &probed);
@@ -3595,7 +3602,7 @@ static bool known_again(const xdc_x86_image *image, uint64_t target, uint64_t se
 }
 static uint64_t question(const xdc_x86_image *image)
 {
-    uint64_t h = mix(1, (uint64_t)image->mode << 5 | (uint64_t)image->saves << 4 | (uint64_t)image->eax_free << 3 | (uint64_t)image->sysv << 2 | (uint64_t)image->fastcall << 1);
+    uint64_t h = mix(1, (uint64_t)image->mode << 5 | (uint64_t)image->saves << 4 | (uint64_t)image->eax_free << 3 | (uint64_t)image->sysv << 2 | (uint64_t)image->fastcall << 1 | image->dos_fp_emulator);
     h = mix(mix(h, image->size), image->address);
     h = mix(h, (uint64_t)image->edge_count << 1 | (image->valid != NULL));
     for (size_t i = 0; i < image->edge_count; i++) h = mix(mix(h, image->edges[i].from), image->edges[i].to);
@@ -4552,7 +4559,7 @@ uint32_t xdc_x86_decode_at(const xdc_x86_image *image, uint64_t address, cdisasm
         const uint32_t probe = xdc_x86_real_probe(image, address, d);
         if (probe) return probe;
     }
-    uint32_t length = !left ? 0 : xdc_x86_cached_decode(image->cache, image->mode, image->segment, image->code + offset, left, address, d);
+    uint32_t length = !left ? 0 : xdc_x86_cached_decode(image->cache, image->mode, image->segment, image->dos_fp_emulator, image->code + offset, left, address, d);
     return length && !d->last_error_id ? length : 0;
 }
 static bool absolute(const cdisasm_instruction *d, const cdisasm_opcode *o, uint64_t *at)

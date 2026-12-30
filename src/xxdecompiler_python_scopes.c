@@ -545,7 +545,15 @@ static bool expr(name_order *o, py_expr *e, unsigned depth)
                 && (!e->object || constant(o, e->object, depth + 1)) && expr(o, cl->value, depth + 1);
         if (!expr(o, cl->value, depth + 1)) return false;
         for (; cl; cl = cl->next)
-            if (!expr(o, cl->target, depth + 1) || (cl != e->clauses && !expr(o, cl->value, depth + 1))) return false;
+        {
+            /* As in PS_FOR, GET_ANEXT's SEND consumes None before binding
+             * the target or visiting any filter and element constants. */
+            if (cl->asynchronous && !o->legacy && o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+            {
+                if ((cl != e->clauses && !expr(o, cl->value, depth + 1)) || !with_none(o) || !expr(o, cl->target, depth + 1)) return false;
+            }
+            else if (!expr(o, cl->target, depth + 1) || (cl != e->clauses && !expr(o, cl->value, depth + 1))) return false;
+        }
         return expr(o, e->a, depth + 1) && expr(o, e->b, depth + 1);
     }
     case PE_FOLDED314:
@@ -1124,9 +1132,33 @@ bool py_scope_global_shadow(py_source *s, const py_code *c, uint32_t slot, bool 
     }
     return true;
 }
+/* A folded leading if False can retain both its test in slot zero and
+ * its NOP in 3.14. A nonlocal alone would lose the former. Keep the NOP
+ * as a guarded pass only when its constant is otherwise unused. */
+static bool folded_capture_guard(py_source *s, const py_code *c)
+{
+    const py_op *ops = c->norm.ops;
+    xxbyte_python_object first;
+    xxbyte_python_object_desc d;
+    if (c->exception_count || !c->first || c->first->kind != PS_PASS || c->first->flags
+        || c->norm.count < 4 || ops[0].id != XXBYTE_PYTHON_ID_COPY_FREE_VARS || !ops[0].arg
+        || ops[1].id != XXBYTE_PYTHON_ID_RESUME || ops[2].id != XXBYTE_PYTHON_ID_NOP
+        || !c->view.metadata.const_count || (c->view.metadata.flags & 0x4000000u)
+        || xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], 0, &first) != XXBYTE_STATUS_OK
+        || xxbyte_python_object_info(s->file, first, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_FALSE)
+        return false;
+    for (size_t i = 3; i < c->norm.count; ++i)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if ((ops[i].flags & PY_JUMP) || (ops[i].id == XXBYTE_PYTHON_ID_LOAD_CONST && !ops[i].arg)) return false;
+    }
+    return true;
+}
 static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
 {
     const char *scope_name = py_text(s, c->view.members[XXBYTE_PYTHON_CODE_NAME], false);
+    c->dead_capture_guard = false;
     if (scope_name && !strcmp(scope_name, "<lambda>"))
         for (size_t op = 0; op < c->norm.count; op++)
             if (c->norm.ops[op].id == XXBYTE_PYTHON_ID_LOAD_GLOBAL)
@@ -1182,12 +1214,14 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
                     if (((c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && c->annotation_owner)
                             || (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && c->type_scope))
                         && !strcmp(free_name, "__classdict__") && py314_class_namespace(s, c, slot)) continue;
-                    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13))
+                    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
+                        || (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !folded_capture_guard(s, c)))
                     {
                         py_reason(c->result, NULL, "metadata-only free variable has no proven source reference");
                         return false;
                     }
                     if (!py_binding_metadata_nonlocals(s, c, NULL)) return false;
+                    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14)) c->dead_capture_guard = true;
                 }
             }
     /* Established 3.12 and legacy straight-line lowering retain instruction
@@ -1245,6 +1279,7 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
         if (c != s->codes + s->root && !c->class_body
             && (c->view.mode < XXBYTE_PYTHON_MODE(3, 14) || (c->view.metadata.flags & 0x4000000u)))
             order.constants[0] = 1, order.next_constant = 1, order.generated = true;
+        if (c->dead_capture_guard && !bool_constant(&order, false)) return false;
         if (!py_k68_pool_begin(s, c, order.constants, &order.pool)) return false;
         if (c->view.mode == XXBYTE_PYTHON_MODE(3, 6))
         {

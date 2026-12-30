@@ -141,6 +141,7 @@ typedef struct xdc_x64_input {
      * SP + 2k and a 32-bit integer result travels in DX:AX. Code addresses
      * are linear; segment_base is the linear address of the code segment. */
     bool x86_16;
+    bool dos_fp_emulator;
     uint64_t segment_base;
     bool has_data_segment; /* The data segment is at data_segment in the image. */
     uint64_t data_segment;

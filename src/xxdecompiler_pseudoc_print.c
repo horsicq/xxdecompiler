@@ -11235,8 +11235,11 @@ static bool intrinsic_headers(source_printer *p)
     if (!microsoft) return true;
     if (!xdc_append(&p->text, "#if defined(_MSC_VER) || defined(__MINGW32__)\n#include <intrin.h>\n#else\n")) return false;
     if (return_address && !xdc_append(&p->text, "#define _ReturnAddress() __builtin_return_address(0)\n")) return false;
+    if (used[XDC_INTRINSIC_READ_GS64] && !xdc_append(&p->text, "extern uint64_t __readgsqword(uint32_t);\n")) return false;
     if (used[XDC_INTRINSIC_TIME_STAMP] && !xdc_append(&p->text, "#include <x86intrin.h>\n")) return false;
     /* Microsoft's long is 32 bits even where a Unix long would be 64. */
+    if (used[XDC_INTRINSIC_INCREMENT32] &&
+        !xdc_append(&p->text, "#define _InterlockedIncrement(p) __atomic_add_fetch((volatile int32_t *)(p),1,__ATOMIC_SEQ_CST)\n")) return false;
     for (unsigned id = XDC_INTRINSIC_ADD8; id <= XDC_INTRINSIC_COMPARE_SWAP64; ++id) {
         static const char *const operations[] = {"fetch_add", "fetch_or", "fetch_and", "fetch_xor", "exchange_n"};
         if (!used[id]) continue;

@@ -16,8 +16,9 @@
 typedef struct xxdecompiler_code_cache xdc_x86_cache;
 
 /* xdc_x86_decode() with every decoder flag of the mode, or for mode 16
- * xdc_x86_decode_real() with the given segment. */
-uint32_t xdc_x86_cached_decode(xdc_x86_cache *, unsigned mode, uint64_t segment, const uint8_t *code, size_t size, uint64_t address, cdisasm_instruction *);
+ * xdc_x86_decode_real() with the given segment. Only the DOS emulator
+ * convention consumes the operand bytes following an INT 34h..3Dh. */
+uint32_t xdc_x86_cached_decode(xdc_x86_cache *, unsigned mode, uint64_t segment, bool dos_fp_emulator, const uint8_t *code, size_t size, uint64_t address, cdisasm_instruction *);
 
 /* A function's instructions, as the call scans read them. */
 typedef struct xdc_x86_body {
@@ -28,6 +29,7 @@ typedef struct xdc_x86_body {
     unsigned mode;
     cdisasm_instruction *instructions; /* Indexed by byte offset; opcode_size 0 when absent. */
     unsigned char *target;             /* A branch other than fallthrough enters here. */
+    bool dos_fp_emulator;
 } xdc_x86_body;
 void xdc_x86_body_clear(xdc_x86_body *);
 /* Two places, the one used last first; NULL without a cache. */

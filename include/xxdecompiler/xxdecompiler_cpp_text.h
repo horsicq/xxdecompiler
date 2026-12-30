@@ -89,7 +89,7 @@ typedef enum xxdecompiler_cpp_microsoft { XXDECOMPILER_CPP_MICROSOFT_UNKNOWN = 0
 typedef struct xxdecompiler_cpp_thrown {
     const char *type; /* As a declaration has it. */
     char scalar;      /* As in xxdecompiler_eh_handler: 'i', 'u', 'f', 'b', 'p', 'e'; 'c': a class. */
-    uint32_t size;
+    uint32_t size;    /* For a Microsoft class: 0 unless ThrowInfo states a plain copy, without bases or a destructor. */
     const char *key; /* Pointee's class, struct, union or enum key, if known. */
 } xxdecompiler_cpp_thrown;
 

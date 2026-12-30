@@ -43,7 +43,7 @@ typedef struct xdc_x86_callee_contract {
     unsigned x87_slots;     /* System V x64: FLD reads 80 bits from a 16-byte aligned slot pair. */
     bool indexed_arguments; /* SysV x64: the stack displacement alone does not bound an indexed incoming access. */
     unsigned stack_spanned;  /* Bit i: an access that starts in a slot before it reaches into slot i. */
-    unsigned wide_slots;     /* Bit i: an 8-byte access starts at slot i (x86-32). */
+    unsigned wide_slots;     /* Bit i: 8-byte access at slot i (on x86-16, only floating loads). */
     unsigned integer_pairs;  /* Bit i: FILD or an integer helper reads a signed qword at slot i. */
     bool frame_address;      /* The address of the incoming area is taken (a variadic body). */
     unsigned char home_address; /* Windows on x64, bit i: that of home slot i is, by a variadic body or not. */
@@ -163,6 +163,7 @@ typedef struct xdc_x86_image {
     /* x86-32 direct imports whose body may be an untyped placeholder. */
     const struct xxdecompiler_source_callee *callees;
     size_t callee_count;
+    bool dos_fp_emulator;
 } xdc_x86_image;
 
 /* The 64-bit shift helpers of the 32-bit Microsoft C runtime (EDX:EAX shifted
@@ -270,6 +271,8 @@ enum {
     XDC_X86_HELPER32_CALLER_POP = 0x200000, /* cdecl: the caller removes the operands. */
 };
 static inline bool xdc_x86_wide_helper(unsigned helper) { return (helper & 0xff) >= XDC_X86_HELPER32_MUL; }
+/* A scalar floating memory read, as opposed to a load of integer words. */
+bool xdc_x86_real_floating_access(const cdisasm_instruction *);
 /* A store to the first empty slot extends the live stack before any pop. */
 bool xdc_x86_x87_store_extends(const cdisasm_instruction *, unsigned depth);
 /* What an instruction other than CALL adds to the x87 stack depth, or

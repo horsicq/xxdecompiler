@@ -1195,6 +1195,7 @@ static bool print_statements(py_source *s, xdc_writer *w, py_code *c, py_stmt *f
                 return false;
             break;
         case PS_PASS:
+            if (st == c->first && c->dead_capture_guard && !wr(w, "if False: ")) return false;
             if (!wr(w, "pass\n"))
                 return false;
             break;

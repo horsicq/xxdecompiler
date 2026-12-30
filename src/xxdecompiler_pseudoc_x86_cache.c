@@ -16,6 +16,7 @@ void xxdecompiler_code_cache_ends(xxdecompiler_code_cache *c, const uint64_t *en
 }
 #else
 #include "xxdecompiler_x86_decode.h"
+#include <xxdecompiler/xxdecompiler_dos_fp.h>
 #include "xxdecompiler_pseudoc_x86_cache.h"
 #include <stdlib.h>
 #include <string.h>
@@ -127,11 +128,13 @@ static void grow(xdc_x86_cache *c)
     c->instructions = larger.instructions;
     c->decoded_bits = larger.decoded_bits;
 }
-uint32_t xdc_x86_cached_decode(xdc_x86_cache *c, unsigned mode, uint64_t segment, const uint8_t *code, size_t size, uint64_t address, cdisasm_instruction *d)
+uint32_t xdc_x86_cached_decode(xdc_x86_cache *c, unsigned mode, uint64_t segment, bool dos_fp_emulator, const uint8_t *code, size_t size, uint64_t address, cdisasm_instruction *d)
 {
     cdisasm_x86_decode_flags own;
     const unsigned which = mode == 64 ? 2 : mode == 32 ? 1 : 0;
     if (mode != 16) segment = 0;
+    else if (dos_fp_emulator && xxdecompiler_dos_fp_interrupt(code, size))
+        return xxdecompiler_dos_decode_fp(code, size, address, d);
     if (!c) {
         if (cdisasm_x86_cpu_decode_flag_mask(CDISASM_CPU_X86, mode, &own) != CDISASM_STATUS_OK) return 0;
         return decode(mode, segment, code, size, address, &own, d);

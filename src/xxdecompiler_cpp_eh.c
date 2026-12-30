@@ -325,7 +325,7 @@ typedef struct copier {
     cpp_node *const *from; /* Where the labels are defined. */
     size_t count;
 } copier;
-static cpp_node *copy(eh *e, const copier *k, cpp_node *x)
+static cpp_node *copy(eh *e, const copier *k, const cpp_node *x)
 {
     if (!x) return NULL;
     if (++e->made > MOST_NODES) return give_up(e, "its handlers are too long to be written out for every call"), NULL;
@@ -799,7 +799,7 @@ static bool is_object(const eh *e, const exception *x, size_t which, const cpp_n
     const cpp_node *c = called(n);
     return c && c->count == 1 && (is_callee(c, "__eh_begin_catch") || is_callee(c, "__eh_caught_object")) && is_exception(e, x, which, c->items[0]);
 }
-static const cpp_name *set_by(const cpp_node *s, const cpp_node **value)
+static cpp_name *set_by(const cpp_node *s, const cpp_node **value)
 {
     if (s->kind == CPP_EXPRESSION && s->a->kind == CPP_ASSIGN && !s->a->op[1] && s->a->a->kind == CPP_NAME) return *value = s->a->b, s->a->a->name;
     if (s->kind == CPP_DECLARE && s->a) return *value = s->a, s->name;
@@ -1391,8 +1391,9 @@ static bool transform(eh *e, cpp_node *b, size_t k, size_t which)
     }
     if (call->kind == CPP_RETURN) return give_up(e, "a call that throws gives the result");
     if (!follow(e, b, which, &thrown)) return false;
-    /* Who goes where. */
-    const bool normal_falls = falls(normal.items, normal.count), thrown_falls = falls(thrown.items, thrown.count);
+    /* With a test before a non-returning call we have removed the call
+     * from normal. Only the exceptional path can reach the following code. */
+    const bool normal_falls = !site->before && falls(normal.items, normal.count), thrown_falls = falls(thrown.items, thrown.count);
     const char *after = NULL;
     list behind_it = {0};
     bool inside = false;
@@ -1440,7 +1441,14 @@ static bool transform(eh *e, cpp_node *b, size_t k, size_t which)
     if (inside && (!add_all(e, &body, moved.items, moved.count) || !add_all(e, &body, normal.items, normal.count))) return false;
     if ((try->a = block_of(e, &body)) == NULL) return false;
     const cpp_node *const call_node = call_of(e, call, site);
-    if (call_node && call_node->a->kind == CPP_NAME) call_node->a->name->throws = true;
+    if (call_node && call_node->a->kind == CPP_NAME) {
+        cpp_name *name = call_node->a->name;
+        name->throws = true;
+        /* Imports in the C text may have only a name. Keep the throwing
+         * call's slot for the ThrowInfo lookup. */
+        if (!e->flat->eh->itanium && site->before && name->kind == CPP_CALLEE && !name->address)
+            name->address = site->target;
+    }
     for (uint32_t n = 0; n < site->clause_count; ++n) {
         const xxdecompiler_eh_clause *clause = e->flat->clauses + site->first_clause + n;
         const copier k2 = {which, n + 1, ++e->labels, thrown.items, thrown.count};
@@ -1639,6 +1647,92 @@ static void same_parameter(cpp_node *x, const cpp_name *from, cpp_name *to)
     same_parameter(x->c, from, to);
     same_parameter(x->d, from, to);
     for (size_t i = 0; i < x->count; ++i) same_parameter(x->items[i], from, to);
+}
+/* Two copies of the outer catch have the same continuation. Apart from the
+ * catch parameter, Clang can give the first assignment its own temporary in
+ * each copy. Only a local confined to that copy can be renamed. */
+static bool private_result(const cpp_node *root, const cpp_node *body, const cpp_name *n)
+{
+    return n && n->kind == CPP_LOCAL && n->type && !n->type->is_volatile && !n->addressed &&
+           sets(root, n) == 1 && refers(root, n) == refers(body, n);
+}
+static bool same_catch(eh *e, const cpp_node *a, const cpp_node *b, const cpp_node *body)
+{
+    if (!a->text || !b->text || strcmp(a->text, b->text) || a->value != b->value ||
+        (a->name == NULL) != (b->name == NULL) || a->b->count != body->count) return false;
+    for (size_t i = 0; i < body->count; ++i) {
+        const cpp_node_kind kind = body->items[i]->kind;
+        if (kind != CPP_EXPRESSION && kind != CPP_GOTO && kind != CPP_RETURN && kind != CPP_THROW) return false;
+    }
+    cpp_node *other = copy(e, &(copier){0}, body);
+    if (!other) return false;
+    same_parameter(other, b->name, a->name);
+    if (body->count) {
+        const cpp_node *x, *y;
+        cpp_name *left = set_by(a->b->items[0], &x), *right = set_by(body->items[0], &y);
+        if (left != right && private_result(e->f->body, a->b, left) && private_result(e->f->body, body, right) &&
+            cpp_same_type(left->type, right->type) && !refers(x, left) && !refers(y, right))
+            same_parameter(other, right, left);
+    }
+    return cpp_same_node(a->b, other);
+}
+/* Flattening gives the call and a throw in its first handler a copy each
+ * of the enclosing handler. Restore its scope:
+ *   try { f(); } catch (T) { ... try { throw ...; } catch (U) { H } } catch (U) { H }
+ *   try { try { f(); } catch (T) { ... throw ...; } } catch (U) { H }
+ * When T == U the second arm of f is unreachable. The LSDA can repeat
+ * the first selector there (GCC), or omit the second arm (Clang). */
+static void nest_handlers(eh *e, cpp_node *block)
+{
+    for (size_t i = 0; i < block->count; ++i) {
+        cpp_node *s = block->items[i], *in[INNER];
+        for (size_t n = inner(s, in, INNER); n--;)
+            nest_handlers(e, in[n]);
+        if (s->kind != CPP_TRY || !s->value || !s->count || s->count > 2 || s->items[0]->value != KIND_PLAIN) continue;
+        cpp_node *first = s->items[0], *h = first->b;
+        if (!h->count) continue;
+        cpp_node *next = h->items[h->count - 1];
+        if (next->kind != CPP_TRY || !next->value || next->count != 1 || next->a->count != 1) continue;
+        cpp_node *outer = next->items[0], *call = next->a->items[0];
+        const xxdecompiler_eh_site *a = e->flat->sites + s->value - 1, *b = e->flat->sites + next->value - 1;
+        const xxdecompiler_eh_clause *direct = e->flat->clauses + a->first_clause, *again = e->flat->clauses + b->first_clause;
+        if (!b->in_handler || !b->before || !outer->text || outer->value == KIND_CLEANS || direct->cleans ||
+            call->kind != CPP_EXPRESSION || !called(call->a)) continue;
+        /* No other call in T may acquire a new handler. */
+        bool safe = true;
+        for (size_t k = 0; safe && k + 1 < h->count; ++k) {
+            const cpp_node *item = h->items[k], *value;
+            if (quiet(item)) continue;
+            if (item->kind != CPP_EXPRESSION) safe = false;
+            else if (cpp_has_call(item)) {
+                const cpp_node *alloc = set_by(item, &value) ? called(value) : NULL;
+                safe = is_callee(alloc, "__eh_allocate") && alloc->count == 1 && !cpp_has_call(alloc->items[0]);
+            }
+        }
+        if (!safe) continue;
+        cpp_node body = *outer->b;
+        if (e->flat->eh->itanium) {
+            /* The landing pad ends T before beginning U. Without that
+             * evidence this could be a try inside the first catch. */
+            if (!body.count || !is_runtime(body.items[0], "__eh_end_catch") || !body.items[0]->value) continue;
+            ++body.items;
+            --body.count;
+        }
+        if (s->count == 1 || direct[0].handler == direct[1].handler) {
+            if (!first->text || strcmp(first->text, outer->text) || (first->name && refers(&body, first->name))) continue;
+            *outer->b = body;
+        } else {
+            if (direct[1].kind != XXDECOMPILER_EH_CATCH || direct[1].cleans) continue;
+            const xxdecompiler_eh_handler *from = e->flat->eh->handlers + direct[1].handler, *to = e->flat->eh->handlers + again->handler;
+            if (from != to && (!e->flat->eh->itanium || !from->body || from->body != to->body)) continue;
+            if (!same_catch(e, s->items[1], outer, &body)) continue;
+            next->items[0] = s->items[1];
+        }
+        h->items[h->count - 1] = call;
+        s->count = 1;
+        next->a->items[0] = s;
+        block->items[i] = next;
+    }
 }
 static bool combine_calls(eh *e, cpp_node *root)
 {
@@ -1839,6 +1933,27 @@ static cpp_node *thrown_value(eh *e, const xxdecompiler_cpp_thrown *t, cpp_node 
     if (x) x->a = value;
     return x;
 }
+/* A whole exception object stored in one integer, with no copy or
+ * destruction to spell. Its name must also be known from a catch. */
+static cpp_node *aggregate(eh *e, const xxdecompiler_cpp_thrown *t, const cpp_type *type, cpp_node *value)
+{
+    if (e->l->plain || !e->flat || !t->type || !t->size || !type || type->kind != CPP_INTEGER ||
+        type->size != t->size || type->is_volatile || !value) return NULL;
+    cpp_class_use *use = cpp_use_named(e->l, t->type), *owner;
+    if (!use || !use->exact || !use->complete || use->library || use->methods || use->slot_count ||
+        (use->size && use->size != t->size) || (use->key && !strcmp(use->key, "union"))) return NULL;
+    if (use->index != CPP_NONE && (e->l->p->classes[use->index].base_count || e->l->p->classes[use->index].table_count)) return NULL;
+    const cpp_field *field = cpp_field_at(e->l, use, 0, type, &owner);
+    if (!field || owner != use || field->type->kind != CPP_INTEGER) return NULL;
+    if (use->index == CPP_NONE && !use->note) use->note = "field inferred from the store of the thrown object";
+    if (!use->size) use->size = t->size, use->why = "as the program throws one";
+    cpp_node *init = node(e, CPP_LIST);
+    if (!init || !(init->items = cpp_new(e->l->arena, sizeof(*init->items))) ||
+        !(init->items[0] = cpp_cast_to(e->f, field->type, value))) return NULL;
+    init->count = 1;
+    init->of = use;
+    return init;
+}
 /* p = __cxa_allocate_exception(4); *(int *)p = v; __cxa_throw(p, &typeid(int), 0); is throw (int)v; */
 static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
 {
@@ -1856,7 +1971,7 @@ static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
     const bool slot = info->kind == CPP_UNARY && !strcmp(info->op, "*");
     if (slot) info = bare(info->a);
     if (!cpp_number_of(info, &address) || !e->l->p->thrown || !e->l->p->thrown(e->l->p->context, 0, (uint64_t)address, slot, &t)) return true;
-    if (t.scalar == 'c' || t.scalar == 'e' || t.scalar == 'b' || !t.size) return true;
+    if (t.scalar == 'e' || t.scalar == 'b' || (!t.size && t.scalar != 'c')) return true;
     if (p->kind != CPP_NAME || sets(root, p->name) != 1 || refers(root, p->name) != 3) return true;
     for (size_t i = at; i--;) {
         cpp_node *const s = b->items[i];
@@ -1874,6 +1989,9 @@ static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
             continue;
         }
         const cpp_node *to = s->a->kind == CPP_ASSIGN && !s->a->op[1] ? s->a->a : NULL;
+        /* Itanium type_info names the class but gives no size. Check the
+         * width of its one store against the allocation above. */
+        if (t.scalar == 'c' && !t.size && to && to->type) t.size = to->type->size;
         if (stored != at || !to || to->kind != CPP_UNARY || strcmp(to->op, "*") || !to->type || to->type->size != t.size || (to->type->kind == CPP_REAL) != (t.scalar == 'f') || refers(s->a->b, p->name)) return true;
         to = bare(to->a);
         if (to->kind == CPP_BINARY && !strcmp(to->op, "+") && cpp_number_of(to->b, &none) && !none) to = bare(to->a);
@@ -1889,7 +2007,11 @@ static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
     }
     if (!declare_thrown_pointer(e, &t)) return false;
     cpp_node *const s = node(e, CPP_THROW), *const gone = node(e, b->items[made]->kind == CPP_DECLARE ? CPP_DECLARE : CPP_EMPTY), *const empty = node(e, CPP_EMPTY);
-    if (!s || !gone || !empty || (s->a = thrown_value(e, &t, cpp_cast_to(e->f, b->items[stored]->a->a->type, value))) == NULL) return false;
+    if (!s || !gone || !empty) return false;
+    const cpp_type *type = b->items[stored]->a->a->type;
+    if (t.scalar == 'c') {
+        if (!(s->a = aggregate(e, &t, type, value))) return true;
+    } else if (!(s->a = thrown_value(e, &t, cpp_cast_to(e->f, type, value)))) return false;
     gone->name = b->items[made]->name;
     gone->type = b->items[made]->type;
     b->items[made] = gone;
@@ -1943,6 +2065,66 @@ static cpp_node *throw_copy(eh *e, const xxdecompiler_cpp_thrown *t, cpp_node *a
     star->a = cast;
     return star;
 }
+/* Visual C++ passes the address of the stack copy to _CxxThrowException.
+ * The last store must cover exactly that place. Read it back once, keeping
+ * the assignment itself in case the frame is still used by a handler. */
+static cpp_node *stack_aggregate(eh *e, const xxdecompiler_cpp_thrown *t, const cpp_node *address, const cpp_node *before)
+{
+    if (!before || before->kind != CPP_EXPRESSION || before->a->kind != CPP_ASSIGN || strcmp(before->a->op, "=")) return NULL;
+    cpp_node *place = before->a->a;
+    int64_t at, offset;
+    const cpp_node *base = cpp_split(e->l, address, &at), *room;
+    if (base->kind == CPP_UNARY && !strcmp(base->op, "&") && !at && base->a->kind == CPP_NAME) {
+        if (place->kind != CPP_NAME || place->name != base->a->name || place->name->kind != CPP_LOCAL) return NULL;
+    } else if (base->kind != CPP_NAME || base->name->kind != CPP_LOCAL || !base->type || base->type->kind != CPP_ARRAY ||
+               at < 0 || (uint64_t)at + t->size > base->type->size || !cpp_access(e->l, place, &room, &offset) ||
+               offset != at || room->kind != CPP_NAME || room->name != base->name) return NULL;
+    return aggregate(e, t, place->type, copy(e, &(copier){0}, place));
+}
+/* Apart from this store and load, every use of the frame array must be
+ * an element outside the spilled pointer. In particular no address escapes. */
+static bool private_spill(const cpp_node *x, const cpp_node *store, const cpp_node *load, const cpp_name *room, int64_t at)
+{
+    if (!x || x == store || x == load) return true;
+    if (x->kind == CPP_NAME) return x->name != room;
+    if (x->kind == CPP_UNARY && !strcmp(x->op, "&") && refers(x, room)) return false;
+    if (x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == room) {
+        int64_t n;
+        if (!cpp_number_of(x->b, &n) || n < 0 || (uint64_t)n >= room->type->count) return false;
+        return !uses_place(x, room, at, at + store->type->size);
+    }
+    if (!private_spill(x->a, store, load, room, at) || !private_spill(x->b, store, load, room, at) ||
+        !private_spill(x->c, store, load, room, at) || !private_spill(x->d, store, load, room, at)) return false;
+    for (size_t i = 0; i < x->count; ++i)
+        if (!private_spill(x->items[i], store, load, room, at)) return false;
+    return true;
+}
+/* A reference to the newly thrown object can be stored in a frame array
+ * and immediately dereferenced. The array need not even have pointer
+ * alignment in C++. Use the reference directly for that field access. */
+static void read_reference(eh *e, const cpp_node *c)
+{
+    if (!c->name || !c->name->is_reference || c->of || c->b->count < 2) return;
+    cpp_node *first = c->b->items[0], *second = c->b->items[1];
+    if (first->kind != CPP_EXPRESSION || first->a->kind != CPP_ASSIGN || strcmp(first->a->op, "=")) return;
+    cpp_node *store = first->a, *value = second->a;
+    const cpp_node *room;
+    int64_t at, offset;
+    const cpp_node *base = cpp_split(e->l, store->b, &offset);
+    if (base->kind != CPP_NAME || base->name != c->name || offset ||
+        !cpp_access(e->l, store->a, &room, &at) || store->a->type->size != e->l->pointer || store->a->type->is_volatile ||
+        room->kind != CPP_NAME || room->name->kind != CPP_LOCAL || !room->type || room->type->kind != CPP_ARRAY ||
+        at < 0 || (uint64_t)at + e->l->pointer > room->type->size) return;
+    if (second->kind == CPP_EXPRESSION && value->kind == CPP_ASSIGN && !strcmp(value->op, "=")) value = value->b;
+    else if (second->kind != CPP_RETURN) return;
+    if (!value || value->kind != CPP_UNARY || strcmp(value->op, "*")) return;
+    cpp_node **load = &value->a;
+    while ((*load)->kind == CPP_CAST) load = &(*load)->a;
+    if (!cpp_same_node(store->a, *load) || !private_spill(e->f->body, store->a, *load, room->name, at)) return;
+    *load = store->b;
+    first->kind = CPP_EMPTY;
+    first->a = NULL;
+}
 static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
 {
     for (size_t i = 0; i < b->count; ++i) {
@@ -1961,8 +2143,14 @@ static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
                 if (!cpp_number_of(address, &none) || none) continue;
                 if ((b->items[i] = node(e, CPP_THROW)) == NULL) return false;
             } else if (t.scalar == 'c' || t.scalar == 'e') {
-                cpp_say(e->l, "0x%llx: %s is thrown.", (unsigned long long)info, t.type);
-                continue;
+                cpp_node *value = t.scalar == 'c' && i ? stack_aggregate(e, &t, address, b->items[i - 1]) : NULL;
+                if (!value) {
+                    cpp_say(e->l, "0x%llx: %s is thrown.", (unsigned long long)info, t.type);
+                    continue;
+                }
+                if (!(s = node(e, CPP_THROW))) return false;
+                s->a = value;
+                b->items[i] = s;
             } else {
                 if (!declare_thrown_pointer(e, &t)) return false;
                 if ((s = node(e, CPP_THROW)) == NULL || !(s->a = throw_copy(e, &t, x->items[0], address))) return false;
@@ -1973,6 +2161,8 @@ static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
         }
         for (size_t n = inner(s, in, INNER); n--;)
             if (!say_throws(e, in[n], root)) return false;
+        if (s->kind == CPP_TRY && !e->l->p->itanium)
+            for (size_t k = 0; k < s->count; ++k) read_reference(e, s->items[k]);
     }
     return true;
 }
@@ -2582,6 +2772,7 @@ bool cpp_put_tries(cpp_lifter *l)
         if (!transform(&e, where, index, site)) return *l->reason ? false : cpp_give_up(l, "its handlers could not be written");
     }
     if (!tidy(&e, l->f->body)) return cpp_give_up(l, "its handlers could not be written");
+    nest_handlers(&e, l->f->body);
     if (e.flat->eh->itanium) {
         ending all = {0};
         int ended = 0;

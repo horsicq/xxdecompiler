@@ -403,7 +403,7 @@ static bool expression(cpp_lifter *l, xdc_buffer *o, const cpp_node *x, unsigned
             good = xdc_append(o, "(") && print_type(o, x->type, "") && xdc_append(o, ")") && (const_this(l, x->a) ? xdc_append(o, "this") : expression(l, o, x->a, P_UNARY));
             break;
         }
-        case CPP_LIST: good = xdc_append(o, "{") && list(l, o, x) && xdc_append(o, "}"); break;
+        case CPP_LIST: good = (!x->of || xdc_append(o, x->of->name)) && xdc_append(o, "{") && list(l, o, x) && xdc_append(o, "}"); break;
         case CPP_FIELD:
             if (x->a->kind == CPP_UNARY && !strcmp(x->a->op, "&") && x->a->type && x->a->type->to && x->a->type->to->kind == CPP_CLASS && x->a->type->to->of->library) {
                 good = expression(l, o, x->a->a, P_POSTFIX) && xdc_printf(o, ".%s", x->text); /* A reference. */

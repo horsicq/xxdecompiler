@@ -3888,7 +3888,25 @@ static xxdecompiler_type_kind source_unsigned_kind(unsigned bits)
     return bits == 8 ? XXDECOMPILER_TYPE_U1 : bits == 16 ? XXDECOMPILER_TYPE_U2 : bits == 32 ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U8;
 }
 #if XXDECOMPILER_ENABLE_X86
-/* The body surely never looks at its incoming stack slot. */
+/* A 16-bit C float occupies two words, a double four. A separate
+ * access to one of the other words contradicts a scalar argument. */
+static unsigned source_x86_real_float_words(const xdc_x86_callee_contract *c, unsigned j)
+{
+    if (j >= 16 || !((c->float_slots & ~c->integer_slots) >> j & 1)) return 0;
+    const unsigned words = c->wide_slots >> j & 1 ? 4 : 2;
+    if (j + words > 16 || j + words > c->stack_slots || ((c->float_slots | c->integer_slots) >> j & ((1u << words) - 2))) return 0;
+    return words;
+}
+/* Number of additional 16-bit words occupied by the floating arguments. */
+static unsigned source_x86_real_extra_words(const xdc_x86_callee_contract *c, unsigned slots)
+{
+    unsigned extra = 0;
+    for (unsigned j = 0; j < slots && j < 16; j++) {
+        const unsigned words = source_x86_real_float_words(c, j);
+        if (words && j + words <= slots) extra += words - 1;
+    }
+    return extra;
+}
 /* Keep two-word arguments together only if there is evidence of a single
  * scalar double and no separate read of the high word. */
 static unsigned source_x86_doubles(const xdc_x86_callee_contract *c, unsigned words)
@@ -4701,7 +4719,7 @@ static bool source_real_depths(const xxdecompiler_source_function *f, unsigned c
 }
 static uint32_t source_x86_decode(const xxdecompiler_source_function *f, size_t at, cdisasm_instruction *d)
 {
-    const xdc_x86_image body = {f->code, f->code_valid, f->code_size, f->address, f->mode == XXDECOMPILER_X86_16 ? 16u : f->mode == XXDECOMPILER_X86_32 ? 32u : 64u, false, false, false, f->segment_base, .cache = f->code_cache};
+    const xdc_x86_image body = {f->code, f->code_valid, f->code_size, f->address, f->mode == XXDECOMPILER_X86_16 ? 16u : f->mode == XXDECOMPILER_X86_32 ? 32u : 64u, false, false, false, f->segment_base, .dos_fp_emulator = f->dos_fp_emulator, .cache = f->code_cache};
     return xdc_x86_decode_at(&body, f->address + at, d);
 }
 /* The instruction changes the stack pointer (a call's own push is not seen after it). */
@@ -5924,7 +5942,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
           : a64 ? xdc_a64_direct_call_targets(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem)
           : a32 ? xdc_a32_direct_call_targets(f->code, f->code_valid, f->code_size, (uint32_t)f->address, f->mode, call_returns, call_return_count, targets, 64,
                                               &target_count, &problem)
-          : real ? xdc_x86_real_direct_call_targets(f->segment_base, f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem, f->code_cache)
+          : real ? xdc_x86_real_direct_call_targets(f->segment_base, f->dos_fp_emulator, f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem, f->code_cache)
           : x86 ? xdc_x86_direct_call_targets(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem, f->code_cache)
                 : xdc_x64_direct_call_targets(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, targets, 64, &target_count, &problem, f->code_cache)))
         return source_error(r, XXDECOMPILER_UNSUPPORTED, "calls", "missing-prototype", problem ? problem : "direct call target scan");
@@ -6253,7 +6271,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         xdc_x86_callee_contract contract = {0};
         bool body = !callees[i].imported && f->image_code && callees[i].address >= f->image_address &&
                     callees[i].address - f->image_address < f->image_size;
-        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : x86 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86 && source_takes_ecx(f), .cache = f->code_cache, .plain_cookie = f->cplusplus,
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : x86 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86 && source_takes_ecx(f), .dos_fp_emulator = f->dos_fp_emulator, .cache = f->code_cache, .plain_cookie = f->cplusplus,
                                      .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0};
         const bool probe = body && f->msvc_c && (xdc_x86_stack_probe(&image, callees[i].address) || xdc_x86_is_stack_check(&image, callees[i].address));
         if (probe || (body && f->msvc_c && xdc_x86_security_report(&image, callees[i].address) == 1)) {
@@ -6364,7 +6382,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
             /* If AX reaches a return untouched, keep the possible word
              * result of a real-mode callee whose scan was inconclusive. */
             const unsigned forwarded = real && body && f->infer_signature && xdc_x86_ax_unknown(&contract) ? 16 : return_bits;
-            if (!(real ? xdc_x86_real_infer_call_prototype(f->segment_base, f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address,
+            if (!(real ? xdc_x86_real_infer_call_prototype(f->segment_base, f->dos_fp_emulator, f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address,
                                                            forwarded, &proto, &problem, f->code_cache)
                        : xdc_x86_infer_call_prototype(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address, return_bits, &proto,
                                                       &problem, f->code_cache)))
@@ -6716,12 +6734,13 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
             if (body && f->msvc_c && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && register_total && contract.returns && contract.stack_pop_known &&
                 !contract.stack_pop && !contract.stack_slots && !contract.frame_address && !contract.path_lost && (!real || !contract.stack_open))
                 proto.integer_count = 0;
-            /* The x86 scanner measures words. Each double that the callee
-             * reads as a unit consumes two words but one signature entry. */
+            /* The x86 scanner measures words. A floating argument occupies
+             * one signature entry even if it spans two or four words. */
             const unsigned words = proto.integer_count;
             const unsigned doubles = body && f->msvc_c && !real && !variadic ? source_x86_doubles(&contract, words) : 0;
             const unsigned double_count = source_x86_double_count(doubles);
-            const unsigned entries = words - double_count;
+            const unsigned extra_words = real && body && !variadic ? source_x86_real_extra_words(&contract, words) : double_count;
+            const unsigned entries = words - extra_words;
             /* Watcom and Borland always pass doubles on the stack.
              * Only a word outside such a pair needs a free register. */
             if (register_limit > 2 && register_total && register_total < register_limit && words > 2 * double_count && !plain && !callees[i].runtime_helper) {
@@ -6735,7 +6754,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 problem = "callee takes arguments in registers and leaves those on the stack: no C calling convention";
                 break;
             }
-            if (words > 32 || entries + register_total + vectors + in_esi + in_edi + in_ebx > (f->msvc_c && !real ? SOURCE_X86_CALL_PARAMETERS : 8u)) {
+            if (words > (real ? 16u : 32u) || entries + register_total + vectors + in_esi + in_edi + in_ebx > (f->msvc_c && !real ? SOURCE_X86_CALL_PARAMETERS : 8u)) {
                 problem = f->msvc_c && !real ? "inferred callee prototype exceeds sixteen arguments" : "inferred callee prototype exceeds eight arguments";
                 break;
             }
@@ -6768,6 +6787,12 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 }
             for (unsigned j = 0; j < proto.integer_count; j++, n++) {
                 parameters[i][n].register_index = XXDECOMPILER_SOURCE_X64_STACK0 + j;
+                const unsigned real_words = real && body && !variadic ? source_x86_real_float_words(&contract, j) : 0;
+                if (real_words && j + real_words <= words) {
+                    parameters[i][n].type.kind = real_words == 4 ? XXDECOMPILER_TYPE_F8 : XXDECOMPILER_TYPE_F4;
+                    j += real_words - 1;
+                    continue;
+                }
                 if (doubles >> j & 1) {
                     parameters[i][n].type.kind = XXDECOMPILER_TYPE_F8;
                     j++;
@@ -7594,7 +7619,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                  * arguments, so this adjustment proves a __cdecl one, except
                  * after GCC, whose registers may carry more. */
                 if (f->abi >= XXDECOMPILER_SOURCE_ABI_X86_BORLAND && !watcom && (room_before || kept_area || !n)) {
-                    const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : 32u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, false, false, f->segment_base, .cache = f->code_cache};
+                    const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, real ? 16u : 32u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, false, false, f->segment_base, .dos_fp_emulator = f->dos_fp_emulator, .cache = f->code_cache};
                     xdc_x86_leftovers left = {0};
                     if (f->image_code && xdc_x86_leftovers_at(&image, f->address, address, &left) && !left.complete) continue; /* Another body's. */
                     problem = "an indirect call's register arguments are not proven";
@@ -9988,7 +10013,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
 #if XXDECOMPILER_ENABLE_X86
     const bool own_known = f->msvc_c && x64 && f->image_code;
     if (own_known) {
-        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86_32 && source_takes_ecx(f), .cache = f->code_cache, .sites = f->indirect_calls, .plain_cookie = f->cplusplus, .site_pairs = f->cplusplus, .site_count = f->indirect_calls ? f->indirect_call_count : 0, .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0, .dests = f->dest_overrides, .dest_count = f->dest_overrides ? f->dest_override_count : 0,
+        const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86_32 && source_takes_ecx(f), .dos_fp_emulator = f->dos_fp_emulator, .cache = f->code_cache, .sites = f->indirect_calls, .plain_cookie = f->cplusplus, .site_pairs = f->cplusplus, .site_count = f->indirect_calls ? f->indirect_call_count : 0, .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0, .dests = f->dest_overrides, .dest_count = f->dest_overrides ? f->dest_override_count : 0,
                                      .callees = f->callees, .callee_count = x86_32 ? f->callee_count : 0};
         if (x86_32 && xdc_x86_installs_handler(&image, f->address)) return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "unsupported-semantics", XDC_X86_HANDLES_EXCEPTIONS);
         if (!xdc_x86_callee_scan(&image, f->address, &own) || !xdc_x86_cookie(&image, f->address, &cookie_address, &cookie_check))
@@ -10034,7 +10059,9 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
     bool division_imports = false;
     unsigned unsigned_pairs = 0;
     bool comparison_scratch = false, comparison_ambiguous = false;
-    const size_t own_limit = source_most_slots(f) + source_x86_double_count(own_doubles);
+    const size_t extra_words = x86_16 && own_known ? source_x86_real_extra_words(&own, own.stack_slots) : source_x86_double_count(own_doubles);
+    size_t own_limit = source_most_slots(f) + extra_words;
+    if (x86_16 && own_limit > 16) own_limit = 16; /* At most 16 argument words are tracked in real mode. */
     if (x86_32 && !x86_16 && !f->machine && f->infer_signature && own_known && own.stack_slots > own_limit)
         return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", "more than 16 stack argument words");
     if (own_known && f->infer_signature && f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV && own.indexed_arguments && !own.frame_address)
@@ -10496,6 +10523,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         }
         input.shared_fallthrough = x86_16 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && own_known && own.complete && own.returns && !own.path_lost;
         input.segment_base = f->segment_base;
+        input.dos_fp_emulator = f->dos_fp_emulator;
         input.cache = f->code_cache;
         input.has_data_segment = x86_16 && f->has_global_pointer;
         input.data_segment = f->global_pointer;
@@ -10538,7 +10566,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             /* With its jump tables proven the body can be read to its ends:
              * what it says of its registers and result is stated again, and
              * the graph built again from that. */
-            const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86_32 && source_takes_ecx(f), .cache = f->code_cache, .edges = edges, .edge_count = edge_count, .sites = f->indirect_calls, .plain_cookie = f->cplusplus, .site_pairs = f->cplusplus, .site_count = f->indirect_calls ? f->indirect_call_count : 0, .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0, .dests = f->dest_overrides, .dest_count = f->dest_overrides ? f->dest_override_count : 0,
+            const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86_32 && source_takes_ecx(f), .dos_fp_emulator = f->dos_fp_emulator, .cache = f->code_cache, .edges = edges, .edge_count = edge_count, .sites = f->indirect_calls, .plain_cookie = f->cplusplus, .site_pairs = f->cplusplus, .site_count = f->indirect_calls ? f->indirect_call_count : 0, .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0, .dests = f->dest_overrides, .dest_count = f->dest_overrides ? f->dest_override_count : 0,
                                          .callees = f->callees, .callee_count = x86_32 ? f->callee_count : 0};
             input.jump_edges = NULL;
             memset(&own, 0, sizeof(own));
@@ -10942,11 +10970,11 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             indexable[indexable_count++] = (xdc_ir_object){XDC_IR_NONE, next_arg, size};
             next_arg += size;
         }
-        /* x86-32 inference: every argument slot (incoming SP + 4 + 4j) may be a formal. */
+        /* x86 inference: one object per argument, including all its words. */
         for (size_t j = 0; x86_32 && f->infer_signature && j < own_limit && indexable_count < 64; j++) {
-            bool eight = own.wide_slots >> j & 1;
-            indexable[indexable_count++] = (xdc_ir_object){XDC_IR_NONE, narrow_first + narrow_slot * j, eight ? 8 : narrow_slot};
-            j += eight;
+            const unsigned words = x86_16 ? source_x86_real_float_words(&own, (unsigned)j) : (own.wide_slots >> j & 1) ? 2 : 0;
+            indexable[indexable_count++] = (xdc_ir_object){XDC_IR_NONE, narrow_first + narrow_slot * j, (words ? words : 1) * narrow_slot};
+            if (words) j += words - 1;
         }
         /* Explicit stack formals: caller-area objects relative to incoming SP. */
         uint64_t packed_at = 0;
@@ -11498,7 +11526,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
             const size_t most = own_limit;
             size_t parameter_total = signature.parameter_count;
             if (x86_32) {
-                /* Arguments are the read slots at incoming SP + 4 + 4j, contiguous from the first. */
+                /* Arguments occupy contiguous words after the near or far return address. */
                 size_t stack_count = 0;
                 size_t registers = 0;
                 int register_at[10] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1};
@@ -11557,12 +11585,12 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                     }
                     xdc_ir_type t = {8 * narrow_slot, XDC_IR_INTEGER, true, 0, false};
                     /* A slot read only as a floating value is one. */
-                    unsigned floating = f->msvc_c && !x86_16 ? source_floating_slot(&graph, &stack, 4 + 4 * j) : 0;
-                    if (!floating && f->msvc_c && (own.wide_slots >> j & 1)) {
+                    unsigned floating = x86_16 ? 16 * source_x86_real_float_words(&own, (unsigned)j) : f->msvc_c ? source_floating_slot(&graph, &stack, 4 + 4 * j) : 0;
+                    if (!floating && f->msvc_c && !x86_16 && (own.wide_slots >> j & 1)) {
                         if (own.integer_pairs >> j & 1) t.bits = 64, t.is_signed = !(unsigned_pairs >> j & 1);
                         else floating = 64;
                     }
-                    if (!floating && f->msvc_c && (own.float_slots & ~own.integer_slots) >> j & 1) floating = 32;
+                    if (!floating && f->msvc_c && !x86_16 && (own.float_slots & ~own.integer_slots) >> j & 1) floating = 32;
                     if (floating) t = (xdc_ir_type){floating, XDC_IR_FLOAT, false, 0, false};
                     /* A narrow result and an incoming slot used only at
                      * that width need no promotion to the slot size. */
@@ -11577,7 +11605,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
                     parameters[registers + stack_count] =
                         (xxdecompiler_source_parameter){XXDECOMPILER_SOURCE_X64_STACK0 + (unsigned)j, source_inferred_type(t), names[registers + stack_count]};
                     stack_count++;
-                    if (t.bits == 64) j++;
+                    if (t.bits > 8 * narrow_slot) j += t.bits / (8 * narrow_slot) - 1;
                 }
                 parameter_total = registers + stack_count;
                 /* In a program of __cdecl or __stdcall functions, what only a

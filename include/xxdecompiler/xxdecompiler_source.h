@@ -581,6 +581,8 @@ typedef struct xxdecompiler_source_function {
     /* Object files need not distinguish imported data from code. Only
      * request a name for a slot whose loaded address is dereferenced. */
     bool data_slot_needs_access;
+    /* X86_16 only, for a DOS runtime using INT 34h..3Dh for x87 operations. */
+    bool dos_fp_emulator;
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

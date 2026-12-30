@@ -901,7 +901,7 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
                    (w == 80 ? n->op != XDC_IR_FP_FLOOR : ((w == 32 || w == 64) && (n->op == XDC_IR_FP_SQRT || n->op == XDC_IR_FP_FLOOR))) &&
                    g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && y == w;
         case XDC_IR_FP_F_TO_I:
-            return count == 2 && n->type.kind == XDC_IR_INTEGER && (w == 32 || w == 64) &&
+            return count == 2 && n->type.kind == XDC_IR_INTEGER && (w == 32 || w == 64 || (g->address16 && w == 16 && y == 80)) &&
                    (n->type.is_signed ? n->immediate == 1 : (n->immediate == 2 || (w == 64 && n->immediate == 1)) && y != 80) &&
                    g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80);
         case XDC_IR_FP_COMPARE:

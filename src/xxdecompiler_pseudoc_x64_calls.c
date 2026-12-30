@@ -30,6 +30,7 @@ typedef struct call_scan {
     unsigned mode;                  /* 64, 32 for x86-32, or 16 for real mode. */
     uint64_t segment;               /* Real mode: the code segment's linear address. */
     xdc_x86_cache *cache;           /* Or NULL. */
+    bool dos_fp_emulator;
 } call_scan;
 static bool call_return_site(const call_scan *s, uint64_t address)
 {
@@ -149,7 +150,7 @@ static bool decode_all(call_scan *s, const char **error)
                 }
         cdisasm_instruction *d = s->instructions + off;
         uint32_t length = !available ? 0
-                                             : xdc_x86_cached_decode(s->cache, s->mode ? s->mode : 64, s->segment, s->code + off, available, s->address + off, d);
+                                     : xdc_x86_cached_decode(s->cache, s->mode ? s->mode : 64, s->segment, s->dos_fp_emulator, s->code + off, available, s->address + off, d);
         /* Bytes after a noreturn call may be data: that path simply ends. */
         if (!length || d->last_error_id || length != d->opcode_size || length > available) {
             memset(d, 0, sizeof(*d));
@@ -203,7 +204,7 @@ static bool open_scan(call_scan *s, const char *allocation, const char **error)
     const unsigned mode = s->mode ? s->mode : 64;
     for (unsigned i = 0; kept && i < 2; i++) {
         const xdc_x86_body b = kept[i];
-        if (!b.instructions || b.size != s->size || b.address != s->address || b.mode != mode || b.segment != s->segment || b.call_return_count != s->call_return_count ||
+        if (!b.instructions || b.size != s->size || b.address != s->address || b.mode != mode || b.dos_fp_emulator != s->dos_fp_emulator || b.segment != s->segment || b.call_return_count != s->call_return_count ||
             !b.valid != !s->valid || memcmp(b.code, s->code, s->size) || (b.valid && memcmp(b.valid, s->valid, s->size)) ||
             (b.call_return_count && memcmp(b.call_returns, s->call_returns, b.call_return_count * sizeof(*b.call_returns))))
             continue;
@@ -222,7 +223,7 @@ static bool open_scan(call_scan *s, const char *allocation, const char **error)
     if (!decode_all(s, error)) return false;
     if (kept) {
         xdc_x86_body b = {copy_of(s->code, s->size), s->valid ? copy_of(s->valid, s->size) : NULL, copy_of(s->call_returns, s->call_return_count * sizeof(*s->call_returns)),
-                          s->size, s->call_return_count, s->address, s->segment, mode, NULL, NULL};
+                          s->size, s->call_return_count, s->address, s->segment, mode, NULL, NULL, s->dos_fp_emulator};
         if (b.code && b.call_returns && (b.valid || !s->valid)) {
             b.instructions = s->instructions;
             b.target = s->target;
@@ -433,19 +434,19 @@ static void result_uses(const call_scan *s, size_t start, unsigned caller_bits, 
         off += d->opcode_size;
     }
 }
-static bool direct_call_targets_in(unsigned mode, uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
+static bool direct_call_targets_in(unsigned mode, uint64_t segment, bool dos_fp_emulator, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                    size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache);
 static bool direct_call_targets(unsigned mode, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                 size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache)
 {
-    return direct_call_targets_in(mode, 0, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error, cache);
+    return direct_call_targets_in(mode, 0, false, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error, cache);
 }
-bool xdc_x86_real_direct_call_targets(uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
+bool xdc_x86_real_direct_call_targets(uint64_t segment, bool dos_fp_emulator, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                       size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache)
 {
-    return direct_call_targets_in(16, segment, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error, cache);
+    return direct_call_targets_in(16, segment, dos_fp_emulator, code, code_valid, code_size, address, call_returns, call_return_count, targets, capacity, count, error, cache);
 }
-static bool direct_call_targets_in(unsigned mode, uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
+static bool direct_call_targets_in(unsigned mode, uint64_t segment, bool dos_fp_emulator, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                    size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache)
 {
     const char *ignored;
@@ -466,6 +467,7 @@ static bool direct_call_targets_in(unsigned mode, uint64_t segment, const uint8_
     s.call_return_count = call_return_count;
     s.mode = mode;
     s.segment = segment;
+    s.dos_fp_emulator = dos_fp_emulator;
     s.cache = cache;
     bool ok = open_scan(&s, "call target scan allocation failed", error);
     for (size_t off = 0; ok && off < code_size; off++) {
@@ -650,21 +652,21 @@ bool xdc_x64_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid
  * segment writes at the call's ESP + 4k, by PUSH (the latest push is slot 0)
  * or by MOV to [ESP + 4k]. Slots must be contiguous from 0. The result is the
  * widest EAX read after the call before an overwrite, as for x64. */
-static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
+static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, bool dos_fp_emulator, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                      size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache);
 bool xdc_x86_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                   size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache)
 {
-    return x86_infer_call_prototype(32, 0, code, code_valid, code_size, address, call_returns, call_return_count, target, caller_return_bits, out, error, cache);
+    return x86_infer_call_prototype(32, 0, false, code, code_valid, code_size, address, call_returns, call_return_count, target, caller_return_bits, out, error, cache);
 }
 /* Real mode: the slots are words, written by PUSH alone (nothing is addressed
  * through SP); PUSH CS before a near call is the call's own. */
-bool xdc_x86_real_infer_call_prototype(uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
+bool xdc_x86_real_infer_call_prototype(uint64_t segment, bool dos_fp_emulator, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                        size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache)
 {
-    return x86_infer_call_prototype(16, segment, code, code_valid, code_size, address, call_returns, call_return_count, target, caller_return_bits, out, error, cache);
+    return x86_infer_call_prototype(16, segment, dos_fp_emulator, code, code_valid, code_size, address, call_returns, call_return_count, target, caller_return_bits, out, error, cache);
 }
-static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
+static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, bool dos_fp_emulator, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                      size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache)
 {
     const char *ignored;
@@ -689,6 +691,7 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
     s.call_return_count = call_return_count;
     s.mode = mode;
     s.segment = segment;
+    s.dos_fp_emulator = dos_fp_emulator;
     s.cache = cache;
     unsigned char *seen = calloc(code_size, 1);
     bool ok = seen != NULL;

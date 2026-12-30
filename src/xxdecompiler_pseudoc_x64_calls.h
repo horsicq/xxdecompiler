@@ -86,8 +86,8 @@ bool xdc_x86_infer_call_prototype(const uint8_t *code, const uint8_t *code_valid
                                   size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache);
 /* Real mode (x86-16) counterparts: 2-byte slots; `segment` is the linear
  * address of the code segment (xdc_x86_decode_real). */
-bool xdc_x86_real_direct_call_targets(uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
+bool xdc_x86_real_direct_call_targets(uint64_t segment, bool dos_fp_emulator, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                       size_t call_return_count, uint64_t *targets, size_t capacity, size_t *count, const char **error, xdc_x86_cache *cache);
-bool xdc_x86_real_infer_call_prototype(uint64_t segment, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
+bool xdc_x86_real_infer_call_prototype(uint64_t segment, bool dos_fp_emulator, const uint8_t *code, const uint8_t *code_valid, size_t code_size, uint64_t address, const uint64_t *call_returns,
                                        size_t call_return_count, uint64_t target, unsigned caller_return_bits, xdc_x86_call_prototype *out, const char **error, xdc_x86_cache *cache);
 #endif

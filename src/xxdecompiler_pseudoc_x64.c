@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_x86_decode.h"
+#include <xxdecompiler/xxdecompiler_dos_fp.h>
 #include "xxdecompiler_pseudoc_x86_win16.h"
 #include "xxdecompiler_pseudoc_x86_callee.h"
 #include "xxdecompiler_pseudoc_x86_handler.h"
@@ -236,7 +237,8 @@ static bool error_at(x64_lifter *l, xxdecompiler_status status, const char *cate
         xxdecompiler_diagnostic_detail *d = &l->diagnostic->detail;
         snprintf(d->phase, sizeof(d->phase), "%s-lifting", mode);
         snprintf(d->category, sizeof(d->category), "%s", category);
-        if (address >= l->input->address && address - l->input->address < l->input->code_size) {
+        const bool in_body = address >= l->input->address && address - l->input->address < l->input->code_size;
+        if (in_body) {
             d->has_instruction = true;
             d->instruction_address = address;
             if (l->instruction && l->instruction->address == address) {
@@ -252,7 +254,11 @@ static bool error_at(x64_lifter *l, xxdecompiler_status status, const char *cate
          * diagnostic detail is not printed. Identify the decoded operation
          * there too, including the particular operand form. */
         const uint32_t offset = (uint32_t)(address - l->input->address);
-        if (message) xdc_fail(l->diagnostic, status, offset, "%s: %s", mode, message);
+        if (l->gpr == 16 && l->input->dos_fp_emulator && in_body && status == XXDECOMPILER_UNSUPPORTED &&
+            xxdecompiler_dos_fp_interrupt(l->input->code + offset, l->input->code_size - offset))
+            xdc_fail(l->diagnostic, status, offset, "%s: floating-point emulator interrupt 0x%x: %s", mode, l->input->code[offset + 1],
+                     message ? message : d->opcode[0] ? d->opcode : "unsupported instruction");
+        else if (message) xdc_fail(l->diagnostic, status, offset, "%s: %s", mode, message);
         else if (linux_tls_access(l))
             xdc_fail(l->diagnostic, status, offset, "%s: thread-local storage is not supported%s%s", mode, d->opcode[0] ? " in " : "", d->opcode);
         else if (d->opcode[0]) xdc_fail(l->diagnostic, status, offset, "%s: unsupported instruction %s", mode, d->opcode);
@@ -614,7 +620,8 @@ static xdc_ir_id read_operand(x64_lifter *l, const cdisasm_opcode *p, unsigned b
         return read_register(l, p->reg);
     }
     if (p->type != CDISASM_OPERAND_MEMORY || p->size * 8 != bits || !bits || bits > 64) return XDC_IR_NONE;
-    if (stack_pair16(l, p)) {
+    /* The x87 reads a single float spanning both words. */
+    if (stack_pair16(l, p) && !xdc_x86_real_floating_access(l->instruction)) {
         cdisasm_opcode lo = *p;
         lo.size = 2;
         const cdisasm_opcode hi = next_word16(lo);
@@ -627,7 +634,8 @@ static xdc_ir_id read_operand(x64_lifter *l, const cdisasm_opcode *p, unsigned b
      * (IMUL WORD PTR CS:[n], Mark Williams C) is the bytes of the program
      * there: in the small and medium models no data pointer reaches the code
      * segment, as for a jump table in it. Not where the loader relocates. */
-    if (l->gpr == 16 && p->segment_reg == CDISASM_X86_REG_CS && !p->base_reg && !p->index_reg && !l->code_read && (bits == 8 || bits == 16) && l->original->image_code &&
+    if (l->gpr == 16 && p->segment_reg == CDISASM_X86_REG_CS && !p->base_reg && !p->index_reg && !l->code_read && l->original->image_code &&
+        (bits == 8 || bits == 16 || ((bits == 32 || bits == 64) && cdisasm_instruction_has_x86_group(l->instruction, CDISASM_X86_GROUP_X87))) &&
         !(l->instruction->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE)) {
         const uint64_t offset = ((p->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS) ? p->address : p->imm) & 0xffff, at = l->original->segment_base + offset;
         const size_t bytes = bits / 8;
@@ -1040,7 +1048,7 @@ static int widen_shared_ends(x64_lifter *l, xdc_x64_input *merged, uint8_t **cod
         cdisasm_instruction d;
         uint64_t next[2];
         unsigned follow = 0;
-        uint32_t length = available ? xdc_x86_cached_decode(in->cache, l->gpr, at & ~UINT64_C(0xffff), bytes, available, at, &d) : 0;
+        uint32_t length = available ? xdc_x86_cached_decode(in->cache, l->gpr, at & ~UINT64_C(0xffff), in->dos_fp_emulator, bytes, available, at, &d) : 0;
         if (!length || d.last_error_id || length > available) {
             if (!inner) fits = false;
             continue;
@@ -2145,7 +2153,7 @@ static bool return_value(x64_lifter *l)
         l->returns[l->return_count].address = l->instruction->address;
         l->returns[l->return_count++].value = xdc_ir_read(l->graph, XDC_X64_SP);
     }
-    if ((l->gpr == 32 || type.bits == 80) && type.kind == XDC_IR_FLOAT && !l->input->xmm_result) {
+    if ((l->gpr != 64 || type.bits == 80) && type.kind == XDC_IR_FLOAT && !l->input->xmm_result) {
         /* The caller reads ST0. The register holds the 80-bit value; the C
          * result type narrows it, which the narrowing's own rounding states. */
         if (l->x87_depth != 1) return error_at(l, XXDECOMPILER_UNSUPPORTED, "unsupported-semantics", "x87 stack depth at return is not 1", l->instruction->address);
@@ -2314,7 +2322,7 @@ static bool call(x64_lifter *l)
             xdc_x86_callee_contract far = {0};
             bool proven = dispatcher && dispatcher->runtime_helper;
             if (!proven && direct && o->image_code && target >= o->image_address && target - o->image_address < o->image_size) {
-                const xdc_x86_image image = {o->image_code, o->image_valid, o->image_size, o->image_address, 16, false, false, false, o->segment_base, .cache = o->cache};
+                const xdc_x86_image image = {o->image_code, o->image_valid, o->image_size, o->image_address, 16, false, false, false, o->segment_base, .dos_fp_emulator = o->dos_fp_emulator, .cache = o->cache};
                 if (!xdc_x86_callee_scan(&image, target, &far)) return error_at(l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "callee body scan allocation", d->address);
                 proven = far.returns && far.far_return && !far.far_mixed;
             }
@@ -2537,7 +2545,7 @@ static bool call(x64_lifter *l)
         const xdc_x64_input *o = l->original;
         unsigned written = ~0u;
         if (direct && o->image_code && target >= o->image_address && target - o->image_address < o->image_size) {
-            const xdc_x86_image image = {o->image_code, o->image_valid, o->image_size, o->image_address, 16, false, false, false, o->segment_base, .cache = o->cache};
+            const xdc_x86_image image = {o->image_code, o->image_valid, o->image_size, o->image_address, 16, false, false, false, o->segment_base, .dos_fp_emulator = o->dos_fp_emulator, .cache = o->cache};
             xdc_x86_callee_contract body = {0};
             if (!xdc_x86_callee_scan(&image, target, &body)) return error_at(l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "callee body scan allocation", d->address);
             if (body.complete && !body.frame_address) written = body.stack_written;
@@ -2571,8 +2579,8 @@ static bool call(x64_lifter *l)
         return !final || xdc_ir_noreturn(l->graph);
     }
     if (type.kind != XDC_IR_MEMORY) {
-        if (type.kind == XDC_IR_FLOAT && l->gpr == 32 && !(callee && callee->xmm_result)) {
-            /* x86-32 returns a floating result in ST0. */
+        if (type.kind == XDC_IR_FLOAT && l->gpr != 64 && !(callee && callee->xmm_result)) {
+            /* x86-16 and x86-32 return a floating result in ST0. */
             if (!x87_push(l, x87_widen(l, result))) return false;
             return !final || xdc_ir_noreturn(l->graph);
         }
@@ -2826,7 +2834,9 @@ static xdc_ir_id x87_double_bits(x64_lifter *l, xdc_ir_id wide)
 }
 static bool control_local(const cdisasm_opcode *p)
 {
-    return p->type == CDISASM_OPERAND_MEMORY && (p->base_reg == CDISASM_X86_REG_EBP || p->base_reg == CDISASM_X86_REG_ESP) && !p->index_reg && !p->segment_reg;
+    return p->type == CDISASM_OPERAND_MEMORY && !p->index_reg &&
+           ((p->base_reg == CDISASM_X86_REG_BP && (!p->segment_reg || p->segment_reg == CDISASM_X86_REG_SS)) ||
+            ((p->base_reg == CDISASM_X86_REG_EBP || p->base_reg == CDISASM_X86_REG_ESP) && !p->segment_reg));
 }
 static unsigned char control_loaded(const x64_lifter *l, const cdisasm_opcode *p)
 {
@@ -2890,6 +2900,7 @@ static bool control_follow(x64_lifter *l)
         case CDISASM_X86_NAME_FNSTCW:
         case CDISASM_X86_NAME_FSTCW:
         case CDISASM_X86_NAME_FLDCW:
+        case CDISASM_X86_NAME_WAIT:
         case CDISASM_X86_NAME_FIST:
         case CDISASM_X86_NAME_FISTP: return true; /* x87_c_instruction */
         case CDISASM_X86_NAME_FLD: return true;
@@ -2976,7 +2987,7 @@ static xdc_ir_id x87_whole(x64_lifter *l, const cdisasm_opcode *p)
     xdc_ir_id value = xdc_ir_make(l->graph, XDC_IR_FP_I_TO_F, float_type(80), args, 2, 0, origin(l, 0));
     return x87_after(l, args[0], value) ? value : XDC_IR_NONE;
 }
-/* The forms C compilers of x86-32 use beyond the Ghidra-conformant set. */
+/* The forms C compilers of x86-16 and x86-32 use beyond the Ghidra-conformant set. */
 static int x87_c_instruction(x64_lifter *l)
 {
     const cdisasm_instruction *d = l->instruction;
@@ -3056,7 +3067,7 @@ static int x87_c_instruction(x64_lifter *l)
             /* fall through */
         case CDISASM_X86_NAME_FISTTP: {
             const unsigned to = d->operand_count ? p->size * 8u : 0;
-            if (p->type != CDISASM_OPERAND_MEMORY || (to != 32 && to != 64) || !l->x87_depth) return -1;
+            if (p->type != CDISASM_OPERAND_MEMORY || (to != 32 && to != 64 && !(to == 16 && l->gpr == 16)) || !l->x87_depth) return -1;
             xdc_ir_id args[] = {xdc_ir_read(l->graph, XDC_X64_FP_STATE), l->x87[0]};
             xdc_ir_type whole = integer(to);
             whole.is_signed = true;
@@ -3343,13 +3354,13 @@ static int x87_instruction(x64_lifter *l)
                  name == CDISASM_X86_NAME_FSUBR || name == CDISASM_X86_NAME_FSUBRP || name == CDISASM_X86_NAME_FMUL || name == CDISASM_X86_NAME_FMULP ||
                  name == CDISASM_X86_NAME_FDIV || name == CDISASM_X86_NAME_FDIVP || name == CDISASM_X86_NAME_FDIVR || name == CDISASM_X86_NAME_FDIVRP;
     /* FCOMI: the comparison goes to the integer flags instead. */
-    const bool flags = l->input->c_division && l->gpr == 32 && (name == CDISASM_X86_NAME_FCOMI || name == CDISASM_X86_NAME_FCOMIP || name == CDISASM_X86_NAME_FUCOMI || name == CDISASM_X86_NAME_FUCOMIP);
+    const bool flags = l->input->c_division && l->gpr != 64 && (name == CDISASM_X86_NAME_FCOMI || name == CDISASM_X86_NAME_FCOMIP || name == CDISASM_X86_NAME_FUCOMI || name == CDISASM_X86_NAME_FUCOMIP);
     bool compare = name == CDISASM_X86_NAME_FCOM || name == CDISASM_X86_NAME_FCOMP || name == CDISASM_X86_NAME_FCOMPP || name == CDISASM_X86_NAME_FUCOM ||
                    name == CDISASM_X86_NAME_FUCOMP || name == CDISASM_X86_NAME_FUCOMPP || flags;
     /* FTST: against +0.0; FICOM: against an integer in memory. */
-    const bool whole = l->input->c_division && l->gpr == 32 && (name == CDISASM_X86_NAME_FICOM || name == CDISASM_X86_NAME_FICOMP), zero = l->input->c_division && l->gpr == 32 && name == CDISASM_X86_NAME_FTST;
+    const bool whole = l->input->c_division && l->gpr != 64 && (name == CDISASM_X86_NAME_FICOM || name == CDISASM_X86_NAME_FICOMP), zero = l->input->c_division && l->gpr != 64 && name == CDISASM_X86_NAME_FTST;
     compare = compare || whole || zero;
-    if (l->input->c_division && !l->machine && l->gpr == 32) {
+    if (l->input->c_division && !l->machine && l->gpr != 64) {
         if (!control_follow(l)) return -1;
         const int c_form = x87_c_instruction(l);
         if (c_form) return c_form;
@@ -3359,7 +3370,7 @@ static int x87_instruction(x64_lifter *l)
         if (math) return math;
     }
     /* FILD converts a signed memory integer directly to extended precision
-     * on both x86-32 and x86-64, including a System V red-zone spill. */
+     * in all three modes, including a System V red-zone spill. */
     if (name == CDISASM_X86_NAME_FILD && l->input->c_division && !l->machine)
         return d->operand_count == 1 && x87_push(l, x87_whole(l, p)) ? 1 : -1;
     if (name != CDISASM_X86_NAME_FLD && name != CDISASM_X86_NAME_FST && name != CDISASM_X86_NAME_FSTP && name != CDISASM_X86_NAME_FXCH && name != CDISASM_X86_NAME_FLDZ &&
@@ -3393,7 +3404,7 @@ static int x87_instruction(x64_lifter *l)
             l->graph->nodes[a->inputs[1]].type.bits == l->graph->nodes[b->inputs[1]].type.bits) {
             left = a->inputs[1];
             right = b->inputs[1];
-        } else if (l->input->c_division && l->gpr == 32 && !l->machine) {
+        } else if (l->input->c_division && l->gpr != 64 && !l->machine) {
             const xdc_ir_id narrow_right = x87_is_zero(l, left) ? x87_signed(l, right) : x87_double(l, right), narrow_left = x87_is_zero(l, right) ? x87_signed(l, left) : x87_double(l, left);
             /* A product or a carried x87 value need not be representable
              * as a double. Keep both original operands in that case. */
@@ -3919,7 +3930,7 @@ static uint32_t lifter_decode(const x64_lifter *l, const uint8_t *code, size_t s
         if (probe && probe <= size) return probe;
     }
     (void)flags;
-    const uint32_t length = xdc_x86_cached_decode(l->original->cache, l->gpr, l->original->segment_base, code, size, address, d);
+    const uint32_t length = xdc_x86_cached_decode(l->original->cache, l->gpr, l->original->segment_base, l->original->dos_fp_emulator, code, size, address, d);
     if (l->gpr != 16) return length;
     if (length && !d->last_error_id && real_relocated(l, address, length, d)) d->last_error_id = 1; /* Refused: see the caller. */
     return length;
@@ -4256,7 +4267,7 @@ static bool plain_instruction(x64_lifter *l)
         if (halves) return halves > 0;
     }
     /* The ABI leaves the x87 stack empty across calls and returns here. */
-    bool float_result = (l->gpr == 32 || l->input->return_type.bits == 80) && l->input->return_type.kind == XDC_IR_FLOAT && !l->input->xmm_result;
+    bool float_result = (l->gpr != 64 || l->input->return_type.bits == 80) && l->input->return_type.kind == XDC_IR_FLOAT && !l->input->xmm_result;
     /* Only the two checks that touch nothing may run with values on it. */
     bool check = false;
     if (l->x87_depth && d->name_id == CDISASM_X86_NAME_CALL && direct_target(d, &target)) {
@@ -5295,7 +5306,9 @@ static bool decode(x64_lifter *l, size_t limit)
             break;
         }
         if (!length || d->last_error_id || length != d->opcode_size || length > available) {
-            ok = error_at(l, XXDECOMPILER_INVALID_IMAGE, "decode", "invalid or unmapped instruction", l->input->address + off);
+            if (l->gpr == 16 && l->input->dos_fp_emulator && xxdecompiler_dos_fp_interrupt(l->input->code + off, available))
+                ok = error_at(l, XXDECOMPILER_UNSUPPORTED, "decode", "invalid or incomplete x87 encoding", l->input->address + off);
+            else ok = error_at(l, XXDECOMPILER_INVALID_IMAGE, "decode", "invalid or unmapped instruction", l->input->address + off);
             break;
         }
         l->instruction = d;
@@ -5620,9 +5633,11 @@ static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
         free(from);
         return false;
     }
+    bool track_x87 = l->gpr == 32 || (l->gpr == 16 && l->input->return_type.kind == XDC_IR_FLOAT);
     for (size_t off = 0; off < l->input->code_size; off++)
         if (l->map[off] != XDC_IR_NONE) {
             const cdisasm_instruction *d = l->instructions + l->map[off];
+            if (l->gpr == 16 && !track_x87 && cdisasm_instruction_has_x86_group(d, CDISASM_X86_GROUP_X87)) track_x87 = true;
             uint64_t target;
             bool jump = (d->opcode_groups & CDISASM_GROUP_JUMP) != 0, conditional = jump && d->name_id != CDISASM_X86_NAME_JMP;
             size_t next = off + d->opcode_size;
@@ -5639,7 +5654,7 @@ static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
                 for (size_t t = 0; t < l->input->code_size; t++)
                     if (l->map[t] != XDC_IR_NONE) preds[t] = 255; /* Tables: no carry. */
         }
-    if (l->gpr == 32 && l->input->c_division && !l->machine && !l->spliced_count && (!x87_find_depths(l) || !find_places(l))) {
+    if (track_x87 && l->input->c_division && !l->machine && !l->spliced_count && (!x87_find_depths(l) || (l->gpr == 32 && !find_places(l)))) {
         free(preds);
         free(from);
         return false;
@@ -5712,7 +5727,7 @@ static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
                              limit ? g->error : NULL, l->instruction->address);
                 return false;
             }
-            if (l->gpr == 32 && !x87_leave(l, off)) return false;
+            if (track_x87 && !x87_leave(l, off)) return false;
             /* A copy of DS or SS survives unrelated instructions. Compare
              * whole register values so implicit and partial writes count. */
             if (l->gpr == 16) {
@@ -5790,7 +5805,7 @@ static bool metadata(x64_lifter *l)
              * SysV integers or x87 extended values. */
             if (p->reg >= (l->input->microsoft_abi ? 68u : 64u) && p->reg < (l->gpr == 32 ? 96u : 80u)) {
                 bool x87 = !l->input->microsoft_abi && p->type.kind == XDC_IR_FLOAT && p->type.bits == 80;
-                if (!x87 && ((p->type.kind == XDC_IR_FLOAT && l->gpr != 32) || !p->type.bits || p->type.bits > 64 || p->type.bits % 8)) return false;
+                if (!x87 && ((p->type.kind == XDC_IR_FLOAT && l->gpr == 64) || !p->type.bits || p->type.bits > 64 || p->type.bits % 8)) return false;
                 continue;
             }
             if (!parameter_storage(l->gpr, p->reg, p->type) || p->type.bits == 1 || (bound & (UINT64_C(1) << p->reg))) return false;
@@ -5818,7 +5833,7 @@ static bool metadata(x64_lifter *l)
         for (size_t j = 0; j < c->parameter_count; j++) {
             const xdc_x64_parameter *p = c->parameters + j;
             if (p->reg >= (l->input->microsoft_abi ? 68u : 64u) && p->reg < (l->gpr == 32 ? 96u : 80u)) {
-                if ((p->type.kind == XDC_IR_FLOAT && l->gpr != 32) || !p->type.bits || p->type.bits > 64 || p->type.bits % 8) return false;
+                if ((p->type.kind == XDC_IR_FLOAT && l->gpr == 64) || !p->type.bits || p->type.bits > 64 || p->type.bits % 8) return false;
                 continue;
             }
             if (!parameter_storage(l->gpr, p->reg, p->type) || p->type.bits == 1 || (bound & (UINT64_C(1) << p->reg))) return false;
