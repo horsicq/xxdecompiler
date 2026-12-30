@@ -51,7 +51,7 @@ typedef struct cpp_class_use {
     size_t index;      /* Of program->classes, or CPP_NONE. */
     const char *name;  /* As the text writes it, with its scope: "depot::Thing". */
     const char *last;  /* The end of that: "Thing". */
-    const char *scope; /* "depot", or NULL. A class around it is written as a namespace, which has the same names. */
+    const char *scope; /* "depot", "" for an unnamed namespace, or NULL. A class around it is written as a namespace, which has the same names. */
     const char *stated; /* The program's name for it where the text's differs, or NULL. */
     const char *key;
     bool exact;        /* The name is the program's own: tables and types bear it. */

@@ -38,6 +38,19 @@ static bool byte_region(const xxdecompiler_pseudoc_readonly *regions, size_t cou
         }
     return false;
 }
+bool xdc_readonly_x87(const xdc_ir_graph *g, xdc_ir_id id, const xxdecompiler_pseudoc_readonly *regions, size_t count, uint8_t bytes[10])
+{
+    if (!g || g->big_endian || id >= g->node_count || !count || !regions || !bytes) return false;
+    const xdc_ir_node *n = g->nodes + id;
+    if (n->op != XDC_IR_LOAD || n->type.kind != XDC_IR_FLOAT || n->type.bits != 80 || (n->effects & XDC_IR_EFFECT_VOLATILE)) return false;
+    const xdc_ir_node *a = g->nodes + n->inputs[1];
+    if (!a->facts_reached || !xdc_pc_bits_constant(a->facts)) return false;
+    uint64_t mask = xdc_pc_width_mask(a->type.bits), at = a->facts.value & mask;
+    if (mask - at < 9) return false;
+    for (unsigned i = 0; i < 10; ++i)
+        if (!byte_region(regions, count, at + i, bytes + i)) return false;
+    return true;
+}
 bool xdc_readonly_apply(xdc_ir_graph *g, const xxdecompiler_pseudoc_readonly *regions, size_t count, unsigned bits, size_t work_limit, const char **error)
 {
     if (!xdc_readonly_validate(regions, count, bits, error)) return false;
@@ -56,7 +69,9 @@ bool xdc_readonly_apply(xdc_ir_graph *g, const xxdecompiler_pseudoc_readonly *re
             const xdc_ir_node *a = g->nodes + address;
             if (a->type.bits != bits || !a->facts_reached || !xdc_pc_bits_constant(a->facts)) continue;
             unsigned width = n->op == XDC_IR_STORE ? g->nodes[n->inputs[2]].type.bits : n->type.bits;
-            if (!width || width > 64 || width % 8) continue;
+            /* Check wide stores too. A write to any immutable byte
+             * invalidates the proof used for displayed x87 literals. */
+            if (!width || (width > 64 && !(width == 80 && n->op == XDC_IR_STORE)) || width % 8) continue;
             unsigned bytes = width / 8;
             uint64_t at = a->facts.value & mask, value = 0;
             bool complete = true;
@@ -65,7 +80,7 @@ bool xdc_readonly_apply(xdc_ir_graph *g, const xxdecompiler_pseudoc_readonly *re
                 bool found = byte_region(regions, count, (at + b) & mask, &byte);
                 if (n->op == XDC_IR_STORE && found) return ro_error(error, "write overlaps immutable region");
                 complete &= found;
-                value |= (uint64_t)byte << ((g->big_endian ? bytes - 1 - b : b) * 8);
+                if (n->op == XDC_IR_LOAD) value |= (uint64_t)byte << ((g->big_endian ? bytes - 1 - b : b) * 8);
             }
             if (n->op != XDC_IR_LOAD || !complete || bytes - 1 > mask - at || (n->effects & XDC_IR_EFFECT_VOLATILE)) continue;
             free(n->inputs);

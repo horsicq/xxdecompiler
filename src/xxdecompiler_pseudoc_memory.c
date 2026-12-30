@@ -66,6 +66,7 @@ typedef struct mem_fixed {
 struct xdc_memory_cache {
     mem_query arrays;
     size_t count; /* Nodes of the graph. */
+    bool no_stack_stored; /* No memory value can carry this activation's address. */
     unsigned char *mark;
     uint32_t *touched, touched_count;
     uint32_t *index, *versions, version_count; /* Memory versions, in the order of their identifiers. */
@@ -559,6 +560,8 @@ static xdc_pc_bitvector mem_scalar(mem_query *q, xdc_ir_id id)
         case XDC_IR_FP_DIV: out = xdc_pc_bits_x86_fp_div(a[1], a[2]); break;
         case XDC_IR_SDIV: out = n->immediate ? xdc_pc_bits_checked_div(a[0], a[1], true) : xdc_pc_bits_sdiv(a[0], a[1]); break;
         case XDC_IR_UDIV: out = xdc_pc_bits_checked_div(a[0], a[1], false); break;
+        case XDC_IR_UMULH:
+        case XDC_IR_UREM128: out = xdc_pc_bits_wide_unsigned(a, (unsigned)n->input_count); break;
         case XDC_IR_BYTE_JOIN: out = xdc_pc_bits_byte_join(w, a, (unsigned)n->input_count, n->immediate); break;
         case XDC_IR_SELECT: out = xdc_pc_bits_constant(a[0]) ? a[a[0].value ? 1 : 2] : mem_full(a[0]) ? xdc_pc_bits_join(a[1], a[2]) : xdc_pc_bits(w, 0, 0, 0); break;
         case XDC_IR_ADD:
@@ -962,6 +965,31 @@ static void mem_cache_free(struct xdc_memory_cache *c)
     free(c->stack);
     free(c);
 }
+/* Under the C object model no address of this frame exists on entry.
+ * If one is ever loaded, its first store must have derived it without
+ * loading it first. Walk the union of the stored value expressions once,
+ * stopping at loads. The address *of* a spill is not its stored value.
+ * Calls, volatile accesses and clobbers retain the full per-load proof. */
+static bool mem_no_stack_stored(mem_query *q)
+{
+    const xdc_ir_graph *g = q->owner->graph;
+    struct xdc_memory_cache *c = q->owner->cache;
+    if (!g->external_objects || g->window16) return false;
+    for (size_t i = 0; i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        if (n->op == XDC_IR_CALL || n->op == XDC_IR_MEMORY_CLOBBER || (n->effects & XDC_IR_EFFECT_VOLATILE)) return false;
+        if (n->op == XDC_IR_STORE) mem_touch(q, n->inputs[2]);
+    }
+    for (uint32_t i = 0; i < c->touched_count; i++) {
+        const xdc_ir_node *n = g->nodes + c->touched[i];
+        if (n->op == XDC_IR_STACK_ADDRESS) return false;
+        if (n->replacement != XDC_IR_NONE) mem_touch(q, n->replacement);
+        if (n->op == XDC_IR_LOAD) continue;
+        for (size_t k = 0; k < n->input_count; k++)
+            if (g->nodes[n->inputs[k]].type.kind != XDC_IR_MEMORY) mem_touch(q, n->inputs[k]);
+    }
+    return true;
+}
 static bool mem_cache_init(xdc_memory *m)
 {
     const xdc_ir_graph *g = m->graph;
@@ -1219,6 +1247,7 @@ static bool mem_stack_search(mem_query *q, xdc_ir_id id)
     /* A floating value is never an address (its bits reach memory only as data). */
     else if (n->type.kind == XDC_IR_FLOAT) result = false;
     else if (n->op == XDC_IR_STACK_ADDRESS) result = true;
+    else if (n->op == XDC_IR_LOAD && q->owner->cache->no_stack_stored) result = false;
     else if (n->op == XDC_IR_LOAD && q->load_active[id] && g->external_objects) {
         /* Stack provenance is a least fixed point: a load reached again
          * while its own proof is open adds no new source on this cycle. */
@@ -1332,6 +1361,8 @@ bool xdc_memory_init_with_frames(xdc_memory *m, const xdc_ir_graph *g, const xdc
     }
     mem_query q;
     mem_query_begin(&q, m);
+    m->cache->no_stack_stored = mem_no_stack_stored(&q);
+    mem_query_end(&q);
     q.exact = true; /* One budget for all that follows. */
     bool escaped = m->stack_escaped, exposed = m->frame_exposed;
     uint64_t objects = m->exposed_objects;
@@ -1584,7 +1615,15 @@ static bool mem_foreign(mem_query *q, xdc_ir_id id, xdc_ir_id *seen, unsigned *c
         case XDC_IR_COPY: return mem_foreign(q, n->inputs[0], seen, count);
         case XDC_IR_ADD:
             for (unsigned side = 0; side < 2; side++)
-                if (!mem_stack_value(q, n->inputs[side ^ 1])) return mem_foreign(q, n->inputs[side], seen, count);
+                if (!mem_stack_value(q, n->inputs[side ^ 1])) {
+                    /* A narrow index written through an out-parameter is
+                     * extended before adding it to a non-frame base. Trace
+                     * the index itself, including any saved frame value. */
+                    xdc_ir_id term = xdc_ir_resolve(g, n->inputs[side]);
+                    const xdc_ir_node *index = g->nodes + term;
+                    if (index->op == XDC_IR_ZEXT || index->op == XDC_IR_SEXT) term = index->inputs[0];
+                    return mem_foreign(q, term, seen, count);
+                }
             return false;
         case XDC_IR_SUB: return !mem_stack_value(q, n->inputs[1]) && mem_foreign(q, n->inputs[0], seen, count);
         case XDC_IR_PHI:

@@ -703,7 +703,7 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
         size_t after = off + d->opcode_size;
         uint64_t removed = 0, own = 0; /* own: without the registers the function gives back. */
         bool giving = false;
-        for (const cdisasm_instruction *p; mode == 32 && after < code_size && (p = at(&s, after)) != NULL; after += p->opcode_size) {
+        for (const cdisasm_instruction *p; after < code_size && (p = at(&s, after)) != NULL; after += p->opcode_size) {
             unsigned bits, shift;
             const bool on_esp = p->operand_count >= 1 && p->opcode[0].type == CDISASM_OPERAND_REGISTER && gpr(p->opcode[0].reg, &bits, &shift) == 4;
             if (p->name_id == CDISASM_X86_NAME_ADD && on_esp && p->operand_count == 2 && p->opcode[1].type == CDISASM_OPERAND_IMMEDIATE) {
@@ -714,8 +714,8 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
             if (p->name_id == CDISASM_X86_NAME_NOP) continue;
             if (p->name_id != CDISASM_X86_NAME_POP) break;
             giving = giving || p->operand_count != 1 || p->opcode[0].type != CDISASM_OPERAND_REGISTER || gpr(p->opcode[0].reg, &bits, &shift) > 2;
-            if (!giving) own += 4;
-            removed += 4;
+            if (!giving) own += mode / 8;
+            removed += mode / 8;
         }
         /* Walk back through this segment: the instructions starting at each
          * earlier offset whose fallthrough reaches here without a branch target. */
@@ -750,11 +750,13 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
                 continue;
             }
             if (p->name_id == CDISASM_X86_NAME_PUSH) {
-                if (p->operand_count != 1 || (p->opcode[0].type != CDISASM_OPERAND_IMMEDIATE && p->opcode[0].size != mode / 8) || pushes >= 16) {
+                const unsigned words = mode == 16 && (p->opcode_flags & CDISASM_PREFIX_OPERAND_SIZE) ? 2 : 1;
+                if (p->operand_count != 1 || (p->opcode[0].type != CDISASM_OPERAND_IMMEDIATE && p->opcode[0].size != words * mode / 8) || pushes + words > 16) {
                     stop = true;
                     break;
                 }
-                slots |= UINT32_C(1) << pushes++;
+                slots |= (words == 2 ? UINT32_C(3) : UINT32_C(1)) << pushes;
+                pushes += words;
             } else {
                 for (unsigned k = 0; k < p->operand_count; k++) {
                     const cdisasm_opcode *o = p->opcode + k;
@@ -775,10 +777,13 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
         while (count < 16 && ((slots >> count) & 1)) count++;
         if (slots >> count) out->gap = true;
         if (count > out->integer_count) out->integer_count = count;
-        if (removed != count * UINT64_C(4)) out->uncounted = true;
+        if (removed != count * (mode / 8)) out->uncounted = true;
         if (out->sites < 64) {
             out->site[out->sites].address = address + off;
-            out->site[out->sites].words = tail || own < count * UINT64_C(4) || own > 60 || (own & 3) ? 0 : (unsigned)(own / 4);
+            /* In real mode only PUSH writes arguments. Limit the count
+             * to the words the caller releases, excluding saved registers. */
+            if (mode == 16) out->site[out->sites].words = tail || own > count * 2 || (own & 1) ? 0 : (unsigned)(own / 2);
+            else out->site[out->sites].words = tail || own < count * UINT64_C(4) || own > 60 || (own & 3) ? 0 : (unsigned)(own / 4);
         }
         use_state use = {0, false};
         memset(seen, 0, code_size);

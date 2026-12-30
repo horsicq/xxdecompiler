@@ -166,7 +166,7 @@ void py_disassemble(xdc_writer *w, const xxbyte_python_file *file, const xxbyte_
 void py_disassemble_source(xdc_writer *w, const xxbyte_python_file *file, const xxbyte_python_code_view *v, size_t *budget)
 {
     disassemble_limited(w, file, v, budget, 0,
-        v->mode >= XXBYTE_PYTHON_MODE(3, 6) && v->mode <= XXBYTE_PYTHON_MODE(3, 9));
+        v->mode >= XXBYTE_PYTHON_MODE(3, 0) && v->mode <= XXBYTE_PYTHON_MODE(3, 9));
 }
 static void disassemble_limited(xdc_writer *w, const xxbyte_python_file *file, const xxbyte_python_code_view *v, size_t *budget, size_t max_literal, bool compact)
 {

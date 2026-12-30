@@ -55,7 +55,22 @@ int py_types_op(py_source *s, py_code *c, size_t index, uint32_t *pc, py_expr **
     bool handled = false;
     (void)index;
     (void)depth;
-    if (c->type_scope && (p->id == OP(STORE_FAST) || p->id == OP(STORE_DEREF)))
+    /* The annotation in *args: *Ts unpacks one value directly after
+     * the parameter key. Keep normal destructuring on its own path. */
+    if (p->id == OP(UNPACK_SEQUENCE) && p->arg == 1 && *pc >= 2 && n >= 2
+        && stack[n - 2]->kind == PE_CONST && stack[n - 1]->kind == PE_NAME
+        && c->norm.ops[*pc - 2].id == OP(LOAD_CONST)
+        && ((c->type_scope && c->norm.ops[*pc - 1].id == OP(LOAD_FAST))
+            || (c->annotation_owner && c->parent < s->count && s->codes[c->parent].type_scope
+                && c->norm.ops[*pc - 1].id == OP(LOAD_DEREF))))
+    {
+        e = py_new_expr(s, PE_STAR);
+        if (!e) return -1;
+        e->a = stack[n - 1];
+        stack[n - 1] = e;
+        handled = true;
+    }
+    else if (c->type_scope && (p->id == OP(STORE_FAST) || p->id == OP(STORE_DEREF)))
     {
         py_expr *name = local_name(s, c, p);
         if (!n || !name || p->arg >= c->view.metadata.fast_count || c->type_locals[p->arg])
@@ -91,7 +106,7 @@ int py_types_op(py_source *s, py_code *c, size_t index, uint32_t *pc, py_expr **
         }
     }
     else if (c->type_class && p->id == OP(LOAD_LOCALS)
-        && !(c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && *pc + 1 < c->norm.count
+        && !(c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && *pc + 1 < c->norm.count
             && c->norm.ops[*pc + 1].id == OP(STORE_DEREF)))
     {
         e = py_new_expr(s, PE_TYPE_DEFAULT);
@@ -281,6 +296,27 @@ bool py_types_finish(py_source *s, py_code *c)
     {
         py_reason(c->result, NULL, "PEP 695 annotation scope has unaccounted statements or type parameters");
         return false;
+    }
+    if (e->kind == PE_FUNCTION && e->c && e->c->kind == PE_TUPLE)
+    {
+        py_code *fn = s->codes + e->code;
+        for (size_t i = 1; i < e->c->count; i += 2)
+        {
+            if (!s->work) return false;
+            --s->work;
+            py_expr *value = e->c->items[i], *key = e->c->items[i - 1];
+            if (value->kind == PE_ANNOTATION) value = value->a;
+            if (value->kind != PE_STAR) continue;
+            uint32_t slot = (uint32_t)fn->view.metadata.argcount + (uint32_t)fn->view.metadata.kwonlyargcount;
+            const char *name = key->kind == PE_CONST ? py_text(s, key->object, true) : NULL;
+            const char *vararg = (fn->view.metadata.flags & 4) && fn->locals && slot < fn->view.metadata.fast_count
+                ? py_text(s, fn->locals[slot], true) : NULL;
+            if (!name || !vararg || strcmp(name, vararg))
+            {
+                py_reason(c->result, NULL, "starred annotation does not name the variadic positional parameter");
+                return false;
+            }
+        }
     }
     size_t bound_count = 0;
     for (uint32_t i = 0; i < c->view.metadata.fast_count; i++)

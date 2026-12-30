@@ -28,6 +28,7 @@ static xxdecompiler_type cil_compact_kind_type(cil_kind kind)
     xxdecompiler_type type = {XXDECOMPILER_TYPE_OBJECT, NULL};
     if (kind == CIL_I4) type.kind = XXDECOMPILER_TYPE_I4;
     else if (kind == CIL_I8) type.kind = XXDECOMPILER_TYPE_I8;
+    else if (kind == CIL_F4) type.kind = XXDECOMPILER_TYPE_F4;
     else if (kind == CIL_F) type.kind = XXDECOMPILER_TYPE_F8;
     return type;
 }
@@ -80,7 +81,6 @@ static const char *cil_compact_eval(cil_compact *p, cil_compact_value value)
     if (value.type.kind == XXDECOMPILER_TYPE_BOOL) return cil_compact_format(p, "(%s ? 1 : 0)", value.text);
     if (value.type.kind == XXDECOMPILER_TYPE_U4) return cil_compact_format(p, "unchecked((int)(%s))", value.text);
     if (value.type.kind == XXDECOMPILER_TYPE_U8) return cil_compact_format(p, "unchecked((long)(%s))", value.text);
-    if (value.type.kind == XXDECOMPILER_TYPE_F4) return cil_compact_format(p, "((double)(%s))", value.text);
     return value.text;
 }
 static const char *cil_compact_storage(cil_compact *p, xxdecompiler_type type, cil_compact_value value)
@@ -91,8 +91,7 @@ static const char *cil_compact_storage(cil_compact *p, xxdecompiler_type type, c
      * particular byte/int, unsigned/signed and object/string are not merged. */
     if (cil_same_type(type, value.type) && !value.is_null) return value.text;
     if ((type.kind == XXDECOMPILER_TYPE_I4 && value.type.kind == XXDECOMPILER_TYPE_U4) ||
-        (type.kind == XXDECOMPILER_TYPE_I8 && value.type.kind == XXDECOMPILER_TYPE_U8) ||
-        (type.kind == XXDECOMPILER_TYPE_F8 && value.type.kind == XXDECOMPILER_TYPE_F4)) return cil_compact_eval(p, value);
+        (type.kind == XXDECOMPILER_TYPE_I8 && value.type.kind == XXDECOMPILER_TYPE_U8)) return cil_compact_eval(p, value);
     if (type.kind == XXDECOMPILER_TYPE_BOOL) return cil_compact_format(p, "(%s != 0)", cil_compact_eval(p, value));
     name = xdc_type_name(type, XXDECOMPILER_CSHARP);
     if (!name) { p->failed = true; return ""; }
@@ -139,7 +138,7 @@ static const char *cil_compact_compare(cil_compact *p, cil_compact_value a, cil_
 {
     static const char *const operators[] = {"==", ">=", ">", "<=", "<", "!=", ">=", ">", "<=", "<"};
     const char *left = cil_compact_eval(p, a), *right = cil_compact_eval(p, b);
-    if (comparison > 9 || a.kind != b.kind) { p->failed = true; return ""; }
+    if (comparison > 9 || !cil_compatible(a.kind, b.kind)) { p->failed = true; return ""; }
     if (a.kind == CIL_O) {
         if (comparison == 0 || comparison == 5) {
             if (a.is_null || b.is_null) return cil_compact_format(p, "%sSystem.Object.ReferenceEquals(%s, null)", comparison == 0 ? "" : "!", a.is_null ? b.text : a.text);
@@ -152,7 +151,7 @@ static const char *cil_compact_compare(cil_compact *p, cil_compact_value a, cil_
         const char *type = a.kind == CIL_I4 ? "uint" : "ulong";
         return cil_compact_format(p, "(unchecked((%s)(%s)) %s unchecked((%s)(%s)))", type, left, operators[comparison], type, right);
     }
-    if (comparison >= 6 && a.kind == CIL_F) {
+    if (comparison >= 6 && cil_floating(a.kind)) {
         static const char *const inverse[] = {"<", "<=", ">", ">="};
         return cil_compact_format(p, "!((%s) %s (%s))", left, inverse[comparison - 6], right);
     }
@@ -182,6 +181,8 @@ static bool cil_compact_call(cil_compact *p, uint32_t opcode)
     xdc_buffer_init(&text, p->c.options->max_output_bytes);
     if (construct) xdc_printf(&text, "new %s(", owner);
     else if (is_static) xdc_printf(&text, "%s.%s", owner, name);
+    else if (opcode == 0x28 && receiver.is_this && (symbol.flags & XXDECOMPILER_SYMBOL_BASE_MEMBER))
+        xdc_printf(&text, "base%s%s", indexer ? "" : ".", indexer ? "" : name);
     else {
         xxdecompiler_type owner_type = {XXDECOMPILER_TYPE_OBJECT, symbol.owner};
         const char *object = cil_compact_storage(p, owner_type, receiver);
@@ -230,8 +231,10 @@ static bool cil_compact_binary(cil_compact *p, uint32_t op)
         const char *rhs = shift ? right : cil_compact_format(p, "unchecked((%s)(%s))", type, right);
         expression = cil_compact_format(p, "unchecked((%s)%s(unchecked((%s)(%s)) %s %s))", cil_kind_name(a.kind),
                                         checked ? "checked" : "unchecked", type, left, operator_text, rhs);
-    } else expression = cil_compact_format(p, "%s((%s) %s (%s))", checked ? "checked" : "unchecked", left, operator_text, right);
-    value = cil_compact_value_new(p, cil_compact_kind_type(a.kind), expression, a.effects || b.effects || checked || (op >= 0x5b && op <= 0x5e));
+    } else if (a.kind == CIL_F4 && b.kind == CIL_F4)
+        expression = cil_compact_format(p, "(float)((%s) %s (%s))", left, operator_text, right);
+    else expression = cil_compact_format(p, "%s((%s) %s (%s))", checked ? "checked" : "unchecked", left, operator_text, right);
+    value = cil_compact_value_new(p, cil_compact_kind_type(b.kind == CIL_F ? CIL_F : a.kind), expression, a.effects || b.effects || checked || (op >= 0x5b && op <= 0x5e));
     return cil_compact_push(p, value);
 }
 static bool cil_compact_convert(cil_compact *p, uint32_t op)

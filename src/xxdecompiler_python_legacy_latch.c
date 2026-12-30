@@ -7,13 +7,24 @@ uint32_t py_legacy_latch_target(const py_code *c, const struct py_loop *loop, ui
 {
     if (!loop || c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9)
         || (c->exception_count && !py_legacy_protected_uniform(c, pc, loop->latch))
-        || c->genexpr || c->norm.generator || pc >= c->norm.count) return PY_NO_INDEX;
+        || c->genexpr || pc >= c->norm.count) return PY_NO_INDEX;
     const py_op *p = c->norm.ops + pc;
     /* Only the two plain test jumps are threaded this way; a value-keeping
      * jump has another stack depth at the header. */
     if (p->id != OP(POP_JUMP_IF_FALSE) && p->id != OP(POP_JUMP_IF_TRUE)) return PY_NO_INDEX;
     if ((loop->form != 1 && loop->form != 2) || p->target != loop->header || p->target > pc
-        || loop->latch == PY_NO_INDEX || loop->latch >= c->norm.count || loop->latch <= pc + 1 || loop->latch > end) return PY_NO_INDEX;
+        || loop->latch == PY_NO_INDEX || loop->latch >= c->norm.count || loop->latch <= pc + 1) return PY_NO_INDEX;
+    /* An explicit continue can be the last instruction of the outer
+     * arm. The peephole pass threads a nested test through it to the
+     * loop header. End the inner suite before this shared jump. */
+    if (!c->exception_count && end < loop->latch && end > pc + 2)
+    {
+        const py_op *tail = c->norm.ops + end - 1;
+        if (tail->raw.id == OP(JUMP_ABSOLUTE) && tail->target == loop->header
+            && (tail->flags & (PY_JUMP | PY_COND | PY_GEN_SKIP | PY_SETUP)) == PY_JUMP)
+            return end - 1;
+    }
+    if (c->norm.generator || loop->latch > end) return PY_NO_INDEX;
     const py_op *latch = c->norm.ops + loop->latch;
     if ((latch->flags & (PY_JUMP | PY_COND)) != PY_JUMP || latch->target != loop->header
         || (latch->flags & (PY_GEN_SKIP | PY_SETUP))) return PY_NO_INDEX;

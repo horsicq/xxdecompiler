@@ -150,7 +150,7 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
          * try/finally return call it did not mark keeps K89's terminal body. */
         size_t k92_units = 0; /* K92: a 3.8 with body that ends in an admitted return chain */
         if (!normal && !py_k89_terminal_body(c, h) /* K89 */
-            && !(manager && c->view.mode == PY(8) && py_k92_with_return(n, h - 1, &k92_units))
+            && !(manager && c->view.mode == PY(8) && (py_k92_with_return(n, h - 1, &k92_units) || py_pending_manager(c)))
             && !(binding && c->view.mode == PY(8) && py_k92_call_return(n, h - 1))
             && !(!manager && !binding && c->view.mode == PY(8) && py_k92_finally_return(n, h - 1))
             && (c->view.mode >= PY(8) || (n->ops[h - 1].id != OP(RETURN_VALUE)
@@ -165,7 +165,8 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
             uint32_t t = q->target;
             bool inside = j > pc && j <= end;
             if (!inside && t > pc && t <= end) goto refuse;
-            if (j > pc && j < body_end && (t <= pc || t > body_end) && !py_k74_exit(n, j) && !py_k89_call_shape(c, j)) goto refuse; /* K74 replays a loop exit; K89 3.8 call */
+            if (j > pc && j < body_end && (t <= pc || t > body_end) && !py_k74_exit(n, j) && !py_k89_call_shape(c, j)
+                && !(q->raw.id == OP(CALL_FINALLY) && py_pending_finally(c))) goto refuse; /* K74 replays a loop exit; K89 3.8 call */
             if (j >= h && j < end && (t < h || t > end)) goto refuse;
             if (j >= body_end && j < h) goto refuse;
         }
@@ -184,6 +185,14 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
             if (manager) facts->roles[body_end] = WITH_POP;
             facts->roles[h - 1] = HIDDEN;
         }
+        /* A pending return in a protected manager uses a second inline
+         * cleanup before the outer POP_BLOCK in 3.8. */
+        if (manager && c->view.mode == PY(8) && h >= 7 && py_pending_manager(c))
+        {
+            /* Preserve ROT_TWO so the validated exit slot is on top. */
+            for (uint32_t j = h - 6; j < h - 2; ++j) facts->roles[j] = HIDDEN;
+            facts->roles[h - 4] = WITH_POP;
+        }
         if (manager) facts->roles[h] = facts->roles[h + 1] = HIDDEN;
         if (!terminal)
         {
@@ -191,6 +200,13 @@ bool py_legacy_cleanup_plan(py_source *s, py_code *c)
             n->ops[end].flags &= ~PY_STOP;
         }
     }
+    if (c->view.mode == PY(8) && facts->roles && py_pending_finally(c))
+        for (uint32_t j = 0; j < n->count; ++j)
+            if (n->ops[j].raw.id == OP(CALL_FINALLY))
+            {
+                facts->roles[j] = HIDDEN;
+                n->ops[j].flags &= ~(PY_JUMP | PY_COND);
+            }
     if (!py_k89_calls(s, c, facts, HIDDEN)) goto refuse; /* K89 */
     /* BEGIN/CALL/POP_FINALLY and WITH_CLEANUP have no independent source
      * spelling. A role is permission only from a proved whole protocol. */

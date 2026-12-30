@@ -7,6 +7,7 @@
 #include "xxdecompiler_python_static_attributes.h"
 #include "xxdecompiler_python_values.h"
 #include "xxdecompiler_python_source.h"
+#include "xxdecompiler_utf8.h"
 #include "xxdecompiler_python_r9.h"
 #include "xxdecompiler_python_damaged.h"
 #include "xxdecompiler_python_syntax.h"
@@ -60,11 +61,22 @@ bool py_identifier(const char *s)
         "or", "pass", "raise", "return", "try", "while", "with", "yield" };
     if (!s || !*s)
         return false;
-    if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') || *s == '_'))
-        return false;
-    for (const char *p = s + 1; *p; p++)
-        if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_'))
-            return false;
+    const char *end = NULL;
+    for (const char *p = s; *p; )
+    {
+        if ((unsigned char)*p < 128)
+        {
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || *p == '_'
+                    || (p != s && *p >= '0' && *p <= '9'))) return false;
+            ++p;
+            continue;
+        }
+        if (!end) end = p + strlen(p);
+        uint32_t cp;
+        size_t width = xdc_nonascii_scalar(p, (size_t)(end - p), false, &cp);
+        if (!width || !(xdc_identifier_flags(cp) & (p == s ? XDC_XID_START : XDC_XID_CONTINUE))) return false;
+        p += width;
+    }
     for (size_t i = 0; i < sizeof(keywords) / sizeof(*keywords); i++)
         if (!strcmp(s, keywords[i]))
             return false;
@@ -74,6 +86,8 @@ const char *py_text(py_source *s, xxbyte_python_object o, bool ident)
 {
     if (py27_source_active(s))
         return py27_text(s, o, ident);
+    const char **slot = s->text_cache && o && o <= s->text_count ? s->text_cache + o - 1 : NULL;
+    if (slot && *slot) return !ident || py_identifier(*slot) ? *slot : NULL;
     xxbyte_python_object_desc d;
     const uint8_t *p;
     char *r;
@@ -85,6 +99,7 @@ const char *py_text(py_source *s, xxbyte_python_object o, bool ident)
         return NULL;
     memcpy(r, p, d.count);
     r[d.count] = 0;
+    if (slot) *slot = r;
     return !ident || py_identifier(r) ? r : NULL;
 }
 /* Try increasing numbers of significant digits. %e and strtod share the

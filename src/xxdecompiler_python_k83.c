@@ -227,16 +227,20 @@ bool py_k83_async_stacksize(const xxbyte_python_code_view *v, const py_norm *n, 
 bool py_k83_async_latch(py_source *s, const py_code *c, uint32_t header, uint32_t latch)
 {
     const py_op *ops = c->norm.ops;
-    if (!s->work || (c->view.mode != XXBYTE_PYTHON_MODE(3, 6) && c->view.mode != XXBYTE_PYTHON_MODE(3, 7))) return false;
+    if (!s->work || c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9)) return false;
     --s->work;
     if (header >= c->norm.count || ops[header].id != OP(FOR_ITER) || !(ops[header].flags & PY_ASYNC_FOR)
         || ops[header].raw.id != OP(GET_ANEXT)) return false;
     uint32_t exit = ops[header].target;
-    if (exit < header + 7 || exit > c->norm.count) return false;
+    /* 3.8 and 3.9 leave the latch immediately before END_ASYNC_FOR.
+     * Earlier releases have five hidden cleanup instructions there. */
+    uint32_t distance = c->view.mode >= XXBYTE_PYTHON_MODE(3, 8) ? 1 : 6;
+    if (exit < header + distance + 1 || exit > c->norm.count) return false;
+    if (distance == 1 && (exit == c->norm.count || ops[exit].raw.id != OP(END_ASYNC_FOR))) return false;
     bool located = latch == PY_NO_INDEX;
-    if (located) latch = exit - 6;
-    if (latch != exit - 6) return false;
-    for (uint32_t pc = latch + 1; pc < exit; ++pc) /* the five cleanup instructions */
+    if (located) latch = exit - distance;
+    if (latch != exit - distance) return false;
+    for (uint32_t pc = latch + 1; pc < exit; ++pc)
         if (!(ops[pc].flags & PY_GEN_SKIP)) return false;
     const py_op *p = ops + latch;
     return (p->flags & (PY_JUMP | PY_COND)) == PY_JUMP && p->raw.id == OP(JUMP_ABSOLUTE) && p->target == header
@@ -245,7 +249,7 @@ bool py_k83_async_latch(py_source *s, const py_code *c, uint32_t header, uint32_
 void py_k83_dead_async_latches(py_source *s, py_code *c, const py_cfg *g)
 {
     py_op *ops = c->norm.ops;
-    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 6) && c->view.mode != XXBYTE_PYTHON_MODE(3, 7)) return;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9)) return;
     for (size_t block = 0; block < g->normal.count; ++block)
     {
         if (!s->work) return;

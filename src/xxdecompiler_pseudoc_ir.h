@@ -26,6 +26,7 @@ xdc_pc_bitvector xdc_pc_bits(unsigned width, uint64_t defined, uint64_t known, u
 bool xdc_pc_bits_constant(xdc_pc_bitvector value);
 /* Signed quotient toward zero. Zero divisors and MIN/-1 remain undefined. */
 xdc_pc_bitvector xdc_pc_bits_sdiv(xdc_pc_bitvector left, xdc_pc_bitvector right);
+xdc_pc_bitvector xdc_pc_bits_wide_unsigned(const xdc_pc_bitvector *inputs, unsigned count);
 /* The quotient of a divide that raises instead of returning an undefined one. */
 xdc_pc_bitvector xdc_pc_bits_checked_div(xdc_pc_bitvector left, xdc_pc_bitvector right, bool is_signed);
 /* Assemble one selected source byte per destination byte, little endian.

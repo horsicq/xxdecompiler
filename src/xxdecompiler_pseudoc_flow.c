@@ -326,6 +326,8 @@ static xdc_pc_bitvector fold(const xdc_ir_node *n, const xdc_pc_bitvector *a)
         case XDC_IR_FP_DIV: return xdc_pc_bits_x86_fp_div(a[1], a[2]);
         case XDC_IR_SDIV: return n->immediate ? xdc_pc_bits_checked_div(x, y, true) : xdc_pc_bits_sdiv(x, y);
         case XDC_IR_UDIV: return xdc_pc_bits_checked_div(x, y, false);
+        case XDC_IR_UMULH:
+        case XDC_IR_UREM128: return xdc_pc_bits_wide_unsigned(a, (unsigned)n->input_count);
         case XDC_IR_BYTE_JOIN: return xdc_pc_bits_byte_join(w, a, (unsigned)n->input_count, n->immediate);
         case XDC_IR_SELECT:
             if (constant(x)) return x.value ? a[1] : a[2];

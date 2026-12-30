@@ -1,7 +1,9 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_arm32_c.h"
+#include <xxdecompiler/xxdecompiler_source.h>
 #include "xxdecompiler_internal.h"
+#include "xxdecompiler_pseudoc_ordered.h"
 #include <cdisasm/cdisasm_arm.h>
 #include <cdisasm/cdisasm_format.h>
 #include <stdio.h>
@@ -18,7 +20,7 @@ typedef enum c32_role {
 typedef struct c32_op {
     xdc_a32_op o;
     int next, before; /* The instruction run on into, and the one run on from. */
-    uint8_t role;
+    uint8_t role, update;
     unsigned run;     /* Members, from the first. */
     int table;
     bool targeted;    /* Reached by a jump. */
@@ -326,6 +328,7 @@ static bool c32_integer(c32 *l)
     switch (o->kind) {
         case XDC_A32_NOTHING: return true;
         case XDC_A32_DATA: return o->rd != 15 || (o->op >= XDC_A32_TST && o->op <= XDC_A32_CMN) ? c32_data(l) : false;
+        case XDC_A32_THREAD: return c32_set(l, o->rd, c32_make(l, XDC_IR_UNDEFINED, c32_type(32), NULL, 0, 1));
         case XDC_A32_TOP:
             value = c32_by(l, XDC_IR_AND, 32, c32_get(l, o->rd), 0xffff);
             return c32_set(l, o->rd, c32_by(l, XDC_IR_OR, 32, value, (uint64_t)(uint32_t)o->imm << 16));
@@ -451,7 +454,17 @@ static bool c32_transfer(c32 *l)
     if (o->rn == 15 && o->immediate && o->load) { /* The literal pool. */
         for (unsigned i = 0; i < count; i++) {
             uint64_t value;
-            if (!xdc_a32_literal(l->input->code, (c32_pc(l) & ~3u) + (uint32_t)o->imm + i * 4, o->bytes, &value)) return false;
+            const uint32_t at = (c32_pc(l) & ~3u) + (uint32_t)o->imm + i * 4;
+            const xdc_arm32_code *code = l->input->code;
+            if (!xdc_a32_literal(code, at, o->bytes, &value)) return false;
+            for (size_t j = 0; j < code->tls_count; j++)
+                if (code->tls[j].literal == at) {
+                    if (bits != 32 || count != 1) return false;
+                    /* Keep the layout address separate from the unknown offset.
+                     * Only a matching memory access can use the address. */
+                    const xdc_ir_id object = c32_const(l, 32, code->tls[j].object);
+                    return object != XDC_IR_NONE && c32_set(l, o->rd, c32_make(l, XDC_IR_UNDEFINED, c32_type(32), NULL, 0, 2 + (uint64_t)object));
+                }
             if (o->sign && value >> (bits - 1) & 1) value |= ~xdc_pc_width_mask(bits);
             if (!c32_set(l, i ? o->ra : o->rd, c32_const(l, 32, value))) return false;
         }
@@ -579,6 +592,15 @@ static xdc_ir_id c32_lane_value(c32 *l, unsigned op, unsigned size, bool sign, x
 {
     const xdc_ir_id ones = c32_const(l, size, UINT64_MAX), none = c32_const(l, size, 0);
     switch (op) {
+        case XDC_A32_LSHIFT: { /* VSHL.U32: signed low byte, negative means right. */
+            const xdc_ir_id left = c32_by(l, XDC_IR_AND, size, a, 255);
+            const xdc_ir_id right = c32_by(l, XDC_IR_AND, size, c32_two(l, XDC_IR_SUB, size, none, left), 255);
+            const xdc_ir_id count = c32_const(l, size, size);
+            const xdc_ir_id ls = c32_two(l, XDC_IR_SHL, size, b, c32_by(l, XDC_IR_AND, size, left, size - 1));
+            const xdc_ir_id rs = c32_two(l, XDC_IR_LSHR, size, b, c32_by(l, XDC_IR_AND, size, right, size - 1));
+            return c32_choose(l, size, c32_two(l, XDC_IR_ULT, 1, left, count), ls,
+                              c32_choose(l, size, c32_two(l, XDC_IR_ULT, 1, right, count), rs, none));
+        }
         case XDC_A32_LPADD:
         case XDC_A32_LADD: return c32_two(l, XDC_IR_ADD, size, a, b);
         case XDC_A32_LSUB: return c32_two(l, XDC_IR_SUB, size, a, b);
@@ -611,6 +633,11 @@ static bool c32_lanes(c32 *l, const xdc_a32_vector *v)
     for (unsigned i = 0; i < count; i++) {
         xdc_ir_id a, b, d;
         switch (v->kind) {
+            case XDC_A32_V_WIDEN:
+                b = c32_lane(l, v->m, i, size / 2);
+                b = c32_one(l, v->sign ? XDC_IR_SEXT : XDC_IR_ZEXT, size, b);
+                out[i] = v->op ? c32_two(l, XDC_IR_ADD, size, c32_lane(l, v->n, i, size), b) : b;
+                break;
             case XDC_A32_V_SAME:
                 if (v->op >= XDC_A32_LPADD) {
                     const unsigned from = i < count / 2 ? v->n : v->m, at = i % (count / 2) * 2;
@@ -665,7 +692,7 @@ static bool c32_lanes(c32 *l, const xdc_a32_vector *v)
 static bool c32_vector_memory(c32 *l, const xdc_a32_vectors *t)
 {
     xdc_ir_id values[32];
-    const unsigned bytes = t->single ? 4 : 8;
+    const unsigned bytes = t->lane_bytes ? t->lane_bytes : t->single ? 4 : 8;
     if (t->rn == 15) {
         uint64_t value;
         if (!t->load || t->back || !xdc_a32_literal(l->input->code, (c32_pc(l) & ~3u) + (uint32_t)t->offset, bytes, &value)) return false;
@@ -680,6 +707,10 @@ static bool c32_vector_memory(c32 *l, const xdc_a32_vectors *t)
         } else if (!c32_store(l, at, c32_raw(l, t->first + i, !t->single))) return false;
     }
     if (t->back && !c32_set(l, t->rn, t->rm == 15 ? c32_by(l, XDC_IR_ADD, 32, base, (uint32_t)t->by) : c32_two(l, XDC_IR_ADD, 32, base, c32_get(l, t->rm)))) return false;
+    if (t->lane_bytes) {
+        const xdc_ir_id in[] = {c32_lane(l, t->first, 0, 64), values[0]};
+        return c32_put(l, XDC_A32C_D0 + t->first, c32_make(l, XDC_IR_INSERT, c32_type(64), in, 2, t->lane * bytes * 8));
+    }
     for (unsigned i = 0; t->load && i < t->count; i++)
         if (!c32_set_real(l, t->first + i, !t->single, values[i])) return false;
     return true;
@@ -984,7 +1015,7 @@ static bool c32_execute(c32 *l)
             const uint32_t block = c32_block(l, o->target);
             if (block != XDC_IR_NONE) return xdc_ir_jump(l->g, block);
             const xdc_a32_helper helper = xdc_a32_find_helper(l->input->code, o->target);
-            if (helper) {
+            if (helper && helper != XDC_A32_HELPER_D2ULZ) {
                 const xdc_ir_id link = c32_get(l, 14);
                 return c32_helper(l, helper) && c32_set(l, 14, link) && c32_return(l);
             }
@@ -996,7 +1027,7 @@ static bool c32_execute(c32 *l)
         }
         case XDC_A32_CALL: {
             const xdc_a32_helper helper = xdc_a32_find_helper(l->input->code, o->target);
-            return helper ? c32_helper(l, helper) : c32_call(l, c32_callee(l, o->target), o->target, XDC_IR_NONE, false);
+            return helper && helper != XDC_A32_HELPER_D2ULZ ? c32_helper(l, helper) : c32_call(l, c32_callee(l, o->target), o->target, XDC_IR_NONE, false);
         }
         case XDC_A32_CALL_REGISTER:
         case XDC_A32_JUMP_REGISTER: return c32_call(l, c32_site(l, o->address), 0, c32_get(l, o->rm), o->kind == XDC_A32_JUMP_REGISTER);
@@ -1011,6 +1042,16 @@ static bool c32_execute(c32 *l)
             return c32_transfer(l);
         case XDC_A32_PAIR:
         case XDC_A32_MANY: return !(o->load && o->list >> 15) && c32_transfer(l);
+        case XDC_A32_BARRIER:
+            return xdc_ordered_update(l->g, XDC_A32_MEMORY, XDC_INTRINSIC_FULL_BARRIER, 0,
+                                      XDC_IR_NONE, XDC_IR_NONE, c32_origin(l)) != XDC_IR_NONE;
+        case XDC_A32_EXCLUSIVE: {
+            if (!l->at->update) return false;
+            if (!o->load) return c32_set(l, o->rd, c32_const(l, 32, 0));
+            const xdc_ir_id src = o->immediate ? c32_const(l, 32, (uint32_t)o->imm) : c32_get(l, o->rm);
+            return c32_set(l, o->rd, xdc_ordered_update(l->g, XDC_A32_MEMORY, l->at->update, 32,
+                                                       c32_get(l, o->rn), src, c32_origin(l)));
+        }
         case XDC_A32_VECTOR: return c32_vector(l);
         default: return c32_integer(l);
     }
@@ -1197,6 +1238,54 @@ static bool c32_read(c32 *l, int limit)
     }
     return true;
 }
+/* The printed intrinsic is sequentially consistent. Require the barriers
+ * on the straight-line paths into and out of the retry. */
+static bool c32_has_barrier(const c32 *l, int at, bool before)
+{
+    for (unsigned n = 0; at >= 0 && n < 16; n++) {
+        const c32_op *op = l->ops + at;
+        if (op->o.kind == XDC_A32_BARRIER) return true;
+        if (op->o.condition != 14 || op->o.kind != XDC_A32_DATA || (before && op->targeted)) break;
+        at = before ? op->before : op->next;
+    }
+    return false;
+}
+/* Prove the whole attempt before replacing LDREX with the update. Keep
+ * the ADD and CMP so later uses of the sum or flags have their real values.
+ * A successful STREX sets the status to zero and falls through the BNE. */
+static void c32_retry(c32 *l, c32_op *load)
+{
+    if (load->next < 0 || load->o.rn == load->o.rd) return;
+    c32_op *calc = l->ops + load->next;
+    const bool add = calc->o.kind == XDC_A32_DATA && calc->o.op == XDC_A32_ADD;
+    if (calc->targeted || calc->next < 0 || calc->o.condition != 14) return;
+    c32_op *store = add ? l->ops + calc->next : calc;
+    if (store->targeted || store->next < 0 || store->o.kind != XDC_A32_EXCLUSIVE || store->o.load ||
+        store->o.rn != load->o.rn || store->o.rd == store->o.rn || store->o.rd == store->o.rm) return;
+    c32_op *cmp = l->ops + store->next;
+    if (cmp->targeted || cmp->next < 0 || cmp->o.word != (0xe3500000u | (uint32_t)store->o.rd << 16)) return;
+    c32_op *branch = l->ops + cmp->next;
+    if (branch->targeted || branch->next < 0 || branch->o.kind != XDC_A32_JUMP ||
+        branch->o.condition != 1 || branch->o.target != load->o.address) return;
+    if (!c32_has_barrier(l, load->before, true) || !c32_has_barrier(l, branch->next, false)) return;
+    unsigned src = store->o.rm;
+    if (add) {
+        const xdc_a32_op *a = &calc->o;
+        if (a->flags || a->rd != store->o.rm || a->rd == load->o.rn || a->by_register ||
+            (!a->immediate && (a->shift || a->amount)) ||
+            (a->rn != load->o.rd && (a->immediate || a->rm != load->o.rd))) return;
+        src = a->rn == load->o.rd ? a->rm : a->rn;
+    }
+    const bool imm = add && calc->o.immediate;
+    if (!imm && (src >= 13 || src == load->o.rd || src == store->o.rd || (add && src == calc->o.rd))) return;
+    load->update = (uint8_t)(add ? XDC_INTRINSIC_ADD32 : XDC_INTRINSIC_SWAP32);
+    load->o.immediate = imm;
+    load->o.imm = calc->o.imm;
+    load->o.rm = (uint8_t)src;
+    store->update = load->update;
+    branch->role = C32_MEMBER;
+    cmp->next = branch->next;
+}
 static void c32_plan(c32 *l)
 {
     for (size_t h = 0; h < l->halves; h++) {
@@ -1204,6 +1293,7 @@ static void c32_plan(c32 *l)
         if (head < 0) continue;
         c32_op *op = l->ops + head;
         const xdc_a32_op *o = &op->o;
+        if (o->kind == XDC_A32_EXCLUSIVE && o->load) c32_retry(l, op);
         if (o->kind == XDC_A32_DATA && o->op == XDC_A32_MOV && !o->immediate && !o->by_register && o->shift == 1 && o->amount == 5) {
             for (int i = head; !l->ops[i].targeted && (i = l->ops[i].before) >= 0;) {
                 const xdc_a32_op *p = &l->ops[i].o;

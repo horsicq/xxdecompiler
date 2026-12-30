@@ -54,6 +54,12 @@
  * last, so such a callee is refused. A register put away as it came in and
  * taken back from the same cell is neither read nor changed.
  *
+ * For a computed JSR there is no body to follow. Infer 32-bit operands from
+ * complete long pushes matched to caller cleanup and model a result in D0.
+ * For negative A6 vectors, show explicitly prepared D0-D7/A0-A4 operands in
+ * register order. This is a calling convention approximation. The library's
+ * source prototype and name are unknown.
+ *
  * CC68K's callee has its arguments where A0 points, wherever that is; a
  * routine that reads them over its own A7 (the arithmetic helpers) has them
  * at the caller's A7. Which of the two a callee does is read from the

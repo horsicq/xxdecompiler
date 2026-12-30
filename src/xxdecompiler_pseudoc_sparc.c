@@ -78,13 +78,13 @@ static bool sp_condition(unsigned cond, bool wide, uint8_t *bit, bool *set)
     return true;
 }
 /* A double is in the slot of half its number; of the two singles there the
- * even one is the high word and the odd one the low. Only a double computes
- * here. An even single is the carrier of an integer on its way to or from a
- * conversion: its 32 bits have a slot of their own, sixteen after the
- * double's. Writing either makes the other unknown, so the pair is never
- * taken for what it does not hold, and every single result is refused (%f0
- * is a high word; the shared code reads a single in the low one). An odd
- * single is only read, as the single argument that arrives there. */
+ * even one is the high word and the odd one the low. Even singles occupy
+ * separate slots, sixteen after their double. The odd singles include the
+ * incoming arguments and are read in the low words. */
+static uint8_t sp_single(unsigned e)
+{
+    return (uint8_t)((e & 1 ? 32 : 48) + (e >> 1));
+}
 static uint8_t sp_double(unsigned e)
 {
     return e & 1 ? SP_BAD : (uint8_t)(32 + (e >> 1));
@@ -120,9 +120,11 @@ static bool sp_float(xdc_risc_instruction *d, uint32_t w, uint32_t after)
     if (op3 == 53) {
         uint8_t bit = 0;
         bool set = false;
-        if (opf == 0x52 || opf == 0x56) { /* fcmpd, fcmped */
+        if (opf == 0x51 || opf == 0x55 || opf == 0x52 || opf == 0x56) { /* fcmp[s,d], fcmpe[s,d] */
+            const bool single = opf & 1;
             if (rd & ~3u) return false;
-            sp_add(d, XDC_ROP_RELATE, 0, 64, XDC_ROP_FIELD0 + 16 + rd * 4, fa, fb)->sign2 = opf == 0x52;
+            sp_add(d, XDC_ROP_RELATE, 0, single ? 32 : 64, XDC_ROP_FIELD0 + 16 + rd * 4,
+                   single ? sp_single(rs1) : fa, single ? sp_single(rs2) : fb)->sign2 = opf < 0x55;
             if (!rd) {
                 sp_add(d, XDC_ROP_LOGIC, XDC_IR_OR, 1, XDC_ROP_FIELD0 + 20, XDC_ROP_FIELD0 + 16, XDC_ROP_FIELD0 + 17);
                 sp_add(d, XDC_ROP_LOGIC, XDC_IR_OR, 1, XDC_ROP_FIELD0 + 21, XDC_ROP_FIELD0 + 19, XDC_ROP_FIELD0 + 16);
@@ -137,12 +139,36 @@ static bool sp_float(xdc_risc_instruction *d, uint32_t w, uint32_t after)
         return true;
     }
     switch (opf) {
+        case 0x29: /* fsqrts */
+            if (rs1) return false;
+            sp_add(d, XDC_ROP_SQRT, 0, 32, sp_single(rd), sp_single(rs2), XDC_ROP_ZERO);
+            return true;
+        case 0x2a: /* fsqrtd */
+            if (rs1) return false;
+            sp_add(d, XDC_ROP_SQRT, 0, 64, fd, fb, XDC_ROP_ZERO);
+            sp_written(d, rd);
+            return true;
+        case 0x41:
+        case 0x45:
+        case 0x49:
+        case 0x4d: /* fadds, fsubs, fmuls, fdivs */
+            sp_add(d, XDC_ROP_FLOAT, opf == 0x41 ? XDC_IR_FP_ADD : opf == 0x45 ? XDC_IR_FP_SUB : opf == 0x49 ? XDC_IR_FP_MUL : XDC_IR_FP_DIV,
+                   32, sp_single(rd), sp_single(rs1), sp_single(rs2));
+            return true;
         case 0x42:
         case 0x46:
         case 0x4a:
         case 0x4e:
             sp_add(d, XDC_ROP_FLOAT, opf == 0x42 ? XDC_IR_FP_ADD : opf == 0x46 ? XDC_IR_FP_SUB : opf == 0x4a ? XDC_IR_FP_MUL : XDC_IR_FP_DIV, 64, fd, fa, fb);
             sp_written(d, rd);
+            return true;
+        case 0x01:
+        case 0x05:
+        case 0x09: /* fmovs, fnegs, fabss */
+            if (rs1) return false;
+            p = sp_add(d, XDC_ROP_SIGN, 0, 32, sp_single(rd), sp_single(rs2), sp_single(rs2));
+            p->sign = opf == 0x05;
+            p->sign2 = opf == 0x09;
             return true;
         case 0x02:
         case 0x06:
@@ -167,6 +193,15 @@ static bool sp_float(xdc_risc_instruction *d, uint32_t w, uint32_t after)
             sp_add(d, XDC_ROP_MOVE, 0, 64, fd, SP_TEMP, XDC_ROP_ZERO);
             sp_written(d, rd);
             return true;
+        case 0xc4: /* fitos */
+            if (rs1) return false;
+            p = sp_add(d, XDC_ROP_TO_FLOAT, 0, 32, sp_single(rd), sp_single(rs2), XDC_ROP_ZERO);
+            p->bytes = 4, p->sign = true;
+            return true;
+        case 0xc6: /* fdtos */
+            if (rs1) return false;
+            sp_add(d, XDC_ROP_RESIZE, 0, 32, sp_single(rd), fb, XDC_ROP_ZERO);
+            return true;
         case 0xc8: /* fitod: the integer is a single's bits */
             if (rs1) return false;
             sp_add(d, XDC_ROP_MOVE, 0, 64, SP_TEMP, sp_carrier(rs2), XDC_ROP_ZERO);
@@ -174,16 +209,17 @@ static bool sp_float(xdc_risc_instruction *d, uint32_t w, uint32_t after)
             p->bytes = 4, p->sign = true;
             sp_written(d, rd);
             return true;
-        case 0xd2: /* fdtoi: the integer goes on through memory, or it may be a single result */
+        case 0xd1:
+        case 0xd2: /* fstoi, fdtoi: the integer goes on through memory, or it may be a single result */
             if (rs1 || (after & 0xfff80000u) != (0xc1200000u | rd << 25)) return false;
-            p = sp_add(d, XDC_ROP_TO_INT, 0, 64, SP_TEMP, fb, XDC_ROP_ZERO);
+            p = sp_add(d, XDC_ROP_TO_INT, 0, opf == 0xd1 ? 32 : 64, SP_TEMP, opf == 0xd1 ? sp_single(rs2) : fb, XDC_ROP_ZERO);
             p->bytes = 4, p->sign = true;
             sp_add(d, XDC_ROP_MOVE, 0, 64, sp_carrier(rd), SP_TEMP, XDC_ROP_ZERO);
             sp_add(d, XDC_ROP_UNKNOWN, 0, 64, sp_double(rd), XDC_ROP_ZERO, XDC_ROP_ZERO);
             return true;
-        case 0xc9: /* fstod of a low word, where a single argument is */
-            if (rs1 || !(rs2 & 1)) return false;
-            sp_add(d, XDC_ROP_RESIZE, 0, 64, fd, (uint8_t)(32 + (rs2 >> 1)), XDC_ROP_ZERO);
+        case 0xc9: /* fstod */
+            if (rs1) return false;
+            sp_add(d, XDC_ROP_RESIZE, 0, 64, fd, sp_single(rs2), XDC_ROP_ZERO);
             sp_written(d, rd);
             return true;
         default: return false;
@@ -216,22 +252,16 @@ static bool sp_plain(xdc_risc_instruction *d, uint32_t w, bool leaf, uint32_t af
     if (!i && sp_stack(rs2)) return false;
     if (op == 3 && (op3 == 32 || op3 == 35 || op3 == 36 || op3 == 39)) { /* A single or a double to or from memory */
         const bool store = op3 >= 36, whole = op3 == 35 || op3 == 39;
-        const uint8_t slot = whole ? sp_double(rd) : sp_carrier(rd);
+        const uint8_t slot = whole ? sp_double(rd) : sp_single(rd);
         if ((sp_stack(rs1) && !i) || (!i && (w >> 5 & 0xff))) return false;
-        /* Only the integer the next instruction converts: left as it is, it may be a single result. */
-        if (!whole && !store && (after & 0xc1f83fffu) != (0x81a01900u | rd)) return false;
-        if (!whole && store) sp_add(d, XDC_ROP_MOVE, 0, 64, SP_TEMP, slot, XDC_ROP_ZERO);
-        p = store ? sp_add(d, XDC_ROP_STORE, 0, 64, XDC_ROP_ZERO, xs, whole ? slot : SP_TEMP) : sp_add(d, XDC_ROP_LOAD, 0, 64, whole ? slot : SP_TEMP, xs, XDC_ROP_ZERO);
+        p = store ? sp_add(d, XDC_ROP_STORE, 0, 64, XDC_ROP_ZERO, xs, slot) : sp_add(d, XDC_ROP_LOAD, 0, whole ? 64 : 32, slot, xs, XDC_ROP_ZERO);
         p->bytes = whole ? 8 : 4;
         if (i) p->imm = simm - (sp_stack(rs1) ? SP_BIAS : 0);
         else {
             p->ru = xt;
             if (xt == SP_BAD) d->refused = true;
         }
-        if (!whole && !store) {
-            sp_add(d, XDC_ROP_MOVE, 0, 64, slot, SP_TEMP, XDC_ROP_ZERO);
-            sp_add(d, XDC_ROP_UNKNOWN, 0, 64, sp_double(rd), XDC_ROP_ZERO, XDC_ROP_ZERO);
-        } else if (whole && !store) sp_written(d, rd);
+        if (whole && !store) sp_written(d, rd);
         return true;
     }
     if (op == 3) {
@@ -419,25 +449,6 @@ static bool sp_divide(const xdc_risc_image *image, uint64_t address, uint32_t w,
     }
     return true;
 }
-/* The word after a single is loaded into an even register: the conversion
- * of it as an integer, when that is what comes, in a straight line and before
- * anything else names the register, within a few instructions. */
-static uint32_t sp_converted(const xdc_risc_image *image, uint64_t address, uint32_t w)
-{
-    const unsigned rd = w >> 25 & 31;
-    const uint32_t convert = 0x81a01900u | rd;
-    uint32_t next = 0;
-    if (w >> 30 != 3 || (w >> 19 & 63) != 32 || (rd & 1)) return sp_word(image, address + 4, &next) ? next : 0;
-    for (unsigned k = 1; k <= 8; k++) {
-        if (!sp_word(image, address + 4 * k, &next)) return 0;
-        const unsigned op = next >> 30, op3 = next >> 19 & 63, to = next >> 25 & 31;
-        if ((next & 0xc1f83fffu) == convert) return convert;
-        if (op == 1 || (op == 0 && (next >> 22 & 7) != 4) || (op == 2 && (op3 == 56 || op3 == 57 || op3 == 58))) return 0;
-        if (op == 2 && (op3 == 52 || op3 == 53) && ((to | 1) == (rd | 1) || ((next & 31) | 1) == (rd | 1) || ((next >> 14 & 31) | 1) == (rd | 1))) return 0;
-        if (op == 3 && (op3 == 32 || op3 == 33 || op3 == 35 || op3 == 36 || op3 == 37 || op3 == 39) && (to | 1) == (rd | 1)) return 0;
-    }
-    return 0;
-}
 bool xdc_sparc_decode(const xdc_risc_image *image, uint64_t address, xdc_risc_instruction *d)
 {
     uint32_t w, next, before;
@@ -499,6 +510,9 @@ bool xdc_sparc_decode(const xdc_risc_image *image, uint64_t address, xdc_risc_in
         else if (!rd && !sp_stack(rs1) && sp_general(leaf, rs1) != SP_BAD && rs1 != 31 && rs1 != 15 && (w & 0x3fff) == ((w >> 13 & 1) ? 0x2000u : 0u)) {
             d->end = XDC_END_JUMP_REG;
             d->rs = sp_general(leaf, rs1);
+            /* A tail JMPL leaves the window in its delay slot, just like
+             * a direct tail CALL. Ordinary switch jumps keep the window. */
+            way_out = !leaf && sp_word(image, address + 4, &next) && next >> 30 == 2 && (next >> 19 & 63) == 61;
         } else {
             d->refused = true;
             return true;
@@ -510,9 +524,13 @@ bool xdc_sparc_decode(const xdc_risc_image *image, uint64_t address, xdc_risc_in
         sp_immediate(d, XDC_ROP_ALU, XDC_IR_ADD, 64, XDC_A64_SP, XDC_A64_SP, sp_signed(w & 0x1fff, 13));
         return true;
     } else {
+        if ((w & 0xc1ffffffu) == 0x81414000u && !sp_stack(rd) && sp_general(leaf, rd) != SP_BAD) { /* rd %pc, rd */
+            if (rd) sp_immediate(d, XDC_ROP_SET, 0, 64, sp_general(leaf, rd), XDC_ROP_ZERO, (int64_t)address);
+            return true;
+        }
         if (op == 2 && op3 == 48 && sp_divide(image, address, w, d, leaf)) return true;
         d->count = 0;
-        d->refused = !sp_plain(d, w, leaf, sp_converted(image, address, w));
+        d->refused = !sp_plain(d, w, leaf, sp_word(image, address + 4, &next) ? next : 0);
         return true;
     }
     d->delayed = true;

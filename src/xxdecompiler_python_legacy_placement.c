@@ -7,7 +7,7 @@
 #include "xxdecompiler_python_k96.h" /* K96 */
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
-enum { SLOT_NONE, SLOT_ELSE, SLOT_LATCH, SLOT_EXIT, SLOT_PASS_ELSE };
+enum { SLOT_NONE, SLOT_ELSE, SLOT_LATCH, SLOT_EXIT };
 typedef struct placement
 {
     py_source *s;
@@ -94,6 +94,9 @@ static uint32_t suite_end(placement *p, py_stmt *suite, unsigned depth)
         return statement_pc(p, last);
     }
     if (last->kind == PS_WHILE) return py_legacy_infinite_end(p->s, p->c, last);
+    /* A threaded break skips the for-else. Its final instruction still
+     * sets the physical boundary of the enclosing if arm. */
+    if (last->kind == PS_FOR && last->orelse) return suite_end(p, last->orelse, depth + 1);
     if (last->kind != PS_IF) return PY_NO_INDEX;
     return suite_end(p, last->orelse ? last->orelse : last->body, depth + 1);
 }
@@ -152,35 +155,30 @@ static bool fix(placement *p, py_stmt **head, int slot, bool loop_tail, unsigned
                 if (p->why) return false;
                 if (form) { owner = st; owner_form = form; }
             }
-            if (!owner)
+            /* The peephole pass erases unreachable instructions following
+             * RETURN_VALUE in the same basic block. An empty else alone
+             * cannot explain a surviving jump. */
+            if (!owner) return refuse(p, "legacy dead edge after return requires a source-suite placement proof");
+            owner->orelse = owner->next;
+            owner->next = NULL;
+            last = owner;
+            if (owner_form == 2)
             {
-                if (slot != SLOT_PASS_ELSE) return refuse(p, "legacy multi-test dead edge requires a source-suite placement proof");
-                if (p->explained[at + 1]) return refuse(p, "legacy multi-test dead edge requires a source-suite placement proof");
-                p->explained[at + 1] = 1;
-            }
-            else
-            {
-                owner->orelse = owner->next;
-                owner->next = NULL;
-                last = owner;
-                if (owner_form == 2)
+                /* One jump cannot be both a continue and the else jump that
+                 * follows it. At the loop tail the two mean the same, and
+                 * the compiler threads the else jump to the loop header. */
+                py_stmt *tail = last_of(p, owner->body);
+                if (!tail) return false;
+                if (tail == owner->body) tail->kind = PS_PASS;
+                else
                 {
-                    /* One jump cannot be both a continue and the else jump that
-                     * follows it. At the loop tail the two mean the same, and
-                     * the compiler threads the else jump to the loop header. */
-                    py_stmt *tail = last_of(p, owner->body);
-                    if (!tail) return false;
-                    if (tail == owner->body) tail->kind = PS_PASS;
-                    else
+                    py_stmt *before = owner->body;
+                    while (before->next != tail)
                     {
-                        py_stmt *before = owner->body;
-                        while (before->next != tail)
-                        {
-                            if (!tick(p)) return false;
-                            before = before->next;
-                        }
-                        before->next = NULL;
+                        if (!tick(p)) return false;
+                        before = before->next;
                     }
+                    before->next = NULL;
                 }
             }
         }
@@ -228,7 +226,6 @@ static bool fix(placement *p, py_stmt **head, int slot, bool loop_tail, unsigned
         {
         case PS_IF:
         {
-            bool injected = false;
             if (!st->orelse && empty_else(p, st))
             {
                 py_code empty = *p->c;
@@ -236,9 +233,8 @@ static bool fix(placement *p, py_stmt **head, int slot, bool loop_tail, unsigned
                 py_stmt *pass = py_add_stmt(p->s, &empty, PS_PASS, NULL, NULL);
                 if (!pass) return false;
                 st->orelse = pass;
-                injected = true;
             }
-            int body_slot = st->orelse ? (injected ? SLOT_PASS_ELSE : SLOT_ELSE) : SLOT_NONE;
+            int body_slot = st->orelse ? SLOT_ELSE : SLOT_NONE;
             if (!fix(p, &st->body, body_slot, tail, depth + 1)
                 || !fix(p, &st->orelse, SLOT_NONE, tail, depth + 1)) return false;
             break;

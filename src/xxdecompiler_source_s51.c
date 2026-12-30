@@ -31,6 +31,22 @@ static int word(char c)
 {
     return hex(c) || (c >= 'g' && c <= 'z') || (c >= 'G' && c <= 'Z') || c == '_';
 }
+/* Only replace complete byte dereferences. The same number as a literal
+ * in ordinary arithmetic does not denote a peripheral. Both display
+ * syntaxes spell the type before its address. */
+static size_t s5_peripheral(const char *s, size_t size)
+{
+    static const char *const forms[] = {"*(uint8_t *)", "*(int8_t *)", "*(uint1 *)", "*(char *)", "*(byte *)"};
+    if (*s != '*') return 0;
+    for (size_t i = 0; i < sizeof(forms) / sizeof(*forms); ++i) {
+        size_t n = strlen(forms[i]);
+        if (n + 10 > size || memcmp(s, forms[i], n)) continue;
+        const char *at = s + n;
+        if (!memcmp(at, "0x210", 5) && (at[5] == '4' || at[5] == '5') && at[6] == '0' && at[7] == '0'
+            && hex(at[8]) && at[8] >= '8' && hex(at[9]) && (size == n + 10 || !word(at[10]))) return n;
+    }
+    return 0;
+}
 /* The source addresses the three address spaces of the 8051 one after the
  * other. An address is written as its number in its own space: CODE(n),
  * XDATA(n), DATA(n), which the first lines define. The line before them says
@@ -39,6 +55,7 @@ static bool s5_spaces(xxdecompiler_result *r, const xdc_s51_signature *signature
 {
     static const char *const names[3] = {"CODE", "XDATA", "DATA"}, *const notes[3] = {"__code", "__xdata", "__data, __idata"};
     bool used[3] = {false, false, false};
+    bool sfr = false, sfr_bit = false;
     char head[900];
     int length = snprintf(head, sizeof(head), "/* 8051: %s%s%s, %s%s%s */\n", signature->parameter ? "param_1 in " : "no parameter in a register", places[signature->parameter > 4 ? 4 : signature->parameter],
                           upper[signature->parameter > 4 ? signature->parameter - 4 : 0], signature->result ? "result in " : "no result", signature->result > 4 ? "R7:R6:R5:R4:" : "", places[signature->result > 4 ? 4 : signature->result]);
@@ -50,7 +67,14 @@ static bool s5_spaces(xxdecompiler_result *r, const xdc_s51_signature *signature
     if (!text) return false;
     for (size_t i = 0; i < size;) {
         const char *s = r->source + i;
-        if (size - i >= 10 && s[0] == '0' && s[1] == 'x' && s[2] == '2' && s[3] == '1' && s[4] == '0' && s[5] >= '0' && s[5] <= '2' && hex(s[6]) && hex(s[7]) && hex(s[8]) && hex(s[9]) &&
+        size_t deref = s5_peripheral(s, size - i);
+        if (deref) {
+            const char *at = s + deref;
+            if (at[5] == '4') sfr = true;
+            else sfr_bit = true;
+            out += (size_t)sprintf(text + out, "%s(0x%.2s)", at[5] == '4' ? "SFR" : "SFR_BIT", at + 8);
+            i += deref + 10;
+        } else if (size - i >= 10 && s[0] == '0' && s[1] == 'x' && s[2] == '2' && s[3] == '1' && s[4] == '0' && s[5] >= '0' && s[5] <= '2' && hex(s[6]) && hex(s[7]) && hex(s[8]) && hex(s[9]) &&
             (size - i == 10 || !word(s[10])) && (!i || !word(s[-1]))) {
             const unsigned which = (unsigned)(s[5] - '0');
             used[which] = true;
@@ -60,6 +84,10 @@ static bool s5_spaces(xxdecompiler_result *r, const xdc_s51_signature *signature
     }
     for (unsigned k = 0; k < 3; k++)
         if (used[k]) length += snprintf(head + length, sizeof(head) - (size_t)length, "#define %s(a) (0x%08x + (a)) /* %s */\n", names[k], (unsigned)(XDC_S51_CODE + 0x10000u * k), notes[k]);
+    if (sfr) length += snprintf(head + length, sizeof(head) - (size_t)length,
+        "#define SFR(a) (*(volatile uint8_t *)(uintptr_t)(0x%08x + (a))) /* __sfr */\n", (unsigned)XDC_S51_SFR);
+    if (sfr_bit) length += snprintf(head + length, sizeof(head) - (size_t)length,
+        "#define SFR_BIT(a) (*(volatile uint8_t *)(uintptr_t)(0x%08x + (a))) /* __sbit, one slot per bit */\n", (unsigned)XDC_S51_SFR_BIT);
     char *whole = malloc((size_t)length + out + 1);
     if (!whole) {
         free(text);

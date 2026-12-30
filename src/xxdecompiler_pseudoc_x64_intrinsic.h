@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: MIT */
 /* Part of xxdecompiler_pseudoc_x64.c, which includes it once: the instructions
  * of a compiler's C that it names by a function of the compiler
- * (xxdecompiler_pseudoc_intrinsic.h). C modes only, and not real mode. */
+ * (xxdecompiler_pseudoc_intrinsic.h). C modes only. */
 
 /* The call itself. effects: XDC_IR_EFFECT_UNKNOWN makes it a barrier. */
 static xdc_ir_id intrinsic(x64_lifter *l, unsigned id, unsigned bits, const xdc_ir_id *args, size_t count, unsigned effects)
@@ -362,11 +362,36 @@ static bool ends_program(const x64_lifter *l, const cdisasm_instruction *d)
 {
     return stops_program(l, d) || last_call(l, d);
 }
+/* Neither port I/O nor changes of IF affect the arithmetic flags.
+ * Keep even an unused IN and order each operation against memory. */
+static int real_intrinsic(x64_lifter *l)
+{
+    const cdisasm_instruction *d = l->instruction;
+    if (d->name_id == CDISASM_X86_NAME_CLI || d->name_id == CDISASM_X86_NAME_STI) {
+        const unsigned id = d->name_id == CDISASM_X86_NAME_CLI ? XDC_INTRINSIC_CLI : XDC_INTRINSIC_STI;
+        return intrinsic(l, id, 0, NULL, 0, XDC_IR_EFFECT_UNKNOWN) != XDC_IR_NONE ? 1 : -1;
+    }
+    const bool input = d->name_id == CDISASM_X86_NAME_IN;
+    if (!input && d->name_id != CDISASM_X86_NAME_OUT) return 0;
+    const cdisasm_opcode *port = d->opcode + (input ? 1 : 0), *value = d->opcode + (input ? 0 : 1);
+    if (d->operand_count != 2 || (value->size != 1 && value->size != 2)) return -1;
+    const unsigned bits = value->size * 8;
+    xdc_ir_id args[2] = {read_operand(l, port, 16)};
+    if (input) {
+        const unsigned id = bits == 8 ? XDC_INTRINSIC_IN8 : XDC_INTRINSIC_IN16;
+        xdc_ir_id result = intrinsic(l, id, bits, args, 1, XDC_IR_EFFECT_UNKNOWN);
+        return result != XDC_IR_NONE && write_operand(l, value, result) ? 1 : -1;
+    }
+    args[1] = read_operand(l, value, bits);
+    const unsigned id = bits == 8 ? XDC_INTRINSIC_OUT8 : XDC_INTRINSIC_OUT16;
+    return intrinsic(l, id, 0, args, 2, XDC_IR_EFFECT_UNKNOWN) != XDC_IR_NONE ? 1 : -1;
+}
 /* 1 done, 0 none of these, -1 refused. */
 static int intrinsic_instruction(x64_lifter *l)
 {
     const cdisasm_instruction *d = l->instruction;
-    if (!l->input->c_division || l->machine || l->gpr == 16) return 0;
+    if (!l->input->c_division || l->machine) return 0;
+    if (l->gpr == 16) return real_intrinsic(l);
     if (stops_program(l, d)) {
         if (d->name_id == CDISASM_X86_NAME_UD2) return xdc_ir_trap(l->graph) ? 1 : -1;
         const xdc_ir_id code = read_register(l, CDISASM_X86_REG_ECX), call = intrinsic(l, XDC_INTRINSIC_FASTFAIL, 0, &code, 1, XDC_IR_EFFECT_UNKNOWN);

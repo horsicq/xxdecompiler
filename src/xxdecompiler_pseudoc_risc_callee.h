@@ -26,6 +26,8 @@ typedef enum xdc_risc_kind {
 } xdc_risc_kind;
 typedef struct xdc_risc_effect {
     xdc_risc_kind kind;
+    uint64_t entry; /* Body being scanned, including a nested callee. */
+    bool tail;      /* A call returning directly to this function's caller. */
     uint64_t target;
     unsigned size; /* Bytes. */
     struct {
@@ -42,7 +44,7 @@ typedef struct xdc_risc_effect {
     uint8_t to, from;
     int64_t by;
     /* Memory at a register plus a constant. */
-    bool memory, load;
+    bool memory, load, memory_pair;
     uint8_t base;
     int64_t offset;
     unsigned bytes;
@@ -53,13 +55,16 @@ typedef struct xdc_risc_effect {
      * argument register may be mere room), or a POP takes back. */
     uint16_t rest; /* Registers written with `bits` 0 that have a second result: no leftovers. */
     bool carries;  /* 32-bit ARM: adds or subtracts with the carry. */
-    bool sign;     /* 32-bit ARM: the register after the result's gets the sign of the result's. */
+    bool sign;     /* One result word gets a replicated sign bit. */
+    bool sign_low; /* Low word is the high sign word OR 1. */
     uint16_t homes;
     bool restores;
     bool variable; /* The mark of a function of variable arguments (xxdecompiler_source.h). */
     bool adds;  /* The register written is the sum of the two read. */
     bool tests; /* The value written is compared by the instruction itself: a counter's, whose flags are wanted. */
     bool saves; /* SPARC: the frame register takes what the stack register held before (SAVE). */
+    bool table_base; /* The second result register supplies an indexed jump's table address. */
+    int8_t pair_zero; /* High result register equals zero on the taken (+1) or untaken (-1) edge. */
     bool below; /* Asks whether the first register read is below the second: a carry, after a sum. */
 } xdc_risc_effect;
 /* Finding a result and its width takes other evidence on each: these say which
@@ -93,6 +98,7 @@ typedef struct xdc_risc_machine {
     unsigned results;     /* SPARC: registers after the result's that a structure result may fill. */
     unsigned window;      /* SPARC: a call takes its arguments from the registers this many after the argument ones, where its result comes too; the callee keeps the argument ones. 0 for none. */
     const struct xdc_arm64_code *named; /* AArch32: the functions whose name says they hand back "this"; or NULL. */
+    const struct xdc_arm64_code *endings; /* Known non-returning calls, also inside wrappers. */
 } xdc_risc_machine;
 /* False only on allocation failure. */
 /* What the argument registers hold at a call instruction. */
@@ -132,6 +138,7 @@ typedef struct xdc_arm64_code {
     size_t this_function_count;
     bool cplusplus; /* A function may do no more with a pointer to a base class than return it, and return a class in memory. */
 } xdc_arm64_code;
+bool xdc_risc_scan_with_calls(const xdc_risc_machine *, const void *, uint64_t, xdc_x86_callee_contract *, const xdc_arm64_code *);
 /* A switch: BR through a table of offsets, guarded by an unsigned comparison
  * in the same straight line. */
 enum { XDC_ARM64_CASES = 256 };
@@ -151,4 +158,13 @@ int xdc_arm64_cookie(const xdc_arm64_code *, uint64_t address);
 bool xdc_arm64_site_scan(const xdc_arm64_code *, uint64_t entry, uint64_t site, xdc_risc_site *);
 /* gpr_bits[i] is Xi, xmm_bits[i] is Vi. */
 bool xdc_arm64_callee_scan(const xdc_arm64_code *, uint64_t entry, xdc_x86_callee_contract *);
+/* Control transfers used by both the call-site and callee scans. */
+static inline bool xdc_a64_return_word(uint32_t w)
+{
+    return (w & 0xfffffc1fu) == 0xd65f0000u || (w & 0xfffffbffu) == 0xd65f0bffu;
+}
+static inline bool xdc_a64_branch_word(uint32_t w)
+{
+    return (w & 0xffdffc1fu) == 0xd61f0000u || (w & 0xffdff81fu) == 0xd61f081fu || (w & 0xffdff800u) == 0xd71f0800u;
+}
 #endif

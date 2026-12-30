@@ -10,6 +10,7 @@ typedef enum xdc_a32_kind {
     XDC_A32_UNKNOWN,
     XDC_A32_NOTHING,       /* NOP, IT, hints, prefetches. */
     XDC_A32_DATA,          /* `op` with operand 2; see xdc_a32_data. */
+    XDC_A32_THREAD,        /* TPIDRURO */
     XDC_A32_TOP,           /* MOVT */
     XDC_A32_MULTIPLY,      /* rd = rn * rm, + ra, or ra - it (`minus`). */
     XDC_A32_MULTIPLY_LONG, /* ra:rd = rn * rm, `sign`; accumulated when `more`. */
@@ -31,8 +32,10 @@ typedef enum xdc_a32_kind {
     XDC_A32_JUMP_ZERO,     /* CBZ; `minus` for CBNZ. */
     XDC_A32_JUMP_REGISTER, /* BX rm, or MOV pc. */
     XDC_A32_CALL_REGISTER, /* BLX rm */
-    XDC_A32_TABLE,         /* TBB, TBH: [rn, rm], `bytes` each. */
+    XDC_A32_TABLE,         /* TBB, TBH: [rn, rm], `bytes` each. 0: ADD pc, rn, rm. */
     XDC_A32_TRAP,
+    XDC_A32_BARRIER,      /* DMB ISH or SY */
+    XDC_A32_EXCLUSIVE,    /* LDREX rd, [rn] or STREX rd, rm, [rn] */
     XDC_A32_VECTOR         /* VFP and Advanced SIMD: `word`, encoded as in A32. */
 } xdc_a32_kind;
 typedef enum xdc_a32_data {
@@ -84,6 +87,8 @@ typedef struct xdc_arm32_code {
         unsigned helper;
     } helpers[12];
     size_t helper_count;
+    const struct xxdecompiler_arm_tls *tls;
+    size_t tls_count;
 } xdc_arm32_code;
 
 /* False when the bytes are not there. An instruction not known is UNKNOWN. */
@@ -97,6 +102,7 @@ bool xdc_a32_literal(const xdc_arm32_code *, uint32_t address, unsigned bytes, u
 typedef struct xdc_a32_vectors {
     unsigned first, count; /* D registers, or S when `single`. */
     bool single, load;
+    unsigned lane_bytes, lane; /* Single lane of one D register, otherwise zero width. */
     unsigned rn;
     int32_t offset, by;    /* Of the access, and what the base moves by. */
     bool back;
@@ -126,6 +132,7 @@ typedef enum xdc_a32_vector_kind {
     XDC_A32_V_SHIFT,        /* `op` 0 right, 1 right and added, 2 left. */
     XDC_A32_V_EXTRACT,      /* The bytes of n:m from byte `index`. */
     XDC_A32_V_DUP,          /* Element `index` of m. */
+    XDC_A32_V_WIDEN,       /* VMOVL, or VADDW with the wide source n. */
     XDC_A32_V_LANE          /* `op` 0 reversed in groups of `amount` bits, 1 not, 2 negated, 3 absolute. */
 } xdc_a32_vector_kind;
 typedef enum xdc_a32_real {
@@ -155,6 +162,7 @@ typedef enum xdc_a32_lane {
     XDC_A32_LGE,
     XDC_A32_LMAX,
     XDC_A32_LMIN,
+    XDC_A32_LSHIFT,
     XDC_A32_LPADD, /* Pairs of n:m. */
     XDC_A32_LPMAX,
     XDC_A32_LPMIN
@@ -183,7 +191,8 @@ typedef enum xdc_a32_helper {
     XDC_A32_HELPER_UDIV64_SWAPPED,
     XDC_A32_HELPER_ASR64, /* r1:r0 shifted right by r2. */
     XDC_A32_HELPER_LSR64,
-    XDC_A32_HELPER_LSL64
+    XDC_A32_HELPER_LSL64,
+    XDC_A32_HELPER_D2ULZ /* Base PCS conversion: two input and two output words. */
 } xdc_a32_helper;
 xdc_a32_helper xdc_a32_find_helper(const xdc_arm32_code *, uint32_t address);
 

@@ -85,6 +85,10 @@ static bool mips_float(xdc_risc_instruction *d, uint32_t w)
             if (bits == 64 && ft & 1) return false;
             mips_add(d, XDC_ROP_FLOAT, fn == 0 ? XDC_IR_FP_ADD : fn == 1 ? XDC_IR_FP_SUB : fn == 2 ? XDC_IR_FP_MUL : XDC_IR_FP_DIV, bits, vd, vs, vt);
             return true;
+        case 4: /* SQRT.S, SQRT.D */
+            if (ft) return false;
+            mips_add(d, XDC_ROP_SQRT, 0, bits, vd, vs, XDC_ROP_ZERO);
+            return true;
         case 5:
         case 6:
         case 7: /* ABS, MOV, NEG */
@@ -278,21 +282,82 @@ static bool mips_plain(xdc_risc_instruction *d, uint32_t w)
         default: return false;
     }
 }
-/* LWL and LWR, SWL and SWR of the same word: one access of any alignment. */
-static bool mips_unaligned(const xdc_risc_image *image, xdc_risc_instruction *d, uint32_t w, uint32_t next)
+/* LWL/LWR and SWL/SWR. Clang schedules the first halves of a copy
+ * together. Match the base, the value register and the byte interval,
+ * never crossing a register dependency or a control-flow boundary. */
+static bool mips_partial(unsigned op)
 {
-    const bool store = w >> 26 >= 42;
-    const uint32_t left = store ? 42 : 34, right = store ? 46 : 38;
-    if ((w ^ next) & 0x03ff0000u || !((w >> 26 == left && next >> 26 == right) || (w >> 26 == right && next >> 26 == left))) return false;
-    const int32_t high = (int16_t)(w >> 26 == left ? w : next), low = (int16_t)(w >> 26 == left ? next : w), first = image->big ? high : low;
-    if ((image->big ? low : high) != first + 3 || (!store && (w >> 21 & 31) == (w >> 16 & 31))) return false;
-    const uint8_t xs = mips_general(w >> 21 & 31), xt = mips_general(w >> 16 & 31);
-    xdc_rop *p = store ? mips_add(d, XDC_ROP_STORE, 0, 32, XDC_ROP_ZERO, xs, xt) : mips_add(d, XDC_ROP_LOAD, 0, 32, xt, xs, XDC_ROP_ZERO);
-    p->bytes = 4;
-    p->sign2 = true;
-    p->imm = first;
-    d->size = 8;
-    return true;
+    return op == 34 || op == 38 || op == 42 || op == 46;
+}
+static bool mips_pair_entry(const xdc_risc_image *image, uint64_t start, uint64_t end)
+{
+    for (uint64_t at = image->body; at - image->body < image->body_size; at += 4) {
+        uint32_t w, target;
+        if (!xdc_risc_word(image, at, 4, &w)) return true;
+        const unsigned op = w >> 26;
+        if (op == 2 || op == 3) target = ((uint32_t)(at + 4) & 0xf0000000u) | ((w & 0x03ffffffu) << 2);
+        else if (op == 1 || (op >= 4 && op <= 7) || (op == 17 && (w >> 21 & 31) == 8))
+            target = (uint32_t)(at + 4 + (uint64_t)((int64_t)(int16_t)w * 4));
+        else continue;
+        if (target > start && target <= end) return true;
+    }
+    return false;
+}
+static bool mips_unaligned(const xdc_risc_image *image, xdc_risc_instruction *d)
+{
+    /* Walk from the start so that repeated loads of the same word do
+     * not pair the second instruction with the third. The last half of
+     * a store may run in the return delay slot. */
+    const uint64_t here = d->address + (d->delayed ? 4u : 0u);
+    uint64_t start = here;
+    uint32_t previous;
+    if (d->delayed) start -= 4;
+    while (start - image->body >= 4 && here - start < 256 && xdc_risc_word(image, start - 4, 4, &previous) && mips_partial(previous >> 26)) start -= 4;
+    if (here - start >= 256) return false;
+    struct part { unsigned op, base, reg; int32_t offset; uint64_t at; } pending[32];
+    unsigned count = 0;
+    bool matched = false;
+    for (uint64_t at = start; at - start < 256 && at - image->body < image->body_size; at += 4) {
+        uint32_t raw;
+        if (!xdc_risc_word(image, at, 4, &raw)) break;
+        bool delay = raw == 0x03e00008u;
+        if (delay) {
+            at += 4;
+            if (at - image->body >= image->body_size || !xdc_risc_word(image, at, 4, &raw)) return false;
+        }
+        const unsigned op = raw >> 26, base = raw >> 21 & 31, reg = raw >> 16 & 31;
+        if (!mips_partial(op)) break;
+        const bool store = op >= 42;
+        const int32_t offset = (int16_t)raw - ((((op & 4) == 0) == image->big) ? 0 : 3);
+        if (!store && (!reg || base == reg)) return false;
+        unsigned i;
+        for (i = 0; i < count; ++i) {
+            const struct part *p = pending + i;
+            if (p->base == base && p->reg == reg && p->offset == offset && (p->op ^ op) == 4) break;
+            if (p->op < 42 && (base == p->reg || reg == p->reg || store)) return false;
+            if (!store && (reg == p->base || reg == p->reg)) return false;
+            if (p->op >= 42 && store && (base != p->base || offset == p->offset)) return false;
+        }
+        if (i == count) {
+            if (count == 32) return false;
+            pending[count++] = (struct part){op, base, reg, offset, at};
+        } else {
+            if (pending[i].at == here || at == here) {
+                if (mips_pair_entry(image, pending[i].at, at)) return false;
+                if (at == here) return true;
+                const uint8_t xs = mips_general(base), xt = mips_general(reg);
+                xdc_rop *p = store ? mips_add(d, XDC_ROP_STORE, 0, 32, XDC_ROP_ZERO, xs, xt) : mips_add(d, XDC_ROP_LOAD, 0, 32, xt, xs, XDC_ROP_ZERO);
+                p->bytes = 4;
+                p->sign2 = true;
+                p->imm = offset;
+                matched = true;
+                break;
+            }
+            pending[i] = pending[--count];
+        }
+        if (delay) break;
+    }
+    return matched;
 }
 /* Whether an operation names a register: k0 and k1 are the system's; the
  * link register changes before the delay slot of a call. */
@@ -341,12 +406,13 @@ bool xdc_mips_decode(const xdc_risc_image *image, uint64_t address, xdc_risc_ins
         d->delayed = true;
         d->size = 8;
         if (!xdc_risc_word(image, address + 4, 4, &next)) return false;
-        d->refused = !mips_plain(d, next) || ((d->end == XDC_END_CALL || d->end == XDC_END_CALL_REG) && mips_names(d, MIPS_RA));
+        if (w == 0x03e00008u && mips_partial(next >> 26)) d->refused = !mips_unaligned(image, d);
+        else d->refused = !mips_plain(d, next) || ((d->end == XDC_END_CALL || d->end == XDC_END_CALL_REG) && mips_names(d, MIPS_RA));
     } else if (d->end == XDC_END_NONE) {
         d->refused = !mips_plain(d, w);
-        if (d->refused && op >= 34 && op <= 46 && xdc_risc_word(image, address + 4, 4, &next)) {
+        if (d->refused && mips_partial(op)) {
             d->count = 0;
-            d->refused = !mips_unaligned(image, d, w, next);
+            d->refused = !mips_unaligned(image, d);
         }
         /* The compiler's check of a divisor, which C leaves undefined. */
         if (!d->refused && !op && (fn == 26 || fn == 27) && rt && xdc_risc_word(image, address + 4, 4, &next) && (next & ~UINT32_C(0xffc0)) == (rt << 21 | 0x34)) d->size = 8;

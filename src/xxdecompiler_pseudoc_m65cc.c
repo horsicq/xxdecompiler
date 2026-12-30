@@ -71,7 +71,7 @@ typedef struct ms_state {
     int16_t hw, last_lo;
     int16_t a_from, vec_from[2]; /* The byte of the C stack A was read from; two bytes of memory written with such, where and from where. */
     uint16_t vec_at[2];
-    uint8_t held, fresh, wrote; /* fresh: sreg bytes written and not read since; 4: by a function nobody knows. wrote: the body has put something in A (1) or X (2). */
+    uint8_t held, fresh, wrote; /* fresh: set of sreg states. wrote: the body has put something in A (1) or X (2). */
     struct {
         int16_t at;
         ms_value v;
@@ -314,10 +314,12 @@ static void normalize(ms_state *s)
         if (is >= 0) s->y = (ms_value){K_CONST, 0, (int16_t)is};
     }
     int sp;
-    if (pointer_of(s, s->sp, s->sp + 1, &sp))
-        for (unsigned k = 0; k < s->held;)
+    if (pointer_of(s, s->sp, s->sp + 1, &sp)) {
+        for (unsigned k = 0; k < s->held;) {
             if (s->cell[k].at < sp) s->cell[k] = s->cell[--s->held];
             else k++;
+        }
+    }
 }
 /* The value is used as a number. */
 static bool number(ms_code *c, const ms_value *v, uint32_t inst)
@@ -496,6 +498,17 @@ static bool ms_place_of(ms_code *c, const ms_state *s, uint32_t inst, ms_place *
         default: return ms_problem(c, "an operand this decompiler does not describe", inst);
     }
 }
+/* Bit n in fresh represents one possible state at this instruction.
+ * n has a bit per sreg byte written and not read since, plus 4 for
+ * an indirect call. Keep the two bytes of each path together: a shared
+ * RTS needs evidence of a complete pair on at least one path. */
+static void ms_sreg_update(ms_state *s, unsigned clear, unsigned set)
+{
+    uint8_t next = 0;
+    for (unsigned n = 0; n < 8; ++n)
+        if (s->fresh & (1u << n)) next |= (uint8_t)(1u << ((n & ~clear) | set));
+    s->fresh = next;
+}
 static bool ms_read(ms_code *c, ms_state *s, const ms_place *p, ms_value *v, uint32_t inst)
 {
     int sp;
@@ -505,7 +518,7 @@ static bool ms_read(ms_code *c, ms_state *s, const ms_place *p, ms_value *v, uin
         case L_SPCELL: *v = s->sp[p->at]; return true;
         case L_ZCELL:
             *v = s->z[p->at];
-            if (p->at < 2) s->fresh &= (uint8_t)~(1u << p->at);
+            if (p->at < 2) ms_sreg_update(s, 1u << p->at, 0);
             return true;
         case L_FRAME: {
             const int k = find_cell(s, p->at);
@@ -521,7 +534,7 @@ static bool ms_read(ms_code *c, ms_state *s, const ms_place *p, ms_value *v, uin
             return true;
         }
         default:
-            if (p->pointer == 1 && p->at < 2) s->fresh &= (uint8_t)~3u;
+            if (p->pointer == 1 && p->at < 2) ms_sreg_update(s, 3, 0);
             *v = (ms_value){K_NUM, 0, 0};
             return true;
     }
@@ -551,7 +564,7 @@ static bool ms_write(ms_code *c, ms_state *s, const ms_place *p, ms_value v, uin
         case L_SPCELL: s->sp[p->at] = v; return true;
         case L_ZCELL:
             s->z[p->at] = v;
-            if (p->at < 2) s->fresh = (uint8_t)((is_number(&v) ? s->fresh | 1u << p->at : s->fresh & ~(1u << p->at)) & 3);
+            if (p->at < 2) ms_sreg_update(s, 4u | (1u << p->at), is_number(&v) ? 1u << p->at : 0);
             return true;
         case L_FRAME:
             if (!pointer_of(s, s->sp, s->sp + 1, &sp)) return ms_problem(c, "the C stack pointer cannot be followed", inst);
@@ -569,7 +582,7 @@ static bool ms_write(ms_code *c, ms_state *s, const ms_place *p, ms_value v, uin
             for (unsigned k = 0; k < 2; k++)
                 if (p->pointer || p->index || s->vec_at[k] == p->base) s->vec_from[k] = NOWHERE;
             if (p->pointer) clobber(c, s);
-            if (p->pointer == 1 && p->at < 2) s->fresh &= (uint8_t)~3u;
+            if (p->pointer == 1 && p->at < 2) ms_sreg_update(s, 3, 0);
             return number(c, &v, inst);
         default: return ms_problem(c, "a write to a constant", inst);
     }
@@ -863,7 +876,7 @@ static bool ms_step(ms_code *c, uint32_t i, const ms_state *in, ms_state *next, 
             for (unsigned k = 0; k < MS_ZP; k++)
                 if (k < 2) s->z[k] = sum->result == 32 ? made : nothing;
                 else if (k < Z_REGBANK || !sum->keeps) s->z[k] = nothing;
-            s->fresh = sum->result == 32 ? vector ? 7 : 3 : 0;
+            s->fresh = (uint8_t)(1u << (sum->result == 32 ? vector ? 7 : 3 : 0));
             s->vec_from[0] = s->vec_from[1] = s->a_from = NOWHERE;
             for (unsigned f = 0; f < 4; f++) s->f[f] = flag_poison();
             /* A jump to a function is its call and the return: of the function (4), or of the routine that jumps. */
@@ -1040,7 +1053,7 @@ static bool ms_merge(ms_code *c, ms_state *t, const ms_state *s, uint32_t inst)
     if (t->a_from != s->a_from && t->a_from != NOWHERE) t->a_from = NOWHERE, changed = true;
     for (unsigned k = 0; k < 2; k++)
         if ((t->vec_from[k] != s->vec_from[k] || t->vec_at[k] != s->vec_at[k]) && t->vec_from[k] != NOWHERE) t->vec_from[k] = NOWHERE, changed = true;
-    if ((t->fresh & s->fresh) != t->fresh) t->fresh &= s->fresh, changed = true;
+    if (s->fresh & ~t->fresh) t->fresh |= s->fresh, changed = true;
     if (s->wrote & ~t->wrote) t->wrote |= s->wrote, changed = true;
     for (unsigned i = 0; i < 4; i++)
         if (s->t.w[i] & ~t->t.w[i]) t->t.w[i] |= s->t.w[i], changed = true;
@@ -1131,7 +1144,8 @@ static bool ms_return(ms_code *c, uint32_t i, const ms_state *s)
         if (left[k]->kind == K_ENTRY && left[k]->q < Q_BANK0) c->entry_left |= (uint8_t)(1u << left[k]->q);
         if (left[k]->kind == K_NUM) c->entry_left |= left[k]->q & 15;
     }
-    if ((s->fresh & 3) == 3) *(s->fresh & 4 ? &c->sreg_maybe : &c->sreg_fresh) = true;
+    if (s->fresh & (1u << 3)) c->sreg_fresh = true;
+    if (s->fresh & (1u << 7)) c->sreg_maybe = true;
     for (unsigned q = 0; q < 6; q++)
         if (s->z[Z_REGBANK + q].kind != K_ENTRY || s->z[Z_REGBANK + q].q != Q_BANK0 + q) {
             c->keeps = false;
@@ -1184,6 +1198,7 @@ static bool ms_open(ms_code *c, const xdc_m65_program *program, uint32_t start, 
     memset(first, 0, sizeof(*first));
     const ms_value nothing = {K_POISON, 0, 0};
     first->reached = true;
+    first->fresh = 1u << 0;
     first->a = (ms_value){K_ENTRY, Q_A, 0};
     first->x = (ms_value){K_ENTRY, Q_X, 0};
     first->y = nothing;
@@ -1671,6 +1686,7 @@ static bool set_reg(ms_lifter *l, unsigned variable, xdc_ir_id value, const ms_v
 }
 static bool frame_variable(ms_lifter *l, int32_t at, unsigned *variable)
 {
+    *variable = XDC_IR_NONE;
     if (at < l->low || at >= l->high) return i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "a byte of the C stack outside the function's own", where_of(&l->c, l->current));
     *variable = (unsigned)(XDC_M65_FRAME0 + at - l->low);
     return true;

@@ -1,7 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_arm64_calls.h"
-#include <cdisasm/cdisasm_arm.h>
+#include "xxdecompiler_pseudoc_arm64_flow.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,7 +32,7 @@ static bool a64_conditional(const cdisasm_arm_instruction *d)
 /* Ends a straight-line segment (branches, calls and returns). */
 static bool a64_control(const cdisasm_arm_instruction *d)
 {
-    return d->name_id == CDISASM_ARM_NAME_B || d->name_id == CDISASM_ARM_NAME_BL || d->name_id == CDISASM_ARM_NAME_BR || d->name_id == CDISASM_ARM_NAME_RET || a64_conditional(d);
+    return d->name_id == CDISASM_ARM_NAME_B || d->name_id == CDISASM_ARM_NAME_BL || xdc_a64_jump_name(d->name_id) || xdc_a64_return_name(d->name_id) || a64_conditional(d);
 }
 static bool a64_decode_all(a64_scan *s, const char **error)
 {
@@ -58,7 +58,7 @@ static bool a64_decode_all(a64_scan *s, const char **error)
             continue;
         }
         bool returns = a64_call_return(s, d->address);
-        bool falls = !returns && d->name_id != CDISASM_ARM_NAME_RET && d->name_id != CDISASM_ARM_NAME_BR && !(d->name_id == CDISASM_ARM_NAME_B && !a64_conditional(d));
+        bool falls = !returns && !xdc_a64_return_name(d->name_id) && !xdc_a64_jump_name(d->name_id) && !(d->name_id == CDISASM_ARM_NAME_B && !a64_conditional(d));
         if (!returns && (d->name_id == CDISASM_ARM_NAME_B || a64_conditional(d)) && d->branch_target >= s->address && d->branch_target - s->address < s->words * 4 &&
             !((d->branch_target - s->address) & 3)) {
             size_t next = (size_t)((d->branch_target - s->address) / 4);
@@ -208,7 +208,7 @@ static void a64_analyze_site(const a64_scan *s, size_t w, unsigned caller_return
         /* Result: a call that then returns hands it back; otherwise the first
          * X0/W0 read (before a write) in the following segment. */
         unsigned result = 0;
-        bool handed = false;
+        bool handed = false, conditional = false;
         if (a64_call_return(s, d->address) || a64_tail_branch(s, d)) {
             result = caller_return_bits;
             handed = true;
@@ -233,15 +233,23 @@ static void a64_analyze_site(const a64_scan *s, size_t w, unsigned caller_return
                     }
                 }
                 if (read) {
-                    result = width;
+                    if (!conditional) result = width;
                     break;
                 }
-                if (p->name_id == CDISASM_ARM_NAME_RET) {
-                    result = caller_return_bits;
-                    handed = true;
+                if (xdc_a64_return_name(p->name_id)) {
+                    if (conditional) out->fallthrough_result = true;
+                    else {
+                        result = caller_return_bits;
+                        handed = true;
+                    }
                     break;
                 }
-                if (written || a64_control(p)) break;
+                if (written) break;
+                /* An independent conditional test may precede the epilogue.
+                 * Keep a separate hint for an undeclared object's call,
+                 * without assuming the taken edge hands back X0 too. */
+                if (!conditional && a64_conditional(p)) conditional = true;
+                else if (a64_control(p)) break;
             }
         if (result > out->return_bits) out->return_bits = result;
         out->caller_result = (out->sites == 0 || out->caller_result) && handed;
@@ -260,7 +268,7 @@ bool xdc_a64_indirect_call_sites(const uint8_t *code, const uint8_t *code_valid,
     bool ok = a64_init(&s, code, code_valid, code_size, address, call_returns, call_return_count, error);
     for (size_t w = 0; ok && w < s.words; w++) {
         const cdisasm_arm_instruction *d = a64_at(&s, w);
-        if (!d || d->name_id != CDISASM_ARM_NAME_BLR) continue;
+        if (!d || !xdc_a64_call_name(d->name_id)) continue;
         if (*count >= capacity) {
             *error = "indirect call site count exceeds capacity";
             ok = false;
@@ -310,9 +318,9 @@ bool xdc_a64_infer_site_prototype(const uint8_t *code, const uint8_t *code_valid
     bool ok = a64_init(&s, code, code_valid, code_size, address, call_returns, call_return_count, error);
     for (size_t w = 0; ok && w < s.words; w++) {
         const cdisasm_arm_instruction *d = a64_at(&s, w);
-        if (!d || d->name_id != CDISASM_ARM_NAME_BLR || d->address != site) continue;
+        if (!d || !xdc_a64_call_name(d->name_id) || d->address != site) continue;
         unsigned limit = 8, target_bits;
-        int target = d->operand_count == 1 && d->operand[0].type == CDISASM_OPERAND_REGISTER ? a64_argument(d->operand[0].reg, &target_bits) : -1;
+        int target = d->operand_count && d->operand[0].type == CDISASM_OPERAND_REGISTER ? a64_argument(d->operand[0].reg, &target_bits) : -1;
         if (target >= 0) limit = (unsigned)target;
         a64_analyze_site(&s, w, caller_return_bits, limit, out);
     }

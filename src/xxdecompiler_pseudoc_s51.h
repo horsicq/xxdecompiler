@@ -11,9 +11,10 @@
  * As with the other 8-bit processors, the lifter builds the graph the x86-32
  * lifter builds. Every register is a variable of 8 bits of its own (R0..R7 of
  * bank 0, A, B, DPL, DPH), CY is CF and OV is OF; F0 and F1 have variables
- * too. AC and P have none: DA A, XCHD and a jump on P are refused, and so is
- * every special function register but those (ports, timers, SP other than
- * for the arguments of a call, PSW as a byte), and MOVX through R0 or R1, which needs the port P2.
+ * too. AC and P have none: DA A, XCHD and a jump on P are refused, as are
+ * SP other than for the arguments of a call, PSW as a byte, and MOVX through
+ * R0 or R1, which needs the port P2. Peripheral registers and their directly
+ * addressable bits are volatile and distinct from indirect internal RAM.
  *
  * Memory. The 8051 has three address spaces, and the source has them one
  * after the other: the byte at the address a of the program (__code) is at
@@ -34,11 +35,12 @@
  * none: the bytes of DPL, DPH, B, A that came in and are read (not only kept
  * and put back) where what is read reaches something, or are returned, up to
  * the last of them. The result is in the same registers: those the body has
- * written whole (put back as it was, too) and not read since, at every
- * return, from DPL on; a byte of that which rests on a register no caller
- * sets is left out. A register never touched is no result: a function that
- * returns its argument as it came has none here, and one that makes an
- * unsigned number wider a shorter one.
+ * written whole (put back as it was, too) and not consumed since, at every
+ * return, from DPL on. JB and JNB can inspect a result bit without consuming
+ * the byte. A byte of the result which rests on a register no caller
+ * sets is left out. If both B and A hold fresh bytes above an unchanged
+ * DPTR, the result includes that incoming low word. A function returning
+ * its entire argument unchanged still has no result here.
  *
  * Calls. A called function is followed through its instructions, with the
  * functions it calls: the registers it reads before it writes them are its
@@ -77,6 +79,9 @@
 #define XDC_S51_CODE UINT32_C(0x21000000)
 #define XDC_S51_XDATA UINT32_C(0x21010000)
 #define XDC_S51_DATA UINT32_C(0x21020000)
+/* 0x2103xxxx is used for synthetic entry blocks. */
+#define XDC_S51_SFR UINT32_C(0x21040000)
+#define XDC_S51_SFR_BIT UINT32_C(0x21050000)
 typedef struct xdc_s51_image {
     const uint8_t *code, *valid;
     size_t size;

@@ -84,9 +84,14 @@ typedef enum xdc_ir_op {
     XDC_IR_SDIV,
     XDC_IR_BYTE_JOIN,
     XDC_IR_FP_DIV,
-    /* [FP state, FLOAT32/64] to a scalar of the same format (DISPLAY). */
+    /* [FP state, FLOAT32/64 (also FLOAT80 for SQRT)] to the same format (DISPLAY). */
     XDC_IR_FP_SQRT,
     XDC_IR_FP_FLOOR,
+    /* x87 C math (DISPLAY), [FP state, FLOAT80] or [FP state, y, x] for atan2. */
+    XDC_IR_FP_SIN,
+    XDC_IR_FP_COS,
+    XDC_IR_FP_TAN,
+    XDC_IR_FP_ATAN2,
     /* Truncating legacy SSE float-to-signed-integer conversion. Inputs are
      * [FP state, FLOAT32/64], result INTEGER32/64 signed, immediate=1 (CVTT).
      * The value exists after normal completion; MXCSR flags/traps stay ordered.
@@ -98,6 +103,8 @@ typedef enum xdc_ir_op {
     /* Opaque thread segment base (immediate 0=FS, 1=GS): a pure 64-bit
      * incoming value that never designates this activation's frame. */
     XDC_IR_SEGMENT_BASE,
+    /* The return PC read from the x86 incoming stack (C display only). */
+    XDC_IR_RETURN_ADDRESS,
     /* Unsigned quotient of equal-width operands. SDIV with immediate 1 and
      * UDIV come from a machine divide, which raises on a zero divisor and on
      * an overflowing quotient: a value exists only after normal completion,
@@ -107,7 +114,9 @@ typedef enum xdc_ir_op {
     XDC_IR_CLZ,
     XDC_IR_RBIT, /* Reverse the bits within an unsigned word. */
     /* [state,a,b,c] -> a * b + c rounded once, one FLOAT32/64 format. */
-    XDC_IR_FP_FUSED
+    XDC_IR_FP_FUSED,
+    XDC_IR_UMULH, /* High qword of the full product of two unsigned qwords. */
+    XDC_IR_UREM128 /* lo,hi,lo,hi -> qword 0 or 1 (immediate) of the unsigned remainder. */
 } xdc_ir_op;
 enum {
     XDC_IR_EFFECT_READ = 1u,
@@ -131,6 +140,7 @@ typedef struct xdc_ir_node {
     unsigned char intrinsic; /* CALL of a compiler's own function (xdc_intrinsic), or 0. */
     xdc_pc_bitvector facts;
     bool facts_reached;
+    bool table_target; /* The original control use before a proven table became equality tests. */
     xdc_ir_id replacement; /* NONE, or a proven identical value. */
 } xdc_ir_node;
 typedef enum xdc_ir_terminator {
@@ -154,6 +164,7 @@ typedef struct xdc_ir_block {
     uint32_t immediate_dominator;
     uint32_t synthetic_parent; /* NONE, or physical parent of a pure control block. */
     bool instruction_step;     /* A synthetic block that is part of a repeated instruction and may change storage. */
+    unsigned assumed_cases; /* Nonzero for a C display switch whose index range is assumed. */
 } xdc_ir_block;
 /* Checked call memory contracts. Writes occur in array order at the call,
  * after argument evaluation. They are proof metadata, never extra emitted

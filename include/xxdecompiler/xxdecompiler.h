@@ -112,7 +112,11 @@ typedef enum xxdecompiler_type_kind {
     XXDECOMPILER_TYPE_STRING,
     XXDECOMPILER_TYPE_OBJECT,
     XXDECOMPILER_TYPE_ARRAY,
-    XXDECOMPILER_TYPE_UNSUPPORTED
+    XXDECOMPILER_TYPE_UNSUPPORTED,
+    XXDECOMPILER_TYPE_F10, /* Native source x87 extended result. */
+    XXDECOMPILER_TYPE_ENUM_I4, /* CLI enum, evaluation stack width 32 or 64. */
+    XXDECOMPILER_TYPE_ENUM_I8,
+    XXDECOMPILER_TYPE_M128I /* Native x64 inferred packed-integer vector. */
 } xxdecompiler_type_kind;
 typedef struct xxdecompiler_type {
     xxdecompiler_type_kind kind;
@@ -123,13 +127,18 @@ typedef struct xxdecompiler_parameter {
     xxdecompiler_type type;
     const char *name;
 } xxdecompiler_parameter;
+/* Source metadata bit above the 16-bit Param flags, for CLI ELEMENT_TYPE_BYREF. */
+#define XXDECOMPILER_PARAMETER_BYREF 0x10000u
 typedef struct xxdecompiler_parameter_metadata {
     unsigned attributes;         /* CLI Param flags: Optional=0x10, HasDefault=0x1000. */
     const char *default_literal; /* Validated C# constant expression, borrowed. */
 } xxdecompiler_parameter_metadata;
 /* CLI exception clauses retain byte offsets relative to code[0]. Flags are
  * 0=typed catch, 1=filter, 2=finally and 4=fault. The CIL backend validates
- * instruction boundaries, lexical nesting and every protected control edge. */
+ * instruction boundaries, lexical nesting and every protected control edge.
+ * For JVM and DEX the ordered entries have byte offsets, zero flags and
+ * handler_length zero (only the entry address is encoded). The class token
+ * is a SYMBOL_TYPE index or UINT32_MAX for a catch-all. */
 typedef struct xxdecompiler_exception_handler {
     uint32_t flags, try_offset, try_length, handler_offset, handler_length;
     uint32_t class_token_or_filter_offset;
@@ -150,14 +159,24 @@ enum {
     XXDECOMPILER_SYMBOL_PROPERTY_GET = 512u,
     XXDECOMPILER_SYMBOL_PROPERTY_SET = 1024u,
     XXDECOMPILER_SYMBOL_INDEXER = 2048u,
-    /* ILSPY CLI MemberAccess value (1..6); zero retains public raw API output. */
+    /* CLI MemberAccess for ILSpy and virtual declarations (1..6). Zero defaults to public. */
     XXDECOMPILER_METHOD_ACCESS_SHIFT = 12u,
     XXDECOMPILER_METHOD_ACCESS_MASK = 7u << XXDECOMPILER_METHOD_ACCESS_SHIFT,
     /* File inventories retain reference slots for resolution and stable selectors.
        On a DEX field symbol this means staticness comes from the access opcode. */
     XXDECOMPILER_METHOD_REFERENCE = 1u << 15,
     XXDECOMPILER_METHOD_ABSTRACT = 1u << 16,
-    XXDECOMPILER_METHOD_NATIVE = 1u << 17
+    XXDECOMPILER_METHOD_NATIVE = 1u << 17,
+    /* The resolved CIL member is reachable through this caller's base type. */
+    XXDECOMPILER_SYMBOL_BASE_MEMBER = 1u << 18,
+    /* CIL MethodDef dispatch for C# declarations. A virtual method without
+       NewSlot reuses the inherited slot, including when marked final. */
+    XXDECOMPILER_METHOD_VIRTUAL = 1u << 19,
+    XXDECOMPILER_METHOD_NEW_SLOT = 1u << 20,
+    XXDECOMPILER_METHOD_FINAL = 1u << 21,
+    XXDECOMPILER_METHOD_HIDES_BASE = 1u << 22,
+    XXDECOMPILER_SYMBOL_FRAMEWORK_PROPERTY = 1u << 23,
+    XXDECOMPILER_METHOD_SYNCHRONIZED = 1u << 24
 };
 typedef enum xxdecompiler_symbol_kind {
     XXDECOMPILER_SYMBOL_TYPE,
@@ -179,6 +198,7 @@ typedef struct xxdecompiler_symbol {
     size_t text_size;          /* String byte length; may include embedded NUL. */
     uint64_t value_bits;       /* CONSTANT: integer or IEEE-754 bits according to type. */
     const char *property_name; /* METHOD: only with PROPERTY_GET/PROPERTY_SET. */
+    const xxdecompiler_parameter_metadata *parameter_metadata; /* CLI ref/out call operands. */
 } xxdecompiler_symbol;
 typedef bool (*xxdecompiler_resolve_callback)(void *context, xxdecompiler_symbol_kind kind, uint32_t index_or_token, xxdecompiler_symbol *symbol);
 typedef struct xxdecompiler_method {
@@ -199,13 +219,16 @@ typedef struct xxdecompiler_method {
     xxdecompiler_family family;                                /* AUTO infers DEX from Java, CIL from C#. */
     uint32_t mode;                                             /* xxbyte mode or native mode above; zero selects the default. */
     const void *decode_context;                                /* Optional family-specific xxbyte context, borrowed. */
-    uint64_t address;                                          /* Native: load address of code[0] (source syntaxes). */
+    uint64_t address;                                          /* Native: load address. Java class, .NET and standalone DEX: file offset of code[0], or zero without a body. */
     const xxdecompiler_parameter_metadata *parameter_metadata; /* ILSPY: optional parameter_count entries. */
     const xxdecompiler_exception_handler *exception_handlers;  /* ILSPY: optional CLI clauses; borrowed. */
     size_t exception_handler_count;
     /* Java Exceptions attribute or dalvik.annotation.Throws, in declaration order. */
     const char *const *declared_exceptions; /* Borrowed class names. */
     size_t declared_exception_count;
+    const char *java_superclass; /* Direct superclass for Java constructor chaining, borrowed. */
+    const char *const *generic_parameters; /* Borrowed CLI method type parameter names. */
+    size_t generic_parameter_count;
 } xxdecompiler_method;
 /* Output syntax. Native (x86/ARM) code supports the source syntaxes below.
  * .NET accepts DEFAULT (stable C# output) and ILSPY; other bytecode families
@@ -397,6 +420,10 @@ typedef struct xxdecompiler_native_instruction {
 xxdecompiler_status xxdecompiler_decompile_native_function(xxdecompiler_family family, uint32_t mode, const char *name,
                                                            const xxdecompiler_native_instruction *instructions, size_t instruction_count,
                                                            const xxdecompiler_options *options, xxdecompiler_result *result);
+/* Native pseudo-C, signature inference and source recovery walk expression
+ * trees recursively on the calling thread. On Windows reserve 64 MiB of
+ * stack for that thread, as the xxdecompile CLI does. A small thread stack
+ * (e.g. 1 MiB) can be exhausted before a library work limit is reached. */
 /* Source-oriented native pseudo-C. Initial implementation: x86-64 scalar
  * functions, bounded stack frames, forward joins/guards and conditional
  * back-edge/pretested loops and shared terminal epilogues. Register parameters explicitly describe the caller's ABI;

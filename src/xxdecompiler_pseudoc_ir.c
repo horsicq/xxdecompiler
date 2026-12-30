@@ -87,6 +87,16 @@ xdc_pc_bitvector xdc_pc_bits_checked_div(xdc_pc_bitvector left, xdc_pc_bitvector
     return xdc_pc_bits(left.width, mask, 0, 0);
 }
 
+/* Both words depend on the complete operands. As with checked division
+ * the result describes only a normally completed operation. */
+xdc_pc_bitvector xdc_pc_bits_wide_unsigned(const xdc_pc_bitvector *a, unsigned count)
+{
+    if (!a || (count != 2 && count != 4)) return xdc_pc_bits(64, 0, 0, 0);
+    for (unsigned i = 0; i < count; i++)
+        if (a[i].width != 64 || a[i].defined != UINT64_MAX) return xdc_pc_bits(64, 0, 0, 0);
+    return xdc_pc_bits(64, UINT64_MAX, 0, 0);
+}
+
 /* Exact bit provenance: no unselected source bit becomes defined or known. */
 xdc_pc_bitvector xdc_pc_bits_byte_join(unsigned width, const xdc_pc_bitvector *a, unsigned count, uint64_t offsets)
 {

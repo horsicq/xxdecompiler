@@ -12,6 +12,7 @@ typedef struct xdc_jumptable_proof {
     unsigned element_bits, count;
     uint64_t first;     /* Index of element 0, in the selector's width: 0, or where a guard on both ends begins. */
     unsigned entries;   /* Elements of the target table; count unless an index table selects them. */
+    bool assumed;       /* The index range is an explicit assumption for display only. */
     bool keep_load;     /* values[] are not the elements at table_base + k: the load stays a load. */
     uint64_t values[XDC_JUMPTABLE_MAX_CASES], targets[XDC_JUMPTABLE_MAX_CASES];
     const char *error;
@@ -38,4 +39,10 @@ bool xdc_jumptable_recover(const xdc_ir_graph *, uint32_t dispatch, xdc_ir_id ta
  * then relift with explicit bindings and call the strict recovery above. */
 bool xdc_jumptable_recover_probe(const xdc_ir_graph *, uint32_t dispatch, xdc_ir_id target, const xxdecompiler_pseudoc_readonly *, size_t, size_t work_limit,
                                  xdc_jumptable_proof *);
+/* x86 C display only: an unguarded absolute table with a distinct extent
+ * and local targets. The caller must report any range assumption. */
+bool xdc_jumptable_display_x86(const xdc_ir_graph *, uint32_t dispatch, xdc_ir_id target, const xxdecompiler_pseudoc_readonly *, size_t,
+                               bool signature_probe, uint64_t next, uint64_t end, xdc_jumptable_proof *);
+bool xdc_jumptable_false_branch(const xdc_ir_graph *, const xdc_ir_block *);
+xdc_ast_expression xdc_jumptable_borrow_bound(const xdc_ast *, xdc_ast_expression, xdc_ast_id *high);
 #endif

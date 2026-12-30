@@ -42,6 +42,8 @@ bool py_k75_dead_latch(py_source *s, const py_code *c, const py_cfg *g, uint32_t
 }
 bool py_k75_dead_header(py_source *s, const py_code *c, uint32_t pc, uint32_t end)
 {
+    /* A dead backedge needs a separate unreachable block. */
+    if (c->block_count == 1) return false;
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 8) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9) || end > c->norm.count) return false;
     for (uint32_t j = pc + 1; j < end; ++j)
     {

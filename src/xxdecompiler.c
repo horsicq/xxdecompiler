@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_internal.h"
+#include "xxdecompiler_utf8.h"
 #include "xxdecompiler/xxdecompiler_source.h"
 #include <xxfclib/strings/xx_string.h>
 #include <stdio.h>
@@ -223,6 +224,12 @@ static xxdecompiler_status xdc_decompile_native_source(const xxdecompiler_method
     return status;
 }
 #endif
+static bool xdc_supported_type(xxdecompiler_type type, xxdecompiler_language language)
+{
+    if ((unsigned)type.kind < XXDECOMPILER_TYPE_UNSUPPORTED) return true;
+    return language == XXDECOMPILER_CSHARP && type.name && *type.name &&
+           (type.kind == XXDECOMPILER_TYPE_ENUM_I4 || type.kind == XXDECOMPILER_TYPE_ENUM_I8);
+}
 xxdecompiler_status xxdecompiler_decompile_method(const xxdecompiler_method *method, const xxdecompiler_options *options, xxdecompiler_result *result)
 {
     xxdecompiler_options limits = xdc_options(options);
@@ -266,40 +273,52 @@ xxdecompiler_status xxdecompiler_decompile_method(const xxdecompiler_method *met
         limits.syntax != XXDECOMPILER_SYNTAX_ILSPY)
         return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "this output syntax requires native code");
     if (normalized.family == XXDECOMPILER_FAMILY_DOTNET && limits.syntax == XXDECOMPILER_SYNTAX_DEFAULT) {
-        /* Keep legacy C# output stable; metadata-aware presentation is opt in. */
-        normalized.flags &= ~(XXDECOMPILER_METHOD_NAMED_PARAMETERS | XXDECOMPILER_METHOD_ACCESS_MASK);
-        normalized.parameter_metadata = NULL;
+        /* Overriding declarations must retain the base member's accessibility. */
+        normalized.flags &= ~XXDECOMPILER_METHOD_NAMED_PARAMETERS;
+        if (!(normalized.flags & XXDECOMPILER_METHOD_VIRTUAL)) normalized.flags &= ~XXDECOMPILER_METHOD_ACCESS_MASK;
+        /* Preserve ref/out even in the stable syntax. Optional attributes
+         * are only printed for named CLI declarations. */
     }
     method = &normalized;
     if (method->local_count && !method->locals && (method->family == XXDECOMPILER_FAMILY_DEX || method->family == XXDECOMPILER_FAMILY_DOTNET))
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "missing local variable types");
     if (limits.max_instructions > XDC_METHOD_MAX_INSTRUCTIONS || limits.max_blocks > 65536 || limits.max_output_bytes > 256u * 1024u * 1024u)
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "requested limits exceed library bounds");
-    if ((method->flags & (XXDECOMPILER_METHOD_CONSTRUCTOR | XXDECOMPILER_METHOD_UNSUPPORTED)) &&
-        (!strcmp(method->name, "<clinit>") || !strcmp(method->name, ".cctor")))
+    const bool java_initializer = (method->family == XXDECOMPILER_FAMILY_JAVA || method->family == XXDECOMPILER_FAMILY_DEX) &&
+                                  (method->flags & XXDECOMPILER_METHOD_CONSTRUCTOR) &&
+                                  (!strcmp(method->name, "<init>") || !strcmp(method->name, "<clinit>"));
+    if (java_initializer) {
+        const bool block = !strcmp(method->name, "<clinit>");
+        if (block != !!(method->flags & XXDECOMPILER_METHOD_STATIC) ||
+            (block && method->parameter_count) || method->return_type.kind != XXDECOMPILER_TYPE_VOID || !method->owner || !*method->owner)
+            return xdc_fail(result, XXDECOMPILER_INVALID_IMAGE, 0, "invalid Java constructor or static initializer signature");
+    } else if ((method->flags & (XXDECOMPILER_METHOD_CONSTRUCTOR | XXDECOMPILER_METHOD_UNSUPPORTED)) &&
+               (!strcmp(method->name, "<clinit>") || !strcmp(method->name, ".cctor")))
         return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "static initializer semantics are unsupported");
-    if (method->flags & XXDECOMPILER_METHOD_CONSTRUCTOR)
+    if (!java_initializer && (method->flags & XXDECOMPILER_METHOD_CONSTRUCTOR))
         return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "constructor semantics are unsupported");
-    if ((method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS) && limits.syntax != XXDECOMPILER_SYNTAX_ILSPY) {
+    const bool java_handlers = (method->family == XXDECOMPILER_FAMILY_JAVA || method->family == XXDECOMPILER_FAMILY_DEX) &&
+                               method->exception_handlers && method->exception_handler_count && (method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS);
+    if (!java_handlers && (method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS) && limits.syntax != XXDECOMPILER_SYNTAX_ILSPY) {
         if (method->family == XXDECOMPILER_FAMILY_DOTNET && method->exception_handler_count && method->exception_handlers &&
             !(method->flags & XXDECOMPILER_METHOD_UNSUPPORTED))
             return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "CIL exception handlers require --syntax ilspy");
         return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "exception handlers are unsupported in this syntax");
     }
-    if ((method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS) &&
+    if (!java_handlers && (method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS) &&
         (method->family != XXDECOMPILER_FAMILY_DOTNET || !method->exception_handler_count || !method->exception_handlers))
         return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "exception handlers require complete CIL clause metadata");
-    if (method->exception_handler_count &&
+    if (!java_handlers && method->exception_handler_count &&
         (method->family != XXDECOMPILER_FAMILY_DOTNET || !method->exception_handlers || !(method->flags & XXDECOMPILER_METHOD_EXCEPTION_HANDLERS)))
         return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "invalid CIL exception clause metadata");
-    if ((unsigned)method->return_type.kind >= XXDECOMPILER_TYPE_UNSUPPORTED)
+    if (!xdc_supported_type(method->return_type, method->language))
         return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported return type %s", method->return_type.name ? method->return_type.name : "(unnamed)");
     for (i = 0; i < method->parameter_count; ++i)
-        if (method->parameters[i].type.kind == XXDECOMPILER_TYPE_VOID || (unsigned)method->parameters[i].type.kind >= XXDECOMPILER_TYPE_UNSUPPORTED)
+        if (method->parameters[i].type.kind == XXDECOMPILER_TYPE_VOID || !xdc_supported_type(method->parameters[i].type, method->language))
             return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported parameter type %s at index %zu",
                             method->parameters[i].type.name ? method->parameters[i].type.name : "(unnamed)", i);
     for (i = 0; method->locals && i < method->local_count; ++i)
-        if (method->locals[i].kind == XXDECOMPILER_TYPE_VOID || (unsigned)method->locals[i].kind >= XXDECOMPILER_TYPE_UNSUPPORTED)
+        if (method->locals[i].kind == XXDECOMPILER_TYPE_VOID || !xdc_supported_type(method->locals[i], method->language))
             return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "unsupported local type %s at index %zu",
                             method->locals[i].name ? method->locals[i].name : "(unnamed)", i);
     if (method->flags & XXDECOMPILER_METHOD_UNSUPPORTED)
@@ -542,23 +561,70 @@ static bool xdc_letter(unsigned char c)
 {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_';
 }
+uint32_t xdc_identifier_flags(uint32_t cp)
+{
+    /* Upper bits hold a range start. The low three bits distinguish
+       letters, marks/digits, connectors and currency. Bits 3 and 4
+       encode Python's XID_Start and XID_Continue. */
+    static const uint32_t ranges[] = {
+#include "xxdecompiler_identifier_ranges.inc"
+    };
+    size_t lo = 0, hi = sizeof(ranges) / sizeof(*ranges);
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if ((ranges[mid] >> 5) <= cp) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo ? ranges[lo - 1] & 31u : 0;
+}
+static bool xdc_identifier_character(uint32_t cp, bool first, bool java)
+{
+    if (!java && cp > 0xffff) return false;
+    switch (xdc_identifier_flags(cp) & 7u) {
+        case 1: return true;
+        case 2: return !first;
+        case 3: return java || !first;
+        case 4: return java;
+        default: return false;
+    }
+}
 char *xdc_identifier(const char *name, xxdecompiler_language language)
 {
     size_t i, size;
-    bool valid;
+    bool valid, keyword, java = language == XXDECOMPILER_JAVA;
+    size_t start = 0;
     xdc_buffer buffer;
     if (!name) name = "";
     size = strlen(name);
     if (size > 65536) return NULL;
-    valid = size && (xdc_letter((unsigned char)name[0]) || (language == XXDECOMPILER_JAVA && name[0] == '$'));
-    for (i = 1; valid && i < size; ++i) {
-        unsigned char c = (unsigned char)name[i];
-        if (!xdc_letter(c) && !(c >= '0' && c <= '9') && !(language == XXDECOMPILER_JAVA && c == '$')) valid = false;
-    }
-    if (xdc_keyword(name, language) || !strncmp(name, "__xdc_", 6)) valid = false;
+    keyword = xdc_keyword(name, language);
+    valid = size && (!keyword || language == XXDECOMPILER_CSHARP) && strncmp(name, "__xdc_", 6);
     xdc_buffer_init(&buffer, 2 * 65536 + 32);
-    if (valid) xdc_append_n(&buffer, name, size);
+    if (valid && keyword) xdc_append(&buffer, "@");
+    for (i = 0; valid && i < size;) {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x80) {
+            valid = xdc_letter(c) || (i && c >= '0' && c <= '9') || (java && c == '$');
+            ++i;
+        } else {
+            uint32_t cp;
+            size_t width = xdc_nonascii_scalar(name + i, size - i, java, &cp);
+            if ((!java && language != XXDECOMPILER_CSHARP) || !width || !xdc_identifier_character(cp, i == 0, java)) {
+                valid = false;
+                break;
+            }
+            if (width == 6) {
+                cp -= 0x10000;
+                xdc_append_n(&buffer, name + start, i - start);
+                xdc_printf(&buffer, "\\u%04x\\u%04x", 0xd800u + (cp >> 10), 0xdc00u + (cp & 1023u));
+                start = i + width;
+            }
+            i += width;
+        }
+    }
+    if (valid) xdc_append_n(&buffer, name + start, size - start);
     else {
+        buffer.size = 0;
         xdc_append(&buffer, "__xdc_");
         if (!size) xdc_append(&buffer, "empty");
         for (i = 0; i < size; ++i) xdc_printf(&buffer, "%02x", (unsigned char)name[i]);
@@ -577,7 +643,9 @@ char *xdc_type_name(xxdecompiler_type type, xxdecompiler_language language)
                                      "long", "ulong", "float", "double", "string", "object", "object[]"};
     const char *name, *start, *end;
     xdc_buffer buffer;
-    if ((unsigned)type.kind >= XXDECOMPILER_TYPE_UNSUPPORTED) return NULL;
+    if (!xdc_supported_type(type, language)) return NULL;
+    if (type.kind == XXDECOMPILER_TYPE_ENUM_I4 || type.kind == XXDECOMPILER_TYPE_ENUM_I8)
+        type.kind = XXDECOMPILER_TYPE_OBJECT;
     name = language == XXDECOMPILER_JAVA ? java[type.kind] : cs[type.kind];
     if (language == XXDECOMPILER_CSHARP && type.kind == XXDECOMPILER_TYPE_U2 && type.name && !strcmp(type.name, "char")) name = "char";
     if ((type.kind != XXDECOMPILER_TYPE_OBJECT && type.kind != XXDECOMPILER_TYPE_ARRAY) || !type.name || !*type.name) {
@@ -601,8 +669,13 @@ char *xdc_type_name(xxdecompiler_type type, xxdecompiler_language language)
             start += 2;
             continue;
         }
+        if (language == XXDECOMPILER_CSHARP && (*start == '<' || *start == '>' || *start == ',')) {
+            xdc_append_n(&buffer, start++, 1);
+            continue;
+        }
         end = start;
-        while (*end && *end != '.' && *end != '+' && *end != '[') ++end;
+        while (*end && *end != '.' && *end != '+' && *end != '[' &&
+               (language != XXDECOMPILER_CSHARP || (*end != '<' && *end != '>' && *end != ','))) ++end;
         length = (size_t)(end - start);
         if (!length || length > 65536) {
             xdc_buffer_free(&buffer);
@@ -742,7 +815,10 @@ char *xdc_parameter_name(const xxdecompiler_method *method, size_t index)
 }
 bool xdc_method_declaration(xdc_buffer *buffer, const xxdecompiler_method *method)
 {
-    char *name = xdc_identifier(method->name, method->language);
+    const bool constructor = method->language == XXDECOMPILER_JAVA && (method->flags & XXDECOMPILER_METHOD_CONSTRUCTOR);
+    if (constructor && (method->flags & XXDECOMPILER_METHOD_STATIC)) return xdc_append(buffer, "static");
+    const char *short_name = constructor ? strrchr(method->owner, '.') : NULL;
+    char *name = xdc_identifier(constructor ? (short_name ? short_name + 1 : method->owner) : method->name, method->language);
     char *type = xdc_type_name(method->return_type, method->language);
     size_t i;
     if (!name || !type) {
@@ -754,7 +830,35 @@ bool xdc_method_declaration(xdc_buffer *buffer, const xxdecompiler_method *metho
     {
         static const char *const access[] = {"public", "private", "private protected", "internal", "protected", "protected internal", "public", "public"};
         unsigned member_access = (method->flags & XXDECOMPILER_METHOD_ACCESS_MASK) >> XXDECOMPILER_METHOD_ACCESS_SHIFT;
-        xdc_printf(buffer, "%s %s%s %s(", access[member_access], method->flags & XXDECOMPILER_METHOD_STATIC ? "static " : "", type, name);
+        const char *modifier = "";
+        if (method->language == XXDECOMPILER_JAVA && (method->flags & XXDECOMPILER_METHOD_SYNCHRONIZED))
+            modifier = method->flags & XXDECOMPILER_METHOD_STATIC ? "static synchronized " : "synchronized ";
+        else if (method->flags & XXDECOMPILER_METHOD_STATIC) modifier = "static ";
+        else if (method->language == XXDECOMPILER_CSHARP && (method->flags & XXDECOMPILER_METHOD_VIRTUAL)) {
+            const bool final = (method->flags & XXDECOMPILER_METHOD_FINAL) != 0;
+            /* A final new slot can implement an interface without declaring a C# virtual. */
+            if (method->flags & XXDECOMPILER_METHOD_NEW_SLOT) modifier = final ? "" : "virtual ";
+            else modifier = final ? "sealed override " : "override ";
+        }
+        if (constructor) {
+            if (member_access != 3) xdc_printf(buffer, "%s ", access[member_access]);
+            xdc_printf(buffer, "%s(", name);
+        } else {
+            xdc_printf(buffer, "%s %s%s%s %s", access[member_access],
+                       method->flags & XXDECOMPILER_METHOD_HIDES_BASE ? "new " : "", modifier, type, name);
+            if (method->language == XXDECOMPILER_CSHARP && method->generic_parameter_count) {
+                if (!method->generic_parameters || method->generic_parameter_count > 1024) buffer->status = XXDECOMPILER_INVALID_ARGUMENT;
+                else for (i = 0; i < method->generic_parameter_count; ++i) {
+                    const char *parameter = method->generic_parameters[i];
+                    char *part = parameter && *parameter ? xdc_identifier(parameter, method->language) : NULL;
+                    if (!part) { buffer->status = XXDECOMPILER_INVALID_ARGUMENT; break; }
+                    xdc_printf(buffer, "%s%s", i ? ", " : "<", part);
+                    free(part);
+                }
+                xdc_append(buffer, ">");
+            }
+            xdc_append(buffer, "(");
+        }
     }
     free(name);
     free(type);
@@ -773,8 +877,8 @@ bool xdc_method_declaration(xdc_buffer *buffer, const xxdecompiler_method *metho
         if (i) xdc_append(buffer, ", ");
         if (method->language == XXDECOMPILER_CSHARP && method->parameter_metadata) {
             const xxdecompiler_parameter_metadata *metadata = method->parameter_metadata + i;
-            if (metadata->attributes & 0x10) xdc_append(buffer, "[System.Runtime.InteropServices.Optional] ");
-            if (metadata->attributes & 0x1000) {
+            if ((method->flags & XXDECOMPILER_METHOD_NAMED_PARAMETERS) && (metadata->attributes & 0x10)) xdc_append(buffer, "[System.Runtime.InteropServices.Optional] ");
+            if ((method->flags & XXDECOMPILER_METHOD_NAMED_PARAMETERS) && (metadata->attributes & 0x1000)) {
                 if (!metadata->default_literal) {
                     free(type);
                     free(name);
@@ -784,6 +888,9 @@ bool xdc_method_declaration(xdc_buffer *buffer, const xxdecompiler_method *metho
                 xdc_printf(buffer, "[System.Runtime.InteropServices.DefaultParameterValue(%s)] ", metadata->default_literal);
             }
         }
+        if (method->language == XXDECOMPILER_CSHARP && method->parameter_metadata &&
+            (method->parameter_metadata[i].attributes & XXDECOMPILER_PARAMETER_BYREF))
+            xdc_append(buffer, (method->parameter_metadata[i].attributes & 3u) == 2 ? "out " : "ref ");
         xdc_printf(buffer, "%s %s", type, name);
         free(name);
         free(type);

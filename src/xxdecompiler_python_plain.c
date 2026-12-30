@@ -247,6 +247,78 @@ static int small_exit(py_source *s, const py_op *ops, uint32_t first, uint32_t e
     }
     return 0;
 }
+/* Short terminal suites are copied into more than one edge of a chain.
+ * Keep raw instruction identity, including RETURN_CONST versus LOAD_CONST
+ * followed by RETURN_VALUE, and account for a compiler jump placeholder. */
+bool py_plain_chain_copy(const py_code *c, uint32_t copy, uint32_t stop, uint32_t original, uint32_t end)
+{
+    const py_op *ops = c->norm.ops;
+    if (copy >= stop || stop > end || original >= end) return false;
+    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && ops[copy].id == OP(NOP)) ++copy;
+    uint32_t length = stop - copy;
+    if (!length || length > 4 || length > end - original || ops[stop - 1].id != OP(RETURN_VALUE)) return false;
+    for (uint32_t j = 0; j < length; j++)
+    {
+        const py_op *a = ops + copy + j, *b = ops + original + j;
+        if ((a->flags & PY_JUMP) || a->id != b->id || a->arg != b->arg || a->flags != b->flags || !same_raw(a, b)) return false;
+    }
+    return true;
+}
+
+/* A chained while test has two ways to fail. The first discards the
+ * duplicated middle operand. A bottom-tested loop repeats that cleanup,
+ * with a true edge back to the body. In 3.14 the body jumps to the header. */
+static bool chain_loop_tail(py_source *s, const py_code *c, uint32_t first, uint32_t pc,
+    uint32_t final, uint32_t body, uint32_t failure, uint32_t end, uint32_t *tail, uint32_t *latch)
+{
+    const py_op *ops = c->norm.ops;
+    if (first >= pc || body + 1 >= failure || failure >= end) return false;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+    {
+        if (!jump(ops + failure - 1) || ops[failure - 1].target != first) return false;
+    }
+    else if (ops[failure - 1].id != OP(POP_TOP)) return false;
+    uint32_t test = body;
+    while (test < failure && !(ops[test].flags & (PY_JUMP | PY_STOP)))
+    {
+        if (!s->work) return false;
+        --s->work; ++test;
+    }
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14))
+    {
+        if (test + 1 != failure) return false;
+        *tail = *latch = test;
+        return true;
+    }
+    if (test - body <= pc - first || final - pc >= failure - test) return false;
+    uint32_t clone = test - (pc - first), last = clone + (final - first);
+    for (uint32_t j = first; j < final; ++j)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_op *a = ops + j, *b = ops + clone + (j - first);
+        if (a->id != b->id || a->flags != b->flags) return false;
+        if (a->flags & PY_JUMP)
+        {
+            if (a->id != OP(POP_JUMP_IF_FALSE) || a->target != ops[pc].target || b->target != failure - 1) return false;
+        }
+        else if (a->arg != b->arg || !same_raw(a, b)) return false;
+    }
+    uint32_t back = last;
+    if (ops[last].id == OP(POP_JUMP_IF_FALSE))
+    {
+        if (last + 2 >= failure || ops[last].target != last + 2 || !jump(ops + last + 1)) return false;
+        ++back;
+    }
+    else if (ops[last].id != OP(POP_JUMP_IF_TRUE)) return false;
+    if (ops[back].target != body || back + 1 >= failure - 1) return false;
+    uint32_t copy = back + 1;
+    if (!(copy + 1 == failure - 1 && jump(ops + copy) && ops[copy].target == failure)
+        && !py_plain_chain_copy(c, copy, failure - 1, failure, end)) return false;
+    *tail = clone; *latch = back;
+    return true;
+}
+
 int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
     py_expr **stack, size_t *top, py_loop *loop, unsigned depth, uint32_t *after)
 {
@@ -334,9 +406,9 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
                 && a->raw.id != OP(RETURN_CONST) && a[-1].id == OP(LOAD_CONST)) return 0;
         }
     }
-    /* A loop suite has its own latch/line-spelling contract. This comparison
-     * proof handles only acyclic suites and must not hide that contract. */
-    for (uint32_t j = body; j < failure; ++j)
+    uint32_t tail = failure, latch = PY_NO_INDEX;
+    bool repeated = chain_loop_tail(s, c, chain->first_op, pc, final, body, failure, end, &tail, &latch);
+    for (uint32_t j = body; j < tail; ++j)
     {
         if (!s->work) return -1;
         --s->work;
@@ -355,18 +427,27 @@ int py_plain_chain(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t
     {
         if (!s->work) return -1;
         --s->work;
-        if ((ops[j].flags & PY_JUMP) && ops[j].target >= pc + 1 && ops[j].target < body
+        if (!(ops[j].flags & PY_JUMP)) continue;
+        if (ops[j].target >= pc + 1 && ops[j].target < body
             && !(j >= pc && j <= final && pop_test(ops + j) && ops[j].target == cleanup)) return 0;
+        if (repeated && (j < chain->first_op || j >= failure)
+            && ops[j].target > chain->first_op && ops[j].target < failure) return 0;
     }
     py_code inner; part(&inner, c); vt = 0;
-    if (!py_recover_range(s, &inner, index, body, failure, values, &vt, loop, depth + 1)
+    py_loop child = {chain->first_op, failure, failure, latch, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 2, loop};
+    if (!py_recover_range(s, &inner, index, body, tail, values, &vt, repeated ? &child : loop, depth + 1)
         || vt || !inner.first) return -1;
-    py_stmt *st = py_add_stmt(s, c, PS_IF, chain, NULL);
+    py_stmt *st = py_add_stmt(s, c, repeated ? PS_WHILE : PS_IF, chain, NULL);
     if (!st) return -1;
     st->body = inner.first;
     c->owners[pc] = c->owners[final + 1] = c->owners[cleanup] = st->identity;
     for (unsigned j = 0; j < count; ++j) c->owners[tests[j]] = st->identity;
     for (uint32_t j = copy; j < body; ++j) c->owners[j] = st->identity;
+    if (repeated)
+    {
+        for (uint32_t j = tail; j < failure; ++j) c->owners[j] = st->identity;
+        c->edges[latch] = (py_edge_annotation){PY_EDGE_LATCH, ops[latch].target, st->identity};
+    }
     *top = 0; *after = failure;
     /* A cloned terminal None instead of a jump to the common continuation
      * proves the compiler's implicit falloff spelling. An explicit trailing

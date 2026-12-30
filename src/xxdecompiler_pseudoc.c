@@ -29,6 +29,7 @@ static unsigned pc_type_bits(xxdecompiler_type_kind type)
         default: return 0;
     }
 }
+#if XXDECOMPILER_ENABLE_X86
 static unsigned pc_float_bits(xxdecompiler_type_kind type)
 {
     return type == XXDECOMPILER_TYPE_F4 ? 32 : type == XXDECOMPILER_TYPE_F8 ? 64 : 0;
@@ -42,6 +43,7 @@ static bool pc_type_signed(xxdecompiler_type_kind type)
 {
     return type == XXDECOMPILER_TYPE_I1 || type == XXDECOMPILER_TYPE_I2 || type == XXDECOMPILER_TYPE_I4 || type == XXDECOMPILER_TYPE_I8;
 }
+#endif
 typedef struct pc_signature_feedback {
     bool matched, is_signed;
     size_t parameter;
@@ -859,6 +861,12 @@ static pc_pointer pc_next_pointer(const pc_context *c, const cdisasm_instruction
     value.offset += delta;
     return value;
 }
+static void pc_use_identity_base(pc_mod_value *value)
+{
+    _Static_assert(sizeof(value->identity) <= sizeof(value->base), "base must hold the full identity");
+    memcpy(value->base, value->identity, strlen(value->identity) + 1);
+    value->memory_base = false;
+}
 static void pc_memory_barrier(pc_context *c)
 {
     size_t i;
@@ -874,8 +882,7 @@ static void pc_memory_barrier(pc_context *c)
     }
     for (i = 0; i < 16; i++)
         if (c->mod[i].memory_base) {
-            snprintf(c->mod[i].base, sizeof(c->mod[i].base), "%s", c->mod[i].identity);
-            c->mod[i].memory_base = false;
+            pc_use_identity_base(&c->mod[i]);
             c->mod[i].base_signed = false;
         }
 }
@@ -899,8 +906,7 @@ static void pc_store_barrier(pc_context *c, const cdisasm_opcode *p)
                 if (offset >= v->memory_offset && (uint64_t)offset - (uint64_t)v->memory_offset >= v->bits / 8) continue;
                 if (offset < v->memory_offset && (uint64_t)v->memory_offset - (uint64_t)offset >= p->size) continue;
             }
-            snprintf(v->base, sizeof(v->base), "%s", v->identity);
-            v->memory_base = false;
+            pc_use_identity_base(v);
             v->base_signed = false;
         }
 }
@@ -4766,11 +4772,9 @@ static bool pc_emit_range(pc_context *c, const xxdecompiler_pseudoc_function *f,
                 mod->memory_base = true;
                 mod->base_signed = pc_type_signed(type);
                 snprintf(mod->identity, sizeof(mod->identity), "%s", c->reg[dest]);
-                if (strlen(access) < sizeof(mod->base)) snprintf(mod->base, sizeof(mod->base), "%s", access);
-                else {
-                    snprintf(mod->base, sizeof(mod->base), "%s", mod->identity);
-                    mod->memory_base = false;
-                }
+                size_t length = strlen(access);
+                if (length < sizeof(mod->base)) memcpy(mod->base, access, length + 1);
+                else pc_use_identity_base(mod);
             }
         }
         if (next_truth.expression[0]) c->truth[pc_reg(d.opcode[0].reg)] = next_truth;
@@ -5686,7 +5690,7 @@ static xxdecompiler_status pc_decompile_impl(const xxdecompiler_pseudoc_function
             c.symbol_signed[reg] = pc_type_signed(f->parameters[i].type);
             if (f->parameters[i].pointee_type) {
                 c.pointer[reg].type = f->parameters[i].pointee_type;
-                if (c.symbol[reg][0]) snprintf(c.pointer[reg].base, sizeof(c.pointer[reg].base), "%s", c.symbol[reg]);
+                if (c.symbol[reg][0]) memcpy(c.pointer[reg].base, c.symbol[reg], strlen(c.symbol[reg]) + 1);
                 else snprintf(c.pointer[reg].base, sizeof(c.pointer[reg].base), "pb%zu", i);
                 c.symbol_bits[reg] = 0;
             }

@@ -16,8 +16,9 @@
  * each as its 16 (A: 8) bits extended with zeros, and the flags C, Z, S in
  * CF, ZF, SF. P/V is OF where an addition or a subtraction set it; where a
  * logical operation or a shift set it (parity) a jump on it is refused. H and
- * N have no variable (DAA is refused), and so are the second register set,
- * the ports and the interrupt instructions.
+ * N have no variable (DAA is refused). The second register set is not
+ * modeled. LD A,I sets P/V from IFF2, including across SDCC's PUSH/POP AF
+ * around a critical section. Ports and interrupt controls are volatile.
  *
  * Memory. The program has 64 KB and its pointers are 16-bit numbers: the byte
  * at the program's address a is the byte at XDC_ZS_MEMORY + a, and a function
@@ -61,6 +62,10 @@
  * What was pushed right before it and is not read again may be arguments too
  * and is given as well. */
 #define XDC_ZS_MEMORY UINT32_C(0x21000000)
+#define XDC_ZS_PORT UINT32_C(0x21020000)
+#define XDC_ZS_IFF UINT32_C(0x21030000)
+#define XDC_ZS_I UINT32_C(0x21030001)
+#define XDC_ZS_RETI UINT32_C(0x21030002)
 typedef struct xdc_zs_image {
     const uint8_t *code, *valid;
     size_t size;

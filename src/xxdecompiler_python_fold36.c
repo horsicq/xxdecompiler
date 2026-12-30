@@ -261,7 +261,7 @@ static bool unary_ok(fold_ctx *x, unsigned op, uint32_t a, uint32_t r)
 }
 static bool binary_ok(fold_ctx *x, unsigned op, uint32_t a, uint32_t b, uint32_t r)
 {
-    fold_number left = number(x->f->descs + a), right = number(x->f->descs + b), result;
+    fold_number left = number(x->f->descs + a), right = number(x->f->descs + b), result = {0};
     if (left.kind && right.kind) return binary_value(op, &left, &right, &result) && number_is(&result, x->f->descs + r);
     return text_binary(x, op, a, b, r);
 }

@@ -26,6 +26,7 @@ typedef struct xdc_variadic {
     int64_t home;
     int64_t first; /* The first argument slot in memory. */
     bool named_in_memory; /* x86-32: named arguments share the area, and there has to be one. */
+    int32_t stated_area; /* x86-32: explicit offset of the first unnamed argument, or zero. */
     bool shared_home;     /* x64 of Windows: the body may keep its own variables there. */
     unsigned result_variables[3], result_count; /* Registers a caller may read. */
     xdc_variadic_kind kind;

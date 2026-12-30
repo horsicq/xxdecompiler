@@ -146,6 +146,61 @@ static const char *letters_of(const xxdecompiler_source_function *f, const xxdec
     }
     return "a call of a variadic function whose format is not in read-only memory";
 }
+/* Only private stack saves may precede the slot read. An unknown store,
+ * earlier call, or ambiguous memory version leaves the load dynamic. */
+static bool initial_slot(const xdc_ir_graph *g, xdc_ir_id memory)
+{
+    for (unsigned step = 0; step < 128; ++step) {
+        memory = xdc_ir_resolve(g, memory);
+        if (memory == XDC_IR_NONE) return false;
+        const xdc_ir_node *n = g->nodes + memory;
+        if (n->op == XDC_IR_MEMORY_ENTRY) return true;
+        if (n->op != XDC_IR_STORE || n->input_count != 3) return false;
+        uint64_t offset;
+        const xdc_ir_id base = address_base(g, n->inputs[1], &offset);
+        if (base == XDC_IR_NONE || g->nodes[base].op != XDC_IR_STACK_ADDRESS) return false;
+        memory = n->inputs[0];
+    }
+    return false;
+}
+bool xdc_bind_static_formats(xdc_ir_graph *g, const xxdecompiler_source_function *f)
+{
+    if (f->family != XXDECOMPILER_FAMILY_MIPS && !(f->family == XXDECOMPILER_FAMILY_PPC && f->mode == XXDECOMPILER_PPC_32_BIG)) return true;
+    if (f->static_got_size < 4 || !f->image_code || f->image_size < 4) return true;
+    bool changed = false;
+    for (size_t i = 0; i < g->node_count; ++i) {
+        const xdc_ir_node *call = g->nodes + i;
+        if (call->op != XDC_IR_CALL || call->indirect_call || call->block == XDC_IR_NONE || !g->blocks[call->block].reachable) continue;
+        const xxdecompiler_source_callee *c = NULL;
+        for (size_t k = 0; k < f->callee_count; ++k)
+            if (f->callees[k].address == call->immediate && f->callees[k].variadic) c = f->callees + k;
+        if (!c || !c->format || c->format == XXDECOMPILER_FORMAT_OPEN || !c->format_parameter || c->format_parameter >= call->input_count) continue;
+        uint64_t offset, slot;
+        const xdc_ir_id id = address_base(g, call->inputs[c->format_parameter], &offset);
+        if (id == XDC_IR_NONE) continue;
+        xdc_ir_node *load = g->nodes + id;
+        if (load->op != XDC_IR_LOAD || load->type.bits != 32 || (load->effects & XDC_IR_EFFECT_VOLATILE) ||
+            !constant_address(g, load->inputs[1], &slot) || (slot & 3) || slot - f->static_got_address > f->static_got_size - 4 ||
+            slot - f->image_address > f->image_size - 4 || !initial_slot(g, load->inputs[0])) continue;
+        const size_t at = (size_t)(slot - f->image_address);
+        if (f->image_valid && memchr(f->image_valid + at, 0, 4)) continue;
+        uint32_t word = 0;
+        for (unsigned j = 0; j < 4; ++j) word = (word << 8) | f->image_code[at + (g->big_endian ? j : 3 - j)];
+        /* o32 can load a page base then add a signed low displacement.
+         * Require the final address to name an immutable, valid format. */
+        char letters[XXDECOMPILER_PROTOTYPE_ARGUMENTS + 1];
+        if (letters_of(f, c, word + (uint32_t)offset, letters)) continue;
+        free(load->inputs);
+        load->inputs = NULL;
+        load->input_count = 0;
+        load->op = XDC_IR_CONSTANT;
+        load->immediate = word;
+        load->effects = 0;
+        load->replacement = XDC_IR_NONE;
+        changed = true;
+    }
+    return !changed || xdc_ir_refresh(g);
+}
 bool xdc_call_arguments_find(const xdc_ir_graph *g, const xxdecompiler_source_function *f, bool last, xdc_call_arguments *found, const char **problem,
                              uint64_t *address)
 {
@@ -207,6 +262,17 @@ bool xdc_call_arguments_find(const xdc_ir_graph *g, const xxdecompiler_source_fu
     *problem = NULL;
     return true;
 }
+static uint64_t import_target(const xxdecompiler_source_import_slot *slots, size_t count, uint64_t slot)
+{
+    size_t low = 0, high = count;
+    if (!slots) return 0;
+    while (low < high) {
+        const size_t middle = low + (high - low) / 2;
+        if (slots[middle].slot < slot) low = middle + 1;
+        else high = middle;
+    }
+    return low < count && slots[low].slot == slot ? slots[low].target : 0;
+}
 uint64_t xdc_import_called(const xdc_ir_graph *g, xdc_ir_id pointer, const xxdecompiler_source_import_slot *slots, size_t count)
 {
     xdc_ir_id pending[64];
@@ -224,7 +290,6 @@ uint64_t xdc_import_called(const xdc_ir_graph *g, xdc_ir_id pointer, const xxdec
         }
         if (n->op == XDC_IR_LOAD && n->input_count == 2) {
             uint64_t slot;
-            size_t low = 0, high = count;
             if (!constant_address(g, n->inputs[1], &slot)) {
                 const xdc_ir_id value = loaded(g, pending[head]);
                 if (value == XDC_IR_NONE || tail == 64) return 0;
@@ -232,13 +297,9 @@ uint64_t xdc_import_called(const xdc_ir_graph *g, xdc_ir_id pointer, const xxdec
                 ++head;
                 continue;
             }
-            while (low < high) {
-                const size_t middle = low + (high - low) / 2;
-                if (slots[middle].slot < slot) low = middle + 1;
-                else high = middle;
-            }
-            if (low == count || slots[low].slot != slot || n->type.bits != g->nodes[n->inputs[1]].type.bits || (target && target != slots[low].target)) return 0;
-            target = slots[low].target;
+            const uint64_t found = import_target(slots, count, slot);
+            if (!found || n->type.bits != g->nodes[n->inputs[1]].type.bits || (target && target != found)) return 0;
+            target = found;
         } else if (n->op == XDC_IR_PHI || n->op == XDC_IR_COPY || n->op == XDC_IR_SELECT) {
             for (size_t i = n->op == XDC_IR_SELECT; i < n->input_count; ++i) {
                 const xdc_ir_id value = xdc_ir_resolve(g, n->inputs[i]);
@@ -292,7 +353,8 @@ xxdecompiler_status xdc_decompile_with_prototypes(const xxdecompiler_source_func
     if (flows) memcpy(h->flows, f->flow_overrides, flows * sizeof(*h->flows));
     if (sites) memcpy(h->sites, f->indirect_calls, sites * sizeof(*h->sites));
     if (callees) memcpy(h->callees, f->callees, callees * sizeof(*h->callees));
-    while (xxdecompiler_prototype_next(&text, &h->parsed, &problem)) {
+    const bool ne = f->family == XXDECOMPILER_FAMILY_X86 && f->mode == XXDECOMPILER_X86_16 && f->import_slot_count;
+    while ((ne ? xxdecompiler_prototype_next_ne : xxdecompiler_prototype_next)(&text, &h->parsed, &problem)) {
         const xxdecompiler_prototype *const p = &h->parsed;
         size_t count = 0;
         if (p->pointer) {
@@ -335,14 +397,25 @@ xxdecompiler_status xdc_decompile_with_prototypes(const xxdecompiler_source_func
             stated.infer_signature = stated.infer_return_type = false;
         } else if (p->has_address) {
             size_t at = 0;
-            while (at < callees && h->callees[at].address != p->address) at++;
-            if (at == 64) continue;
+            /* An import slot names its target. The image may already
+             * have applied the declaration there, with the convention
+             * supplied by the file's decoration. */
+            const uint64_t imported = import_target(f->import_slots, f->import_slot_count, p->address);
+            /* The NE frontend already applied the 16-bit far Pascal
+             * declaration at every reachable import. Unrelated slots
+             * belong to other functions of the same image. */
+            if (imported && ne) continue;
+            const uint64_t address = imported ? imported : p->address;
+            while (at < callees && h->callees[at].address != address) at++;
+            if (at == 64 || (imported && at < callees && h->callees[at].imported)) continue;
+            const bool external = imported || (at < callees && h->callees[at].imported);
             snprintf(h->callee_names[at], sizeof(h->callee_names[at]), "%s", p->name);
-            if (!xxdecompiler_prototype_describe(p, &target, p->address, h->callee_parameters[at], XXDECOMPILER_PROTOTYPE_PARAMETERS, h->callees + at)) {
+            if (!xxdecompiler_prototype_describe(p, &target, address, h->callee_parameters[at], XXDECOMPILER_PROTOTYPE_PARAMETERS, h->callees + at)) {
                 problem = "a parameter in a place that is not supported";
                 break;
             }
             h->callees[at].name = h->callee_names[at];
+            if (!external) xxdecompiler_prototype_local_effects(f, h->callees + at);
             if (at == callees) callees++;
         }
     }

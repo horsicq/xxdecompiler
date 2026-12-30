@@ -508,7 +508,11 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
                 private_rewrite *r = rewrites + i;
                 if (proof.forwarded_value != XDC_IR_NONE) {
                     xdc_ir_id source = xdc_ir_resolve(g, proof.forwarded_value);
-                    if (source >= g->node_count || proof.forwarded_bit_offset > 64 || n->type.bits > 64 - proof.forwarded_bit_offset ||
+                    /* A whole x87 value is copied, never shifted through
+                     * the 64-bit machinery for extracting integer pieces. */
+                    const bool extended = source < g->node_count && !proof.forwarded_bit_offset && n->type.kind == XDC_IR_FLOAT && n->type.bits == 80 &&
+                                          g->nodes[source].type.kind == XDC_IR_FLOAT && g->nodes[source].type.bits == 80;
+                    if (source >= g->node_count || (!extended && (proof.forwarded_bit_offset > 64 || n->type.bits > 64 - proof.forwarded_bit_offset)) ||
                         proof.forwarded_bit_offset + n->type.bits > g->nodes[source].type.bits || !dominates_load(g, source, (xdc_ir_id)i)) {
                         ok = false;
                         error = "forwarded private value does not dominate its load";
@@ -624,7 +628,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
         } else if (n->op == XDC_IR_STORE && stack->accesses[i].allocated && !(n->effects & ~XDC_IR_EFFECT_WRITE)) {
             unsigned bits = g->nodes[n->inputs[2]].type.bits;
             xdc_memory_proof proof;
-            if (bits && bits <= 64 && !(bits % 8)) {
+            if (bits && (bits <= 64 || (bits == 80 && g->nodes[n->inputs[2]].type.kind == XDC_IR_FLOAT)) && !(bits % 8)) {
                 if (!xdc_memory_range(&memory, (xdc_ir_id)i, n->inputs[1], bits / 8, &proof)) {
                     ok = false;
                     error = memory.error;

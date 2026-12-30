@@ -62,6 +62,8 @@ typedef struct xxdecompiler_eh_flat {
     bool ends_program;   /* So does every one that would leave the function: it is noexcept. */
     size_t idle_handlers; /* Handlers and clean-ups that only calls have which provably throw nothing: they are not in the code. */
     size_t plain_calls;  /* Calls of the function an exception passes without anything being done. */
+    struct xxdecompiler_eh_place *places;
+    size_t place_count;
 } xxdecompiler_eh_flat;
 
 typedef struct xxdecompiler_eh_flatten_input {
@@ -94,6 +96,9 @@ typedef struct xxdecompiler_eh_flatten_input {
 } xxdecompiler_eh_flatten_input;
 /* False with the reason in message; free the result in either case. */
 bool xxdecompiler_eh_flatten(const xxdecompiler_eh_flatten_input *input, xxdecompiler_eh_flat *flat, char *message, size_t message_size);
+/* Maps a verbatim instruction back to its image address for diagnostics.
+ * Generated tests and rewritten instructions have no such mapping. */
+bool xxdecompiler_eh_original(const xxdecompiler_eh_flat *flat, uint64_t address, uint64_t *original);
 void xxdecompiler_eh_flat_free(xxdecompiler_eh_flat *flat);
 
 #ifdef __cplusplus

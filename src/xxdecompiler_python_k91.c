@@ -107,14 +107,6 @@ static py_stmt *last_of(py_stmt *st, py_stmt **prev)
     while (st->next) *prev = st, st = st->next;
     return st;
 }
-/* No path of the suite reaches its end. */
-static bool terminal(const py_stmt *st, unsigned depth)
-{
-    if (!st || depth > K91_DEPTH) return false;
-    while (st->next) st = st->next;
-    if (st->kind == PS_RETURN || st->kind == PS_RAISE) return true;
-    return st->kind == PS_IF && st->orelse && terminal(st->body, depth + 1) && terminal(st->orelse, depth + 1);
-}
 /* follow: the value returned when control reaches the end of the suite
  * (follow_none: the implicit None of the function end). */
 static void merge(k91 *k, py_stmt *st, const py_expr *follow, unsigned depth)

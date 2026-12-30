@@ -161,7 +161,10 @@ static bool k76_suite(k76_order *o, const py_stmt *st, unsigned depth)
                     {
                         size_t hb = o->c->block_at[exit->target];
                         loop_latch = o->c->loops[hb * o->c->block_count + hb]
-                            || o->c->norm.ops[exit->target].id == OP(FOR_ITER);
+                            || o->c->norm.ops[exit->target].id == OP(FOR_ITER)
+                            || (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && o->c->edges
+                                && o->c->edges[raw->tail].kind == PY_EDGE_LATCH
+                                && o->c->edges[raw->tail].target == exit->target);
                     }
                     if (exit->raw.id == OP(JUMP_BACKWARD) && (exit->flags & (PY_JUMP | PY_COND)) == PY_JUMP
                         && !loop_latch
@@ -283,7 +286,7 @@ static bool k76_pass(k76_marks *m, const struct py_try_region *r, const py_stmt 
          * pass there would be a second NOP. */
         bool loop_end = c->view.mode == XXBYTE_PYTHON_MODE(3, 12) && pc == r->protected_end && pc
             && c->norm.ops[pc - 1].id == OP(END_FOR);
-        if (pc == r->protected_end && py_k80_return_tail_marker(m->s, c, r, pc)) continue;
+        if (pc == r->protected_end && py_k80_return_tail_marker(m->s, m->c, r, pc)) continue;
         if (m->lines[pc] < 0 || limit < 0 || m->lines[pc] <= limit || loop_end)
         {
             py_reason(c->result, c->norm.ops + pc, "try-end line marker would be respelled as a source pass");

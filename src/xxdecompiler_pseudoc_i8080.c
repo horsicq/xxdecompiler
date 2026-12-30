@@ -78,7 +78,7 @@ enum {
 enum { R_B, R_C, R_D, R_E, R_H, R_L, R_M, R_A, R_IMM };
 enum { P_BC, P_DE, P_HL, P_SP };
 typedef struct i80_insn {
-    uint8_t op, a, b;
+    uint8_t op, a, b; /* I_CALL: a marks PCHL, b counts discarded words. */
     uint16_t length, imm;
 } i80_insn;
 enum { V_ANY, V_CONST, V_FRAME, V_MIXED };
@@ -250,6 +250,20 @@ static bool i80_decode(const i80_code *c, size_t offset, i80_insn *x)
         } else if (routine != H_NONE) {
             x->op = I_HELPER;
             x->a = (uint8_t)routine;
+        } else {
+            const uint8_t *entry;
+            if (program_bytes(c->program, x->imm, 1, &entry) && *entry == 0xe9) {
+                /* CALL to PCHL. Count only the words discarded immediately
+                 * after the call, excluding earlier pushes kept for later. */
+                x->a = 1;
+                size_t at = offset + x->length;
+                while (x->b < 16 && readable(c, at, 1)) {
+                    if (c->code[at] == 0xd1 || c->code[at] == 0xc1) ++at; /* POP D or B */
+                    else if (readable(c, at, 2) && c->code[at] == 0x33 && c->code[at + 1] == 0x33) at += 2; /* INX SP twice */
+                    else break;
+                    ++x->b;
+                }
+            }
         }
     }
     return true;
@@ -555,9 +569,16 @@ static bool frame_move(i80_code *c, size_t i, i80_frame *s)
             break;
         case I_CALL: {
             unsigned slots = 0;
-            if (c->callee && !nested_call(c, i, s)) return false;
-            if (c->callee) slots = c->called[i] - 1u;
-            for (size_t k = 0; !c->callee && k < c->callee_count; k++)
+            if (x->a) {
+                if (!taken(c, s, D_HL, where) || !number(c, &s->hl, where)) return false;
+                slots = x->b;
+                if (slots >= 16 || s->sp + 2 * (int32_t)slots > c->base)
+                    return i80_problem(c, "the PCHL call does not have a supported argument area", where);
+            } else if (c->callee) {
+                if (!nested_call(c, i, s)) return false;
+                slots = c->called[i] - 1u;
+            }
+            for (size_t k = 0; !x->a && !c->callee && k < c->callee_count; k++)
                 if (c->callees[k].address == (uint64_t)XDC_I80_MEMORY + x->imm)
                     for (size_t j = 0; j < c->callees[k].parameter_count; j++)
                         if (c->callees[k].parameters[j].reg >= 64 && c->callees[k].parameters[j].reg < 80 && c->callees[k].parameters[j].reg - 63u > slots)
@@ -878,7 +899,11 @@ static bool i80_summarize(const xdc_i80_image *program, const xdc_i80_image *bod
     i80_free(&c);
     return true;
 }
-bool xdc_i80_direct_call_targets(const xdc_i80_image *program, const xdc_i80_image *f, uint64_t *targets, size_t capacity, size_t *count, const char **problem)
+static uint32_t call_target(const i80_code *c, size_t i)
+{
+    return c->insns[i].a ? XDC_I80_INDIRECT + (c->where[i] - XDC_I80_MEMORY) : XDC_I80_MEMORY + c->insns[i].imm;
+}
+bool xdc_i80_call_targets(const xdc_i80_image *program, const xdc_i80_image *f, xdc_i80_call *targets, size_t capacity, size_t *count, const char **problem)
 {
     i80_code c;
     memset(&c, 0, sizeof(c));
@@ -899,17 +924,17 @@ bool xdc_i80_direct_call_targets(const xdc_i80_image *program, const xdc_i80_ima
         const i80_insn *x = c.insns + i;
         uint64_t target;
         bool known = false;
-        if (x->op == I_CALL) target = (uint64_t)XDC_I80_MEMORY + x->imm;
+        if (x->op == I_CALL) target = call_target(&c, i);
         else if (x->op == I_HELPER && x->a >= H_DV && x->a <= H_UM) target = (uint64_t)XDC_I80_MEMORY + word_at(c.code + (c.where[i] - c.address) + 1);
         else continue;
-        for (size_t k = 0; k < *count; k++) known = known || targets[k] == target;
+        for (size_t k = 0; k < *count; k++) known = known || targets[k].address == target;
         if (known) continue;
         if (*count == capacity) {
             i80_free(&c);
-            *problem = "direct call target count exceeds the limit";
+            *problem = "call target count exceeds the limit";
             return false;
         }
-        targets[(*count)++] = target;
+        targets[(*count)++] = (xdc_i80_call){target, x->op == I_CALL ? x->b : 0};
     }
     i80_free(&c);
     return true;
@@ -1091,6 +1116,7 @@ static bool lift_call(i80_lifter *l, uint32_t target)
         if (l->input->base.callees[i].address == target) callee = l->input->base.callees + i;
     if (!callee) return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "explicit callee prototype", where);
     const bool registers = (callee->runtime_helper & XDC_I80_CALLEE_REGISTERS) != 0;
+    const bool indirect = target >= XDC_I80_INDIRECT;
     xdc_ir_id inputs[32], memory = xdc_ir_read(l->g, XDC_X64_MEMORY);
     size_t count = 1;
     inputs[0] = memory;
@@ -1100,9 +1126,10 @@ static bool lift_call(i80_lifter *l, uint32_t target)
         if (p->reg < 64 || p->reg >= 80 || p->type.kind == XDC_IR_FLOAT || !p->type.bits || p->type.bits > 16 || count == 32)
             return i_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "an 8080 argument is a 16-bit cell of the stack", where);
         xdc_ir_id value;
-        if (registers) value = pair_read(l, p->reg == 64 ? P_DE : P_HL);
+        if (indirect && p->reg == 64) value = pair_read(l, P_HL);
+        else if (registers) value = pair_read(l, p->reg == 64 ? P_DE : P_HL);
         else {
-            const int32_t at = s->sp + 2 * (int32_t)(p->reg - 64);
+            const int32_t at = s->sp + 2 * (int32_t)(p->reg - 64 - indirect);
             if (at + 2 > l->c.base) return i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "a call takes more arguments than the function pushed", where);
             for (unsigned k = 0; k < s->held; k++)
                 if (s->cell[k] == at) return i_error(l, XXDECOMPILER_UNSUPPORTED, "stack-allocation", "the address of a local is passed to a function", where);
@@ -1285,7 +1312,7 @@ static bool lift(i80_lifter *l)
             const uint32_t yes = block_at(l, x->imm), no = block_at(l, next);
             return yes != XDC_IR_NONE && no != XDC_IR_NONE && xdc_ir_branch(l->g, condition(l, x->a), yes, no);
         }
-        case I_CALL: return lift_call(l, XDC_I80_MEMORY + x->imm);
+        case I_CALL: return lift_call(l, call_target(&l->c, l->current));
         case I_RET: {
             const xdc_ir_type type = l->input->base.return_type;
             if (l->c.entered && !xdc_ir_write(l->g, VAR_BC, l->bc)) return false;

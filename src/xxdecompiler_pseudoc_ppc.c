@@ -145,6 +145,10 @@ static bool ppc_float(xdc_risc_instruction *d, uint32_t w, bool single)
     const unsigned frt = ppc_floating(w >> 21), fra = ppc_floating(w >> 16), frb = ppc_floating(w >> 11), frc = ppc_floating(w >> 6), low = w >> 1 & 31, all = w >> 1 & 1023;
     xdc_rop *p;
     if (w & 1) return false; /* CR1 from the status. */
+    if (all == 22 && !(w >> 16 & 31)) { /* fsqrt, fsqrts */
+        ppc_add(d, XDC_ROP_SQRT, 0, single ? 32 : 64, frt, frb, XDC_ROP_ZERO);
+        return true;
+    }
     if (low >= 18 && low != 22 && low != 23 && low != 24 && low != 26 && low != 27) {
         static const uint8_t plain[32] = {[18] = XDC_IR_FP_DIV, [20] = XDC_IR_FP_SUB, [21] = XDC_IR_FP_ADD, [25] = XDC_IR_FP_MUL};
         if (low == 19) return false;
@@ -271,6 +275,10 @@ static bool ppc_vsx(const xdc_risc_image *image, xdc_risc_instruction *d, uint32
     }
     if (w >> 16 & 31) return false;
     switch (one) {
+        case 11:
+        case 75: /* xssqrtsp, xssqrtdp */
+            ppc_add(d, XDC_ROP_SQRT, 0, one == 11 ? 32 : 64, xt, xb, XDC_ROP_ZERO);
+            return true;
         case 377:
         case 345:
         case 361: /* xsnegdp, xsabsdp, xsnabsdp */
@@ -279,11 +287,17 @@ static bool ppc_vsx(const xdc_risc_image *image, xdc_risc_instruction *d, uint32
             p->sign2 = one != 377;
             if (one == 361) ppc_add(d, XDC_ROP_SIGN, 0, 64, xt, xt, xt)->sign = true;
             return true;
+        case 267: /* xscvdpspn packs the bits of a scalar single. */
+            ppc_add(d, XDC_ROP_PACK_SINGLE, 0, 32, xt, xb, XDC_ROP_ZERO);
+            return true;
+        case 72:
+        case 328: /* xscvdpuxws, xscvdpuxds */
         case 88:
-        case 344: /* xscvdpsxws, xscvdpsxds; the unsigned ones give zero below zero, which no conversion of C does */
+        case 344: /* xscvdpsxws, xscvdpsxds */
             p = ppc_add(d, XDC_ROP_TO_INT, 0, 64, xt, xb, XDC_ROP_ZERO);
-            p->bytes = one == 344 ? 8 : 4;
-            p->sign = true;
+            p->bytes = one & 256 ? 8 : 4;
+            p->sign = (one & 16) != 0;
+            p->sign2 = !p->sign; /* Saturate unsigned VSX conversions. */
             return true;
         case 376:
         case 360: /* xscvsxddp, xscvuxddp */
@@ -461,15 +475,15 @@ static bool ppc_extended(const xdc_risc_image *image, xdc_risc_instruction *d, u
             const bool one = w >> 20 & 1;
             const unsigned fields = w >> 12 & 255;
             if (record || (one ? (w & 0x800u) != 0 || !fields || (fields & (fields - 1)) : (w & 0x000ff800u) != 0)) return false;
-            ppc_immediate(d, XDC_ROP_UNKNOWN, 0, whole, xt, XDC_ROP_ZERO, one ? fields : 255); /* One of the bits may be asked for. */
+            ppc_immediate(d, XDC_ROP_READ_CR, 0, whole, xt, XDC_ROP_ZERO, one ? fields : 255);
             return true;
         }
-        case 144: { /* mtcrf, mtocrf: what one field becomes is not described */
+        case 144: { /* mtcrf, mtocrf */
             const unsigned fields = w >> 12 & 255;
             unsigned field = 0;
             if (record || (w & 0x800u) || !fields || (fields & (fields - 1))) return false;
             while (!(fields << field & 0x80u)) field++;
-            for (unsigned i = 0; i < 4; i++) ppc_add(d, XDC_ROP_UNKNOWN, 0, 1, XDC_ROP_FIELD0 + field * 4 + i, XDC_ROP_ZERO, XDC_ROP_ZERO);
+            ppc_immediate(d, XDC_ROP_WRITE_CR, 0, whole, XDC_ROP_FIELD0 + field * 4, xt, field)->sign = field == 0; /* CR0 integer spill: SO is not modelled. */
             return true;
         }
         case 51:
@@ -600,7 +614,7 @@ static bool ppc_image(const xdc_risc_image *image, xdc_risc_instruction *d, unsi
     xdc_risc_instruction def, between;
     const uint64_t taken = mask;
     unsigned source, to = 0;
-    if (!ppc_origin(image, d->address, from, &def) || def.count != 1 || (def.op[0].kind != XDC_ROP_UNKNOWN && def.op[0].kind != XDC_ROP_COUNT) || def.op[0].rd != from) return false;
+    if (!ppc_origin(image, d->address, from, &def) || def.count != 1 || (def.op[0].kind != XDC_ROP_READ_CR && def.op[0].kind != XDC_ROP_COUNT) || def.op[0].rd != from) return false;
     if (def.op[0].sign) { /* All zeros: the width, else less. */
         const uint64_t all = def.op[0].bits, low = all - 1, field = n == 64 ? UINT64_MAX : UINT32_MAX;
         if (all > n || ((((low << by) | (by ? low >> (n - by) : 0)) & field) & mask)) return false;
@@ -620,7 +634,7 @@ static bool ppc_image(const xdc_risc_image *image, xdc_risc_instruction *d, unsi
         if (!ppc_decode(image, at, &between, false) || between.refused) return false;
         for (unsigned i = 0; i < between.count; i++)
             if (source == XDC_ROP_SHADOW ? between.op[i].kind == XDC_ROP_COUNT && between.op[i].sign : between.op[i].rd == source && between.op[i].kind != XDC_ROP_STORE) return false;
-            else if (between.op[i].kind == XDC_ROP_RELATE && source - between.op[i].rd < 4) return false;
+            else if ((between.op[i].kind == XDC_ROP_RELATE || between.op[i].kind == XDC_ROP_WRITE_CR) && source - between.op[i].rd < 4) return false;
     }
     if (insert && mask != taken) return false; /* The other bits would be cleared. */
     if (!mask) {
@@ -632,6 +646,86 @@ static bool ppc_image(const xdc_risc_image *image, xdc_risc_instruction *d, unsi
     while (!(mask >> to & 1)) to++;
     ppc_immediate(d, XDC_ROP_BIT, 0, image->bits, into, source, to)->sign = insert;
     return true;
+}
+/* A saved CR can outlive a comparison into the same field. Determine which
+ * bits of the saved word are consumed before overwriting its GPR. Only
+ * project a private stack spill with one matching reload and field restore.
+ * Other uses still need the old, conservative unknown-word treatment. */
+static bool ppc_dead_gpr(const xdc_risc_image *image, uint64_t address, unsigned reg)
+{
+    xdc_risc_instruction next;
+    for (unsigned j = 0; j < 4; j++, address += 4) {
+        if (!ppc_decode(image, address, &next, false) || next.refused || next.end != XDC_END_NONE) return false;
+        for (unsigned i = 0; i < next.count; i++) {
+            const xdc_rop *p = next.op + i;
+            if (p->rs == reg || p->rt == reg || p->ru == reg) return false;
+            if (p->rd == reg) return p->kind != XDC_ROP_MASK || !p->sign;
+        }
+    }
+    return false;
+}
+static uint32_t ppc_spill(const xdc_risc_image *image, const xdc_rop *p, uint64_t address, uint64_t at, unsigned rotate, unsigned fields)
+{
+    xdc_risc_instruction use;
+    unsigned selected = 0;
+    if (!ppc_dead_gpr(image, at + 4, p->rt) || ppc_entered(image, address, at)) return 0;
+    for (uint64_t u = at + 4; u - image->body < image->body_size; u += 4) {
+        uint32_t raw;
+        if (ppc_word(image, u, &raw) && !raw) continue; /* ELFv2 traceback padding. */
+        if (!ppc_decode(image, u, &use, false) || use.refused || use.end == XDC_END_CALL || use.end == XDC_END_CALL_REG) return 0;
+        for (unsigned k = 0; k < use.count; k++) {
+            const xdc_rop *load = use.op + k;
+            if (load->kind != XDC_ROP_LOAD && load->kind != XDC_ROP_STORE) continue;
+            if ((load->rs != ppc_general(31) && load->rs != XDC_A64_SP) || load->ru != XDC_ROP_ZERO) return 0;
+            if (load->imm + load->bytes <= p->imm || load->imm >= p->imm + 4) continue;
+            if (selected || load->kind != XDC_ROP_LOAD || load->rs != p->rs || load->imm != p->imm || load->bytes != 4) return 0;
+            const unsigned tmp = load->rd;
+            xdc_risc_instruction restore;
+            uint64_t end = u + 4;
+            if (!ppc_decode(image, end, &restore, false) || restore.refused || restore.count != 1) return 0;
+            const xdc_rop *r = restore.op;
+            if (rotate) {
+                if (r->kind != XDC_ROP_MASK || r->rs != tmp || r->rd != tmp || r->bits != 32 || r->sign || r->sign2 ||
+                    (uint32_t)r->imm != UINT32_MAX || r->bytes + rotate != 32) return 0;
+                end += 4;
+                if (!ppc_decode(image, end, &restore, false) || restore.refused || restore.count != 1) return 0;
+            }
+            if (r->kind != XDC_ROP_WRITE_CR || r->rs != tmp || !ppc_dead_gpr(image, end + 4, tmp)) return 0;
+            const unsigned f = 7 - (unsigned)r->imm;
+            if (!(fields >> f & 1)) return 0;
+            selected = (r->sign ? 14u : 15u) << (f * 4);
+        }
+    }
+    return selected;
+}
+static uint32_t ppc_snapshot(const xdc_risc_image *image, uint64_t address, unsigned reg, unsigned fields)
+{
+    xdc_risc_instruction next;
+    unsigned rotate = 0;
+    for (uint64_t at = address + 4; at <= address + 32; at += 4) {
+        if (!ppc_decode(image, at, &next, false) || next.refused || next.end != XDC_END_NONE) break;
+        for (unsigned i = 0; i < next.count; i++) {
+            const xdc_rop *p = next.op + i;
+            if (p->kind == XDC_ROP_MASK && p->bits == 32 && !p->sign && !p->sign2 && p->rs == reg && next.count == 1) {
+                uint32_t mask = (uint32_t)p->imm;
+                if (mask == UINT32_MAX && at == address + 4 && p->rd == reg) {
+                    rotate = p->bytes;
+                    continue;
+                }
+                if (rotate || !mask || (mask & (mask - 1)) || ppc_entered(image, address, at) || (p->rd != reg && !ppc_dead_gpr(image, at + 4, reg))) return 0;
+                if (p->bytes) mask = mask >> p->bytes | mask << (32 - p->bytes);
+                for (unsigned f = 0; f < 8; f++)
+                    if ((fields >> f & 1) && (mask & (15u << (4 * f)))) return mask;
+                return 0;
+            }
+            if (p->kind == XDC_ROP_STORE && p->rt == reg && p->bytes == 4 && p->ru == XDC_ROP_ZERO &&
+                ((p->rs == ppc_general(31) && p->imm > 0) || (p->rs == XDC_A64_SP && p->imm < 0))) {
+                return ppc_spill(image, p, address, at, rotate, fields);
+            }
+            if (p->rs == reg || p->rt == reg || p->ru == reg || p->rd == reg) return 0;
+        }
+    }
+    return 0;
 }
 static bool ppc_one(const xdc_risc_image *image, xdc_risc_instruction *d, uint32_t w, bool deep)
 {
@@ -674,6 +768,12 @@ static bool ppc_one(const xdc_risc_image *image, xdc_risc_instruction *d, uint32
             return true;
         }
         case 16:
+            /* ELF32 PIC uses unconditional bcl 20,BI,.+4 to read the PC.
+             * No call or register clobber intervenes before mflr. */
+            if (whole == 32 && t == 20 && (w & 0xffffu) == 5) {
+                ppc_immediate(d, XDC_ROP_SET, 0, whole, PPC_LR, XDC_ROP_ZERO, (uint32_t)(address + 4));
+                return true;
+            }
             if (w & 3) return false; /* Absolute, or a call. */
             d->target = address + (uint64_t)(int64_t)(int16_t)(w & 0xfffc);
             return ppc_conditional(d, t, a, whole);
@@ -692,7 +792,9 @@ static bool ppc_one(const xdc_risc_image *image, xdc_risc_instruction *d, uint32
                         d->end = XDC_END_RETURN;
                         return true;
                     }
-                    return (t & 0x14) == 0x04 && ppc_return(image, address, &d->target) && ppc_conditional(d, t, a, whole);
+                    if ((t & 0x14) != 0x04 || !ppc_conditional(d, t, a, whole)) return false;
+                    d->return_taken = !ppc_return(image, address, &d->target);
+                    return true;
                 case 528: /* bcctr */
                     if ((t & 0x14) != 0x14 || (w & 0xf800u)) return false;
                     d->end = w & 1 ? XDC_END_CALL_REG : XDC_END_JUMP_REG;
@@ -831,6 +933,10 @@ static bool ppc_decode(const xdc_risc_image *image, uint64_t address, xdc_risc_i
     d->rs = d->rt = XDC_ROP_ZERO;
     if (address & 3 || !ppc_word(image, address, &w)) return false;
     if (!ppc_one(image, d, w, deep)) d->refused = true;
+    if (deep && d->count == 1 && d->op->kind == XDC_ROP_READ_CR) {
+        d->op->imm = ppc_snapshot(image, address, d->op->rd, (unsigned)d->op->imm);
+        if (!d->op->imm) d->op->kind = XDC_ROP_UNKNOWN;
+    }
     for (unsigned i = 0; i < d->count; i++)
         if (d->op[i].rd == PPC_NONE || d->op[i].rs == PPC_NONE || d->op[i].rt == PPC_NONE || d->op[i].ru == PPC_NONE) d->refused = true;
     if (d->rs == PPC_NONE) d->refused = true;

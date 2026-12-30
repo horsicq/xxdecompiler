@@ -38,6 +38,7 @@ void xdc_ast_free(xdc_ast *a)
     if (a) {
         free(a->expressions);
         free(a->values);
+        free(a->select_values);
         free(a->materialized_dependencies);
         for (size_t i = 0; i < a->map_free; i++) free(a->maps[i]);
         free(a->maps);
@@ -52,7 +53,7 @@ static bool same_type(xdc_ir_type x, xdc_ir_type y)
 static xdc_ast_id ast_raw(xdc_ast *a, unsigned op, xdc_ir_type type, const xdc_ast_id *inputs, unsigned count, uint64_t imm, xdc_ir_id source)
 {
     if (a->error) return XDC_IR_NONE;
-    if (count > 3 || a->count >= a->limit) return ast_error(a, "AST expression limit exceeded");
+    if (count > XDC_AST_MAX_INPUTS || a->count >= a->limit) return ast_error(a, "AST expression limit exceeded");
     for (unsigned i = 0; i < count; i++)
         if (inputs[i] >= a->count) return ast_error(a, "invalid AST input");
     for (size_t i = 0; i < a->count; i++) {
@@ -615,32 +616,88 @@ static uint64_t reciprocal_subtract(const xdc_ast *a, xdc_ir_type type, xdc_ast_
     }
     return 0;
 }
+/* Clang uses a negative signed multiplier when the reciprocal m would
+ * occupy the sign bit. Adding x to the high word of x*(m - 2^w) gives
+ * floor(x*m / 2^w) exactly. This fits a signed word and has the sign of
+ * x because 0 < m < 2^w. The remaining shift and sign correction are
+ * therefore covered by the same full-domain proof. */
+static uint64_t adjusted_reciprocal(const xdc_ast *a, unsigned bits, const xdc_ast_expression *quotient, const xdc_ast_expression *sign, xdc_ast_id *numerator)
+{
+    if (quotient->op != XDC_IR_ASHR || sign->op != XDC_IR_LSHR || quotient->type.bits != bits || sign->type.bits != bits ||
+        !constant(a, sign->inputs[1], bits - 1) || quotient->inputs[0] != sign->inputs[0]) return 0;
+    const xdc_ast_expression *amount = a->expressions + quotient->inputs[1], *sum = a->expressions + quotient->inputs[0];
+    if (amount->op != XDC_IR_CONSTANT || amount->immediate >= bits || sum->op != XDC_IR_ADD || sum->type.bits != bits) return 0;
+    for (unsigned side = 0; side < 2; side++) {
+        const xdc_ast_id x = sum->inputs[side];
+        const xdc_ast_expression *high = a->expressions + sum->inputs[side ^ 1];
+        if (high->op != XDC_IR_TRUNC || high->type.bits != bits || a->expressions[x].type.bits != bits || a->expressions[x].type.kind != XDC_IR_INTEGER) continue;
+        const xdc_ast_expression *shift = a->expressions + high->inputs[0];
+        if ((shift->op != XDC_IR_LSHR && shift->op != XDC_IR_ASHR) || shift->type.bits != bits * 2 || !constant(a, shift->inputs[1], bits)) continue;
+        const xdc_ast_expression *product = a->expressions + shift->inputs[0];
+        if (product->op != XDC_IR_MUL || product->type.bits != bits * 2 || product->type.kind != XDC_IR_INTEGER) continue;
+        for (unsigned k = 0; k < 2; k++) {
+            const xdc_ast_expression *factor = a->expressions + product->inputs[k], *wide = a->expressions + product->inputs[k ^ 1];
+            if (wide->op != XDC_IR_SEXT || wide->type.bits != bits * 2 || wide->inputs[0] != x || factor->op != XDC_IR_CONSTANT ||
+                factor->type.bits != bits * 2 || factor->immediate >> bits != xdc_pc_width_mask(bits)) continue;
+            uint64_t divisor = signed_reciprocal_divisor(bits, factor->immediate & xdc_pc_width_mask(bits), bits + (unsigned)amount->immediate);
+            if (divisor) {
+                *numerator = x;
+                return divisor;
+            }
+        }
+    }
+    return 0;
+}
 /* MSVC's form of the same quotient: low_w(shr_2w(p,e)) + low_w(shr_2w(p,2w-1))
  * with p=sext_2w(x)*m. With m positive the product's sign bit is x's, so the
  * second term adds one exactly for negative x, as subtracting ashr_w(x,w-1)
  * does; the same full-domain proof applies. */
 static uint64_t reciprocal_add(const xdc_ast *a, xdc_ir_type type, xdc_ast_id left, xdc_ast_id right, xdc_ast_id *numerator)
 {
-    if (type.kind != XDC_IR_INTEGER || (type.bits != 8 && type.bits != 16 && type.bits != 32)) return 0;
+    if (type.kind != XDC_IR_INTEGER || (type.bits != 8 && type.bits != 16 && type.bits != 32 && type.bits != 64)) return 0;
     for (unsigned order = 0; order < 2; order++) {
         xdc_ast_expression low = a->expressions[order ? right : left], sign = a->expressions[order ? left : right];
-        if (low.op != XDC_IR_TRUNC || sign.op != XDC_IR_TRUNC || low.type.bits != type.bits || sign.type.bits != type.bits) continue;
-        xdc_ast_expression shift = a->expressions[low.inputs[0]], top = a->expressions[sign.inputs[0]];
-        if ((shift.op != XDC_IR_ASHR && shift.op != XDC_IR_LSHR) || shift.type.bits != type.bits * 2 || top.op != XDC_IR_LSHR || top.type.bits != type.bits * 2 ||
-            !constant(a, top.inputs[1], type.bits * 2 - 1) || top.inputs[0] != shift.inputs[0])
-            continue;
+        if (low.type.bits != type.bits || sign.type.bits != type.bits) continue;
+        if (type.bits <= 32) {
+            const uint64_t adjusted = adjusted_reciprocal(a, type.bits, &low, &sign, numerator);
+            if (adjusted) return adjusted;
+        }
+        const bool full = low.op == XDC_IR_ASHR && sign.op == XDC_IR_LSHR && low.inputs[0] == sign.inputs[0] &&
+                          constant(a, sign.inputs[1], type.bits - 1);
+        const unsigned bits = full ? type.bits / 2 : type.bits;
+        if (bits != 8 && bits != 16 && bits != 32) continue;
+        xdc_ast_expression shift = low;
+        if (!full) {
+            if (low.op != XDC_IR_TRUNC) continue;
+            shift = a->expressions[low.inputs[0]];
+            if (shift.type.bits != bits * 2 || (shift.op != XDC_IR_ASHR && shift.op != XDC_IR_LSHR)) continue;
+            if (sign.op == XDC_IR_TRUNC) {
+                const xdc_ast_expression top = a->expressions[sign.inputs[0]];
+                if (top.op != XDC_IR_LSHR || top.type.bits != bits * 2 || !constant(a, top.inputs[1], bits * 2 - 1) ||
+                    top.inputs[0] != shift.inputs[0]) continue;
+            } else {
+                /* AArch64 Clang extracts the sign from the narrow quotient
+                 * itself. Arithmetic right shift preserves the product's sign
+                 * and the proven quotient fits the destination width. */
+                if (shift.op != XDC_IR_ASHR || sign.op != XDC_IR_LSHR || !constant(a, sign.inputs[1], bits - 1) ||
+                    sign.inputs[0] != (order ? right : left)) continue;
+            }
+        }
         xdc_ast_expression amount = a->expressions[shift.inputs[1]], product = a->expressions[shift.inputs[0]];
-        if (amount.op != XDC_IR_CONSTANT || amount.immediate < type.bits || amount.immediate >= type.bits * 2 || product.op != XDC_IR_MUL ||
-            product.type.kind != XDC_IR_INTEGER || product.type.bits != type.bits * 2)
+        if (amount.op != XDC_IR_CONSTANT || amount.immediate < bits || amount.immediate >= bits * 2 || product.op != XDC_IR_MUL ||
+            product.type.kind != XDC_IR_INTEGER || product.type.bits != bits * 2)
             continue;
         for (unsigned side = 0; side < 2; side++) {
             xdc_ast_expression factor = a->expressions[product.inputs[side]], wide = a->expressions[product.inputs[side ^ 1]];
-            if (factor.op != XDC_IR_CONSTANT || wide.op != XDC_IR_SEXT || wide.type.bits != type.bits * 2 || a->expressions[wide.inputs[0]].type.kind != XDC_IR_INTEGER ||
-                a->expressions[wide.inputs[0]].type.bits != type.bits || !factor.immediate || factor.immediate >= (UINT64_C(1) << (type.bits - 1)))
+            if (factor.op != XDC_IR_CONSTANT || wide.op != XDC_IR_SEXT || wide.type.bits != bits * 2 || a->expressions[wide.inputs[0]].type.kind != XDC_IR_INTEGER ||
+                a->expressions[wide.inputs[0]].type.bits != bits || !factor.immediate || factor.immediate >= (UINT64_C(1) << (bits - 1)))
                 continue;
-            uint64_t divisor = signed_reciprocal_divisor(type.bits, factor.immediate, (unsigned)amount.immediate);
+            uint64_t divisor = signed_reciprocal_divisor(bits, factor.immediate, (unsigned)amount.immediate);
             if (divisor) {
-                *numerator = wide.inputs[0];
+                /* For the full-width AArch64 add both shifts operate
+                 * directly on p. Keep the sign-extended dividend so the
+                 * recovered division preserves every result bit. */
+                *numerator = full ? product.inputs[side ^ 1] : wide.inputs[0];
                 return divisor;
             }
         }
@@ -1318,6 +1375,35 @@ static xdc_ast_id value_keep(xdc_ast *a, ast_context *context, xdc_ir_id id, xdc
     a->mapped[a->mapped_count++] = id;
     return context->values[id] = value;
 }
+/* A 64-bit addition carried out as ADD and ADC on two halves. Require
+ * the carry of the exact low words and the matching high words before AST
+ * truncation can distribute over a remainder. */
+static const xdc_ir_node *sum_input(const xdc_ir_graph *g, const xdc_ir_node *n, unsigned index)
+{
+    return g->nodes + xdc_ir_resolve(g, n->inputs[index]);
+}
+static bool full_sum(const xdc_ir_graph *g, const xdc_ir_node *n, xdc_ir_id operands[2])
+{
+    if (n->type.bits != 64 || n->immediate != 32 || n->type.kind != XDC_IR_INTEGER) return false;
+    const xdc_ir_node *low = sum_input(g, n, 0), *high = sum_input(g, n, 1);
+    if (low->op != XDC_IR_ZEXT || high->op != XDC_IR_ADD || high->type.bits != 32) return false;
+    low = sum_input(g, low, 0);
+    const xdc_ir_node *upper = sum_input(g, high, 0), *carry = sum_input(g, high, 1);
+    if (low->op != XDC_IR_ADD || low->type.bits != 32 || upper->op != XDC_IR_ADD || carry->op != XDC_IR_ZEXT) return false;
+    carry = sum_input(g, carry, 0);
+    if (carry->op != XDC_IR_ADD_CARRY) return false;
+    for (unsigned i = 0; i < 2; i++) {
+        const xdc_ir_node *lo = sum_input(g, low, i), *hi = sum_input(g, upper, i);
+        if (lo != sum_input(g, carry, i) || lo->op != XDC_IR_TRUNC || hi->op != XDC_IR_TRUNC) return false;
+        const xdc_ir_node *shift = sum_input(g, hi, 0);
+        if (shift->op != XDC_IR_LSHR || shift->type.bits != 64 || sum_input(g, shift, 0) != sum_input(g, lo, 0)) return false;
+        const xdc_ir_node *amount = sum_input(g, shift, 1);
+        if (amount->op != XDC_IR_CONSTANT || amount->immediate != 32) return false;
+        operands[i] = xdc_ir_resolve(g, lo->inputs[0]);
+        if (g->nodes[operands[i]].type.kind != XDC_IR_INTEGER) return false;
+    }
+    return true;
+}
 static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_context *context)
 {
     if (a->error) return XDC_IR_NONE;
@@ -1417,8 +1503,19 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
     }
     if (context && node->op == XDC_IR_PHI && (node->block == context->block || xdc_ir_dominates(a->graph, node->block, context->block))) {
         xdc_flow_select select;
+        /* Only the PHI expansion has fixed inputs: its branch and its
+         * two predecessor edges. Ordinary values and the checks above
+         * must still see the requesting context. The flow facts, like
+         * a->values, belong to the immutable graph for this AST. */
         if (!a->select_depth) a->select_work = 0;
+        if (a->select_values && a->select_values[id] != XDC_IR_NONE)
+            return value_keep(a, context, id, a->select_values[id]);
         if (a->select_work < 512 && xdc_flow_phi_select(context->flow, id, &select)) {
+            if (!a->select_values) {
+                a->select_values = malloc(a->graph->node_count * sizeof(*a->select_values));
+                if (!a->select_values) return ast_error(a, "cannot allocate conditional value map");
+                for (size_t i = 0; i < a->graph->node_count; ++i) a->select_values[i] = XDC_IR_NONE;
+            }
             ++a->select_work;
             ++a->select_depth;
             xdc_ast_id args[] = {contextual(a, context->flow, select.branch, XDC_IR_NONE, XDC_IR_NONE, select.condition, depth + 1),
@@ -1426,13 +1523,36 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
                                  contextual(a, context->flow, select.false_predecessor, select.false_predecessor, select.join, select.when_false, depth + 1)};
             --a->select_depth;
             xdc_ast_id selected = make(a, XDC_IR_SELECT, node->type, args, 3, 0, id, depth + 1);
-            if (selected == XDC_IR_NONE || args[1] == args[2] || !a->preserve_scalar_phis || boolean_encoding(a, selected, 0)) return value_keep(a, context, id, selected);
+            if (selected != XDC_IR_NONE && args[1] != args[2] && a->preserve_scalar_phis && !boolean_encoding(a, selected, 0))
+                selected = ast_raw(a, XDC_AST_LEAF, node->type, NULL, 0, 0, id);
+            /* At the work cap a nested PHI may have fallen back to a
+             * leaf. Give the next root its own full budget in that case. */
+            if (selected != XDC_IR_NONE && a->select_work < 512) a->select_values[id] = selected;
+            return value_keep(a, context, id, selected);
         }
         if (context->flow->error) return ast_error(a, context->flow->error);
     }
-    if (node->op == XDC_IR_UNDEFINED || node->op == XDC_IR_PARAMETER || node->op == XDC_IR_PHI || node->op == XDC_IR_STACK_ADDRESS || node->op == XDC_IR_SEGMENT_BASE ||
+    if (node->op == XDC_IR_UNDEFINED || node->op == XDC_IR_PARAMETER || node->op == XDC_IR_PHI || node->op == XDC_IR_STACK_ADDRESS || node->op == XDC_IR_SEGMENT_BASE || node->op == XDC_IR_RETURN_ADDRESS ||
         node->op == XDC_IR_CALL || xdc_ir_is_fp_operation(node->op) || node->type.kind == XDC_IR_MEMORY)
         return value_keep(a, context, id, ast_raw(a, XDC_AST_LEAF, node->type, NULL, 0, 0, id));
+    /* The two 16-bit variables of a dword register may still hold the
+     * exact slices of one write. Never do this after a partial update. */
+    if (!preserve && a->graph->address16 && node->op == XDC_IR_INSERT && node->type.bits == 32 && node->immediate == 16) {
+        const xdc_ir_node *low = sum_input(a->graph, node, 0), *high = sum_input(a->graph, node, 1);
+        if (low->op == XDC_IR_ZEXT && high->op == XDC_IR_EXTRACT && high->type.bits == 16 && high->immediate == 16) {
+            low = sum_input(a->graph, low, 0);
+            const xdc_ir_id whole = xdc_ir_resolve(a->graph, high->inputs[0]);
+            if (low->op == XDC_IR_TRUNC && low->type.bits == 16 && xdc_ir_resolve(a->graph, low->inputs[0]) == whole &&
+                same_type(node->type, a->graph->nodes[whole].type))
+                return value_keep(a, context, id, value_context(a, whole, depth + 1, context));
+        }
+    }
+    xdc_ir_id operands[2];
+    if (!preserve && node->op == XDC_IR_INSERT && full_sum(a->graph, node, operands)) {
+        xdc_ast_id parts[] = {value_context(a, operands[0], depth + 1, context), value_context(a, operands[1], depth + 1, context)};
+        if (parts[0] == XDC_IR_NONE || parts[1] == XDC_IR_NONE) return XDC_IR_NONE;
+        return value_keep(a, context, id, make(a, XDC_IR_ADD, node->type, parts, 2, 0, id, depth + 1));
+    }
     if (node->op == XDC_IR_BYTE_JOIN && byte_swap_source(a, node) != XDC_IR_NONE) {
         xdc_ast_id source = value_context(a, byte_swap_source(a, node), depth + 1, context);
         if (source == XDC_IR_NONE) return value_keep(a, context, id, source);
@@ -1452,12 +1572,12 @@ static xdc_ast_id value_context(xdc_ast *a, xdc_ir_id id, unsigned depth, ast_co
         return value_keep(a, context, id, result);
     }
     unsigned count = (unsigned)node->input_count;
-    xdc_ast_id args[3];
+    xdc_ast_id args[XDC_AST_MAX_INPUTS];
     if (node->op == XDC_IR_LOAD) {
         count = 1;
         args[0] = value_context(a, node->inputs[1], depth + 1, context);
     } else {
-        if (count > 3) return ast_error(a, "unsupported AST operation arity");
+        if (count > XDC_AST_MAX_INPUTS) return ast_error(a, "unsupported AST operation arity");
         for (unsigned i = 0; i < count; i++) args[i] = value_context(a, node->inputs[i], depth + 1, context);
     }
     xdc_ir_type node_type = node->type;
@@ -1542,7 +1662,7 @@ static bool path_dependency(ast_linear_path *p, xdc_ir_id id, size_t at, unsigne
             xdc_ir_id resolved = xdc_ir_resolve(g, id);
             if (resolved == XDC_IR_NONE || (resolved != id && !path_dependency(p, resolved, 0, depth + 1))) return false;
         }
-    } else if (n->op != XDC_IR_UNDEFINED && n->op != XDC_IR_PARAMETER && n->op != XDC_IR_CONSTANT && n->op != XDC_IR_STACK_ADDRESS && n->op != XDC_IR_SEGMENT_BASE) {
+    } else if (n->op != XDC_IR_UNDEFINED && n->op != XDC_IR_PARAMETER && n->op != XDC_IR_CONSTANT && n->op != XDC_IR_STACK_ADDRESS && n->op != XDC_IR_SEGMENT_BASE && n->op != XDC_IR_RETURN_ADDRESS) {
         size_t next = n->block != XDC_IR_NONE && p->position[n->block] != XDC_IR_NONE ? p->position[n->block] : 0;
         for (size_t i = 0; i < n->input_count; i++)
             if (!path_dependency(p, n->inputs[i], next, depth + 1)) return false;
@@ -1564,7 +1684,7 @@ static xdc_ast_id path_value(ast_linear_path *p, xdc_ir_id id, unsigned depth)
     }
     /* Only facts valid on every incoming path can bypass pure construction. */
     if (n->facts_reached && xdc_pc_bits_constant(n->facts)) return p->values[id] = literal(a, n->type, n->facts.value);
-    if (n->op == XDC_IR_UNDEFINED || n->op == XDC_IR_PARAMETER || n->op == XDC_IR_PHI || n->op == XDC_IR_STACK_ADDRESS || n->op == XDC_IR_SEGMENT_BASE)
+    if (n->op == XDC_IR_UNDEFINED || n->op == XDC_IR_PARAMETER || n->op == XDC_IR_PHI || n->op == XDC_IR_STACK_ADDRESS || n->op == XDC_IR_SEGMENT_BASE || n->op == XDC_IR_RETURN_ADDRESS)
         return p->values[id] = ast_raw(a, XDC_AST_LEAF, n->type, NULL, 0, 0, id);
     if (n->op == XDC_IR_BYTE_JOIN && byte_swap_source(a, n) != XDC_IR_NONE) {
         xdc_ast_id source = path_value(p, byte_swap_source(a, n), depth + 1);
@@ -1584,8 +1704,8 @@ static xdc_ast_id path_value(ast_linear_path *p, xdc_ir_id id, unsigned depth)
         }
         return p->values[id] = result;
     }
-    if (n->input_count > 3) return XDC_IR_NONE;
-    xdc_ast_id args[3];
+    if (n->input_count > XDC_AST_MAX_INPUTS) return XDC_IR_NONE;
+    xdc_ast_id args[XDC_AST_MAX_INPUTS];
     for (unsigned i = 0; i < n->input_count; i++) {
         args[i] = path_value(p, n->inputs[i], depth + 1);
         if (args[i] == XDC_IR_NONE) return XDC_IR_NONE;
@@ -1677,7 +1797,9 @@ static xdc_ast_id normalize(xdc_ast *a, xdc_ast_id id, unsigned depth)
     if (a->error) return XDC_IR_NONE;
     if (id >= a->count || depth > 512) return ast_error(a, "AST condition normalization limit");
     xdc_ast_expression e = a->expressions[id];
-    xdc_ast_id args[3];
+    if (e.input_count > XDC_AST_MAX_INPUTS || (e.op == XDC_IR_SELECT && e.input_count != 3) ||
+        ((e.op == XDC_IR_SLE || e.op == XDC_IR_ULE) && e.input_count != 2)) return ast_error(a, "AST condition arity");
+    xdc_ast_id args[XDC_AST_MAX_INPUTS] = {XDC_IR_NONE, XDC_IR_NONE, XDC_IR_NONE, XDC_IR_NONE};
     for (unsigned i = 0; i < e.input_count; i++) args[i] = normalize(a, e.inputs[i], depth + 1);
     if (a->error) return XDC_IR_NONE;
     if (e.op == XDC_IR_SELECT && e.type.bits == 1) {

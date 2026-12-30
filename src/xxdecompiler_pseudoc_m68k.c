@@ -391,6 +391,8 @@ typedef struct m68k_frame {
     bool d0;          /* Every path here has written D0. */
     uint8_t via0;     /* Bit r: the address A_r holds was made from the incoming A0. */
     /* What the registers hold of the caller's (D0 = 0 .. A7 = 15). */
+    uint16_t prepared; /* Whole registers explicitly loaded since the last call. */
+    uint8_t pushes;   /* Consecutive outgoing long pushes still at the top of the stack. */
     uint8_t own[16];  /* Low bytes the function has written. */
     uint8_t flags;    /* 1: Z is the function's own; 2: the other flags are. */
     uint16_t entry;   /* Bit r: the register holds what it held at the entry. */
@@ -422,6 +424,7 @@ typedef struct m68k_nested {
     bool result, a0;
     uint8_t slots;
     uint32_t changed, live_in;
+    uint16_t arguments; /* Register operands of a vector call. */
 } m68k_nested;
 typedef struct m68k_code {
     const uint8_t *code, *valid;
@@ -531,9 +534,6 @@ static bool m68k_walk(m68k_code *c, size_t limit)
                 if (!m68k_enqueue(c, x->target, at)) return false;
                 falls = false;
                 break;
-            case OP_JSR:
-                if (!x->direct) return m68k_problem(c, "indirect call", at);
-                break;
             default: break;
         }
         if (falls && !m68k_enqueue(c, at + x->length, at)) return m68k_problem(c, "missing instruction after fallthrough", at);
@@ -582,6 +582,7 @@ static bool frame_operand(m68k_code *c, m68k_frame *s, const m68k_ea *e, unsigne
 {
     int32_t at = 0;
     if (e->mode < EA_IND || e->mode > EA_INDEX) return true;
+    if (e->reg > 7 || (e->mode == EA_INDEX && e->index > 15)) return m68k_problem(c, "invalid address register", where);
     if (!frame_use(c, s, e->reg, where) || (e->mode == EA_INDEX && e->index >= 8 && !frame_use(c, s, e->index - 8u, where))) return false;
     const uint8_t state = frame_state(s, e->reg, &at);
     const int32_t step = e->reg == 7 && bytes == 1 ? 2 : (int32_t)bytes;
@@ -619,6 +620,47 @@ static bool nested_call(m68k_code *c, size_t i, const m68k_frame *s)
 {
     m68k_nested *n = c->calls + i;
     const uint32_t target = c->insns[i].target, where = c->where[i];
+    const m68k_insn *x = c->insns + i;
+    if (x->op == OP_JSR && !x->direct) {
+        /* A callback has no body to inspect. Match pushed cells to the
+         * cleanup before any branch, call or further stack movement. */
+        if (x->src.mode != EA_PCINDEX && (x->src.reg == 7 || s->state[x->src.reg] != FRAME_UNKNOWN))
+            return m68k_problem(c, "indirect call through a frame address", where);
+        uint32_t after = where + x->length;
+        int32_t bytes = 0;
+        for (unsigned step = 0; step < 16; step++) {
+            const size_t next = m68k_index(c, after);
+            if (next == SIZE_MAX) break;
+            const m68k_insn *pop = c->insns + next;
+            if (pop->dst.mode == EA_AREG && pop->dst.reg == 7) {
+                if (pop->op == OP_ADDA && pop->src.mode == EA_IMM)
+                    bytes = pop->size == 2 ? (int16_t)pop->src.value : (int32_t)pop->src.value;
+                else if (pop->op == OP_LEA && pop->src.mode == EA_DISP && pop->src.reg == 7)
+                    bytes = pop->src.disp;
+            }
+            if ((m68k_written(pop) & (1u << 15)) || pop->op == OP_RTS || pop->op == OP_BCC ||
+                pop->op == OP_DBF || pop->op == OP_JMP) break;
+            after += pop->length;
+        }
+        if (bytes < 0 || bytes % 4 || bytes > 64 || bytes / 4 > s->pushes)
+            return m68k_problem(c, "indirect call cleanup does not match argument pushes", where);
+        /* Unreleased pushes are not arguments when they save registers. */
+        for (unsigned j = (unsigned)bytes / 4; j < s->pushes; j++) {
+            unsigned r = 0;
+            while (r < 16 && (!(s->saved >> r & 1) || s->saved_at[r] != s->sp + 4 * (int32_t)j)) ++r;
+            if (r == 16) return m68k_problem(c, "indirect call has unconfirmed argument pushes", where);
+        }
+        n->slots = (uint8_t)(bytes / 4);
+        n->state = 2;
+        n->result = true;
+        /* A negative displacement from A6 calls a library vector. Its stub
+         * prepares argument registers and saves A6 separately. */
+        if (x->src.mode == EA_DISP && x->src.reg == 6 && x->src.disp < 0) {
+            n->arguments = s->prepared & 0x1fffu; /* D0-D7, A0-A4 */
+            if (n->slots) return m68k_problem(c, "mixed register and stack vector arguments", where);
+        }
+        return true;
+    }
     if (n->state) return true;
     n->state = 1;
     n->result = true;
@@ -937,6 +979,7 @@ static bool uses_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
         }
         case OP_BSR:
         case OP_JSR: {
+            if (x->op == OP_JSR && !x->direct) ea_taken(c, s, &x->src, record);
             if (!nested_call(c, i, s)) return false;
             const m68k_nested *call = c->calls + i;
             const unsigned loose = c->abi == XDC_M68K_ABI_CC68K ? 0x0307u : 0x0303u; /* D0-D1(-D2), A0-A1. */
@@ -989,7 +1032,25 @@ static bool frame_move(m68k_code *c, size_t i, m68k_frame *s, bool record);
 /* The state after instruction i, from the state before it. */
 static bool frame_step(m68k_code *c, size_t i, m68k_frame *s, bool record)
 {
+    const m68k_insn *x = c->insns + i;
+    const int32_t before = s->sp;
     if (!uses_step(c, i, s, record) || !frame_move(c, i, s, record)) return false;
+    if (x->op == OP_JSR || x->op == OP_BSR) {
+        s->pushes = 0;
+        s->prepared = 0;
+    } else {
+        const unsigned written = m68k_written(x);
+        s->prepared &= (uint16_t)~written;
+        if (x->op == OP_MOVEM && x->kind) s->prepared |= x->mask;
+        else if ((x->op == OP_MOVE && x->size == 4) || x->op == OP_MOVEA || x->op == OP_MOVEQ || x->op == OP_LEA) {
+            const unsigned r = ea_reg(&x->dst);
+            if (r < 8 || (r < 15 && s->state[r - 8] == FRAME_UNKNOWN)) s->prepared |= (uint16_t)(1u << r);
+        }
+        if (s->sp == before - 4 && (x->op == OP_PEA ||
+            (x->dst.mode == EA_PREDEC && x->dst.reg == 7 && x->size == 4 && (x->op == OP_MOVE || x->op == OP_CLR)))) {
+            if (s->pushes < 16) ++s->pushes;
+        } else if (before != s->sp) s->pushes = 0;
+    }
     /* What the stack pointer has left behind holds nothing. */
     for (unsigned r = 0; r < 16; r++)
         if ((s->saved >> r & 1) && s->saved_at[r] < s->sp) s->saved &= (uint16_t)~(1u << r);
@@ -1146,6 +1207,8 @@ static bool frame_merge(m68k_code *c, size_t to, const m68k_frame *s, bool *chan
         if (s->own[r] < t->own[r]) t->own[r] = s->own[r], *changed = true;
         if ((t->saved >> r & 1) && (!(s->saved >> r & 1) || s->saved_at[r] != t->saved_at[r])) t->saved &= (uint16_t)~(1u << r), *changed = true;
     }
+    if (t->pushes > s->pushes) t->pushes = s->pushes, *changed = true;
+    if (t->prepared & ~s->prepared) t->prepared &= s->prepared, *changed = true;
     if (t->entry & ~s->entry) t->entry &= s->entry, *changed = true;
     if (s->dead_low < s->dead_high && (t->dead_low >= t->dead_high || s->dead_low < t->dead_low || s->dead_high > t->dead_high)) {
         if (t->dead_low >= t->dead_high) t->dead_low = s->dead_low, t->dead_high = s->dead_high;
@@ -1657,7 +1720,24 @@ static bool lift_call(m68k_lifter *l, uint32_t target)
 {
     const xdc_x64_callee *callee = NULL;
     const uint32_t where = l->c.where[l->current];
-    for (size_t i = 0; i < l->input->base.callee_count; i++)
+    const m68k_insn *x = l->c.insns + l->current;
+    const m68k_nested *site = l->c.calls + l->current;
+    const bool indirect = x->op == OP_JSR && !x->direct;
+    xdc_x64_callee computed = {0};
+    xdc_x64_parameter args[16] = {0};
+    if (indirect) {
+        for (size_t i = 0; i < site->slots; ++i) {
+            args[i].reg = 64 + (unsigned)i;
+            args[i].type = m_type(32);
+        }
+        computed.name = "indirect";
+        computed.parameters = args;
+        computed.parameter_count = site->slots;
+        computed.return_type = m_type(32);
+        computed.clobbered_registers = xdc_m68k_volatile(l->c.abi);
+        computed.memory_effects = XDC_IR_EFFECT_READ | XDC_IR_EFFECT_WRITE | XDC_IR_EFFECT_UNKNOWN;
+        callee = &computed;
+    } else for (size_t i = 0; i < l->input->base.callee_count; i++)
         if (l->input->base.callees[i].address == target) callee = l->input->base.callees + i;
     if (!callee) return m_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "explicit callee prototype", where);
     xdc_ir_id inputs[32], memory = xdc_ir_read(l->g, XDC_X64_MEMORY);
@@ -1678,11 +1758,20 @@ static bool lift_call(m68k_lifter *l, uint32_t target)
         if (value == XDC_IR_NONE) return false;
         inputs[count++] = xdc_ir_make(l->g, XDC_IR_COPY, p->type, &value, 1, 0, m_origin(l, (unsigned)i));
     }
+    if (indirect) {
+        for (unsigned r = 0; r < 15; ++r)
+            if (site->arguments >> r & 1) inputs[count++] = reg_read(l, r);
+        xdc_ir_id address = ea_address(l, &x->src);
+        if (address == XDC_IR_NONE) return false;
+        inputs[count++] = address;
+        target = 0;
+    }
     xdc_ir_type type = callee->return_type;
     if (type.kind == XDC_IR_FLOAT || type.bits > 32) return m_error(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "a 68000 result is D0", where);
     if (!type.bits) type = m_memory();
     xdc_ir_id call = xdc_ir_make(l->g, XDC_IR_CALL, type, inputs, count, target, m_origin(l, 0));
     if (call == XDC_IR_NONE) return false;
+    l->g->nodes[call].indirect_call = indirect;
     l->g->nodes[call].effects = callee->memory_effects;
     l->g->nodes[call].does_not_return = callee->does_not_return;
     if (callee->name && !xdc_ir_name(l->g, call, callee->name)) return false;
@@ -1919,7 +2008,7 @@ bool xdc_m68k_lift(const xdc_m68k_input *input, const xxdecompiler_options *opti
     if (limit > 1000000 || block_limit > 65536) return m_error(&l, XXDECOMPILER_INVALID_ARGUMENT, "metadata", "invalid graph limits", (uint32_t)in->address);
     if (!m68k_code_open(&l.c, in->code, in->code_valid, in->code_size, in->address, input->abi, input->cpu020, limit, NULL, false, NULL, in->callees, in->callee_count)) {
         const bool decode = l.c.problem && (!strcmp(l.c.problem, "an instruction this decompiler does not describe") || !strcmp(l.c.problem, "indirect jump") ||
-                                            !strcmp(l.c.problem, "indirect call"));
+                                            !strncmp(l.c.problem, "indirect call", 13));
         m_error(&l, l.c.problem ? XXDECOMPILER_UNSUPPORTED : XXDECOMPILER_OUT_OF_MEMORY, !l.c.problem ? "resource-limit" : decode ? "unsupported-semantics" : "cfg-structuring",
                 l.c.problem ? l.c.problem : "instruction allocation", l.c.problem ? l.c.problem_at : (uint32_t)in->address);
         m68k_code_free(&l.c);

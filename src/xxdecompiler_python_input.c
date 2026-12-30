@@ -591,10 +591,7 @@ static xxdecompiler_status py_open(const uint8_t *bytes, size_t size, xdc_input_
     decoded = xxbyte_python_parse_pyc_header(bytes, size, &header);
     if (decoded != XXBYTE_STATUS_OK)
         return decoded == XXBYTE_STATUS_UNSUPPORTED_MODE ? XXDECOMPILER_UNSUPPORTED : XXDECOMPILER_INVALID_IMAGE;
-    if (header.mode != XXBYTE_PYTHON_MODE(2, 7) && (header.mode < XXBYTE_PYTHON_MODE(3, 6) || header.mode > XXBYTE_PYTHON_MODE(3, 14)))
-        return XXDECOMPILER_UNSUPPORTED;
-    if ((header.mode == XXBYTE_PYTHON_MODE(3, 8) && header.magic < 3410) ||
-        (header.mode == XXBYTE_PYTHON_MODE(3, 11) && header.magic < 3495))
+    if (xxdecompiler_python_input_diagnostic(bytes, size))
         return XXDECOMPILER_UNSUPPORTED;
     if (size > 256u * 1024u * 1024u)
         return XXDECOMPILER_LIMIT_REACHED;

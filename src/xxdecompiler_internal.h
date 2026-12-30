@@ -34,6 +34,10 @@ xxdecompiler_status xdc_decompile_cil(const xxdecompiler_method *, const xxdecom
 xxdecompiler_status xdc_decompile_jvm(const xxdecompiler_method *, const xxdecompiler_options *, xxdecompiler_result *);
 xxdecompiler_status xdc_decompile_python(const xxdecompiler_method *, const xxdecompiler_options *, xxdecompiler_result *);
 xxdecompiler_status xdc_decompile_scripts(const xxdecompiler_method *, const xxdecompiler_options *, xxdecompiler_result *);
+/* Private method and symbol flags on file-backed WASM methods. */
+#define XDC_WASM_MEMORY (1u << 25)
+#define XDC_WASM_GLOBALS (1u << 26)
+bool xdc_ebpf_input_count(const xxdecompiler_method *, size_t *);
 xxdecompiler_status xdc_decompile_machines(const xxdecompiler_method *, const xxdecompiler_options *, xxdecompiler_result *);
 xxdecompiler_status xdc_decompile_x86(const xxdecompiler_method *, const xxdecompiler_options *, xxdecompiler_result *);
 xxdecompiler_status xdc_decompile_arm(const xxdecompiler_method *, const xxdecompiler_options *, xxdecompiler_result *);

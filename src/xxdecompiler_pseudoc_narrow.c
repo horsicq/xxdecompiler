@@ -51,7 +51,10 @@ static void spread(demand *d, xdc_ir_id id)
             return;
         case XDC_IR_COPY:
         case XDC_IR_TRUNC:
-            if (n->input_count == 1) return ask(d, a[0], mask);
+            if (n->input_count == 1) {
+                ask(d, a[0], mask);
+                return;
+            }
             break;
         case XDC_IR_ZEXT:
         case XDC_IR_SEXT:
@@ -60,7 +63,8 @@ static void spread(demand *d, xdc_ir_id id)
             return;
         case XDC_IR_EXTRACT:
             if (n->input_count != 1 || n->immediate >= 64) break;
-            return ask(d, a[0], mask << n->immediate);
+            ask(d, a[0], mask << n->immediate);
+            return;
         case XDC_IR_INSERT: {
             if (n->input_count != 2 || n->immediate >= 64) break;
             const unsigned field_bits = g->nodes[xdc_ir_resolve(g, a[1])].type.bits;
@@ -153,6 +157,7 @@ static bool pure(const xdc_ir_node *n)
         case XDC_IR_STACK_ADDRESS:
         case XDC_IR_BITCAST:
         case XDC_IR_BYTE_JOIN:
+        case XDC_IR_RETURN_ADDRESS:
         case XDC_IR_SEGMENT_BASE: return true;
         default: return false; /* Memory, calls, divisions and floating point. */
     }

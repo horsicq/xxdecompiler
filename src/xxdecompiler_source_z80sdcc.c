@@ -22,11 +22,43 @@ typedef struct zs_callees {
     xdc_zs_call calls[64];
 } zs_callees;
 static const char *const places[] = {"A", "HL", "DE", "BC", "IY", "stack"};
+/* Render the volatile byte accesses from the I/O bus separately from
+ * numeric literals and ordinary Z80 memory. Both DISPLAY syntaxes use
+ * these byte casts. An indexed (C) access can retain its BC expression. */
+static size_t zs_io(const char *s, char *out, size_t *written, unsigned *used)
+{
+    static const char *const forms[] = {"*(uint8_t *)", "*(int8_t *)", "*(uint1 *)", "*(char *)", "*(byte *)"};
+    if (*s != '*') return 0;
+    for (size_t i = 0; i < sizeof(forms) / sizeof(*forms); ++i) {
+        size_t n = strlen(forms[i]);
+        if (strncmp(s, forms[i], n)) continue;
+        const char *at = s + n;
+        static const char indexed[] = "(0x21020000 + ";
+        if (!strncmp(at, indexed, sizeof(indexed) - 1)) {
+            *used |= 1;
+            *written = (size_t)sprintf(out, "Z80_PORT(");
+            return n + sizeof(indexed) - 1;
+        }
+        if (strncmp(at, "0x210", 5) || (at[5] != '2' && at[5] != '3')) return 0;
+        char *end;
+        unsigned long value = strtoul(at, &end, 16);
+        if (end != at + 10) return 0;
+        if (value >= XDC_ZS_PORT && value < XDC_ZS_IFF) {
+            *used |= 1;
+            *written = (size_t)sprintf(out, "Z80_PORT(0x%02lx)", value - XDC_ZS_PORT);
+        } else if (value >= XDC_ZS_IFF && value <= XDC_ZS_RETI) {
+            *used |= 2;
+            *written = (size_t)sprintf(out, "%s", value == XDC_ZS_IFF ? "Z80_IFF" : value == XDC_ZS_I ? "Z80_I" : "Z80_RETI");
+        } else return 0;
+        return n + 10;
+    }
+    return 0;
+}
 /* A register says nothing of a type, and a prototype nothing of a register:
  * the line before the function says where each of its parameters is. */
 static bool zs_comment(xxdecompiler_result *r, const xdc_zs_signature *signature, bool indirect, bool wide)
 {
-    char line[700];
+    char line[1536];
     int length = snprintf(line, sizeof(line), "/* sdcccall(1):");
     unsigned cell = 0;
     for (unsigned j = 0; j < signature->count; j++) {
@@ -37,6 +69,28 @@ static bool zs_comment(xxdecompiler_result *r, const xdc_zs_signature *signature
                        signature->result == 8 ? "A" : signature->result == 16 ? "DE" : signature->result == 32 ? "HL:DE" : signature->result == 24 ? "DE or A (from bit 32), the code does not say which" : signature->result == 40 ? "HL:DE or A (from bit 32), the code does not say which" : "");
     if (indirect) length += snprintf(line + length, sizeof(line) - (size_t)length, "/* call_ADDRESS: the call there of the function whose address is the first argument, with all that may be one of its own */\n");
     if (wide) length += snprintf(line + length, sizeof(line) - (size_t)length, "/* a call's result of 64 bits: what it leaves in HL:DE, and in A from bit 32 */\n");
+    size_t size = 0;
+    unsigned used = 0;
+    /* Each device spelling is shorter than the dereference it replaces. */
+    for (size_t i = 0; i < r->source_size;) {
+        char device[32];
+        size_t written = 0;
+        const size_t consumed = zs_io(r->source + i, device, &written, &used);
+        if (!consumed) r->source[size++] = r->source[i++];
+        else {
+            memcpy(r->source + size, device, written);
+            size += written;
+            i += consumed;
+        }
+    }
+    r->source_size = size;
+    if (used & 1) length += snprintf(line + length, sizeof(line) - (size_t)length,
+        "#define Z80_PORT(p) (*(volatile uint8_t *)(uintptr_t)(0x%08x + (p))) /* SDCC __sfr */\n", (unsigned)XDC_ZS_PORT);
+    if (used & 2) length += snprintf(line + length, sizeof(line) - (size_t)length,
+        "#define Z80_IFF (*(volatile uint8_t *)(uintptr_t)0x%08x) /* DI=0, EI=1 */\n"
+        "#define Z80_I (*(volatile uint8_t *)(uintptr_t)0x%08x) /* interrupt vector register */\n"
+        "#define Z80_RETI (*(volatile uint8_t *)(uintptr_t)0x%08x) /* end-of-interrupt signal */\n",
+        (unsigned)XDC_ZS_IFF, (unsigned)XDC_ZS_I, (unsigned)XDC_ZS_RETI);
     char *text = malloc((size_t)length + r->source_size + 1);
     if (!text) return false;
     memcpy(text, line, (size_t)length);

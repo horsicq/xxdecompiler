@@ -13,13 +13,13 @@
  * takes or returns a structure by value. */
 static const char *const posix_functions[] = {
     "_Exit c!:i", "__assert_fail c!:ppup", "__assert_rtn c!:ppip", "__bzero cv:pz", "__ctype_b_loc cp:", "__ctype_get_mb_cur_max cz:", "__ctype_tolower_loc cp:",
-    "__ctype_toupper_loc cp:", "__cxa_atexit ci:ppp", "__cxa_finalize cv:p", "__errno_location cp:", "__error cp:", "__fdelt_chk cl:l", "__fgets_chk cp:pzip",
+    "__ctype_toupper_loc cp:", "__cxa_atexit ci:ppp", "__cxa_finalize cv:p", "__divdi3 cq:qq", "__errno_location cp:", "__error cp:", "__fdelt_chk cl:l", "__fgets_chk cp:pzip",
     "__fprintf_chk ci:pip.P3", "__fread_chk cz:pzzzp", "__fwprintf_chk ci:pip.W3", "__isoc23_fscanf ci:pp.S2", "__isoc23_scanf ci:p.S1", "__isoc23_sscanf ci:pp.S2",
     "__isoc23_strtol cl:ppi", "__isoc23_strtoll cq:ppi", "__isoc23_strtoul cL:ppi", "__isoc23_strtoull cQ:ppi", "__isoc99_fscanf ci:pp.S2", "__isoc99_scanf ci:p.S1",
     "__isoc99_sscanf ci:pp.S2", "__isoc99_vfscanf ci:ppp", "__isoc99_vscanf ci:pp", "__isoc99_vsscanf ci:ppp", "__longjmp_chk c!:pi", "__maskrune ci:iL", "__memcpy_chk cp:ppzz",
-    "__memmove_chk cp:ppzz", "__memset_chk cp:pizz", "__printf_chk ci:ip.P2", "__read_chk cn:ipzz", "__snprintf_chk ci:pzizp.P5", "__sprintf_chk ci:pizp.P4",
+    "__memmove_chk cp:ppzz", "__memset_chk cp:pizz", "__moddi3 cq:qq", "__printf_chk ci:ip.P2", "__read_chk cn:ipzz", "__snprintf_chk ci:pzizp.P5", "__sprintf_chk ci:pizp.P4",
     "__stack_chk_fail c!:", "__stpcpy_chk cp:ppz", "__strcat_chk cp:ppz", "__strcpy_chk cp:ppz", "__strncat_chk cp:ppzz", "__strncpy_chk cp:ppzz", "__strtok_r cp:ppp",
-    "__syslog_chk cv:iip.P3", "__tolower ci:i", "__toupper ci:i", "__vfprintf_chk ci:pipp", "__vprintf_chk ci:ipp", "__vsnprintf_chk ci:pzizpp", "__vsprintf_chk ci:pizpp",
+    "__syslog_chk cv:iip.P3", "__tolower ci:i", "__toupper ci:i", "__udivdi3 cQ:QQ", "__umoddi3 cQ:QQ", "__vfprintf_chk ci:pipp", "__vprintf_chk ci:ipp", "__vsnprintf_chk ci:pzizpp", "__vsprintf_chk ci:pizpp",
     "_exit c!:i", "abort c!:", "abs ci:i", "accept ci:ipp", "access ci:pi", "acos cd:d", "acosf cf:f", "acosh cd:d", "alarm cu:u", "asctime cp:p", "asin cd:d", "asinf cf:f",
     "asinh cd:d", "asprintf ci:pp.P2", "atan cd:d", "atan2 cd:dd", "atan2f cf:ff", "atanf cf:f", "atanh cd:d", "atexit ci:p", "atof cd:p", "atoi ci:p", "atol cl:p", "atoll cq:p",
     "basename cp:p", "bcmp ci:ppz", "bcopy cv:ppz", "bind ci:ipu", "bsearch cp:ppzzp", "bzero cv:pz", "calloc cp:zz", "cbrt cd:d", "ceil cd:d", "ceilf cf:f", "chdir ci:p",
@@ -146,7 +146,7 @@ bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const
     static const unsigned sysv[6] = {7, 6, 2, 1, 8, 9}, microsoft[4] = {1, 2, 8, 9};
     const bool x86 = target->family == XXDECOMPILER_FAMILY_X86, arm = target->family == XXDECOMPILER_FAMILY_ARM, riscv = target->family == XXDECOMPILER_FAMILY_RISCV;
     const bool x64 = x86 && target->mode == XXDECOMPILER_X86_64, x32 = x86 && target->mode == XXDECOMPILER_X86_32;
-    const bool a64 = arm && target->mode == XXDECOMPILER_ARM_64, a32 = arm && !a64, rv64 = riscv && target->mode == 64;
+    const bool a64 = arm && target->mode == XXDECOMPILER_ARM_64, a32 = arm && !a64, rv64 = riscv && target->mode == 64, rv32 = riscv && target->mode == 32;
     const bool win64 = x64 && target->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS;
     const size_t fixed = strlen(prototype->parameters), total = fixed + (variable ? strlen(variable) : 0);
     unsigned integers = 0, floats = 0, slots = 0;
@@ -155,7 +155,17 @@ bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const
      * nobody reads. */
     const bool member = x32 && prototype->convention == 't' && fixed;
     const size_t skipped = member && total > 1 ? 1 : 0;
-    if (total + skipped > capacity || (!x64 && !x32 && !arm && !rv64)) return false;
+    const bool sparc = target->family == XXDECOMPILER_FAMILY_SPARC && target->mode == XXDECOMPILER_SPARC_64;
+    const bool ppc = target->family == XXDECOMPILER_FAMILY_PPC &&
+                     (target->mode == XXDECOMPILER_PPC_32_BIG || target->mode == XXDECOMPILER_PPC_64 || target->mode == XXDECOMPILER_PPC_64_BIG);
+    const bool o32 = target->family == XXDECOMPILER_FAMILY_MIPS &&
+                     (target->mode == XXDECOMPILER_MIPS_32 || target->mode == XXDECOMPILER_MIPS_32_BIG);
+    if (o32 && (total > 4 || prototype->result == 'f' || prototype->result == 'd' ||
+                eight_bytes(xxdecompiler_prototype_type(prototype->result, target)))) return false;
+    if (rv32 && prototype->variadic) return false;
+    if (ppc && total > 8) return false;
+    if (sparc && (prototype->variadic || total > 6)) return false;
+    if (total + skipped > capacity || (!x64 && !x32 && !arm && !rv64 && !rv32 && !sparc && !ppc && !o32)) return false;
     for (size_t i = 0; i < total; ++i) {
         const char letter = i < fixed ? prototype->parameters[i] : variable[i - fixed];
         const xxdecompiler_source_type type = xxdecompiler_prototype_type(letter, target);
@@ -177,7 +187,17 @@ bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const
             } else if (integers < 8) at = integers++;
             else if (target->apple) return false;
             else at = XXDECOMPILER_SOURCE_X64_STACK0 + slots++;
-        } else if (rv64) {
+        } else if (o32) {
+            if (floating || eight) return false;
+            at = integers++; /* a0..a3 in the o32 lifter. */
+        } else if (ppc) { /* A pair, or an unnamed floating argument, needs its own placement. */
+            if (floating && prototype->variadic) return false;
+            if (!floating && eight && target->mode == XXDECOMPILER_PPC_32_BIG) return false;
+            at = floating ? XXDECOMPILER_SOURCE_X64_XMM0 + floats++ : target->mode == XXDECOMPILER_PPC_32_BIG ? integers++ : (unsigned)i;
+        } else if (sparc) { /* V9 floating and integer arguments share slot numbers. */
+            at = (floating ? XXDECOMPILER_SOURCE_X64_XMM0 : 0) + (unsigned)i;
+        } else if (rv64 || rv32) {
+            if (rv32 && eight && !floating) return false; /* Would span two registers. */
             if (floating && i < fixed && !prototype->variadic && floats < 8) at = XXDECOMPILER_SOURCE_X64_XMM0 + floats++;
             else if (integers < 8 && !(floating && i < fixed)) at = integers++;
             else return false;
@@ -226,9 +246,10 @@ bool xxdecompiler_prototype_describe(const xxdecompiler_prototype *prototype, co
     callee->format = prototype->format;
     callee->format_parameter = prototype->format_parameter;
     callee->format_wide = prototype->format_wide;
-    callee->clobbered_registers = !x86 ? arm ? target->mode == XXDECOMPILER_ARM_64 ? UINT64_C(0x4007ffff) : UINT64_C(0x500f) : UINT64_C(0x4000feff)
+    callee->clobbered_registers = !x86 ? arm ? target->mode == XXDECOMPILER_ARM_64 ? UINT64_C(0x4007ffff) : UINT64_C(0x500f) : target->family == XXDECOMPILER_FAMILY_SPARC ? UINT64_C(0x07f0003f) : target->family == XXDECOMPILER_FAMILY_PPC ? UINT64_C(0x40000fff) : UINT64_C(0x4000feff)
                                   : target->mode == XXDECOMPILER_X86_32 ? UINT64_C(7)
                                   : target->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? UINT64_C(0xf07) : UINT64_C(0xfc7);
+    if (target->family == XXDECOMPILER_FAMILY_MIPS) callee->clobbered_registers = UINT64_C(0x5c03feff);
     callee->memory_effects = XXDECOMPILER_SOURCE_MEMORY_READ | XXDECOMPILER_SOURCE_MEMORY_WRITE | XXDECOMPILER_SOURCE_MEMORY_UNKNOWN;
     if (x86 && target->mode == XXDECOMPILER_X86_32 && (prototype->convention == 's' || prototype->convention == 't') && !prototype->variadic)
         for (size_t i = 0; i < count; ++i)
@@ -366,6 +387,7 @@ bool xxdecompiler_format_arguments(xxdecompiler_format_kind kind, bool windows, 
 typedef struct reader {
     const char *at;
     const char *error;
+    bool ne;
 } reader;
 static void blanks(reader *r)
 {
@@ -425,7 +447,9 @@ static bool attribute(reader *r, xxdecompiler_prototype *p)
 /* The conventions and attributes that may stand before a declarator. */
 static bool decoration(reader *r, const char *word, xxdecompiler_prototype *p)
 {
-    if (among(word, "__stdcall _stdcall WINAPI CALLBACK APIENTRY PASCAL NTAPI WSAAPI")) p->convention = 's';
+    if (r->ne && among(word, "__far _far FAR")) return true;
+    if (r->ne && among(word, "__pascal _pascal pascal WINAPI CALLBACK APIENTRY PASCAL")) p->convention = 'P';
+    else if (among(word, "__stdcall _stdcall WINAPI CALLBACK APIENTRY PASCAL NTAPI WSAAPI")) p->convention = 's';
     else if (among(word, "__cdecl _cdecl cdecl WINAPIV CDECL")) p->convention = 'c';
     else if (among(word, "_Noreturn __noreturn noreturn")) p->does_not_return = true;
     else if (!strcmp(word, "__attribute__") || !strcmp(word, "__declspec")) {
@@ -486,7 +510,7 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
         else if (!strcmp(word, "int")) ++ints;
         else if (among(word, "__int8 __int16 __int32 __int64")) {
             /* These are integer specifiers. A sign may precede or follow them. */
-            ms_integer = !strcmp(word, "__int8") ? "bB" : !strcmp(word, "__int16") ? "hH" : !strcmp(word, "__int32") ? "iu" : "qQ";
+            ms_integer = !strcmp(word, "__int8") ? "bB" : !strcmp(word, "__int16") ? "hH" : !strcmp(word, "__int32") ? (r->ne ? "lL" : "iu") : "qQ";
             ++named;
         }
         else if (among(word, "void float double") && !named && !(unsigneds + signeds + shorts + chars + ints)) letter = word[0], ++named;
@@ -505,6 +529,14 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
             break;
         } else {
             letter = named_type(word);
+            /* A 16-bit int is a word, including INT and BOOL. Preserve
+             * explicitly sized dwords and distinguish Win16 handles
+             * from far pointers before the generic aliases merge them. */
+            if (r->ne) {
+                if (among(word, "int32_t __time32_t INT32 LONG32 LRESULT LPARAM")) letter = 'l';
+                else if (among(word, "uint32_t UINT32 ULONG32 DWORD32 COLORREF LCID char32_t")) letter = 'L';
+                else if (among(word, "HANDLE HWND HMODULE HINSTANCE HDC HKEY HICON HCURSOR HMENU HBRUSH HPEN HFONT HBITMAP HGDIOBJ HGLOBAL HLOCAL HRSRC HHOOK HDROP HACCEL HPALETTE HRGN")) letter = 'H';
+            }
             if (!letter) snprintf(unknown, 128, "%s", word);
             ++named;
         }
@@ -553,9 +585,38 @@ static const char *unknown_type(xxdecompiler_prototype *parsed, const char *name
     snprintf(parsed->problem, sizeof(parsed->problem), "the type %.100s is not known", name);
     return parsed->problem;
 }
-const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototype *parsed)
+/* A decimal count immediately after a C name is separate from the
+ * hexadecimal address optionally following the full declaration. */
+static int stdcall_bytes(const char *at, const char **end)
 {
-    reader r = {*text, NULL};
+    if (*at++ != '@' || !isdigit((unsigned char)*at)) return -1;
+    int bytes = 0;
+    do {
+        bytes = bytes * 10 + (*at++ - '0');
+        if (bytes > 8 * XXDECOMPILER_PROTOTYPE_PARAMETERS) return -1;
+    } while (isdigit((unsigned char)*at));
+    *end = at;
+    return bytes % 4 ? -1 : bytes;
+}
+bool xxdecompiler_prototype_stdcall(const char *decorated, xxdecompiler_prototype *found)
+{
+    if (!decorated || *decorated != '_' || !found) return false;
+    reader r = {decorated + 1, NULL, false};
+    char bare[128];
+    if (!identifier(&r, bare) || r.at != decorated + 1 + strlen(bare)) return false;
+    const char *end;
+    const int bytes = stdcall_bytes(r.at, &end);
+    if (bytes < 0 || bytes > 4 * XXDECOMPILER_PROTOTYPE_PARAMETERS || *end) return false;
+    memset(found, 0, sizeof(*found));
+    strcpy(found->name, bare);
+    found->result = 'u';
+    found->convention = 's';
+    memset(found->parameters, 'u', (size_t)bytes / 4);
+    return true;
+}
+static const char *prototype_parse(const char **text, xxdecompiler_prototype *parsed, bool ne)
+{
+    reader r = {*text, NULL, ne};
     char unknown[128], word[128];
     size_t count = 0;
     memset(parsed, 0, sizeof(*parsed));
@@ -578,6 +639,12 @@ const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototy
         if (identifier(&r, word)) snprintf(parsed->name, sizeof(parsed->name), "%s", word);
         if (!symbol(&r, ')')) return "a ) is missing after the pointer";
         parsed->pointer = true;
+    }
+    int decorated_bytes = -1;
+    if (!parsed->pointer && parsed->name[0] == '_' && parsed->name[1] && *r.at == '@') {
+        decorated_bytes = stdcall_bytes(r.at, &r.at);
+        if (decorated_bytes < 0 || isdigit((unsigned char)parsed->name[1])) return "invalid __stdcall decoration";
+        memmove(parsed->name, parsed->name + 1, strlen(parsed->name));
     }
     if (!symbol(&r, '(')) return "the list of parameters is missing";
     if (!symbol(&r, ')'))
@@ -617,6 +684,12 @@ const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototy
     while (identifier(&r, word))
         if (!decoration(&r, word, parsed)) return "text after the parameters";
     if (r.error) return r.error;
+    if (decorated_bytes >= 0) {
+        int bytes = 0;
+        for (size_t i = 0; i < count; ++i) bytes += strchr("qQd", parsed->parameters[i]) ? 8 : 4;
+        if ((parsed->convention && parsed->convention != 's') || bytes != decorated_bytes) return "declaration disagrees with __stdcall decoration";
+        parsed->convention = 's';
+    }
     if (symbol(&r, '@')) {
         char *end;
         unsigned long long address;
@@ -650,7 +723,11 @@ const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototy
     *text = r.at;
     return NULL;
 }
-bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem)
+const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototype *parsed)
+{
+    return prototype_parse(text, parsed, false);
+}
+static bool prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem, bool ne)
 {
     const char *at = *text;
     *problem = NULL;
@@ -672,7 +749,7 @@ bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *pars
             } else {
                 memcpy(line, at, size);
                 line[size] = 0;
-                *problem = xxdecompiler_prototype_parse(&from, parsed);
+                *problem = prototype_parse(&from, parsed, ne);
             }
             /* The parser already formats unknown types in parsed->problem. */
             if (*problem && *problem != parsed->problem)
@@ -682,6 +759,14 @@ bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *pars
         at = *text;
     }
     return false;
+}
+bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem)
+{
+    return prototype_next(text, parsed, problem, false);
+}
+bool xxdecompiler_prototype_next_ne(const char **text, xxdecompiler_prototype *parsed, const char **problem)
+{
+    return prototype_next(text, parsed, problem, true);
 }
 void xxdecompiler_prototype_target_of(const xxdecompiler_source_function *f, xxdecompiler_prototype_target *target)
 {

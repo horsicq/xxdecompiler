@@ -23,8 +23,9 @@ typedef struct context {
     uint32_t site;
     int32_t away;      /* From RSP where it begins to the function's frame, if no register has that. */
 } context;
-typedef struct place {
+typedef struct xxdecompiler_eh_place {
     uint32_t context;
+    bool copied;
     uint64_t from;
     uint32_t to; /* Offset in the new code. */
     uint32_t next;
@@ -77,6 +78,7 @@ static bool fail(writer *w, const char *format, ...)
     w->failed = true;
     return false;
 }
+#if XXDECOMPILER_ENABLE_X86
 static bool grow(writer *w, void **items, size_t *room, size_t count, size_t each)
 {
     if (count < *room) return true;
@@ -139,7 +141,7 @@ static void put_place(writer *w, uint32_t c, uint64_t from)
 {
     const unsigned b = bucket(c, from);
     const uint32_t i = (uint32_t)w->place_count;
-    if (ADD(w, w->places, w->place_count, w->place_room, (place){c, from, (uint32_t)w->size, w->buckets[b]})) w->buckets[b] = i;
+    if (ADD(w, w->places, w->place_count, w->place_room, (place){c, false, from, (uint32_t)w->size, w->buckets[b]})) w->buckets[b] = i;
 }
 /* A jump's distance to old code, as the context has it. */
 static void refer(writer *w, uint32_t c, uint64_t from, int32_t depth)
@@ -169,7 +171,6 @@ static bool is(const char *name, const char *wanted)
     while (*name == '_') name++;
     return !strcmp(name, wanted);
 }
-#if XXDECOMPILER_ENABLE_X86
 /* __security_check_cookie: it returns, or the program ends. */
 static bool checks_cookie(const xxdecompiler_eh_code *code, uint64_t address)
 {
@@ -243,7 +244,6 @@ static bool throws_nothing(writer *w, uint64_t address, unsigned deep, unsigned 
     }
     return good;
 }
-#endif
 /* The handlers an exception of a call meets, first one first. False: none. */
 static bool order_at(writer *w, uint32_t c, uint64_t address)
 {
@@ -337,10 +337,8 @@ static bool put_test(writer *w, uint32_t c, uint64_t call, uint64_t next, uint64
     bool listed = !w->in->eh->range_count || !(w->in->eh->itanium || w->in->eh->calls_unknown);
     for (size_t i = 0; i < w->in->eh->range_count && !listed; i++) listed = call >= w->in->eh->ranges[i].begin && call < w->in->eh->ranges[i].end;
     if (!listed) {
-#if XXDECOMPILER_ENABLE_X86
         unsigned steps = 0;
         if (target && in_code(w, target) && !(w->in->never_returns && w->in->never_returns(w->in->context, target)) && throws_nothing(w, target, 0, &steps)) return false;
-#endif
         return fail(w, "which handlers the call at 0x%" PRIx64 " has is not known", call);
     }
     if (!order_at(w, c, asked) || !clauses_at(w, order, &first, &count)) {
@@ -348,7 +346,6 @@ static bool put_test(writer *w, uint32_t c, uint64_t call, uint64_t next, uint64
         w->flat->plain_calls++;
         return false;
     }
-#if XXDECOMPILER_ENABLE_X86
     unsigned steps = 0;
     const bool ending = count == 1 && w->flat->clauses[first].kind == XXDECOMPILER_EH_TERMINATE;
     if (target && !w->in->code->arm && !(w->in->never_returns && w->in->never_returns(w->in->context, target)) && in_code(w, target) && throws_nothing(w, target, 0, &steps)) {
@@ -356,7 +353,6 @@ static bool put_test(writer *w, uint32_t c, uint64_t call, uint64_t next, uint64
         w->flat->ending_calls += ending; /* The tables say what would happen all the same. */
         return w->flat->clause_count = first, w->order_count = order, false;
     }
-#endif
     /* C++ says the same by itself. */
     if (is(name_at(w, target), "ZdlPv") || is(name_at(w, target), "ZdlPvm") || is(name_at(w, target), "ZdlPvj")) return meets(w, order, 1), w->flat->clause_count = first, w->order_count = order, false;
     if (count == 1 && w->flat->clauses[first].kind == XXDECOMPILER_EH_TERMINATE) {
@@ -389,7 +385,6 @@ static bool put_test(writer *w, uint32_t c, uint64_t call, uint64_t next, uint64
 }
 
 /* ---- instructions ---- */
-#if XXDECOMPILER_ENABLE_X86
 static bool bytes_of(const writer *w, uint64_t at, const uint8_t **bytes, size_t n)
 {
     const xxdecompiler_eh_code *code = w->in->code;
@@ -409,6 +404,10 @@ static void put_moved(writer *w, const cdisasm_instruction *d, const uint8_t *by
     bool relative = false;
     for (unsigned i = 0; i < d->operand_count; i++) relative = relative || (d->opcode[i].type == CDISASM_OPERAND_MEMORY && d->opcode[i].base_reg == CDISASM_X86_REG_RIP);
     if (!relative) {
+        if (w->place_count) {
+            place *p = &w->places[w->place_count - 1];
+            if (p->to == w->size && p->from == d->address) p->copied = true;
+        }
         put(w, bytes, size);
         return;
     }
@@ -646,6 +645,28 @@ static int goes_where(const selected *s, uint8_t condition)
     }
     return yes != (condition & 1);
 }
+/* The rewritten graph adds exception edges at calls. Under /EHa a
+ * dereference in a protected range needs its own edge too. x86 states
+ * inferred at calls need not tell us the state at a load between calls. */
+static bool protected_access(const writer *w, uint64_t at, const cdisasm_instruction *d)
+{
+    const xxdecompiler_eh_function *eh = w->in->eh;
+    if (!eh->asynchronous || !eh->try_count || d->name_id == CDISASM_X86_NAME_LEA || d->name_id == CDISASM_X86_NAME_NOP) return false;
+    const bool wide = w->in->code->mode == 64;
+    if (wide && eh->ranges_known) {
+        const xxdecompiler_eh_state *state = state_at(eh, at);
+        if (!state || !state->count) return false;
+    }
+    for (unsigned i = 0; i < d->operand_count; i++) {
+        const cdisasm_opcode *const o = d->opcode + i;
+        if (o->type != CDISASM_OPERAND_MEMORY) continue;
+        /* Unindexed stack slots, including the frame used by handlers. */
+        if (!o->index_reg && (o->base_reg == (wide ? CDISASM_X86_REG_RSP : CDISASM_X86_REG_ESP) ||
+            (w->in->frame_register == 5 && o->base_reg == (wide ? CDISASM_X86_REG_RBP : CDISASM_X86_REG_EBP)))) continue;
+        return true;
+    }
+    return false;
+}
 /* Copies the code at `from` until it leaves or comes to code that is there.
  * As long as a selector is known the code is for that alone, and nobody else
  * is led to it. */
@@ -705,6 +726,10 @@ static void put_run(writer *w, uint32_t c, uint64_t from, int32_t depth, selecte
         const bool call = d.name_id == CDISASM_X86_NAME_CALL, jump = !call && (d.opcode_groups & CDISASM_GROUP_JUMP);
         const bool direct = (call || jump) && d.operand_count == 1 && o[0].type == CDISASM_OPERAND_IMMEDIATE && (o[0].flags & CDISASM_OPERAND_FLAG_PC_RELATIVE);
         const uint64_t target = direct ? o[0].imm & mask : 0;
+        if (!call && protected_access(w, from, &d)) {
+            fail(w, "Visual C++ /EHa can catch hardware faults at the memory access at 0x%" PRIx64 ". Its handler coverage cannot be preserved", from);
+            return;
+        }
         if (places) put_place(w, c, from);
         if (selector && !jump) follow_selector(selector, &d, w->in->windows);
         if (call) {
@@ -1024,8 +1049,21 @@ static void put_site(writer *w, uint32_t site)
 }
 #endif
 
+bool xxdecompiler_eh_original(const xxdecompiler_eh_flat *flat, uint64_t address, uint64_t *original)
+{
+    if (address < flat->address || address - flat->address >= flat->size) return false;
+    for (size_t i = 0; i < flat->place_count; i++) {
+        const place *p = &flat->places[i];
+        if (p->copied && p->to == address - flat->address) {
+            *original = p->from;
+            return true;
+        }
+    }
+    return false;
+}
 void xxdecompiler_eh_flat_free(xxdecompiler_eh_flat *flat)
 {
+    free(flat->places);
     free(flat->sites);
     free(flat->clauses);
     memset(flat, 0, sizeof(*flat));
@@ -1095,7 +1133,8 @@ bool xxdecompiler_eh_flatten(const xxdecompiler_eh_flatten_input *in, xxdecompil
     flat->ends_program = in->eh->is_noexcept || (flat->ending_calls && !leaves);
     free(w.met);
     free(w.contexts);
-    free(w.places);
+    flat->places = w.places;
+    flat->place_count = w.place_count;
     free(w.works);
     free(w.fixes);
     free(w.labels);

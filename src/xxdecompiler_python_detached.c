@@ -36,6 +36,25 @@ static int detached_handle_cmp(const void *a, const void *b)
     xxbyte_python_object x = ((const detached_handle *)a)->object, y = ((const detached_handle *)b)->object;
     return x < y ? -1 : x > y ? 1 : 0;
 }
+size_t py_child_index(py_source *s, xxbyte_python_object object)
+{
+    if (s->object_index)
+    {
+        detached_handle key = {object, 0};
+        size_t steps = 1;
+        for (size_t n = s->count; n > 1; n >>= 1) ++steps;
+        if (s->work < steps) { s->work = 0; return SIZE_MAX; }
+        s->work -= steps;
+        detached_handle *found = (detached_handle *)bsearch(&key, s->object_index, s->count, sizeof(key), detached_handle_cmp);
+        return found ? found->index : SIZE_MAX;
+    }
+    for (size_t i = 0; i < s->count && s->work; ++i)
+    {
+        --s->work;
+        if (s->codes[i].view.object == object) return i;
+    }
+    return SIZE_MAX;
+}
 /* Recover the code-object tree from the marshal constants, independent of how
  * far body recovery progressed. A code object is a child of the code object
  * whose co_consts holds it. A shared code constant is ambiguous and fails
@@ -55,6 +74,7 @@ bool py_detached_parents(py_source *s)
         map[i].index = (uint32_t)i;
     }
     qsort(map, s->count, sizeof(*map), detached_handle_cmp);
+    s->object_index = map;
     for (size_t i = 0; i < s->count && ok; i++)
     {
         py_code *c = s->codes + i;

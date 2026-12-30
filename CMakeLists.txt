@@ -154,7 +154,7 @@ add_library(xxdecompiler STATIC src/xxdecompiler.c src/xxdecompiler_mode.c src/x
 add_library(xxdecompiler::xxdecompiler ALIAS xxdecompiler)
 if(XXDECOMPILER_ENABLE_X86)
     target_sources(xxdecompiler PRIVATE src/xxdecompiler_x86.c src/xxdecompiler_pseudoc_x64.c src/xxdecompiler_pseudoc_x64_calls.c src/xxdecompiler_pseudoc_x86_callee.c src/xxdecompiler_pseudoc_x86_watcom.c src/xxdecompiler_pseudoc_x86_real.c
-        src/xxdecompiler_pseudoc_x86_handler.c
+        src/xxdecompiler_pseudoc_x86_handler.c src/xxdecompiler_pseudoc_x64_vector.c
         src/xxdecompiler_pseudoc_m68k.c src/xxdecompiler_source_m68k.c src/xxdecompiler_pseudoc_i8080.c src/xxdecompiler_source_i8080.c
         src/xxdecompiler_pseudoc_avr.c src/xxdecompiler_source_avr.c
         src/xxdecompiler_pseudoc_z80sdcc.c src/xxdecompiler_source_z80sdcc.c
@@ -281,7 +281,7 @@ if(XXDECOMPILER_ENABLE_PYTHON)
         src/xxdecompiler_python_legacy_exits56.c src/xxdecompiler_python_legacy_exits56.h
         src/xxdecompiler_python_legacy_provenance.c src/xxdecompiler_python_legacy_provenance.h
         src/xxdecompiler_python_legacy_dead_handlers.c src/xxdecompiler_python_legacy_protected.c src/xxdecompiler_python_legacy_protected.h
-        src/xxdecompiler_python_source.c src/xxdecompiler_python_comp.c src/xxdecompiler_python_exc.c
+        src/xxdecompiler_python_source.c src/xxdecompiler_python_comp.c src/xxdecompiler_python_exc.c src/xxdecompiler_python_pending_handler.c
         src/xxdecompiler_python_shapes.c src/xxdecompiler_python_pool_index.c
         src/xxdecompiler_python_import_prefix.c src/xxdecompiler_python_print_transaction.c
         src/xxdecompiler_python_comp_tail.c src/xxdecompiler_python_namespace.c
@@ -373,11 +373,30 @@ if(MSVC)
     target_compile_options(xxdecompiler PRIVATE /W4)
     target_compile_definitions(xxdecompiler PRIVATE _CRT_SECURE_NO_WARNINGS)
 else()
-    target_compile_options(xxdecompiler PRIVATE -Wall -Wextra -Wpedantic)
+    # Omitted trailing fields of the descriptor tables are intentionally zero.
+    target_compile_options(xxdecompiler PRIVATE -Wall -Wextra -Wpedantic -Wno-missing-field-initializers)
+    if(MINGW AND CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        # Use the C99 snprintf provided and format-checked by the MinGW
+        # headers. GCC's additional MSVCRT builtin rejects %zu.
+        target_compile_definitions(xxdecompiler PRIVATE __USE_MINGW_ANSI_STDIO=1)
+        target_compile_options(xxdecompiler PRIVATE -fno-builtin-snprintf)
+    endif()
+endif()
+option(XXDECOMPILER_WARNINGS_AS_ERRORS "Treat warnings in the decompiler library as errors" OFF)
+if(XXDECOMPILER_WARNINGS_AS_ERRORS)
+    if(MSVC)
+        target_compile_options(xxdecompiler PRIVATE /WX)
+    else()
+        target_compile_options(xxdecompiler PRIVATE -Werror)
+    endif()
 endif()
 if(XXDECOMPILER_BUILD_CLI)
     add_executable(xxdecompile tools/xxdecompile.c)
     target_link_libraries(xxdecompile PRIVATE xxdecompiler::xxdecompiler)
+    if(WIN32)
+        # Native expression recovery is recursive. Match the CXDecompiler CLI.
+        target_link_options(xxdecompile PRIVATE $<IF:$<BOOL:${MSVC}>,/STACK:67108864,-Wl$<COMMA>--stack$<COMMA>67108864>)
+    endif()
     if(MSVC)
         target_compile_definitions(xxdecompile PRIVATE _CRT_SECURE_NO_WARNINGS)
         target_compile_options(xxdecompile PRIVATE /W4)
@@ -400,6 +419,7 @@ if(XXDECOMPILER_BUILD_TESTS)
             --build-generator "${CMAKE_GENERATOR}" --build-config "$<CONFIG>"
             --build-generator-platform "${CMAKE_GENERATOR_PLATFORM}" --build-generator-toolset "${CMAKE_GENERATOR_TOOLSET}"
             --build-noclean --build-options "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}" "-DCMAKE_AR=${CMAKE_AR}"
+            "-DXXDECOMPILER_WARNINGS_AS_ERRORS=${XXDECOMPILER_WARNINGS_AS_ERRORS}"
             --test-command app)
         function(_xxdc_test_native_requirement enabled missing)
             set(test_name xxdecompiler_requires_${missing})
@@ -466,6 +486,14 @@ if(XXDECOMPILER_BUILD_TESTS)
         add_test(NAME xxdecompiler_families COMMAND "${CMAKE_COMMAND}"
             "-DXXDECOMPILE=$<TARGET_FILE:xxdecompile>" "-DNATIVE=${XXDECOMPILER_ENABLE_X86}"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_cli_families.cmake")
+        if(XXDECOMPILER_ENABLE_X86)
+            find_package(Python3 COMPONENTS Interpreter QUIET)
+            if(Python3_Interpreter_FOUND)
+                add_test(NAME xxdecompiler_cli_stack COMMAND "${Python3_EXECUTABLE}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/cli_stack.py"
+                    $<TARGET_FILE:xxdecompile> ${CMAKE_CROSSCOMPILING_EMULATOR})
+            endif()
+        endif()
         if(XXDECOMPILER_ENABLE_DOTNET)
             add_test(NAME xxdecompiler_cli_syntax COMMAND "${CMAKE_COMMAND}"
                 "-DXXDECOMPILE=$<TARGET_FILE:xxdecompile>"

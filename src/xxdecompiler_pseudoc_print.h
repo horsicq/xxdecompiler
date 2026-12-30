@@ -21,6 +21,7 @@ typedef struct xdc_source_global_binding {
     xdc_type_id type;
     const char *name;
     bool function_scope; /* DISPLAY: declared in the function body. */
+    bool tls;
 } xdc_source_global_binding;
 /* A store at address writes field of union type (DISPLAY member selection). */
 typedef struct xdc_source_union_facet {
@@ -40,6 +41,8 @@ typedef struct xdc_source_local_object {
      * character buffer typed from a callee prototype); size = count*element. */
     uint64_t count;
     bool ended; /* An array: the address right behind it is its end where it is handed out. */
+    unsigned alignment; /* Stronger base alignment for wide fields of a synthesized array. */
+    bool initial_zero; /* Unset bits in a partial initialization are proven unobservable. */
 } xdc_source_local_object;
 typedef struct xdc_source_callee_binding {
     uint64_t address;
@@ -49,7 +52,8 @@ typedef struct xdc_source_callee_binding {
     bool indirect_result;
     bool variadic; /* Further arguments after parameter_count keep their IR types. */
     const char *convention;
-    bool esi_first; /* The first argument is passed in ESI, whatever the convention says. */
+    const char *leading_registers; /* Private x86 argument locations in declaration order. */
+    unsigned narrow_format; /* A local printf wrapper's format argument, counted from one. */
 } xdc_source_callee_binding;
 /* Validated named SSA definitions, materialized at their original node. */
 typedef struct xdc_source_value_binding {
@@ -83,8 +87,8 @@ typedef struct xdc_source_print_options {
      * preserve automatic DISPLAY storage names after memory SSA promotion. */
     const struct xdc_private_phi_slot *stack_values;
     size_t stack_value_count;
-    /* Immutable image bytes used only to display char string literals for
-     * constant char pointers; never for value propagation. */
+    /* DISPLAY image bytes. Strings can use either set. Only the second
+     * set is validated immutable storage for extended floating literals. */
     const xxdecompiler_pseudoc_readonly *image_regions[2];
     size_t image_counts[2];
     /* Optional DISPLAY operand-order key per parameter (Ghidra storage
@@ -122,9 +126,10 @@ typedef struct xdc_source_print_options {
     uint64_t register_sites[64]; /* Indirect calls of functions of this convention. */
     const char *register_site_convention;
     size_t register_site_count;
+    uint64_t thiscall_sites; /* Entries with this in ECX and all other arguments on the stack. */
     uint64_t removing_sites[64]; /* x86-32: indirect calls whose callee removes its stack arguments. */
     size_t removing_site_count;
-    bool esi_first; /* As in xdc_source_callee_binding, of the function itself. */
+    bool esi_first; /* The first argument of this function is in ESI. */
     bool terminate_labels; /* A label that ends a block gets the statement C requires. */
     bool exact_negation; /* !(a < b) stays so: b <= a differs for a NaN. */
     /* "..." ends the parameters. variadic_offset is what lies between where
@@ -135,6 +140,10 @@ typedef struct xdc_source_print_options {
     bool arguments_at_stack; /* No return address lies between SP and the stack arguments. */
     bool cplusplus;
     bool msvc_syntax;
+    const char *(*data_slot)(const void *context, uint64_t address, unsigned bits, bool *pointer);
+    const void *data_context;
+    bool data_slot_needs_access;
+    size_t returned_tls; /* Proven address of a thread-local global, index plus one. */
 } xdc_source_print_options;
 
 /* Shared source lowering, after finalize/analyze. On failure no source escapes.

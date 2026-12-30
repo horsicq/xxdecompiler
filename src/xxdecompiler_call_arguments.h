@@ -17,6 +17,7 @@ typedef struct xdc_call_arguments {
     xxdecompiler_source_parameter parameters[64][XDC_CALL_ARGUMENTS];
     size_t count; /* The function's own call_arguments first. */
 } xdc_call_arguments;
+bool xdc_bind_static_formats(xdc_ir_graph *graph, const xxdecompiler_source_function *function);
 /* Finds the calls whose arguments the function does not state yet. False: one
  * of them cannot be read, *problem says why and *address where. Unless last,
  * a format whose value is not known yet is passed over. */

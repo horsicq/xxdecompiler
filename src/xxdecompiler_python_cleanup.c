@@ -345,7 +345,6 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         marker = tail;
     claim(c, h, pc + 2);
     claim(c, suppress, tail);
-    if (marker != PY_NO_INDEX) claim(c, marker, marker + 1);
     r->handler_end = r->unwind ? r->unwind + 3 : tail;
     if (tail > r->handler_end) r->handler_end = tail;
     r->body_end = 0;
@@ -356,6 +355,11 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     {
         if (!spend(s)) return false;
         const py_exception *e = c->exceptions + i;
+        /* In 3.11 the suppression path falls through to the next statement.
+         * A NOP introducing a new protected suite is its try header. Claiming
+         * it as cleanup would force the suite onto the same line as try. */
+        if (marker != PY_NO_INDEX && e->first == marker + 1 && !e->lasti
+            && e->target < c->norm.count && ops[e->target].id == OP(PUSH_EXC_INFO)) marker = PY_NO_INDEX;
         if (e->target != h || e->depth != r->depth || e->lasti != (legacy ? 0u : 1u)) continue;
         if (e->first < r->body_first || e->end > h) return false;
         c->exception_claimed[i] = 1;
@@ -394,6 +398,7 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         if (!copy(s, c, r, begin, finish, enter, EXIT_NORMAL)) return false;
         if (begin > r->body_end) r->body_end = begin, final_cleanup_end = finish;
     }
+    if (marker != PY_NO_INDEX) claim(c, marker, marker + 1);
     /* A protected branch can reach an empty source arm after protection
      * ended. Discover that copy from the edge, never from spelling alone. */
     for (size_t i = 0; i < c->exception_count; i++)
@@ -635,7 +640,8 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
         r->after = tail;
         if (r->body_end && ops[r->body_end - 1].id == OP(NOP)) claim(c, r->body_end - 1, r->body_end);
     }
-    else if (r->body_end && ops[r->body_end - 1].id == OP(NOP) && none_at(s, c, final_cleanup_end)
+    else if (r->body_end && ops[r->body_end - 1].id == OP(NOP)
+        && !(ops[r->body_end - 1].flags & PY_GEN_SKIP) && none_at(s, c, final_cleanup_end)
         && final_cleanup_end + 1 < c->norm.count && ops[final_cleanup_end + 1].id == OP(RETURN_VALUE)
         && none_at(s, c, tail) && tail + 1 < c->norm.count && ops[tail + 1].id == OP(RETURN_VALUE))
     {
@@ -735,6 +741,12 @@ static bool with_region(py_source *s, py_code *c, uint32_t enter)
     {
         if (!spend(s)) return false;
         if (!(ops[pc].flags & PY_JUMP) || (ops[pc].flags & PY_GEN_SKIP) || c->exc_skip[pc]) continue;
+        /* The suspension pass already proved the iterator's exception
+         * target and its SEND sequence. GET_ANEXT therefore has its own
+         * handler inside the manager instead of a manager branch edge. */
+        if ((ops[pc].flags & PY_ASYNC_FOR) && ops[pc].raw.id == OP(GET_ANEXT)
+            && ops[pc].target > pc && ops[pc].target < r->body_end
+            && ops[ops[pc].target].raw.id == OP(END_ASYNC_FOR)) continue;
         bool protected = false;
         for (size_t i = 0; i < c->exception_count; i++)
         {
@@ -1495,7 +1507,9 @@ int py_cleanup_region(py_source *s, py_code *c, size_t index, uint32_t first, ui
     size_t top = r->with ? 1 : 0;
     if ((r->with && !binding) || !stack) goto refuse;
     part(&body, c);
-    body.expression_base = c->expression_base + (r->with ? 1u : 0u);
+    /* A fused 3.14 acquisition retains both __exit__ and its receiver
+     * below the suite. Include both slots in nested unwind depths. */
+    if (r->with) body.expression_base += py314_with_fused(c->norm.ops + r->first) ? 2u : 1u;
     ++body.suspension_level;
     if (r->with) stack[0] = binding;
     uint32_t begin = r->body_first;

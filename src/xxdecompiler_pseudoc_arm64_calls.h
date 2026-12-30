@@ -20,6 +20,7 @@ typedef struct xdc_a64_call_prototype {
     unsigned integer_bits[8]; /* 32 or 64 per position. */
     unsigned return_bits;     /* 0 for no observed result. */
     bool caller_result;       /* The result is (only) handed back as the caller's own. */
+    bool fallthrough_result;  /* X0 still holds the result at a fall-through return after a conditional. */
     unsigned sites;
     bool integer_pointer[8]; /* An address in the caller's frame. */
 } xdc_a64_call_prototype;

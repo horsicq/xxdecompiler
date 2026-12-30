@@ -713,7 +713,9 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
     m.n = n;
     m.half = (uint8_t *)xdc_arena_alloc(&s->arena, n * 9);
     m.group = (uint32_t *)xdc_arena_alloc(&s->arena, n * sizeof(uint32_t) * 4);
-    m.stack = (ref *)xdc_arena_alloc(&s->arena, PY_MAX_STACK * sizeof(ref));
+    /* Each run starts with an empty stack. A layout retry is a tail call. */
+    if (!s->borrow_stack) s->borrow_stack = xdc_arena_alloc(&s->arena, PY_MAX_STACK * sizeof(ref));
+    m.stack = (ref *)s->borrow_stack;
     if (!m.half || !m.group || !m.stack) return refuse(c, "3.14 borrow model allocation limit", NONE);
     memset(m.half, 0, n * 9);
     m.load = m.half + n;
@@ -757,7 +759,8 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
     size_t site_count = 0, site_cap = 64;
     if (!single_line)
     {
-        sites = (try_site *)xdc_arena_alloc(&s->arena, site_cap * sizeof(try_site));
+        if (!s->borrow_sites) s->borrow_sites = xdc_arena_alloc(&s->arena, site_cap * sizeof(try_site));
+        sites = (try_site *)s->borrow_sites;
         if (!sites || !collect_tries(s, c->first, sites, &site_count, site_cap, 0))
             return refuse(c, "3.14 borrow model try-statement limit", NONE);
     }
@@ -781,6 +784,7 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
             memset(m.cut, 0, n);
             memset(m.cut_jump, 0, n);
             star_else_cuts(&m, c->first, 0);
+            py_star_resume_cuts(c, m.cut);
             bool placed = true;
             for (size_t u = 0; u < site_count && placed; u++)
                 placed = place_cut(&m, sites + u, u == t ? k : sites[u].current);

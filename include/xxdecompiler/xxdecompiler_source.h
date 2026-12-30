@@ -18,7 +18,9 @@ extern "C" {
  * hidden X8 storage, plus x64 binary32/binary64 scalar results in XMM0 and
  * explicitly placed scalar parameters in XMM0..15. Other aggregate ABI
  * classes, ARM floating parameters and vector types remain unsupported except
- * the explicitly selected X64_SYSV register aggregate class documented below. */
+ * the explicitly selected X64_SYSV register aggregate class documented below.
+ * Inferred x64 DISPLAY signatures can additionally report M128I for complete
+ * packed integer leaf expressions. Explicit M128I placement is not supported. */
 typedef struct xxdecompiler_source_type {
     xxdecompiler_type_kind kind;
     bool is_pointer;
@@ -52,10 +54,12 @@ enum {
 };
 /* SysV x64 DISPLAY own parameters only: stack argument slot k (the eight
  * bytes at incoming SP + 8 + 8k) for an integer or pointer formal of at most
- * eight bytes. Slots follow all six integer argument registers, in order. */
+ * eight bytes. Slots follow all six integer argument registers, in order.
+ * Linux ARM64 DISPLAY: integer slots at SP + 8k after X0..X7. */
 enum {
     XXDECOMPILER_SOURCE_X64_STACK0 = 64,
-    XXDECOMPILER_SOURCE_X64_STACK15 = 79
+    XXDECOMPILER_SOURCE_X64_STACK15 = 79,
+    XXDECOMPILER_SOURCE_X86_STACK31 = 95 /* x86-32: sixteen doubles use thirty-two words. */
 };
 /* A callee prototype recovered from this caller's own SysV register setup
  * and result use. descriptor_index names the opted-in input descriptor, or is
@@ -72,7 +76,7 @@ typedef struct xxdecompiler_source_parameter {
     unsigned register_index; /* ARM: R0..R12/R14 or X0..X30. x64: RAX..R15
                               * in xxdecompiler_pseudoc_register order, excluding RSP.
                               * X64 FLOAT32/64 only: XMM0..15 use 32..47.
-                              * X64 SysV DISPLAY own stack slots: 64..79. */
+                              * X64 SysV DISPLAY own stack slots: 64..79. x86-32: 64..95. */
     xxdecompiler_source_type type;
     const char *name;
     bool unread; /* x86 callees: the body never looks at it, so a call that leaves the register undefined passes any value. */
@@ -134,9 +138,11 @@ typedef struct xxdecompiler_source_callee {
                                    * 2 logical right, 3 arithmetic right; 4 the /RTC1
                                    * stack check, which changes nothing. 15 is __dtol3,
                                    * XMM0 converted to signed EDX:EAX.
+                                   * Windows x64: 1 __umodti3, two unsigned 128-bit arguments
+                                   * by reference, result in XMM0. 2 setjmp with an implicit frame.
                                    * 32-bit ARM: 1 __aeabi_idiv(mod), 2 __aeabi_uidiv(mod),
                                    * 3 __aeabi_ldivmod, 4 __aeabi_uldivmod, 5 __aeabi_lasr,
-                                   * 6 __aeabi_llsr, 7 __aeabi_llsl. */
+                                   * 6 __aeabi_llsr, 7 __aeabi_llsl, 8 __aeabi_d2ulz. */
     uint32_t preserved_xmm;       /* X64/x86: bit n promises that the callee leaves XMMn untouched. */
     uint32_t format;              /* With variadic, a xxdecompiler_format_kind: the parameter format_parameter
                                    * (counted from 1) is a text that says which arguments follow. A call
@@ -144,6 +150,8 @@ typedef struct xxdecompiler_source_callee {
                                    * function's call_arguments state them. */
     uint32_t format_parameter;
     bool format_wide;
+    bool imported; /* A linkage stub can be in the image even when the callee is external. */
+    bool require_prepared_arguments; /* During inference, an unmodified register proves no argument. */
 } xxdecompiler_source_callee;
 typedef enum xxdecompiler_source_flow_kind {
     XXDECOMPILER_SOURCE_CALL_RETURN = 1
@@ -349,6 +357,14 @@ typedef enum xxdecompiler_source_system {
     XXDECOMPILER_SOURCE_SYSTEM_LINUX = 2,
     XXDECOMPILER_SOURCE_SYSTEM_DARWIN = 3
 } xxdecompiler_source_system;
+/* An object-file relocation or literal pool entry. object identifies the
+ * TLS object in the loader's layout, never a runtime TP value. */
+typedef struct xxdecompiler_arm_tls {
+    uint32_t literal, object;
+    const char *name;
+    unsigned bytes; /* Scalar size in bytes. Zero retains the ARM32 word default. */
+} xxdecompiler_arm_tls;
+typedef xxdecompiler_arm_tls xxdecompiler_tls_literal;
 typedef struct xxdecompiler_source_function {
     xxdecompiler_family family; /* ARM or X86. No family inference. */
     uint32_t mode;              /* Explicit ARM_32/ARM_THUMB/ARM_64 or X86_64; little endian. */
@@ -483,7 +499,10 @@ typedef struct xxdecompiler_source_function {
     /* 6502 (XXDECOMPILER_SOURCE_ABI_MOS6502_CC65): where the program's C
      * functions start. A call of one is a call; any other routine is the
      * runtime's and is followed through its instructions. global_pointer is
-     * where the runtime's zero page starts (the C stack pointer). */
+     * where the runtime's zero page starts (the C stack pointer).
+     * On Windows x86-32 a following function bounds the destinations
+     * of an unguarded switch in C display mode. On System V x64 the
+     * sorted starts identify the functions of a callback table. */
     const uint64_t *function_starts;
     size_t function_start_count;
     /* Optional, for speed only: results are the same without it. Keeps what
@@ -509,7 +528,7 @@ typedef struct xxdecompiler_source_function {
      * Signature inference sets both; -1 where the code shows it takes none. */
     bool variadic;
     int32_t variadic_area;
-    /* With msvc_c: what the C text of this function would silently leave out,
+    /* What the C text of this function would silently leave out in any mode,
      * known from the file and not from the code (a handler of exceptions).
      * Not NULL: the function is refused with this text. */
     const char *left_out;
@@ -534,6 +553,34 @@ typedef struct xxdecompiler_source_function {
     uint64_t dynamic_cast_function; /* With cplusplus_itanium: __dynamic_cast, where the file names it; the ABI says what it takes. */
     bool cplusplus_this_is_argument; /* `this` is passed like any first argument (Borland: on the stack, Watcom: in EAX). */
     bool msvc_syntax; /* Use Visual C compiler keywords for C text, including __declspec(noreturn). */
+    bool x87_extended; /* x86 compiler with 80-bit long double. */
+    bool x64_vectorcall; /* X64_WINDOWS: scalar FP positions five and six use XMM4 and XMM5. */
+    /* DISPLAY: a full-width read of this slot yields the address of the
+     * named data object. Return a borrowed name or NULL for other reads.
+     * Set *pointer if the object itself is known to store a pointer. */
+    const char *(*data_slot)(const void *context, uint64_t address, unsigned bits, bool *pointer);
+    const void *data_context;
+    /* Optional names and inferred signatures from other definitions of
+     * the same image. Only for synthesized direct callees. A signature
+     * with model NONE supplies only the name. At most 64 entries. */
+    const xxdecompiler_source_inferred_callee *local_declarations;
+    size_t local_declaration_count;
+    /* Optional TLS object bindings, at most 64. Keep the ARM32 field names
+     * for clients using local-exec literal pools. */
+    union {
+        const xxdecompiler_tls_literal *tls_literals;
+        const xxdecompiler_arm_tls *arm_tls;
+    };
+    union {
+        size_t tls_literal_count;
+        size_t arm_tls_count;
+    };
+    /* Linker-resolved words in a static ELF global offset table. Used
+     * only to bind format references into separate immutable regions. */
+    uint32_t static_got_address, static_got_size;
+    /* Object files need not distinguish imported data from code. Only
+     * request a name for a slot whose loaded address is dereferenced. */
+    bool data_slot_needs_access;
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

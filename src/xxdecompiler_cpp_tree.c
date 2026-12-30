@@ -331,7 +331,7 @@ static const cpp_type *read_base(reader *r)
     if (c) *c = *t, c->is_const = is_const, c->is_volatile = is_volatile;
     return c;
 }
-static bool convention_word(const char *word) { return !strcmp(word, "__fastcall") || !strcmp(word, "__stdcall") || !strcmp(word, "__cdecl") || !strcmp(word, "__vectorcall"); }
+static bool convention_word(const char *word) { return !strcmp(word, "__fastcall") || !strcmp(word, "__thiscall") || !strcmp(word, "__stdcall") || !strcmp(word, "__cdecl") || !strcmp(word, "__vectorcall"); }
 static const cpp_type *read_declarator(reader *r, const cpp_type *t, const char **name, cpp_type **inner);
 /* "(uint32_t, void *)", behind the opening parenthesis. */
 static bool read_parameters(reader *r, cpp_type *function, const char ***names)
@@ -490,7 +490,7 @@ static const struct known {
     const char *name, *result;
 } known[] = {
     {"FLOAT4_BITS", "float"}, {"FLOAT8_BITS", "double"}, {"FLOAT4_RAW_BITS", "uint32_t"}, {"FLOAT8_RAW_BITS", "uint64_t"}, {"UINT64_C", "uint64_t"}, {"INT64_C", "int64_t"},
-    {"FLOAT8_COMPARE", "uint8_t"}, {"FLOAT4_COMPARE", "uint8_t"},
+    {"FLOAT10_COMPARE", "uint8_t"}, {"FLOAT8_COMPARE", "uint8_t"}, {"FLOAT4_COMPARE", "uint8_t"},
     {"__builtin_unreachable", "void"}, {"__builtin_trap", "void"}, {"__debugbreak", "void"}, {"va_start", "void"}, {"va_end", "void"}, {"fma", "double"}, {"fmaf", "float"},
     {"sqrt", "double"}, {"sqrtf", "float"}, {"fabs", "double"}, {"fabsf", "float"}, {"floor", "double"}, {"ceil", "double"}, {"trunc", "double"}, {"rint", "double"}, {"nearbyint", "double"},
     {"floorf", "float"}, {"ceilf", "float"}, {"truncf", "float"}, {"rintf", "float"}, {"nearbyintf", "float"}, {"fmin", "double"}, {"fmax", "double"}, {"memcpy", NULL}, {"memset", NULL}, {"memmove", NULL},

@@ -47,7 +47,11 @@ typedef struct xdc_stack_contract {
      * after (its saved registers); redzone_bytes may then be up to 512. Every
      * such byte must lie in the frame that each call finds allocated. */
     bool redzone_calls;
+    /* Incoming SP holds a return PC on x86. Diagnose unmodeled reads. */
+    bool return_address;
+    xdc_ir_id dynamic_sp, dynamic_base; /* One allocation and its fixed-frame anchor, zero if absent. */
 } xdc_stack_contract;
+bool xdc_stack_alloca(xdc_ir_graph *graph, xdc_stack_contract *contract);
 typedef struct xdc_stack_access {
     bool allocated;
     uint64_t offset; /* Modular byte offset from incoming STACK_ADDRESS. */
@@ -55,6 +59,7 @@ typedef struct xdc_stack_access {
     uint64_t active_bytes; /* Actual SP allocation, excluding the red zone. */
     bool indexed;          /* Not allocated: dynamic access within object_offset/object_size. */
     uint64_t object_offset, object_size;
+    bool addressed_scalar; /* A full-width local slot that may be chosen by an indirect access. */
 } xdc_stack_access;
 typedef struct xdc_stack_proof {
     const xdc_ir_graph *graph; /* Borrowed immutable finalized/analyzed graph. */

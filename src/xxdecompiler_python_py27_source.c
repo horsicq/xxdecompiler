@@ -1542,7 +1542,7 @@ bool py27_source_module(const void *context, const xxdecompiler_unit_options *op
 {
     p27_source s = {0}; bool ok = false;
     s.context = context; s.file = xdc_python_reader(context); s.result = result; s.count = result->code_object_count; s.options = options;
-    s.work = options && options->max_instructions ? options->max_instructions : 8u * 1024u * 1024u; s.print_work = s.work; s.epoch = 1;
+    s.work = py_module_work(options, s.count); s.print_work = s.work; s.epoch = 1;
     xdc_arena_init(&s.arena, 128u * 1024u * 1024u);
     s.codes = (p27_code *)xdc_arena_alloc(&s.arena, s.count * sizeof(*s.codes));
     if (!s.codes || !s.count || s.count > 65536) goto done;

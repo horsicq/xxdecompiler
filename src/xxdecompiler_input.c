@@ -555,6 +555,7 @@ static void xdi_dex_destroy(xdi_dex_program *program)
 /* Public views and resolver results borrow program-owned storage. Resolver
  * calls never allocate and never retain a temporary reader or stack pointer. */
 typedef struct xdi_view {
+    const xxdecompiler_program *program;
     xxdecompiler_method method;
     xxdecompiler_symbol symbol;
 } xdi_view;
@@ -633,6 +634,10 @@ static const char *xdi_argument_name(xxdecompiler_program *program, size_t index
     (void)snprintf(name, sizeof(name), "arg%zu", index);
     return xdi_copy(program, name, strlen(name));
 }
+
+#if XXDECOMPILER_ENABLE_SCRIPTS || XXDECOMPILER_ENABLE_MACHINES
+#include "xxdecompiler_module_input.inc"
+#endif
 
 #if XXDECOMPILER_ENABLE_DEX
 static xxdecompiler_type xdi_java_type(xxdecompiler_program *program, const char *descriptor)
@@ -865,7 +870,51 @@ static bool xdi_dex_method_annotations(const xdi_dex_file *file, xdi_dex_symbols
     }
     return true;
 }
-static bool xdi_build_dex_views(xxdecompiler_program *program)
+/* dex_code has already checked every try extent and handler-list offset.
+ * Flatten shared, ordered lists into the same byte-addressed representation
+ * as a class file. A DEX type index of zero is a valid typed catch. */
+static bool xdi_dex_handlers(xxdecompiler_program *program, const xdi_dex_file *file, const xdi_dex_method *native, xxdecompiler_method *m)
+{
+    size_t tries = xdi_dex_u16(file->data + native->code_offset + 6);
+    size_t offset = (size_t)(m->code - file->data) + m->code_size + (m->code_size & 2);
+    size_t base = offset + tries * 8, total = 0;
+    xxdecompiler_exception_handler *handlers = NULL;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        size_t used = 0;
+        for (size_t i = 0; i < tries; ++i) {
+            const uint8_t *item = file->data + offset + i * 8;
+            size_t cursor = base + xdi_dex_u16(item + 6);
+            int32_t count;
+            if (!dex_sleb(file, &cursor, &count) || count == INT32_MIN) return false;
+            uint32_t typed = (uint32_t)(count < 0 ? -count : count);
+            size_t n = typed + (count <= 0);
+            if (n > UINT16_MAX - used) {
+                program->status = XXDECOMPILER_LIMIT_REACHED;
+                return false;
+            }
+            if (!pass) {
+                used += n;
+                continue;
+            }
+            for (size_t j = 0; j < n; ++j) {
+                uint32_t type = UINT32_MAX, address;
+                if ((j < typed && !dex_uleb(file, &cursor, &type)) || !dex_uleb(file, &cursor, &address)) return false;
+                handlers[used++] = (xxdecompiler_exception_handler){0, xdi_dex_u32(item) * 2, xdi_dex_u16(item + 4) * 2u, address * 2, 0, type};
+            }
+        }
+        if (!pass) {
+            total = used;
+            handlers = xdi_allocate(program, total, sizeof(*handlers));
+            if (!handlers) return false;
+        }
+    }
+    m->flags |= XXDECOMPILER_METHOD_EXCEPTION_HANDLERS;
+    m->exception_handlers = handlers;
+    m->exception_handler_count = total;
+    return true;
+}
+
+static bool xdi_build_dex_views(xxdecompiler_program *program, bool standalone)
 {
     size_t file_index;
     program->count = program->dex->method_count;
@@ -897,6 +946,17 @@ static bool xdi_build_dex_views(xxdecompiler_program *program)
         for (i = 0; i < file->header.type_ids_size && program->status == XXDECOMPILER_OK; ++i) {
             symbols->types[i].type = xdi_java_type(program, file->types[i]);
             symbols->types[i].name = symbols->types[i].type.name;
+        }
+        /* Remember the direct parent while the class table is available.
+         * Method references alone do not prove a valid super(...) target. */
+        for (i = 0; i < file->header.class_defs_size && program->status == XXDECOMPILER_OK; ++i) {
+            xx_dex_class_def def;
+            if (!xx_dex_read_class_def(&reader, i, &def) || def.class_idx >= file->header.type_ids_size ||
+                (def.superclass_idx != UINT32_MAX && def.superclass_idx >= file->header.type_ids_size)) {
+                program->status = XXDECOMPILER_INVALID_IMAGE;
+                break;
+            }
+            if (def.superclass_idx != UINT32_MAX) symbols->types[def.class_idx].owner = symbols->types[def.superclass_idx].type.name;
         }
         for (i = 0; i < file->header.string_ids_size && program->status == XXDECOMPILER_OK; ++i) {
             symbols->strings[i].text = xdi_decode_mutf8(program, file->strings[i], &symbols->strings[i].text_size);
@@ -949,6 +1009,7 @@ static bool xdi_build_dex_views(xxdecompiler_program *program)
                 words += types[j].kind == XXDECOMPILER_TYPE_I8 || types[j].kind == XXDECOMPILER_TYPE_F8 ? 2u : 1u;
             }
             view->method.code = native->code;
+            if (standalone && native->code) view->method.address = (uint64_t)(native->code - file->data);
             view->method.code_size = (size_t)native->info.code_units * 2;
             view->method.registers_size = native->info.registers_size;
             view->method.ins_size = native->info.ins_size;
@@ -956,9 +1017,18 @@ static bool xdi_build_dex_views(xxdecompiler_program *program)
             if (native->info.access_flags & 0x400) view->method.flags |= XXDECOMPILER_METHOD_ABSTRACT;
             if (native->info.access_flags & 0x100) view->method.flags |= XXDECOMPILER_METHOD_NATIVE;
             if (native->info.access_flags & 8) view->method.flags |= XXDECOMPILER_METHOD_STATIC;
-            if (!strcmp(native->info.name, "<init>")) view->method.flags |= XXDECOMPILER_METHOD_CONSTRUCTOR;
-            if (native->info.has_exception_handlers) view->method.flags |= XXDECOMPILER_METHOD_EXCEPTION_HANDLERS;
-            if (!native->code || native->info.has_exception_handlers || !strcmp(native->info.name, "<clinit>")) view->method.flags |= XXDECOMPILER_METHOD_UNSUPPORTED;
+            if (!strcmp(native->info.name, "<init>") || !strcmp(native->info.name, "<clinit>")) {
+                unsigned flags = native->info.access_flags;
+                unsigned access = flags & 1 ? 6 : flags & 2 ? 1 : flags & 4 ? 4 : 3;
+                view->method.flags |= XXDECOMPILER_METHOD_CONSTRUCTOR | (access << XXDECOMPILER_METHOD_ACCESS_SHIFT);
+            } else if (native->info.access_flags & 2) view->method.flags |= 1u << XXDECOMPILER_METHOD_ACCESS_SHIFT;
+            view->method.java_superclass = symbols->types[id.class_idx].owner;
+            if (native->info.access_flags & (0x20u | 0x20000u)) view->method.flags |= XXDECOMPILER_METHOD_SYNCHRONIZED;
+            if (native->info.has_exception_handlers && !xdi_dex_handlers(program, file, native, &view->method)) {
+                if (program->status == XXDECOMPILER_OK) program->status = XXDECOMPILER_INVALID_IMAGE;
+                break;
+            }
+            if (!native->code) view->method.flags |= XXDECOMPILER_METHOD_UNSUPPORTED;
             if (native->code && native->info.ins_size != words) {
                 program->status = XXDECOMPILER_INVALID_IMAGE;
                 break;
@@ -1425,7 +1495,7 @@ static int dn_parse_type(dn_signature_reader *reader, xdi_net_type *type, unsign
         name = dn_resolve_type_name(loader, token, depth + 1);
         if (!name) return 0;
         type->token = token;
-        type->supported = kind == 0x12;
+        /* Class and value type references share a TypeDefOrRef operand. */
         type->name = dn_copy(loader, name, strlen(name));
     } else if (kind == 0x0f || kind == 0x10 || kind == 0x1d || kind == 0x45 || kind == 0x1f || kind == 0x20) {
         const char *suffix = kind == 0x0f ? "*" : kind == 0x10 ? "&" : kind == 0x1d ? "[]" : "";
@@ -1439,7 +1509,7 @@ static int dn_parse_type(dn_signature_reader *reader, xdi_net_type *type, unsign
          * modifiers. Keep the original kind for source support checks. */
         if (kind == 0x1f || kind == 0x20) type->unmodified_element_type = child.unmodified_element_type;
         if (kind == 0x1f && child.element_type == 1) type->required_modifier = token;
-        type->supported = kind == 0x1d && child.supported && child.element_type != 1;
+        type->supported = (kind == 0x1d || kind == 0x10) && child.supported && child.element_type != 1 && child.element_type != 0x10;
         type->name = dn_join(loader, child.name, suffix, "");
         dn_type_free(&child);
     } else if (kind == 0x13 || kind == 0x1e) {
@@ -1447,7 +1517,6 @@ static int dn_parse_type(dn_signature_reader *reader, xdi_net_type *type, unsign
         if (!dn_sig_uint(reader, &value)) return 0;
         snprintf(name, sizeof(name), kind == 0x13 ? "!%u" : "!!%u", value);
         type->name = dn_copy(loader, name, strlen(name));
-        type->supported = 0;
     } else if (kind == 0x14) {
         uint32_t rank, count, i;
         char shape[35];
@@ -1489,6 +1558,7 @@ static int dn_parse_type(dn_signature_reader *reader, xdi_net_type *type, unsign
                 free(rendered);
                 return 0;
             }
+            if (!child.supported || child.element_type == 0x10) type->supported = 0;
             next = dn_join(loader, rendered, i ? "," : "", child.name);
             free(rendered);
             dn_type_free(&child);
@@ -1498,7 +1568,6 @@ static int dn_parse_type(dn_signature_reader *reader, xdi_net_type *type, unsign
         type->name = dn_join(loader, rendered, ">", "");
         free(rendered);
         type->token = token;
-        type->supported = 0;
     } else if (kind == 0x1b) {
         xdi_net_signature signature;
         memset(&signature, 0, sizeof(signature));
@@ -1529,10 +1598,11 @@ static int dn_parse_signature(dn_signature_reader *reader, xdi_net_signature *si
     signature->explicit_this = (flags & 0x40) != 0;
     signature->generic = (flags & 0x10) != 0;
     signature->vararg = (flags & 0x0f) == 5;
-    signature->supported = !(flags & 0x5f);
+    signature->supported = !(flags & 0x4f);
     if (signature->generic && (!dn_sig_uint(reader, &generic_count) || !generic_count || generic_count > DN_ARGUMENT_LIMIT))
         return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
     if (!dn_sig_uint(reader, &count) || count > DN_ARGUMENT_LIMIT) return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
+    signature->generic_count = generic_count;
     signature->parameter_count = count;
     if (count) {
         signature->parameters = (xdi_net_type *)calloc(count, sizeof(*signature->parameters));
@@ -1600,6 +1670,7 @@ static const char *dn_resolve_type_name(dn_loader *loader, uint32_t token, unsig
             dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
             return NULL;
         }
+        if (signature_type.element_type == 0x15) type->generic_definition = signature_type.token;
         type->name = signature_type.name;
         signature_type.name = NULL;
         dn_type_free(&signature_type);
@@ -1687,7 +1758,8 @@ static int dn_load_types(dn_loader *loader)
             if (!name) return 0;
             type->is_framework_reference =
                 !strcmp(name, "System.Runtime") || !strcmp(name, "mscorlib") || !strcmp(name, "System.Private.CoreLib") || !strcmp(name, "netstandard");
-            if (!strcmp(name, "System.Xml") || !strcmp(name, "System.Xml.ReaderWriter")) {
+            bool xml = !strcmp(name, "System.Xml") || !strcmp(name, "System.Xml.ReaderWriter");
+            if (xml || type->is_framework_reference || !strcmp(name, "System.Collections")) {
                 static const uint8_t legacy_key[] = {0xb7, 0x7a, 0x5c, 0x56, 0x19, 0x34, 0xe0, 0x89};
                 static const uint8_t modern_key[] = {0xb0, 0x3f, 0x5f, 0x7f, 0x11, 0xd5, 0x0a, 0x3a};
                 const uint8_t *key;
@@ -1699,13 +1771,16 @@ static int dn_load_types(dn_loader *loader)
                     return 0;
                 }
                 /* External MemberRefs have no Property/MethodSemantics rows.
-                 * This one verified framework contract is identified by the
-                 * neutral strong-name AssemblyRef and exact accessor below.
-                 * Full public keys, retargetable/content-type flags, unsigned
-                 * references and same-name user assemblies remain ordinary
-                 * calls; an eight-byte public key is not a token. */
-                type->has_xml_reader_contract =
-                    !xdi_net_u32(assembly + 8) && !*culture && key_size == 8 && !memcmp(key, !strcmp(name, "System.Xml") ? legacy_key : modern_key, 8);
+                 * Match the neutral framework AssemblyRef and the exact
+                 * owner, accessor signature and generic arity below. */
+                static const uint8_t standard_key[] = {0xcc, 0x7b, 0x13, 0xff, 0xcd, 0x2d, 0xdd, 0x51};
+                static const uint8_t core_key[] = {0x7c, 0xec, 0x85, 0xd7, 0xbe, 0xa7, 0x79, 0x8e};
+                const uint8_t *expected = !strcmp(name, "System.Xml") || !strcmp(name, "mscorlib") ? legacy_key :
+                                          !strcmp(name, "netstandard") ? standard_key :
+                                          !strcmp(name, "System.Private.CoreLib") ? core_key : modern_key;
+                bool known = !xdi_net_u32(assembly + 8) && !*culture && key_size == 8 && !memcmp(key, expected, 8);
+                type->has_xml_reader_contract = xml && known;
+                type->is_collections_reference = !xml && known;
                 free(culture);
             }
             free(name);
@@ -1720,14 +1795,6 @@ static int dn_load_types(dn_loader *loader)
         outer = dn_index(&row, cli->pIndexSize[2]);
         if (!nested || !outer || nested == outer || program->types[nested - 1].resolution_scope) return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
         program->types[nested - 1].resolution_scope = DN_TOKEN(2, outer);
-    }
-    for (rid = 1; rid <= cli->pRows[42]; ++rid) {
-        const uint8_t *row = dn_row(loader, 42, rid);
-        uint32_t owner;
-        if (!row) return 0;
-        row += 4;
-        if (!dn_coded_token(loader, 12, dn_index(&row, (int)dn_coded_width(cli, 12)), &owner) || !owner) return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
-        if ((owner >> 24) == 2) program->types[(owner & 0xffffff) - 1].is_generic = 1;
     }
     for (rid = 1; rid <= cli->pRows[25]; ++rid) {
         const uint8_t *row = dn_row(loader, 25, rid);
@@ -1951,7 +2018,6 @@ static int dn_load_body(dn_loader *loader, xdi_net_method *method)
     method->info.has_exception_handlers = body.has_exception_handlers;
     method->info.is_executable = method->signature.supported && !(method->info.flags & (0x400u | 0x2000u));
     if (!dn_load_local_signature(loader, method, body.local_signature_token) || !dn_load_exception_handlers(loader, method, &body)) return 0;
-    if ((method->owner_token >> 24) == 2 && loader->program->types[(method->owner_token & 0xffffff) - 1].is_generic) method->info.is_executable = 0;
     return 1;
 }
 
@@ -2057,6 +2123,36 @@ static int dn_load_methods(dn_loader *loader)
         ++count;
     }
     program->method_count = count;
+    return 1;
+}
+
+/* GenericParam rows are sorted by TypeOrMethodDef and then Number. Keep
+ * the selector in CLI notation and resolve !n and !!n in the source view. */
+static int dn_load_generics(dn_loader *loader)
+{
+    xdi_net_program *program = loader->program;
+    const xx_dotnet_inspect_cli *cli = loader->cli;
+    if (!cli->pRows[42]) return 1;
+    program->generic_names = (char **)calloc(cli->pRows[42], sizeof(char *));
+    if (!program->generic_names) return dn_fail(loader, XXDECOMPILER_OUT_OF_MEMORY);
+    for (uint32_t rid = 1; rid <= cli->pRows[42]; ++rid) {
+        const uint8_t *row = dn_row(loader, 42, rid);
+        uint32_t owner, number;
+        if (!row) return 0;
+        number = xdi_net_u16(row);
+        row += 4;
+        if (!dn_coded_token(loader, 12, dn_index(&row, (int)dn_coded_width(cli, 12)), &owner) || !owner)
+            return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
+        xdi_net_generics *g = (owner >> 24) == 2 ? &program->types[(owner & 0xffffff) - 1].generics
+                                                : &program->methods[(owner & 0xffffff) - 1].generics;
+        if (!g->count) g->names = program->generic_names + rid - 1;
+        if (g->count != number || number >= DN_ARGUMENT_LIMIT || g->names + number != program->generic_names + rid - 1)
+            return dn_fail(loader, XXDECOMPILER_INVALID_IMAGE);
+        g->names[number] = dn_heap_string(loader, dn_index(&row, cli->nStringIndexSize));
+        if (!g->names[number]) return 0;
+        ++g->count;
+        ++program->generic_count;
+    }
     return 1;
 }
 
@@ -2583,6 +2679,8 @@ static void xdi_net_destroy(xdi_net_program *program)
             dn_signature_free(&program->properties[i].signature);
         }
     free(program->methods);
+    for (i = 0; i < program->generic_count; ++i) free(program->generic_names[i]);
+    free(program->generic_names);
     free(program->memberref_map);
     free(program->types);
     free(program->fields);
@@ -2633,7 +2731,7 @@ static xdi_net_program *xdi_net_create(const void *data, size_t size, xxdecompil
         goto done;
     }
     if (!dn_validate_image(&loader) || !dn_validate_tables(&loader) || !dn_load_types(&loader) || !dn_member_owners(&loader, 4, 3, &loader.field_owners) ||
-        !dn_member_owners(&loader, 6, 5, &loader.method_owners) || !dn_load_fields(&loader) || !dn_load_methods(&loader) || !dn_load_parameter_names(&loader) ||
+        !dn_member_owners(&loader, 6, 5, &loader.method_owners) || !dn_load_fields(&loader) || !dn_load_methods(&loader) || !dn_load_generics(&loader) || !dn_load_parameter_names(&loader) ||
         !dn_load_parameter_constants(&loader) || !dn_load_default_members(&loader) || !dn_load_properties(&loader) || !dn_load_user_strings(&loader)) {
         if (loader.status == XXDECOMPILER_OK) loader.status = XXDECOMPILER_INVALID_IMAGE;
         goto done;
@@ -2714,7 +2812,7 @@ static const char *xdi_net_user_string(const xdi_net_program *program, uint32_t 
 #endif
 
 #if XXDECOMPILER_ENABLE_DOTNET
-static xxdecompiler_type xdi_csharp_named(xxdecompiler_program *program, const char *canonical)
+static xxdecompiler_type xdi_csharp_named(xxdecompiler_program *program, const char *canonical, bool generic)
 {
     static const struct {
         const char *canonical, *source;
@@ -2744,7 +2842,7 @@ static xxdecompiler_type xdi_csharp_named(xxdecompiler_program *program, const c
         char *element_name = xdi_copy(program, canonical, length - 2);
         xxdecompiler_type element;
         if (!element_name) return result;
-        element = xdi_csharp_named(program, element_name);
+        element = xdi_csharp_named(program, element_name, generic);
         if (!element.name) return result;
         name = (char *)xdi_allocate(program, strlen(element.name) + 3, 1);
         if (!name) return result;
@@ -2758,24 +2856,115 @@ static xxdecompiler_type xdi_csharp_named(xxdecompiler_program *program, const c
     for (i = 0; i < length; ++i)
         if (name[i] == '+') name[i] = '.';
     result.name = name;
-    if (strpbrk(canonical, "`!&*<[") || !strcmp(canonical, "methodptr") || !strcmp(canonical, "System.TypedReference") || !strcmp(canonical, "System.IntPtr") ||
+    if (strpbrk(canonical, generic ? "`!&*" : "`!&*<[") || !strcmp(canonical, "methodptr") || !strcmp(canonical, "System.TypedReference") || !strcmp(canonical, "System.IntPtr") ||
         !strcmp(canonical, "System.UIntPtr"))
         result.kind = XXDECOMPILER_TYPE_UNSUPPORTED;
     return result;
 }
 
-static xxdecompiler_type xdi_csharp_type(xxdecompiler_program *program, const xdi_net_type *native)
+static bool xdi_generic_number(const char **at, unsigned *n)
 {
-    xxdecompiler_type type = xdi_csharp_named(program, native->name);
-    size_t index = dn_type_index(program->net, native->token);
-    if (!native->supported) type.kind = XXDECOMPILER_TYPE_UNSUPPORTED;
-    if (index != SIZE_MAX && program->net_types[index].type.kind == XXDECOMPILER_TYPE_UNSUPPORTED) type.kind = XXDECOMPILER_TYPE_UNSUPPORTED;
+    const char *p = *at;
+    *n = 0;
+    while (*p >= '0' && *p <= '9') {
+        *n = 10 * *n + (unsigned)(*p++ - '0');
+        if (*n > DN_ARGUMENT_LIMIT) return false;
+    }
+    if (p == *at) return false;
+    *at = p;
+    return true;
+}
+
+/* CLI metadata stores arity in the type name and arguments in the
+ * signature. Preserve nested argument boundaries while replacing only
+ * placeholders in this declaration's lexical scope. */
+static xxdecompiler_type xdi_csharp_render(xxdecompiler_program *program, const char *name, const xdi_net_class *owner,
+                                          const xdi_net_method *method)
+{
+    xxdecompiler_type result = {XXDECOMPILER_TYPE_UNSUPPORTED, name};
+    const char *p = name;
+    unsigned depth = 0, remaining[DN_DEPTH_LIMIT];
+    xdc_buffer out;
+    if (!name || !strpbrk(name, "!`")) return xdi_csharp_named(program, name, false);
+    xdc_buffer_init(&out, DN_SIGNATURE_LIMIT);
+    while (*p && !out.status) {
+        char ch = *p++;
+        unsigned number;
+        if (ch == '!') {
+            const bool local = *p == '!';
+            if (local) ++p;
+            const xdi_net_generics *g = local ? (method ? &method->generics : NULL) : (owner ? &owner->generics : NULL);
+            if (!g || !xdi_generic_number(&p, &number) || number >= g->count || !*g->names[number]) goto done;
+            xdc_append(&out, g->names[number]);
+        } else if (ch == '`') {
+            if (!xdi_generic_number(&p, &number) || !number || depth >= DN_DEPTH_LIMIT) goto done;
+            xdc_append(&out, "<");
+            if (*p == '<') {
+                remaining[depth++] = number;
+                ++p;
+            } else {
+                if (*p || !owner || number != owner->generics.count) goto done;
+                for (unsigned j = 0; j < number; ++j) xdc_printf(&out, "%s%s", j ? "," : "", owner->generics.names[j]);
+                xdc_append(&out, ">");
+            }
+        } else {
+            if (ch == '<') goto done;
+            if (ch == ',' && (!depth || remaining[depth - 1]-- <= 1)) goto done;
+            if (ch == '>' && (!depth || remaining[--depth] != 1)) goto done;
+            xdc_append_n(&out, &ch, 1);
+        }
+    }
+    if (!depth && !out.status && out.data) result = xdi_csharp_named(program, out.data, true);
+done:
+    xdc_buffer_free(&out);
+    return result;
+}
+
+static xxdecompiler_type xdi_csharp_type(xxdecompiler_program *program, const xdi_net_type *native, uint32_t owner_token,
+                                        const xdi_net_method *method, bool parameter)
+{
+    size_t index = dn_type_index(program->net, native->token), scope = dn_type_index(program->net, owner_token);
+    const xdi_net_class *owner = scope == SIZE_MAX ? NULL : program->net->types + scope;
+    const char *name = native->name;
+    bool indirect = native->element_type == 0x10;
+    if (indirect && parameter && name && *name) name = xdi_copy(program, name, strlen(name) - 1);
+    xxdecompiler_type type = xdi_csharp_render(program, name, owner, method);
+    if (!native->supported || (indirect && !parameter)) type.kind = XXDECOMPILER_TYPE_UNSUPPORTED;
+    if (index != SIZE_MAX && type.kind != XXDECOMPILER_TYPE_UNSUPPORTED) {
+        xxdecompiler_type_kind kind = program->net_types[index].type.kind;
+        uint8_t element = indirect ? native->array_element_type : native->element_type;
+        if (element == 0x11 && (kind == XXDECOMPILER_TYPE_ENUM_I4 || kind == XXDECOMPILER_TYPE_ENUM_I8)) type.kind = kind;
+        else if (element != 0x15 && element != 0x1d && kind == XXDECOMPILER_TYPE_UNSUPPORTED) type.kind = kind;
+    }
     return type;
 }
 
+static bool xdi_net_base_member(const xdi_net_program *net, const xdi_net_method *caller, const xdi_net_method *target)
+{
+    size_t owner = dn_type_index(net, caller->owner_token), depth = 0;
+    if (!caller->signature.has_this || !target->signature.has_this || !target->owner_token ||
+        (target->info.is_defined && ((target->info.flags & 7) == 1 || (target->info.flags & 0x400)))) return false;
+    while (owner < net->type_def_count && depth++ < DN_DEPTH_LIMIT) {
+        uint32_t parent = net->types[owner].extends_token, position;
+        const xdi_net_class *intermediate;
+        if (parent == target->owner_token) return true;
+        owner = dn_type_index(net, parent);
+        if (owner >= net->type_def_count) break;
+        intermediate = &net->types[owner];
+        /* base.M must not bind to a different member on the way to an
+           ancestor. Decline uncertain dispatch or reordered MethodPtr rows. */
+        if (intermediate->has_method_impl) return false;
+        for (position = intermediate->method_begin; position < intermediate->method_end; ++position) {
+            const xdi_net_method *method = &net->methods[position - 1];
+            if (method->owner_token != parent || !strcmp(method->info.name, target->info.name)) return false;
+        }
+    }
+    return false;
+}
 static bool xdi_resolve_net(void *opaque, xxdecompiler_symbol_kind kind, uint32_t token, xxdecompiler_symbol *symbol)
 {
-    const xxdecompiler_program *program = (const xxdecompiler_program *)opaque;
+    const xdi_view *caller = (const xdi_view *)opaque;
+    const xxdecompiler_program *program = caller ? caller->program : NULL;
     uint32_t rid = token & 0xffffff;
     size_t index;
     if (symbol) memset(symbol, 0, sizeof(*symbol));
@@ -2790,6 +2979,8 @@ static bool xdi_resolve_net(void *opaque, xxdecompiler_symbol_kind kind, uint32_
             index = xdi_net_resolve_token(program->net, token);
             if (index == SIZE_MAX || index >= program->count) return false;
             *symbol = program->views[index].symbol;
+            if (xdi_net_base_member(program->net, &program->net->methods[caller - program->views], &program->net->methods[index]))
+                symbol->flags |= XXDECOMPILER_SYMBOL_BASE_MEMBER;
             return true;
         case XXDECOMPILER_SYMBOL_FIELD:
             if ((token >> 24) == 4 && rid <= program->net->field_count) {
@@ -2816,9 +3007,64 @@ static const char *xdi_net_owner(xxdecompiler_program *program, uint32_t token)
     return index != SIZE_MAX ? program->net_types[index].type.name : "<external-module>";
 }
 
+/* NewSlot alone does not mean C# new. Only name a hidden member when
+ * an accessible declaration with the same signature is visible locally.
+ * Bound this optional lookup across the entire image. */
+static bool xdi_net_hides_method(const xdi_net_program *net, size_t owner, const xdi_net_method *method, size_t *work)
+{
+    size_t cost = strlen(method->info.selector) + 1;
+    for (unsigned depth = 0; owner < net->type_def_count && depth < DN_DEPTH_LIMIT; ++depth) {
+        uint32_t parent = net->types[owner].extends_token;
+        owner = dn_type_index(net, parent);
+        if (owner >= net->type_def_count) break;
+        const xdi_net_class *base = net->types + owner;
+        for (uint32_t pos = base->method_begin; pos < base->method_end; ++pos) {
+            if (*work < cost || !pos || pos > net->method_def_count) return false;
+            *work -= cost;
+            const xdi_net_method *other = net->methods + pos - 1;
+            if (other->owner_token == parent && (other->info.flags & 7) > 1 && other->signature.supported
+                && !strcmp(other->info.name, method->info.name) && !strcmp(other->info.signature, method->info.signature))
+                return true;
+        }
+    }
+    return false;
+}
+
+/* A MemberRef on a TypeSpec uses the owner's actual arguments, even
+ * when its own signature still says !0. Split at the outer level only. */
+static bool xdi_csharp_arguments(xxdecompiler_program *program, xdi_net_generics *g, const char *name)
+{
+    const char *first = strchr(name, '<');
+    if (!first) return true;
+    ++first;
+    size_t count = 1;
+    unsigned depth = 0;
+    for (const char *p = first; *p; ++p) {
+        if (*p == '<') ++depth;
+        else if (*p == '>' && !depth) break;
+        else if (*p == '>') --depth;
+        else if (*p == ',' && !depth) ++count;
+    }
+    if (count > DN_ARGUMENT_LIMIT) return true;
+    g->names = (char **)xdi_allocate(program, count, sizeof(char *));
+    if (!g->names) return false;
+    depth = 0;
+    for (const char *p = first; *p; ++p) {
+        if ((*p == ',' || *p == '>') && !depth) {
+            g->names[g->count] = xdi_copy(program, first, (size_t)(p - first));
+            if (!g->names[g->count++]) return false;
+            if (*p == '>') break;
+            first = p + 1;
+        } else if (*p == '<') ++depth;
+        else if (*p == '>') --depth;
+    }
+    return true;
+}
+
 static bool xdi_build_net_views(xxdecompiler_program *program)
 {
     xdi_net_program *native = program->net;
+    size_t hiding_work = DN_WORK_LIMIT;
     size_t i, j;
     program->count = native->method_count;
     program->views = (xdi_view *)xdi_allocate(program, program->count, sizeof(*program->views));
@@ -2828,9 +3074,23 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
     if (program->status != XXDECOMPILER_OK) return false;
     for (i = 0; i < native->type_count; ++i) {
         const char *parent = xdi_net_type_name(native, native->types[i].extends_token);
-        program->net_types[i].type = xdi_csharp_named(program, native->types[i].name);
-        if (native->types[i].is_generic || (parent && (!strcmp(parent, "System.ValueType") || !strcmp(parent, "System.Enum"))))
+        xdi_net_class *owner = native->types + i;
+        size_t base = dn_type_index(native, owner->generic_definition);
+        program->net_types[i].type = xdi_csharp_render(program, owner->name, base == SIZE_MAX ? owner : native->types + base, NULL);
+        if (program->status != XXDECOMPILER_OK) return false;
+        if (base != SIZE_MAX && program->net_types[i].type.kind == XXDECOMPILER_TYPE_OBJECT &&
+            !xdi_csharp_arguments(program, &owner->generics, program->net_types[i].type.name)) return false;
+        if (parent && !strcmp(parent, "System.Enum")) {
+            /* The enum storage field determines the evaluation stack width. */
             program->net_types[i].type.kind = XXDECOMPILER_TYPE_UNSUPPORTED;
+            for (uint32_t pos = owner->field_begin; pos < owner->field_end && pos && pos <= native->field_count; ++pos) {
+                const xdi_net_field *field = native->fields + pos - 1;
+                if (field->owner_token != owner->token || (field->flags & 0x10) || strcmp(field->name, "value__")) continue;
+                if (field->type.element_type >= 4 && field->type.element_type <= 0x0b)
+                    program->net_types[i].type.kind = field->type.element_type < 0x0a ? XXDECOMPILER_TYPE_ENUM_I4 : XXDECOMPILER_TYPE_ENUM_I8;
+                break;
+            }
+        }
         program->net_types[i].name = program->net_types[i].type.name;
     }
     for (i = 0; i < native->field_count + native->memberref_count && program->status == XXDECOMPILER_OK; ++i) {
@@ -2840,7 +3100,7 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
         if (!field->name) continue;
         symbol->owner = xdi_net_owner(program, field->owner_token);
         symbol->name = field->name;
-        symbol->type = xdi_csharp_type(program, &field->type);
+        symbol->type = xdi_csharp_type(program, &field->type, field->owner_token, NULL, false);
         symbol->flags = (field->flags & 0x10) ? XXDECOMPILER_METHOD_STATIC : 0;
         if (symbol->type.kind == XXDECOMPILER_TYPE_UNSUPPORTED) symbol->flags |= XXDECOMPILER_METHOD_UNSUPPORTED;
     }
@@ -2855,7 +3115,9 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
         view->method.owner = xdi_net_owner(program, method->owner_token);
         view->method.name = method->info.name;
         view->method.selector = method->info.selector;
-        view->method.return_type = xdi_csharp_type(program, &method->signature.return_type);
+        view->method.generic_parameter_count = method->generics.count;
+        view->method.generic_parameters = (const char *const *)method->generics.names;
+        view->method.return_type = xdi_csharp_type(program, &method->signature.return_type, method->owner_token, method, false);
         view->method.parameter_count = method->signature.parameter_count;
         view->method.local_count = method->local_count;
         parameters = (xxdecompiler_parameter *)xdi_allocate(program, method->signature.parameter_count, sizeof(*parameters));
@@ -2867,13 +3129,14 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
         view->method.parameter_metadata = metadata;
         view->method.locals = locals;
         for (j = 0; j < method->signature.parameter_count; ++j) {
-            parameters[j].type = types[j] = xdi_csharp_type(program, method->signature.parameters + j);
+            parameters[j].type = types[j] = xdi_csharp_type(program, method->signature.parameters + j, method->owner_token, method, true);
             parameters[j].name =
                 method->parameter_names && method->parameter_names[j] && *method->parameter_names[j] ? method->parameter_names[j] : xdi_argument_name(program, j);
             if (method->parameter_attributes) {
                 metadata[j].attributes = method->parameter_attributes[j];
                 metadata[j].default_literal = method->parameter_defaults[j];
             }
+            if (method->signature.parameters[j].element_type == 0x10) metadata[j].attributes |= XXDECOMPILER_PARAMETER_BYREF;
         }
         /* Long or duplicate metadata names must not truncate CIL expression
          * slots, collide with generated locals, or change parameter binding. */
@@ -2892,8 +3155,9 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
                 break;
             }
         }
-        for (j = 0; j < method->local_count; ++j) locals[j] = xdi_csharp_type(program, method->locals + j);
+        for (j = 0; j < method->local_count; ++j) locals[j] = xdi_csharp_type(program, method->locals + j, method->owner_token, method, false);
         view->method.code = method->code;
+        if (method->code) view->method.address = (uint64_t)(method->code - native->data);
         view->method.code_size = method->info.code_size;
         view->method.max_stack = method->info.max_stack;
         view->method.exception_handlers = method->exception_handlers;
@@ -2901,6 +3165,15 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
         view->method.flags |= XXDECOMPILER_METHOD_NAMED_PARAMETERS;
         if (method->info.is_defined) {
             view->method.flags |= (method->info.flags & 7u) << XXDECOMPILER_METHOD_ACCESS_SHIFT;
+            if (method->signature.has_this && (method->info.flags & 0x40)) {
+                view->method.flags |= XXDECOMPILER_METHOD_VIRTUAL;
+                if (method->info.flags & 0x100) view->method.flags |= XXDECOMPILER_METHOD_NEW_SLOT;
+                if (method->info.flags & 0x20) view->method.flags |= XXDECOMPILER_METHOD_FINAL;
+            }
+            if (method->signature.has_this && method->signature.supported && method->info.name[0] != '.'
+                && (!(method->info.flags & 0x40) || (method->info.flags & 0x100))
+                && xdi_net_hides_method(native, owner_index, method, &hiding_work))
+                view->method.flags |= XXDECOMPILER_METHOD_HIDES_BASE;
             if (method->info.flags & 0x400) view->method.flags |= XXDECOMPILER_METHOD_ABSTRACT;
             /* PInvokeImpl or a native MethodImpl code type. */
             if ((method->info.flags & 0x2000) || (method->info.impl_flags & 3) == 1) view->method.flags |= XXDECOMPILER_METHOD_NATIVE;
@@ -2915,14 +3188,17 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
         for (j = 0; j < method->local_count; ++j)
             if (locals[j].kind == XXDECOMPILER_TYPE_UNSUPPORTED) view->method.flags |= XXDECOMPILER_METHOD_UNSUPPORTED;
         view->method.resolve = xdi_resolve_net;
-        view->method.resolve_context = program;
+        view->program = program;
+        view->method.resolve_context = view;
         view->symbol.owner = view->method.owner;
         view->symbol.name = view->method.name;
         view->symbol.type = view->method.return_type;
         view->symbol.parameters = types;
+        view->symbol.parameter_metadata = metadata;
         view->symbol.parameter_count = method->signature.parameter_count;
         view->symbol.flags = view->method.flags & (XXDECOMPILER_METHOD_STATIC | XXDECOMPILER_METHOD_CONSTRUCTOR);
-        if (!method->signature.supported || owner_index == SIZE_MAX || program->net_types[owner_index].type.kind == XXDECOMPILER_TYPE_UNSUPPORTED)
+        if (method->signature.generic_count != method->generics.count || !method->signature.supported ||
+            owner_index == SIZE_MAX || program->net_types[owner_index].type.kind == XXDECOMPILER_TYPE_UNSUPPORTED)
             view->symbol.flags |= XXDECOMPILER_METHOD_UNSUPPORTED;
         if (view->symbol.flags & XXDECOMPILER_METHOD_UNSUPPORTED) view->method.flags |= XXDECOMPILER_METHOD_UNSUPPORTED;
         if (method->info.is_defined) {
@@ -2935,6 +3211,17 @@ static bool xdi_build_net_views(xxdecompiler_program *program)
                     view->symbol.property_name = property->name;
                     view->symbol.flags |= method->property_semantics == 2 ? XXDECOMPILER_SYMBOL_PROPERTY_GET : XXDECOMPILER_SYMBOL_PROPERTY_SET;
                     if (property->signature.parameter_count) view->symbol.flags |= XXDECOMPILER_SYMBOL_INDEXER;
+                }
+            }
+        } else if (owner_index != SIZE_MAX && native->types[owner_index].generic_definition && method->signature.has_this &&
+                   !method->signature.parameter_count && method->signature.return_type.element_type == 8 && !strcmp(method->info.name, "get_Count")) {
+            size_t base = dn_type_index(native, native->types[owner_index].generic_definition);
+            if (base != SIZE_MAX && native->types[base].is_collections_reference) {
+                const char *collection = native->types[base].name;
+                if (!strcmp(collection, "System.Collections.Generic.List`1") || !strcmp(collection, "System.Collections.Generic.Dictionary`2") ||
+                    !strcmp(collection, "System.Collections.Generic.ICollection`1") || !strcmp(collection, "System.Collections.Generic.IReadOnlyCollection`1")) {
+                    view->symbol.property_name = "Count";
+                    view->symbol.flags |= XXDECOMPILER_SYMBOL_PROPERTY_GET | XXDECOMPILER_SYMBOL_FRAMEWORK_PROPERTY;
                 }
             }
         } else if (owner_index != SIZE_MAX && native->types[owner_index].is_framework_reference && !strcmp(method->info.type_name, "System.Exception") &&
@@ -3061,7 +3348,7 @@ xxdecompiler_program *xxdecompiler_open_memory(const uint8_t *bytes, size_t size
                 xx_io_close(device);
             }
         }
-        if (program->status == XXDECOMPILER_OK && !xdi_build_dex_views(program) && program->status == XXDECOMPILER_OK) program->status = XXDECOMPILER_INVALID_IMAGE;
+        if (program->status == XXDECOMPILER_OK && !xdi_build_dex_views(program, bytes[0] == 'd') && program->status == XXDECOMPILER_OK) program->status = XXDECOMPILER_INVALID_IMAGE;
     }
 #endif
 #if XXDECOMPILER_ENABLE_DOTNET
@@ -3072,6 +3359,15 @@ xxdecompiler_program *xxdecompiler_open_memory(const uint8_t *bytes, size_t size
 #endif
 #if XXDECOMPILER_ENABLE_JAVA
     if (!memcmp(bytes, "\xca\xfe\xba\xbe", 4)) program->status = xdc_open_jvm(bytes, size, &program->external);
+#endif
+#if XXDECOMPILER_ENABLE_SCRIPTS
+    if (!memcmp(bytes, "\033Lua", 4)) xdi_open_module(program, bytes, size, xdi_read_lua);
+#endif
+#if XXDECOMPILER_ENABLE_MACHINES
+    if (!memcmp(bytes, "\0asm", 4)) xdi_open_module(program, bytes, size, xdi_read_wasm);
+    if (size >= 20 && !memcmp(bytes, "\177ELF", 4) &&
+        ((bytes[5] == 1 && bytes[18] == 247 && !bytes[19]) || (bytes[5] == 2 && !bytes[18] && bytes[19] == 247)))
+        xdi_open_module(program, bytes, size, xdi_read_ebpf);
 #endif
 #if XXDECOMPILER_ENABLE_PYTHON
     if (bytes[2] == '\r' && bytes[3] == '\n' && memcmp(bytes, "MZ", 2) && memcmp(bytes, "dex\n", 4) && memcmp(bytes, "PK\003\004", 4) &&
@@ -3390,7 +3686,7 @@ static bool xdi_net_initializer(const xxdecompiler_program *program, size_t inde
             value.kind = XXDECOMPILER_TYPE_OBJECT;
         } else if (op == 0x72) {
             xxdecompiler_symbol symbol;
-            if (!xdi_resolve_net((void *)program, XXDECOMPILER_SYMBOL_STRING, (uint32_t)instruction.operands[0].value, &symbol)) break;
+            if (!xdi_resolve_net(&program->views[index], XXDECOMPILER_SYMBOL_STRING, (uint32_t)instruction.operands[0].value, &symbol)) break;
             value.text = xdc_string_literal(symbol.text, symbol.text_size, XXDECOMPILER_CSHARP);
             value.kind = XXDECOMPILER_TYPE_OBJECT;
         } else break;
@@ -3501,6 +3797,10 @@ static xxdecompiler_status xdi_net_constructor(const xxdecompiler_program *progr
 }
 #endif
 
+#if XXDECOMPILER_ENABLE_DOTNET
+#include "xxdecompiler_cil_generated.inc"
+#endif
+
 /* Both accessors emit the complete property. Keep both method records
  * in the IL, but render that declaration only once in a whole-file view. */
 bool xdc_input_repeated_property(const xxdecompiler_program *program, size_t index, const xxdecompiler_options *options)
@@ -3535,6 +3835,10 @@ xxdecompiler_status xdc_input_decompile_property(const xxdecompiler_program *pro
         memset(result, 0, sizeof(*result));
         return xdc_fail(result, selected.syntax > XXDECOMPILER_SYNTAX_ILSPY ? XXDECOMPILER_INVALID_ARGUMENT : XXDECOMPILER_UNSUPPORTED, 0,
                         "selected output syntax is unavailable for .NET bytecode");
+    }
+    if (program && program->net && index < program->net->method_def_count) {
+        xxdecompiler_status status = xdi_generated_factory(program, index, &selected, result, handled);
+        if (*handled) return status;
     }
     if (program && program->net && selected.syntax == XXDECOMPILER_SYNTAX_ILSPY && index < program->net->method_def_count &&
         (!strcmp(program->net->methods[index].info.name, ".ctor") || !strcmp(program->net->methods[index].info.name, ".cctor"))) {

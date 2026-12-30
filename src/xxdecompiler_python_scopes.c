@@ -327,12 +327,17 @@ static bool local(name_order *o, py_expr *e)
 }
 static bool note(name_order *o, const char *name)
 {
-    for (uint32_t i = 0; i < o->c->view.metadata.name_count; i++)
+    uint32_t count = o->c->view.metadata.name_count;
+    /* co_names entries are distinct. Try the expected slot first so a
+       sequence of definitions only visits each new name once. */
+    for (uint32_t step = 0; step < count; ++step)
     {
-        xxbyte_python_object object;
-        const char *text;
+        uint32_t i = step;
+        if (o->next < count) i = step == 0 ? o->next : step <= o->next ? step - 1 : step;
         if (!o->s->work) return false;
         --o->s->work;
+        xxbyte_python_object object;
+        const char *text;
         if (xxbyte_python_object_child(o->s->file, o->c->view.members[XXBYTE_PYTHON_CODE_NAMES], i, &object) != XXBYTE_STATUS_OK
             || !(text = py_text(o->s, object, false))) return false;
         if (!strcmp(text, name))
@@ -879,12 +884,16 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
         }
         case PS_TRY:
         {
-            py_stmt *deferred_try_return[64], *deferred_try_prior[64];
+            py_stmt *deferred_try_return[64];
             size_t deferred_try_count = 0;
             bool defer_try_finally = st->finalbody && o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 11)
                 && o->c->view.mode <= XXBYTE_PYTHON_MODE(3, 13) && !(st->flags & 2);
+            /* Returning through a copied finally allocates its names
+             * before the handler, at the end of the protected body. */
+            bool pending = st->finalbody && o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 9) && py_pending_finally(o->c);
             if (py_k70_finally_first(o->c) && !suite(o, st->finalbody, depth + 1)) return false;
             if (!suite(o, st->body, depth + 1)) return false;
+            if (pending && !suite(o, st->finalbody, depth + 1)) return false;
             if (!(st->flags & 2) && o->c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && !suite(o, st->orelse, depth + 1)) return false;
             for (py_handler *h = st->handlers; h; h = h->next)
             {
@@ -909,7 +918,6 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
                     {
                         detached = true;
                         deferred_try_return[deferred_try_count] = last_stmt;
-                        deferred_try_prior[deferred_try_count] = prior_stmt;
                         ++deferred_try_count;
                         if (prior_stmt) prior_stmt->next = NULL;
                     }
@@ -934,7 +942,7 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
             }
             if (((st->flags & 2) || o->c->view.mode < XXBYTE_PYTHON_MODE(3, 11)) && !suite(o, st->orelse, depth + 1)) return false;
             if (st->finalbody && py_k78_cleanup_none(o->c) && !with_none(o)) return false;
-            if (!py_k70_finally_first(o->c) && !suite(o, st->finalbody, depth + 1)) return false;
+            if (!pending && !py_k70_finally_first(o->c) && !suite(o, st->finalbody, depth + 1)) return false;
             for (size_t di = 0; di < deferred_try_count; di++)
                 if (!suite(o, deferred_try_return[di], depth + 1)) return false;
             break;
@@ -1021,7 +1029,11 @@ static bool suite(name_order *o, py_stmt *st, unsigned depth)
         {
             unsigned saved_loop = o->with_loop, saved_handlers = o->handler_loop; /* K53 */
             o->with_loop = 0; o->handler_loop = 0;
-            bool body = expr(o, st->b, depth + 1) && expr(o, st->a, depth + 1)
+            bool body = expr(o, st->b, depth + 1)
+                /* GET_ANEXT awaits each item. Its initial SEND loads None
+                 * after the iterable expression and before target binding. */
+                && (!(st->flags & 1) || o->legacy || o->c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || with_none(o))
+                && expr(o, st->a, depth + 1)
                 /* K83: the 3.6/3.7 async-for handler loads StopAsyncIteration behind the target. */
                 && (!(st->flags & 1) || o->c->view.mode > XXBYTE_PYTHON_MODE(3, 7) || note(o, "StopAsyncIteration"))
                 && suite(o, st->body, depth + 1);
@@ -1165,9 +1177,10 @@ static bool scope_order(py_source *s, py_code *c, bool legacy, bool map_keys)
                 }
                 if (!referenced)
                 {
-                    /* A class annotation function captures this compiler
-                     * namespace even when all annotations are literals. */
-                    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && c->annotation_owner
+                    /* Class annotation functions and generic methods can capture
+                     * this namespace even without a direct source reference. */
+                    if (((c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && c->annotation_owner)
+                            || (c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && c->type_scope))
                         && !strcmp(free_name, "__classdict__") && py314_class_namespace(s, c, slot)) continue;
                     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13))
                     {

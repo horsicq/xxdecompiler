@@ -57,9 +57,12 @@
  * them, never by name. Multiplication, subtraction, the logical operations,
  * comparisons and shifts become operations; division and remainder, whose
  * results for a divisor of 0 are the routine's own, stay calls of the
- * routine. CALL .swt with its table is the switch it performs. */
+ * routine. CALL .swt with its table is the switch it performs. A CALL to
+ * PCHL uses the address in HL and the pushed arguments discarded at the
+ * return site. Each such call site has its own signature. */
 enum { XDC_I80_ABI_AZTEC = 1 };
 #define XDC_I80_MEMORY UINT32_C(0x21000000)
+#define XDC_I80_INDIRECT UINT32_C(0x21010000) /* plus the 16-bit CALL address */
 /* xdc_x64_callee.runtime_helper of an 8080 callee: its two arguments are DE
  * and HL (a support routine left as a call); it returns through cret. */
 #define XDC_I80_CALLEE_REGISTERS 0x200u
@@ -90,5 +93,9 @@ extern const char *const xdc_i80_register_names[16];
  * what stopped an incomplete one, or NULL. */
 bool xdc_i80_callee_scan(const xdc_i80_image *program, const xdc_i80_image *body, uint64_t target, bool callee, xdc_x86_callee_contract *, unsigned *how, const char **why);
 /* Every target of a CALL the function leaves as a call. */
-bool xdc_i80_direct_call_targets(const xdc_i80_image *program, const xdc_i80_image *function, uint64_t *targets, size_t capacity, size_t *count, const char **problem);
+typedef struct xdc_i80_call {
+    uint64_t address;
+    unsigned slots; /* For PCHL, the pushed argument count, excluding HL. */
+} xdc_i80_call;
+bool xdc_i80_call_targets(const xdc_i80_image *program, const xdc_i80_image *function, xdc_i80_call *targets, size_t capacity, size_t *count, const char **problem);
 #endif

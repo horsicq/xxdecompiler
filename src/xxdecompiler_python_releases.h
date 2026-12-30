@@ -18,6 +18,7 @@ bool py_legacy_protected_loops(py_norm *, xdc_arena *, size_t *, xxdecompiler_un
 int py_release_map(const xxbyte_python_code_view *, py_op *, xxdecompiler_unit_code_result *);
 bool py_release_pair(const py_op *);
 int py314_map(const xxbyte_python_code_view *, py_op *, xxdecompiler_unit_code_result *);
+int py_classdict_expr(py_source *, py_code *, const py_op *, py_expr **, size_t *);
 int py314_expr(py_source *, py_code *, const py_op *, py_expr **, size_t *);
 bool py314_annotations(py_source *, py_expr *, py_expr *, unsigned);
 int py314_type_scope_expression(py_source *, py_code *, size_t, unsigned);

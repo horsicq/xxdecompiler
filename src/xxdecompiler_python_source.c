@@ -261,6 +261,15 @@ static bool py_modern_dead_handler_block(const py_code *c, const py_cfg *g, uint
 }
 static bool py_analyze_codes(py_source *s)
 {
+    /* Repeated table-order and detached-sibling proofs read the same
+       immutable marshal strings. Retain one copy per handle. */
+    if (s->count > 64)
+    {
+        s->text_count = xxbyte_python_object_count(s->file);
+        if (s->text_count > SIZE_MAX / sizeof(*s->text_cache)
+            || !(s->text_cache = (const char **)xdc_arena_alloc(&s->arena, s->text_count * sizeof(*s->text_cache)))) return false;
+        memset(s->text_cache, 0, s->text_count * sizeof(*s->text_cache));
+    }
     for (size_t i = 0; i < s->count; i++)
     {
         py_code *c = s->codes + i;
@@ -414,7 +423,7 @@ bool py_source_module(const void *context, const xxdecompiler_unit_options *opti
     s.count = result->code_object_count;
     s.result = result;
     s.options = options;
-    s.work = options && options->max_instructions ? options->max_instructions : 8u * 1024u * 1024u;
+    s.work = py_module_work(options, s.count);
     s.print_work = s.work;
     xdc_arena_init(&s.arena, 128u * 1024u * 1024u);
     if (!s.count || s.count > 100000)

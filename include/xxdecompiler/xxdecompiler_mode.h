@@ -262,6 +262,7 @@ typedef struct xxdecompiler_msvc_profile {
     bool this_is_argument; /* With cplusplus: `this` is passed like any first argument (Borland, Watcom). */
     bool gnu_windows; /* With cplusplus: GCC for Windows, whose C++ ABI is not Microsoft's. */
     bool own_classes; /* With cplusplus: neither ABI (Borland, Watcom, Digital Mars). */
+    bool x87_extended; /* x86 compiler with 80-bit long double. */
 } xxdecompiler_msvc_profile;
 
 /* False, leaving *profile unchanged, for a mode that is not an MSVC C mode. */

@@ -22,4 +22,8 @@
  */
 bool xdc_float_literal(uint64_t bits, unsigned width, char *out, size_t capacity);
 
+/* Exact C99 hexadecimal literal from a little-endian x87 encoding. No host
+ * floating-point conversion. Preserve special encodings as FLOAT10_BITS. */
+bool xdc_float_literal_x87(const uint8_t bytes[10], char *out, size_t capacity);
+
 #endif

@@ -347,15 +347,57 @@ static bool own_variable(const body *b)
                 if (used >= 0 && used < lowest) lowest = used, joins = true;
                 if (used == lowest && b->g->nodes[i].op != XDC_IR_PHI) joins = false;
             }
-    if (lowest < v->home || lowest >= v->first || (lowest - v->home) % bytes) return false;
+    if (lowest < v->home || lowest >= v->first) return false;
+    /* A smaller local may start inside a slot. Check the containing
+     * register's save too. Only a whole-slot step can skip it at a join. */
     int64_t from = (lowest - v->home) / bytes;
-    if (joins && from < v->register_count) from++;
+    if (joins && (lowest - v->home) % bytes == 0 && from < v->register_count) from++;
     for (int64_t k = from; k < v->register_count; k++) {
         bool saved = false;
         for (size_t i = 0; i < b->count && !saved; i++) saved = home_store(b, i) == (int)k;
         if (!saved) return true;
     }
     return false;
+}
+/* On x86 two named parameters can have their addresses selected by a
+ * CMOV. Require fixed, aligned alternatives that the body also loads
+ * directly and no other incoming address use suggesting a va_list. A
+ * writable pointer may also start at an earlier fixed parameter. */
+static bool selected_parameters(const body *b)
+{
+    if (!b->v->named_in_memory || b->v->width != 32 || b->v->first != 4) return false;
+    const xdc_ir_graph *g = b->g;
+    unsigned read = 0, selected = 0, link = 0;
+    bool indirect_store = false;
+    for (size_t i = 0; i < b->count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        if (!b->live[i] || !reached(g, n)) continue;
+        if (n->op == XDC_IR_STORE && access_bytes(g, n) == 4 && b->at[n->inputs[1]].state == AT_OTHER) indirect_store = true;
+        if (n->op == XDC_IR_LOAD && n->type.bits == 32 && b->at[n->inputs[1]].state == AT_KNOWN) {
+            const int64_t at = b->at[n->inputs[1]].offset;
+            if (at >= 4 && at <= 64 && !(at % 4)) read |= 1u << (at / 4);
+        }
+        for (size_t k = 0; k < n->input_count; k++) {
+            if (!(takes(b, i, k) || passes(b, i, k)) || b->at[n->inputs[k]].offset < 0) continue;
+            /* An address kept in a pointer variable or carried around a
+             * loop can designate a fixed argument before another fixed
+             * argument. That is not the start of the variable arguments. */
+            if (n->op == XDC_IR_PHI || (n->op == XDC_IR_STORE && k == 2 && b->at[n->inputs[1]].state == AT_KNOWN && b->at[n->inputs[1]].offset < 0)) {
+                const int64_t at = b->at[n->inputs[k]].offset;
+                if (at < 4 || at > 60 || at % 4) return false;
+                link |= 1u << (at / 4);
+                continue;
+            }
+            if (n->op != XDC_IR_SELECT || !k || n->input_count != 3) return false;
+            for (size_t j = 1; j <= 2; j++) {
+                const int64_t at = b->at[n->inputs[j]].offset;
+                if (b->at[n->inputs[j]].state != AT_KNOWN || at < 4 || at > 64 || at % 4) return false;
+                selected |= 1u << (at / 4);
+            }
+        }
+    }
+    if (link && (!indirect_store || (link & (link - 1)) || !(read & link) || read < 2 * link)) return false;
+    return (selected || link) && !(selected & ~read);
 }
 /* A store is taken out: what came after it now comes after its predecessor. */
 static void remove_store(xdc_ir_graph *g, xdc_ir_id id)
@@ -772,6 +814,11 @@ bool xdc_variadic_apply(xdc_ir_graph *g, xdc_variadic *v, const char **problem)
         v->result_used = v->result_count != 0;
         for (size_t k = 0; v->result_used && k < g->block_count; k++)
             if (g->blocks[k].reachable && g->blocks[k].terminator == XDC_IR_RETURN && !used_elsewhere(&b, g->blocks[k].output[v->result_variables[0]])) v->result_used = false;
+        if (selected_parameters(&b)) {
+            v->none = true;
+            free(b.at), free(b.live), free(b.stack);
+            return true;
+        }
         v->area = v->first;
         if (split) ok = v->kind == XDC_VARIADIC_X64 ? find_saved_x64(&b, areas) : find_saved_arm64(&b, areas);
         else if (v->register_count) {
@@ -807,7 +854,11 @@ bool xdc_variadic_apply(xdc_ir_graph *g, xdc_variadic *v, const char **problem)
                         const int64_t used = used_at(&b, i, k);
                         if (used >= lowest_named && used < lowest) lowest = used;
                     }
-            if (lowest == NOWHERE) ok = refuse(&b, "no address of an argument is used");
+            /* A direct load of an unnamed stack argument needs no
+             * address arithmetic once va_start has been optimized out. */
+            if (lowest == NOWHERE && v->stated_area > v->first && !(v->stated_area % bytes))
+                v->area = v->stated_area;
+            else if (lowest == NOWHERE) ok = refuse(&b, "no address of an argument is used");
             else if (lowest % bytes) ok = refuse(&b, "an address inside an argument is used");
             else v->area = lowest > v->first ? lowest : v->first + bytes;
         }
@@ -867,6 +918,7 @@ bool xdc_variadic_apply(xdc_ir_graph *g, xdc_variadic *v, const char **problem)
             if (is_address(n, k)) {
                 if (p.offset < v->area && p.offset + (int64_t)access_bytes(g, n) > v->area) ok = refuse(&b, "an access across the start of the variable arguments");
                 if (p.offset < v->area) continue;
+                if (v->stated_area && n->op == XDC_IR_LOAD) any = true;
             } else {
                 if (!takes(&b, i, k) && !passes(&b, i, k)) continue;
                 if (p.offset < lowest_named && used_at(&b, i, k) < lowest_named) continue;

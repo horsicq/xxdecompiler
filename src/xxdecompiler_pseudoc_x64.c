@@ -70,6 +70,7 @@ typedef struct x64_lifter {
     const cdisasm_instruction *instruction;
     uint32_t *map, *blocks, *covered;
     size_t instruction_count;
+    unsigned char *false_branches;
     x64_site *sites;
     size_t site_count;
     x64_jump_site *jumps;
@@ -98,6 +99,7 @@ typedef struct x64_lifter {
     uint8_t *table_data;
     uint32_t sequence;
     bool probe;
+    bool ymm, wide_unsigned;
     bool machine; /* Complete architectural context; ordinary ABI path stays false. */
     /* Inlining: the decoded image may extend below the entry to cover spliced
      * callee bodies. original is the caller's own input. */
@@ -148,7 +150,8 @@ typedef struct x64_lifter {
      * segment register (1 pushed DS or SS, 2 copied one to seg_register,
      * 3 pushed CS). */
     bool es_data, code_read;
-    unsigned char seg_last, seg_previous, seg_register, seg_previous_register;
+    xdc_ir_id es_value, ds_value; /* Explicit segment values, or NONE. */
+    unsigned char seg_last, seg_previous, seg_register, data_regs; /* Bit i: register i still holds DS or SS. */
     /* Real mode: the frame of a far function of Windows, when the function begins with one. */
     xdc_x86_win16_frame win16;
     bool win16_known;
@@ -176,6 +179,8 @@ typedef struct x64_lifter {
         bool truncating;
         bool storing; /* The store being lifted writes one of these words. */
     } control;
+    uint32_t control_words[4]; /* Static truncation words to check for overlapping writes. */
+    unsigned control_count;
     uint32_t call_pop; /* Bytes the last call lifted removes. */
 } x64_lifter;
 static xdc_ir_type integer(unsigned bits)
@@ -207,13 +212,26 @@ static bool parameter_storage(unsigned gpr, unsigned reg, xdc_ir_type type)
     return type.kind == XDC_IR_FLOAT ? reg >= XDC_X64_XMM0 && reg < XDC_X64_FP_STATE && return_type(type)
                                      : reg < (gpr != 64 ? 8u : 16u) && reg != XDC_X64_SP && scalar(type, false) && type.bits <= gpr;
 }
+/* Static TLS in a linked Linux x86-64 program is addressed at a
+ * negative displacement from FS. Clang also loads the thread pointer
+ * itself at FS:0 and adds the displacement in a separate instruction. */
+static bool linux_tls_access(const x64_lifter *l)
+{
+    if (!l->input->linux_tls || !l->instruction) return false;
+    for (unsigned i = 0; i < l->instruction->operand_count; ++i) {
+        const cdisasm_opcode *p = l->instruction->opcode + i;
+        if (p->type == CDISASM_OPERAND_MEMORY && p->segment_reg == CDISASM_X86_REG_FS && !p->base_reg && !p->index_reg &&
+            !(p->flags & CDISASM_OPERAND_FLAG_ADDRESS_ONLY) && (p->imm >> 63 || (!p->imm && p->size == 8 && (p->access & CDISASM_OPERAND_ACCESS_READ))))
+            return true;
+    }
+    return false;
+}
 static bool error_at(x64_lifter *l, xxdecompiler_status status, const char *category, const char *message, uint64_t address)
 {
     /* This lowering serves both widths, so a refusal names the one it was
      * reading: a reader told "x64" about 32-bit code looks for the wrong
      * instruction encoding. */
     const char *mode = l->gpr == 32 ? "x86-32" : l->gpr == 16 ? "x86-16" : "x64";
-    xdc_fail(l->diagnostic, status, (uint32_t)(address - l->input->address), "%s: %s", mode, message);
     if (l->diagnostic) {
         xxdecompiler_diagnostic_detail *d = &l->diagnostic->detail;
         snprintf(d->phase, sizeof(d->phase), "%s-lifting", mode);
@@ -224,11 +242,21 @@ static bool error_at(x64_lifter *l, xxdecompiler_status status, const char *cate
             if (l->instruction && l->instruction->address == address) {
                 d->has_opcode = true;
                 d->opcode_id = l->instruction->name_id;
+                d->opcode[0] = 0;
 #if USE_DISASM_FORMAT
                 cdisasm_x86_format(l->instruction, 0, d->opcode, sizeof(d->opcode));
 #endif
             }
         }
+        /* A generic lifting refusal also appears in --all, where the
+         * diagnostic detail is not printed. Identify the decoded operation
+         * there too, including the particular operand form. */
+        const uint32_t offset = (uint32_t)(address - l->input->address);
+        if (message) xdc_fail(l->diagnostic, status, offset, "%s: %s", mode, message);
+        else if (linux_tls_access(l))
+            xdc_fail(l->diagnostic, status, offset, "%s: thread-local storage is not supported%s%s", mode, d->opcode[0] ? " in " : "", d->opcode);
+        else if (d->opcode[0]) xdc_fail(l->diagnostic, status, offset, "%s: unsupported instruction %s", mode, d->opcode);
+        else xdc_fail(l->diagnostic, status, offset, "%s: unsupported instruction (opcode %u)", mode, (unsigned)d->opcode_id);
     }
     return false;
 }
@@ -290,9 +318,9 @@ static int storage(const x64_lifter *l, unsigned reg, unsigned *bits, unsigned *
 {
     *shift = 0;
     if (l->gpr != 64) {
-        /* x86-32: no REX registers; EAX..EDI are whole variables. In real
-         * mode AX..DI are, and there is no EAX. */
-        if (l->gpr == 32 && reg >= CDISASM_X86_REG_EAX && reg < CDISASM_X86_REG_EAX + 8) {
+        /* Neither mode has REX registers. In a 16-bit code segment, the
+         * operand-size override still selects EAX..EDI. */
+        if (reg >= CDISASM_X86_REG_EAX && reg < CDISASM_X86_REG_EAX + 8) {
             *bits = 32;
             return (int)(reg - CDISASM_X86_REG_EAX);
         }
@@ -338,12 +366,22 @@ static int storage(const x64_lifter *l, unsigned reg, unsigned *bits, unsigned *
     }
     return -1;
 }
+/* In 16-bit mode the eight unused R8..R15 slots hold bits 16..31 of
+ * EAX..EDI. AX and AL writes naturally preserve those bits. The stack
+ * pointer, frame addressing and argument registers remain 16-bit. */
+static xdc_ir_id join_words16(x64_lifter *l, xdc_ir_id low, xdc_ir_id high)
+{
+    if (low == XDC_IR_NONE || high == XDC_IR_NONE) return XDC_IR_NONE;
+    xdc_ir_id words[] = {resize(l, low, 16, 32, false), high};
+    return make(l, XDC_IR_INSERT, 32, words, 2, 16, 0);
+}
 static xdc_ir_id read_register(x64_lifter *l, unsigned reg)
 {
     unsigned bits = 0, shift;
     int index = storage(l, reg, &bits, &shift);
     if (index < 0) return XDC_IR_NONE;
     xdc_ir_id value = xdc_ir_read(l->graph, (unsigned)index);
+    if (l->gpr == 16 && bits == 32) return join_words16(l, value, xdc_ir_read(l->graph, 8 + (unsigned)index));
     return shift ? make(l, XDC_IR_EXTRACT, bits, &value, 1, shift, 0) : resize(l, value, l->gpr, bits, false);
 }
 /* Records which register slice a value is, when a raw dump asked for it. */
@@ -372,6 +410,11 @@ static bool write_register(x64_lifter *l, unsigned reg, xdc_ir_id value)
      * resized value is exactly the slice this instruction writes. */
     if (!record_storage(l, value, index, bits, shift)) return false;
     xdc_ir_id slice = value;
+    if (l->gpr == 16 && bits == 32) {
+        const xdc_ir_id high = make(l, XDC_IR_EXTRACT, 16, &value, 1, 16, 0);
+        if (high == XDC_IR_NONE || !xdc_ir_write(l->graph, 8 + (unsigned)index, high)) return false;
+        if (index < 4) l->half[index][0] = l->half[index][1] = XDC_IR_NONE;
+    }
     if (bits == 32) value = resize(l, value, 32, l->gpr, false);
     else if (bits < l->gpr) {
         xdc_ir_id in[] = {xdc_ir_read(l->graph, (unsigned)index), value};
@@ -431,26 +474,51 @@ static bool address_size_supported(const x64_lifter *l, const cdisasm_instructio
         if (d->opcode[k].type == CDISASM_OPERAND_MEMORY && !absolute_address32(d->opcode + k) && !register_address32(l, d->opcode + k)) return false;
     return true;
 }
-/* Real mode with near data: an address is its offset in the data segment.
- * The stack segment is the same one, as the mode's memory model states. ES is
- * that segment only where the lines just before made it so, and CS is read
- * only by a jump through a table in the code. */
+static bool absolute_address16(const cdisasm_opcode *p)
+{
+    return (p->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS) && !p->base_reg && !p->index_reg;
+}
+/* The second word of a far pointer or long. Address displacement
+ * wraps within the original segment. */
+static cdisasm_opcode next_word16(cdisasm_opcode offset)
+{
+    if (absolute_address16(&offset)) offset.address = (offset.address + 2) & 0xffff;
+    else offset.imm = (offset.imm + 2) & 0xffff;
+    return offset;
+}
+static xdc_ir_id intrinsic(x64_lifter *, unsigned, unsigned, const xdc_ir_id *, size_t, unsigned);
+/* Form the offset with 16-bit wrap before interpreting the segment.
+ * BP-relative operands default to SS even after LDS. A known copy of
+ * the original DS or SS keeps the ordinary near-data representation. */
 static xdc_ir_id address16(x64_lifter *l, const cdisasm_opcode *p)
 {
     unsigned bits = 0, shift;
     if (p->type != CDISASM_OPERAND_MEMORY || (l->instruction->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE)) return XDC_IR_NONE;
-    if (p->segment_reg == CDISASM_X86_REG_ES ? !l->es_data
-        : p->segment_reg == CDISASM_X86_REG_CS ? !l->code_read
-                                               : p->segment_reg && p->segment_reg != CDISASM_X86_REG_DS && p->segment_reg != CDISASM_X86_REG_SS)
-        return XDC_IR_NONE;
-    xdc_ir_id value = xdc_ir_constant(l->graph, 16, ((p->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS) && !p->base_reg && !p->index_reg ? p->address : p->imm) & 0xffff);
+    xdc_ir_id segment = XDC_IR_NONE;
+    if (l->instruction->name_id != CDISASM_X86_NAME_LEA) {
+        if (p->segment_reg == CDISASM_X86_REG_ES) {
+            if (!l->es_data && l->es_value == XDC_IR_NONE) return XDC_IR_NONE;
+            segment = l->es_value;
+        } else if (p->segment_reg == CDISASM_X86_REG_CS) {
+            if (!l->code_read) return XDC_IR_NONE;
+        } else if (p->segment_reg == CDISASM_X86_REG_DS || (!p->segment_reg && p->base_reg != CDISASM_X86_REG_BP && p->index_reg != CDISASM_X86_REG_BP))
+            segment = l->ds_value;
+        else if (p->segment_reg && p->segment_reg != CDISASM_X86_REG_SS) return XDC_IR_NONE;
+    }
+    xdc_ir_id value = xdc_ir_constant(l->graph, 16, (absolute_address16(p) ? p->address : p->imm) & 0xffff);
     if (p->base_reg) {
         if (storage(l, p->base_reg, &bits, &shift) < 0 || bits != 16 || shift) return XDC_IR_NONE;
-        value = binary(l, XDC_IR_ADD, 16, read_register(l, p->base_reg), value);
+        const xdc_ir_id base = read_register(l, p->base_reg);
+        value = segment != XDC_IR_NONE && !(p->imm & 0xffff) ? base : binary(l, XDC_IR_ADD, 16, base, value);
     }
     if (p->index_reg) {
         if (storage(l, p->index_reg, &bits, &shift) < 0 || bits != 16 || shift || p->scale > 1) return XDC_IR_NONE;
         value = binary(l, XDC_IR_ADD, 16, value, read_register(l, p->index_reg));
+    }
+    if (segment != XDC_IR_NONE) {
+        const xdc_ir_id args[] = {segment, value};
+        value = intrinsic(l, XDC_INTRINSIC_FAR16, 32, args, 2, 0);
+        if (value != XDC_IR_NONE) l->graph->nodes[value].type.kind = XDC_IR_POINTER;
     }
     return value;
 }
@@ -530,6 +598,13 @@ static xdc_ir_id address(x64_lifter *l, const cdisasm_opcode *p)
     }
     return value;
 }
+/* A dword spanning two argument slots must be proved against each
+ * 16-bit stack object. A non-stack dword stays a single memory access. */
+static bool stack_pair16(const x64_lifter *l, const cdisasm_opcode *p)
+{
+    return l->gpr == 16 && p->size == 4 && p->base_reg == CDISASM_X86_REG_BP && !p->index_reg &&
+           (!p->segment_reg || p->segment_reg == CDISASM_X86_REG_SS);
+}
 static xdc_ir_id read_operand(x64_lifter *l, const cdisasm_opcode *p, unsigned bits)
 {
     if (p->type == CDISASM_OPERAND_IMMEDIATE) return make(l, XDC_IR_CONSTANT, bits, NULL, 0, p->imm, 1);
@@ -539,6 +614,13 @@ static xdc_ir_id read_operand(x64_lifter *l, const cdisasm_opcode *p, unsigned b
         return read_register(l, p->reg);
     }
     if (p->type != CDISASM_OPERAND_MEMORY || p->size * 8 != bits || !bits || bits > 64) return XDC_IR_NONE;
+    if (stack_pair16(l, p)) {
+        cdisasm_opcode lo = *p;
+        lo.size = 2;
+        const cdisasm_opcode hi = next_word16(lo);
+        const xdc_ir_id low = read_operand(l, &lo, 16);
+        return join_words16(l, low, read_operand(l, &hi, 16));
+    }
     const xdc_ir_id thread = p->segment_reg ? thread_offset(l, p, false) : XDC_IR_NONE;
     if (thread != XDC_IR_NONE) return thread_read(l, thread, bits);
     /* Real mode: a constant the compiler keeps in the code segment
@@ -579,18 +661,28 @@ static xdc_ir_id read_operand(x64_lifter *l, const cdisasm_opcode *p, unsigned b
     if (load != XDC_IR_NONE) l->graph->nodes[load].effects = XDC_IR_EFFECT_READ;
     return load;
 }
-static bool write_operand(x64_lifter *l, const cdisasm_opcode *p, xdc_ir_id value)
+static bool store_at(x64_lifter *l, xdc_ir_id at, xdc_ir_id value)
 {
-    if (p->type == CDISASM_OPERAND_REGISTER) return write_register(l, p->reg, value);
-    if (p->type != CDISASM_OPERAND_MEMORY || value >= l->graph->node_count || p->size * 8 != l->graph->nodes[value].type.bits) return false;
-    const xdc_ir_id thread = p->segment_reg ? thread_offset(l, p, true) : XDC_IR_NONE;
-    if (thread != XDC_IR_NONE) return thread_write(l, thread, value, p->size * 8);
-    xdc_ir_id in[] = {xdc_ir_read(l->graph, XDC_X64_MEMORY), address(l, p), value};
+    xdc_ir_id in[] = {xdc_ir_read(l->graph, XDC_X64_MEMORY), at, value};
     xdc_ir_id store = xdc_ir_make(l->graph, XDC_IR_STORE, memory_type(), in, 3, 0, origin(l, 0));
     if (store == XDC_IR_NONE) return false;
     l->graph->nodes[store].effects = XDC_IR_EFFECT_WRITE;
     if (l->control.storing) l->graph->nodes[store].immediate = XDC_IR_STORE_CONTROL_WORD;
     return xdc_ir_write(l->graph, XDC_X64_MEMORY, store);
+}
+static bool write_operand(x64_lifter *l, const cdisasm_opcode *p, xdc_ir_id value)
+{
+    if (p->type == CDISASM_OPERAND_REGISTER) return write_register(l, p->reg, value);
+    if (p->type != CDISASM_OPERAND_MEMORY || value >= l->graph->node_count || p->size * 8 != l->graph->nodes[value].type.bits) return false;
+    if (stack_pair16(l, p)) {
+        cdisasm_opcode lo = *p;
+        lo.size = 2;
+        const cdisasm_opcode hi = next_word16(lo);
+        return write_operand(l, &lo, resize(l, value, 32, 16, false)) && write_operand(l, &hi, make(l, XDC_IR_EXTRACT, 16, &value, 1, 16, 0));
+    }
+    const xdc_ir_id thread = p->segment_reg ? thread_offset(l, p, true) : XDC_IR_NONE;
+    if (thread != XDC_IR_NONE) return thread_write(l, thread, value, p->size * 8);
+    return store_at(l, address(l, p), value);
 }
 static xdc_ir_id read_fp_operand(x64_lifter *l, const cdisasm_opcode *p, unsigned bits)
 {
@@ -803,9 +895,118 @@ static void join_lanes(x64_lifter *l, const xdc_ir_id lanes[4], xdc_ir_id halves
         halves[h] = make(l, XDC_IR_INSERT, 64, in, 2, 32, 0);
     }
 }
+/* The first four lanes alias XMM. Keep the extra two qwords per register
+ * only in graphs which actually use a YMM operand. The ABI treats every
+ * upper half as volatile, including those of XMM6..15 on Windows. */
+enum { YMM_UPPER = XDC_X64_X87_SLOT0 + 8, YMM_END = YMM_UPPER + 32 };
+
+static bool upper_half(x64_lifter *l, unsigned n, xdc_ir_id halves[2], bool write)
+{
+    if (!l->ymm || n >= 16) return false;
+    for (unsigned h = 0; h < 2; h++) {
+        const unsigned slot = YMM_UPPER + 2 * n + h;
+        if (!write) halves[h] = xdc_ir_read(l->graph, slot);
+        if (halves[h] == XDC_IR_NONE || (write && !xdc_ir_write(l->graph, slot, halves[h]))) return false;
+    }
+    return true;
+}
+
+/* Model eight unrolled dword lanes, or four for the VEX.128 tail.
+ * Memory operands use the element width, so even unaligned VMOVDQU
+ * needs no more alignment than an ordinary array access. */
+static bool dword_lanes(x64_lifter *l, const cdisasm_opcode *p, xdc_ir_id lanes[8], unsigned count, bool write)
+{
+    if (p->size != count * 4) return false;
+    if (p->type == CDISASM_OPERAND_MEMORY) {
+        cdisasm_opcode element = *p;
+        element.size = 4;
+        for (unsigned i = 0; i < count; i++, element.imm += 4) {
+            if (write) {
+                if (!write_operand(l, &element, lanes[i])) return false;
+            } else if ((lanes[i] = read_operand(l, &element, 32)) == XDC_IR_NONE) return false;
+        }
+        return true;
+    }
+    const unsigned base = count == 8 ? CDISASM_X86_REG_YMM0 : CDISASM_X86_REG_XMM0;
+    if (p->type != CDISASM_OPERAND_REGISTER || p->reg < base || p->reg >= base + 16) return false;
+    unsigned n = p->reg - base;
+    xdc_ir_id halves[2];
+    if (write) {
+        join_lanes(l, lanes, halves);
+        if (!write_vector(l, XDC_X64_XMM0 + n, halves)) return false;
+        if (count == 8) join_lanes(l, lanes + 4, halves);
+        return count == 4 || upper_half(l, n, halves, true);
+    }
+    cdisasm_opcode low = *p;
+    low.reg = CDISASM_X86_REG_XMM0 + n;
+    low.size = 16;
+    if (!read_vector(l, &low, halves)) return false;
+    split_lanes(l, halves, lanes);
+    if (count == 8) {
+        if (!upper_half(l, n, halves, false)) return false;
+        split_lanes(l, halves, lanes + 4);
+    }
+    return true;
+}
+
+static bool avx_dwords(x64_lifter *l)
+{
+    const cdisasm_instruction *d = l->instruction;
+    const cdisasm_opcode *p = d->opcode;
+    xdc_ir_id a[8], b[8], out[8];
+    const unsigned count = p->size == 32 ? 8 : 4;
+    if (d->operand_count < 2 || (count == 8 && !l->ymm) || (d->opcode_flags & CDISASM_PREFIX_EVEX)) return false;
+    switch (d->name_id) {
+        case CDISASM_X86_NAME_VMOVAPS:
+        case CDISASM_X86_NAME_VMOVAPD:
+        case CDISASM_X86_NAME_VMOVUPS:
+        case CDISASM_X86_NAME_VMOVUPD:
+        case CDISASM_X86_NAME_VMOVDQU:
+        case CDISASM_X86_NAME_VMOVDQA:
+            return d->operand_count == 2 && dword_lanes(l, p + 1, out, count, false) && dword_lanes(l, p, out, count, true);
+        case CDISASM_X86_NAME_VPBROADCASTD:
+            if (d->operand_count != 2) return false;
+            out[0] = p[1].type == CDISASM_OPERAND_REGISTER ? read_xmm(l, p[1].reg, 32) : read_operand(l, p + 1, 32);
+            if (out[0] == XDC_IR_NONE) return false;
+            for (unsigned i = 1; i < count; i++) out[i] = out[0];
+            break;
+        case CDISASM_X86_NAME_VPSRLD:
+        case CDISASM_X86_NAME_VPSLLD:
+            if (d->operand_count != 3 || p[2].type != CDISASM_OPERAND_IMMEDIATE || !dword_lanes(l, p + 1, a, count, false)) return false;
+            for (unsigned i = 0; i < count; i++)
+                out[i] = p[2].imm >= 32 ? xdc_ir_constant(l->graph, 32, 0) :
+                         binary(l, d->name_id == CDISASM_X86_NAME_VPSRLD ? XDC_IR_LSHR : XDC_IR_SHL, 32, a[i], xdc_ir_constant(l->graph, 8, p[2].imm));
+            break;
+        case CDISASM_X86_NAME_VPCMPEQD:
+        case CDISASM_X86_NAME_VPADDD:
+        case CDISASM_X86_NAME_VPSUBD:
+        case CDISASM_X86_NAME_VPMULLD:
+        case CDISASM_X86_NAME_VPXOR:
+        case CDISASM_X86_NAME_VXORPS:
+        case CDISASM_X86_NAME_VXORPD: {
+            if (d->operand_count != 3) return false;
+            const bool equal = d->name_id == CDISASM_X86_NAME_VPCMPEQD;
+            const xdc_ir_op op = equal ? XDC_IR_EQ : d->name_id == CDISASM_X86_NAME_VPADDD ? XDC_IR_ADD :
+                                 d->name_id == CDISASM_X86_NAME_VPSUBD ? XDC_IR_SUB : d->name_id == CDISASM_X86_NAME_VPMULLD ? XDC_IR_MUL : XDC_IR_XOR;
+            if ((equal || op == XDC_IR_XOR) && p[1].type == CDISASM_OPERAND_REGISTER && p[2].type == CDISASM_OPERAND_REGISTER && p[1].reg == p[2].reg) {
+                for (unsigned i = 0; i < count; i++) out[i] = xdc_ir_constant(l->graph, 32, equal ? UINT32_MAX : 0);
+                break;
+            }
+            if (!dword_lanes(l, p + 1, a, count, false) || !dword_lanes(l, p + 2, b, count, false)) return false;
+            for (unsigned i = 0; i < count; i++)
+                out[i] = equal ? resize(l, binary(l, XDC_IR_EQ, 1, a[i], b[i]), 1, 32, true) : binary(l, op, 32, a[i], b[i]);
+            break;
+        }
+        default: return false;
+    }
+    return dword_lanes(l, p, out, count, true);
+}
+
 /* Follows this function's branches out of its code: into code another function
  * shares with it, up to a small total. 1 with the wider input in *merged. */
 static bool direct_target(const cdisasm_instruction *, uint64_t *);
+static const xdc_x64_callee *callee_at(const x64_lifter *, uint64_t);
+static const xdc_x64_dest_override *dest_override(const x64_lifter *, uint64_t);
 static bool adjust_sp(x64_lifter *, int64_t);
 static bool real_data_table(const x64_lifter *l, const cdisasm_opcode *p);
 static bool call_return_at(const x64_lifter *, uint64_t);
@@ -832,6 +1033,8 @@ static int widen_shared_ends(x64_lifter *l, xdc_x64_input *merged, uint8_t **cod
         const uint8_t *known = inner ? (in->code_valid ? in->code_valid + (at - in->address) : NULL) : in->image_valid ? in->image_valid + (at - first) : NULL;
         size_t available = (size_t)((inner ? end : last) - at);
         if (available > 15) available = 15;
+        if (!inner && in->shared_fallthrough && at - in->segment_base + available > 65536)
+            available = (size_t)(65536 - (at - in->segment_base));
         for (size_t i = 0; known && i < available; i++)
             if (!known[i]) available = i;
         cdisasm_instruction d;
@@ -843,6 +1046,13 @@ static int widen_shared_ends(x64_lifter *l, xdc_x64_input *merged, uint8_t **cod
             continue;
         }
         if (!inner) lengths[done - 1] = (unsigned char)length;
+        /* A detached exit can end at a known nonreturning call. As in
+         * ordinary CFG discovery, nothing following it belongs to this path. */
+        if (d.name_id == CDISASM_X86_NAME_CALL && !dest_override(l, at)) {
+            uint64_t target;
+            const xdc_x64_callee *callee = direct_target(&d, &target) ? callee_at(l, target) : NULL;
+            if (callee && callee->does_not_return) continue;
+        }
         if (d.name_id == CDISASM_X86_NAME_RET || d.name_id == CDISASM_X86_NAME_INT3 || d.name_id == CDISASM_X86_NAME_UD2 || ends_program(l, &d) || call_return_at(l, at) || truncation_tail(l, &d)) continue;
         if (d.opcode_groups & CDISASM_GROUP_JUMP) {
             uint64_t target;
@@ -860,7 +1070,13 @@ static int widen_shared_ends(x64_lifter *l, xdc_x64_input *merged, uint8_t **cod
                 if (!seen[off]) seen[off] = 1, queue[tail++] = off;
                 continue;
             }
-            if (inner && (i || !(d.opcode_groups & CDISASM_GROUP_JUMP))) continue; /* Runs off its end: the decoder's own refusal. */
+            /* Watcom can share the next symbol's return by falling into
+             * it. Follow it only when the body scan accounted for the path. */
+            if (inner && (i || !(d.opcode_groups & CDISASM_GROUP_JUMP)) && !in->shared_fallthrough) continue;
+            if (in->shared_fallthrough && (to < in->segment_base || to - in->segment_base >= 65536)) {
+                fits = false;
+                break;
+            }
             if (to < first || to >= last || (to < in->address ? in->address - to : to - end) > SHARED_REACH) {
                 fits = false;
                 break;
@@ -1028,6 +1244,8 @@ static int small_lanes(x64_lifter *l)
         case CDISASM_X86_NAME_PUNPCKLWD: width = 16, kind = LOW; break;
         case CDISASM_X86_NAME_PUNPCKHBW: width = 8, kind = HIGH; break;
         case CDISASM_X86_NAME_PUNPCKHWD: width = 16, kind = HIGH; break;
+        case CDISASM_X86_NAME_PUNPCKLDQ:
+        case CDISASM_X86_NAME_UNPCKLPS: width = 32, kind = LOW; break;
         case CDISASM_X86_NAME_PUNPCKHDQ: width = 32, kind = HIGH; break;
         case CDISASM_X86_NAME_PACKUSWB:
         case CDISASM_X86_NAME_PACKSSWB: width = 16, kind = PACK; break;
@@ -1742,10 +1960,10 @@ static bool direct_target(const cdisasm_instruction *d, uint64_t *target)
     *target = d->opcode[0].imm;
     return true;
 }
-/* x86-32: the register this PUSH stores is an argument whose callee never looks
- * at it: straight on from here comes that call, nothing on the way reads the
- * word, and with the call it is gone. */
-static bool pushed_unread(const x64_lifter *l)
+/* x86-32: a register pushed for a direct call, with no intervening
+ * access to its slot. Only the bits the callee reads need a value
+ * when the slot is discarded at the call or immediately after it. */
+static bool pushed_argument_bits(const x64_lifter *l, unsigned *bits)
 {
     const cdisasm_instruction *q = l->instruction;
     uint32_t above = 0; /* Bytes on the stack above the word. */
@@ -1758,7 +1976,8 @@ static bool pushed_unread(const x64_lifter *l)
             const cdisasm_opcode *o = q->opcode + k;
             const bool sp = o->type == CDISASM_OPERAND_REGISTER && (o->reg == CDISASM_X86_REG_ESP || o->reg == CDISASM_X86_REG_SP);
             if (sp && !(k == 0 && (q->name_id == CDISASM_X86_NAME_ADD || q->name_id == CDISASM_X86_NAME_SUB) && q->opcode[1].type == CDISASM_OPERAND_IMMEDIATE)) return false;
-            if (o->type == CDISASM_OPERAND_MEMORY && (o->base_reg == CDISASM_X86_REG_ESP || o->index_reg == CDISASM_X86_REG_ESP)) return false;
+            if (o->type == CDISASM_OPERAND_MEMORY && (o->index_reg == CDISASM_X86_REG_ESP ||
+                (o->base_reg == CDISASM_X86_REG_ESP && (o->index_reg || (int32_t)o->imm < (int32_t)above + 4)))) return false;
         }
         if (q->name_id == CDISASM_X86_NAME_PUSH && !(q->opcode_flags & CDISASM_PREFIX_OPERAND_SIZE)) above += 4;
         else if (q->name_id == CDISASM_X86_NAME_POP && !(q->opcode_flags & CDISASM_PREFIX_OPERAND_SIZE)) {
@@ -1774,8 +1993,19 @@ static bool pushed_unread(const x64_lifter *l)
             uint64_t target = 0;
             const xdc_x64_callee *const c = direct_target(q, &target) ? callee_at(l, target) : NULL;
             if (!c || c->variadic) return false;
-            for (size_t i = 0; i < c->parameter_count; i++)
-                if (c->parameters[i].reg == 64 + above / 4) return c->parameters[i].unread && c->parameters[i].type.kind == XDC_IR_INTEGER && c->stack_pop > above;
+            for (size_t i = 0; i < c->parameter_count; i++) {
+                const xdc_x64_parameter *p = c->parameters + i;
+                if (p->reg != 64 + above / 4) continue;
+                if ((above & 3) || p->type.kind != XDC_IR_INTEGER) return false;
+                *bits = p->unread && l->input->zero_unread ? 0 : p->type.bits;
+                if (*bits != 0 && *bits != 8 && *bits != 16) return false;
+                if (c->stack_pop > above) return true;
+                const uint64_t next = at + q->opcode_size;
+                if (c->stack_pop || next >= l->input->code_size || l->map[next] == UINT32_MAX) return false;
+                const cdisasm_instruction *add = l->instructions + l->map[next];
+                return add->name_id == CDISASM_X86_NAME_ADD && add->operand_count == 2 && add->opcode[0].type == CDISASM_OPERAND_REGISTER &&
+                       add->opcode[0].reg == CDISASM_X86_REG_ESP && add->opcode[1].type == CDISASM_OPERAND_IMMEDIATE && (int32_t)add->opcode[1].imm >= (int32_t)above + 4;
+            }
             if (c->stack_pop > above) return false;
             above -= c->stack_pop;
         } else if ((q->opcode_groups & (CDISASM_GROUP_JUMP | CDISASM_GROUP_CONDITIONAL)) || q->name_id == CDISASM_X86_NAME_RET || q->name_id == CDISASM_X86_NAME_LEAVE || q->name_id == CDISASM_X86_NAME_ENTER ||
@@ -1849,7 +2079,8 @@ static bool wide_helper(x64_lifter *l, unsigned helper)
     xdc_ir_graph *g = l->graph;
     const unsigned kind = helper & 0xff, lost = helper >> 8 & 0xff;
     const bool stack = (helper & XDC_X86_HELPER32_STACK) != 0;
-    const xdc_ir_id first = wide_pair(l, 0, 2);
+    const bool stacked_pair = (helper & XDC_X86_HELPER32_STACK_PAIR) != 0;
+    xdc_ir_id first = stacked_pair ? XDC_IR_NONE : wide_pair(l, 0, 2);
     xdc_ir_id result = XDC_IR_NONE, remainder = XDC_IR_NONE;
     if (kind == XDC_X86_HELPER32_SHL || kind == XDC_X86_HELPER32_LSHR || kind == XDC_X86_HELPER32_ASHR) {
         const unsigned op = kind == XDC_X86_HELPER32_SHL ? XDC_IR_SHL : kind == XDC_X86_HELPER32_LSHR ? XDC_IR_LSHR : XDC_IR_ASHR;
@@ -1865,6 +2096,12 @@ static bool wide_helper(x64_lifter *l, unsigned helper)
         xdc_ir_id second;
         if (stack) {
             xdc_ir_id in[] = {xdc_ir_read(g, XDC_X64_MEMORY), xdc_ir_read(g, XDC_X64_SP)};
+            if (stacked_pair) {
+                first = make(l, XDC_IR_LOAD, 64, in, 2, 0, 0);
+                if (first == XDC_IR_NONE) return false;
+                g->nodes[first].effects = XDC_IR_EFFECT_READ;
+                in[1] = binary(l, XDC_IR_ADD, 32, in[1], xdc_ir_constant(g, 32, 8));
+            }
             second = make(l, XDC_IR_LOAD, 64, in, 2, 0, 0);
             if (second == XDC_IR_NONE) return false;
             g->nodes[second].effects = XDC_IR_EFFECT_READ;
@@ -1884,8 +2121,9 @@ static bool wide_helper(x64_lifter *l, unsigned helper)
         if ((lost >> i & 1) && !xdc_ir_write(g, i, make(l, XDC_IR_UNDEFINED, 32, NULL, 0, 0, i))) return false;
     for (unsigned i = XDC_X64_CF; i <= XDC_X64_PF; i++)
         if (!xdc_ir_write(g, i, make(l, XDC_IR_UNDEFINED, 1, NULL, 0, 0, i))) return false;
-    if ((helper & XDC_X86_HELPER32_REMAINDER) && !wide_write(l, 3, 1, remainder)) return false;
-    if (stack && !xdc_ir_write(g, XDC_X64_SP, binary(l, XDC_IR_ADD, 32, xdc_ir_read(g, XDC_X64_SP), xdc_ir_constant(g, 32, 8)))) return false;
+    const bool bc = (helper & XDC_X86_HELPER32_REMAINDER_BC) != 0;
+    if ((helper & XDC_X86_HELPER32_REMAINDER) && !wide_write(l, bc ? 1 : 3, bc ? 3 : 1, remainder)) return false;
+    if (stack && !(helper & XDC_X86_HELPER32_CALLER_POP) && !xdc_ir_write(g, XDC_X64_SP, binary(l, XDC_IR_ADD, 32, xdc_ir_read(g, XDC_X64_SP), xdc_ir_constant(g, 32, stacked_pair ? 16 : 8)))) return false;
     return wide_write(l, 0, 2, result);
 }
 static bool call_return_at(const x64_lifter *l, uint64_t address)
@@ -1907,11 +2145,12 @@ static bool return_value(x64_lifter *l)
         l->returns[l->return_count].address = l->instruction->address;
         l->returns[l->return_count++].value = xdc_ir_read(l->graph, XDC_X64_SP);
     }
-    if (l->gpr == 32 && type.kind == XDC_IR_FLOAT && !l->input->xmm_result) {
+    if ((l->gpr == 32 || type.bits == 80) && type.kind == XDC_IR_FLOAT && !l->input->xmm_result) {
         /* The caller reads ST0. The register holds the 80-bit value; the C
          * result type narrows it, which the narrowing's own rounding states. */
-        if (l->x87_depth != 1) return false;
+        if (l->x87_depth != 1) return error_at(l, XXDECOMPILER_UNSUPPORTED, "unsupported-semantics", "x87 stack depth at return is not 1", l->instruction->address);
         xdc_ir_id wide = l->x87[0];
+        if (type.bits == 80) return xdc_ir_return(l->graph, wide);
         const xdc_ir_node *n = l->graph->nodes + wide;
         if (n->op == XDC_IR_FP_F_TO_F && n->input_count == 2 && l->graph->nodes[n->inputs[1]].type.bits == type.bits) return xdc_ir_return(l->graph, n->inputs[1]);
         xdc_ir_id args[] = {xdc_ir_read(l->graph, XDC_X64_FP_STATE), wide};
@@ -1983,6 +2222,41 @@ static bool watcom_helper(x64_lifter *l, unsigned kind)
         if (!xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 1, NULL, 0, 0, i))) return false;
     return watcom_write_pair(l, 0, 2, result);
 }
+static bool call_clobbers(x64_lifter *l, const xdc_x64_callee *callee, uint32_t clobbered)
+{
+    for (unsigned i = 0; i < 16; i++)
+        if (clobbered & (UINT32_C(1) << i))
+            if (!xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, l->gpr, NULL, 0, 0, i))) return false;
+    for (unsigned i = XDC_X64_CF; i <= XDC_X64_PF; i++)
+        if (!xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 1, NULL, 0, 0, i))) return false;
+    /* Microsoft x64 callees preserve XMM6..15. */
+    unsigned volatile_xmm = l->input->microsoft_abi ? 6 : 16;
+    const uint32_t preserved_xmm = callee ? callee->preserved_xmm : 0;
+    for (unsigned i = XDC_X64_XMM0; i < XDC_X64_FP_STATE; i++)
+        if (i - XDC_X64_XMM0 < volatile_xmm && !(preserved_xmm >> (i - XDC_X64_XMM0) & 1) && !xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 64, NULL, 0, 0, i))) return false;
+    for (unsigned i = XDC_X64_XMM_HIGH0; !l->machine && i < XDC_X64_XMM_HIGH0 + 16; i++)
+        if (i - XDC_X64_XMM_HIGH0 < volatile_xmm && !(preserved_xmm >> (i - XDC_X64_XMM_HIGH0) & 1) && !xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 64, NULL, 0, 0, i))) return false;
+    for (unsigned i = YMM_UPPER; l->ymm && i < YMM_END; i++)
+        if (!xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 64, NULL, 0, 0, i))) return false;
+    return true;
+}
+
+/* GCC's Win64 TI mode is passed indirectly, even for an operand that
+ * fits in 64 bits. Both qwords of each reference are ordinary loads,
+ * subject to the same initialization and alias proofs as other reads. */
+static bool unsigned_remainder(x64_lifter *l, const xdc_x64_callee *callee)
+{
+    xdc_ir_id in[4], out[2];
+    if (!l->input->microsoft_abi || l->machine || l->instruction->name_id != CDISASM_X86_NAME_CALL ||
+        callee->parameter_count != 2 || callee->parameters[0].reg != 1 || callee->parameters[1].reg != 2 ||
+        !callee->name || strcmp(callee->name, "__umodti3")) return false;
+    for (unsigned i = 0; i < 2; i++) {
+        const cdisasm_opcode p = {.type = CDISASM_OPERAND_MEMORY, .size = 16, .base_reg = i ? CDISASM_X86_REG_RDX : CDISASM_X86_REG_RCX};
+        if (!read_pair(l, &p, 64, in + 2 * i)) return false;
+    }
+    for (unsigned h = 0; h < 2; h++) out[h] = make(l, XDC_IR_UREM128, 64, in, 4, h, 0);
+    return call_clobbers(l, callee, callee->clobbered_registers) && write_vector(l, XDC_X64_XMM0, out);
+}
 static bool call(x64_lifter *l)
 {
     const cdisasm_instruction *d = l->instruction;
@@ -2030,6 +2304,8 @@ static bool call(x64_lifter *l)
          * far call its callee returns from: the pushed word is the callee's
          * to remove, exactly as a far call's own. */
         l->es_data = false;
+        l->es_value = XDC_IR_NONE;
+        l->data_regs = 0;
         if (l->seg_previous == 3 && !xdc_x86_far(d)) {
             /* Only where the callee's own returns are far ones on every path
              * found: before a callee that returns near, the pushed CS is a
@@ -2118,12 +2394,10 @@ static bool call(x64_lifter *l)
         offset.size = 2;
         xdc_ir_id value = dispatch ? xdc_ir_read(l->graph, dispatcher->dispatch_register - 1) : read_operand(l, far_pointer ? &offset : d->opcode, l->gpr);
         if (far_pointer) { /* Its two words, each a stack slot or parameter of its own. */
-            cdisasm_opcode segment = offset;
-            segment.imm = (segment.imm & ~UINT64_C(0xffff)) | ((segment.imm + 2) & 0xffff);
+            const cdisasm_opcode segment = next_word16(offset);
             const xdc_ir_id above = value == XDC_IR_NONE ? value : read_operand(l, &segment, 16);
             if (above == XDC_IR_NONE) return false;
-            xdc_ir_id parts[] = {resize(l, value, 16, 32, false), above};
-            value = make(l, XDC_IR_INSERT, 32, parts, 2, 16, 0);
+            value = join_words16(l, value, above);
         }
         if (value == XDC_IR_NONE) return false;
         if (l->probe && site) {
@@ -2154,6 +2428,7 @@ static bool call(x64_lifter *l)
     } else typed = NULL;
     const xdc_x64_callee *callee = typed ? typed : direct || !l->probe ? callee_at(l, target) : NULL;
     if (!callee && (!l->probe || direct)) return error_at(l, XXDECOMPILER_UNSUPPORTED, "missing-prototype", "explicit callee prototype", d->address);
+    if (l->gpr == 64 && callee && callee->runtime_helper == 1 && direct && indirect_target == XDC_IR_NONE) return unsigned_remainder(l, callee);
     if (callee && callee->by_format)
         for (size_t i = 0; i < l->input->call_site_count; i++)
             if (l->input->call_sites[i].address == d->address) callee = l->input->call_sites + i;
@@ -2169,7 +2444,7 @@ static bool call(x64_lifter *l)
                 inputs[count++] = xdc_ir_constant(l->graph, p->type.bits, 0);
                 continue;
             }
-            if (p->reg >= 64 && p->reg < 80) {
+            if (p->reg >= 64 && p->reg < (l->gpr == 32 ? 96u : 80u)) {
                 /* Stack argument: the bytes at the call's SP + 8k (x86-32: 4k),
                  * past the return address where a jump makes the call. */
                 const bool jumped = d->name_id == CDISASM_X86_NAME_JMP;
@@ -2230,6 +2505,14 @@ static bool call(x64_lifter *l)
     }
     xdc_ir_id result = xdc_ir_make(l->graph, XDC_IR_CALL, type, inputs, count, target, origin(l, 0));
     if (result == XDC_IR_NONE) return false;
+    if (callee && l->gpr == 64 && l->input->microsoft_abi && callee->runtime_helper == 2) {
+        if (l->machine || d->name_id != CDISASM_X86_NAME_CALL || !callee->name || strcmp(callee->name, "setjmp")) return false;
+        l->graph->nodes[result].intrinsic = XDC_INTRINSIC_SETJMP;
+        effects |= XDC_IR_EFFECT_UNKNOWN;
+    } else if (callee && l->gpr == 64 && l->input->microsoft_abi && !l->machine && callee->does_not_return && callee->name &&
+               !strcmp(callee->name, "longjmp") && callee->parameter_count == 2 && callee->parameters[0].type.kind == XDC_IR_POINTER &&
+               callee->parameters[1].type.bits == 32)
+        l->graph->nodes[result].intrinsic = XDC_INTRINSIC_LONGJMP;
     l->graph->nodes[result].effects = effects;
     const bool final = (callee && callee->does_not_return) || last_call(l, d);
     l->graph->nodes[result].does_not_return = (callee && callee->does_not_return) || (final && indirect_target != XDC_IR_NONE);
@@ -2241,18 +2524,9 @@ static bool call(x64_lifter *l)
         xdc_ir_id deps[] = {mem, result};
         if (!xdc_ir_write(l->graph, XDC_X64_MEMORY, xdc_ir_make(l->graph, XDC_IR_MEMORY_CLOBBER, memory_type(), deps, 2, 0, origin(l, 0)))) return false;
     }
-    for (unsigned i = 0; i < 16; i++)
-        if (clobbered & (UINT32_C(1) << i))
-            if (!xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, l->gpr, NULL, 0, 0, i))) return false;
-    for (unsigned i = XDC_X64_CF; i <= XDC_X64_PF; i++)
-        if (!xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 1, NULL, 0, 0, i))) return false;
-    /* Microsoft x64 callees preserve XMM6..15. */
-    unsigned volatile_xmm = l->input->microsoft_abi ? 6 : 16;
-    const uint32_t preserved_xmm = callee ? callee->preserved_xmm : 0;
-    for (unsigned i = XDC_X64_XMM0; i < XDC_X64_FP_STATE; i++)
-        if (i - XDC_X64_XMM0 < volatile_xmm && !(preserved_xmm >> (i - XDC_X64_XMM0) & 1) && !xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 64, NULL, 0, 0, i))) return false;
-    for (unsigned i = XDC_X64_XMM_HIGH0; !l->machine && i < XDC_X64_XMM_HIGH0 + 16; i++)
-        if (i - XDC_X64_XMM_HIGH0 < volatile_xmm && !(preserved_xmm >> (i - XDC_X64_XMM_HIGH0) & 1) && !xdc_ir_write(l->graph, i, make(l, XDC_IR_UNDEFINED, 64, NULL, 0, 0, i))) return false;
+    /* A 16-bit calling convention promises no upper halves. */
+    if (l->gpr == 16) clobbered |= UINT32_C(0xff00);
+    if (!call_clobbers(l, callee, clobbered)) return false;
     /* Real mode: the stack arguments belong to the callee, which may change a
      * parameter in place; where it leaves them to the caller (cdecl) the
      * slots it writes no longer hold what was pushed. A body the image does
@@ -2352,6 +2626,7 @@ static xdc_ir_id remap_selector(x64_lifter *l, const x64_jump_site *site)
 static bool jump_chain(x64_lifter *l, x64_jump_site *site, unsigned index)
 {
     const xdc_jumptable_proof *p = &site->proof;
+    if (!index && p->assumed) l->graph->blocks[l->graph->current_block].assumed_cases = p->count;
     uint64_t target = p->targets[index];
     if (target < l->input->address || target - l->input->address >= l->input->code_size) return false;
     uint32_t yes = l->blocks[target - l->input->address];
@@ -2559,6 +2834,31 @@ static unsigned char control_loaded(const x64_lifter *l, const cdisasm_opcode *p
         if (l->control.slot[k].kind && l->control.slot[k].base == p->base_reg && l->control.slot[k].disp == (uint32_t)p->imm) return control_local(p) ? l->control.slot[k].kind : 0;
     return 0;
 }
+/* Digital Mars and Tiny C use a control word in the image. Only the
+ * rounding bits matter for FIST(P). There must still be a saved local
+ * control word to restore before leaving this straight line. */
+static bool control_truncation(x64_lifter *l, const cdisasm_opcode *p)
+{
+    if (l->gpr != 32 || p->type != CDISASM_OPERAND_MEMORY || p->size != 2 || p->base_reg || p->index_reg || p->segment_reg) return false;
+    const uint32_t address = (uint32_t)p->imm;
+    if (address == UINT32_MAX) return false;
+    const xdc_x64_input *o = l->original;
+    for (size_t i = 0; i < o->readonly_count; i++) {
+        const xxdecompiler_pseudoc_readonly *r = o->readonly_regions + i;
+        if (address >= r->address && r->size >= 2 && address - r->address <= r->size - 2)
+            return (r->data[address - r->address + 1] & 0x0c) == 0x0c;
+    }
+    /* Some compilers keep the constant in an ordinary data section. */
+    if (!o->image_code || address < o->image_address || o->image_size < 2 || address - o->image_address > o->image_size - 2) return false;
+    const size_t at = (size_t)(address - o->image_address);
+    if (o->image_valid && (o->image_valid[at] != 1 || o->image_valid[at + 1] != 1)) return false;
+    if ((o->image_code[at + 1] & 0x0c) != 0x0c) return false;
+    for (unsigned i = 0; i < l->control_count; i++)
+        if (l->control_words[i] == address) return true;
+    if (l->control_count == sizeof(l->control_words) / sizeof(*l->control_words)) return false;
+    l->control_words[l->control_count++] = address;
+    return true;
+}
 /* A store of `size` bytes forgets the control words it may overwrite; one of
  * a control word (kind nonzero) is remembered. */
 static void control_store(x64_lifter *l, const cdisasm_opcode *p, unsigned char kind)
@@ -2649,6 +2949,12 @@ static bool control_follow(x64_lifter *l)
         case CDISASM_X86_NAME_FXCH:
         case CDISASM_X86_NAME_FCHS:
         case CDISASM_X86_NAME_FABS:
+        case CDISASM_X86_NAME_FSQRT:
+        case CDISASM_X86_NAME_FSIN:
+        case CDISASM_X86_NAME_FCOS:
+        case CDISASM_X86_NAME_FSINCOS:
+        case CDISASM_X86_NAME_FPTAN:
+        case CDISASM_X86_NAME_FPATAN:
             /* Neither a general register nor memory changes, but they round. */
             return !l->control.truncating;
         default: break;
@@ -2692,18 +2998,25 @@ static int x87_c_instruction(x64_lifter *l)
                                                                                                      : 11;
             const bool negated = name == CDISASM_X86_NAME_FCMOVNB || name == CDISASM_X86_NAME_FCMOVNBE || name == CDISASM_X86_NAME_FCMOVNE || name == CDISASM_X86_NAME_FCMOVU;
             const cdisasm_opcode *other = p + (d->operand_count ? d->operand_count - 1 : 0);
-            if (!d->operand_count || other->type != CDISASM_OPERAND_REGISTER || other->reg < CDISASM_X86_REG_ST0 || other->reg - CDISASM_X86_REG_ST0 >= l->x87_depth) return -1;
+            if (!d->operand_count || other->type != CDISASM_OPERAND_REGISTER || other->reg < CDISASM_X86_REG_ST0 || (unsigned)(other->reg - CDISASM_X86_REG_ST0) >= l->x87_depth) return -1;
             xdc_ir_id test = condition(l, when), in[3];
             in[0] = negated ? invert(l, test) : test;
             in[1] = x87_double_bits(l, l->x87[other->reg - CDISASM_X86_REG_ST0]);
             in[2] = x87_double_bits(l, l->x87[0]);
-            if (in[1] == XDC_IR_NONE || in[2] == XDC_IR_NONE) return -1;
-            xdc_ir_id wide = x87_widen(l, bitcast(l, make(l, XDC_IR_SELECT, 64, in, 3, 0, 0), float_type(64)));
+            xdc_ir_id wide;
+            if (in[1] != XDC_IR_NONE && in[2] != XDC_IR_NONE)
+                wide = x87_widen(l, bitcast(l, make(l, XDC_IR_SELECT, 64, in, 3, 0, 0), float_type(64)));
+            else {
+                /* A conditional move after FCOMI keeps the selected value
+                 * in the register stack, without rounding it to double. */
+                in[1] = l->x87[other->reg - CDISASM_X86_REG_ST0];
+                in[2] = l->x87[0];
+                wide = xdc_ir_make(l->graph, XDC_IR_SELECT, float_type(80), in, 3, 0, origin(l, 0));
+            }
             if (wide == XDC_IR_NONE) return -1;
             l->x87[0] = wide;
             return 1;
         }
-        case CDISASM_X86_NAME_FILD: return d->operand_count && x87_push(l, x87_whole(l, p)) ? 1 : -1;
         case CDISASM_X86_NAME_FIADD:
         case CDISASM_X86_NAME_FIMUL:
         case CDISASM_X86_NAME_FISUB:
@@ -2730,7 +3043,8 @@ static int x87_c_instruction(x64_lifter *l)
             control_store(l, p, 1);
             return write_operand(l, p, make(l, XDC_IR_UNDEFINED, 16, NULL, 0, 0, 0)) ? 1 : -1;
         case CDISASM_X86_NAME_FLDCW: {
-            const unsigned char kind = d->operand_count ? control_loaded(l, p) : 0;
+            unsigned char kind = d->operand_count ? control_loaded(l, p) : 0;
+            if (!kind && d->operand_count && control_truncation(l, p)) kind = 2;
             if (!kind) return -1;
             l->control.truncating = kind == 2;
             return 1;
@@ -2919,7 +3233,7 @@ static bool x87_find_depths(x64_lifter *l)
                 effect = callee && callee->return_type.kind == XDC_IR_FLOAT && !callee->xmm_result;
                 const unsigned conversion = truncation_call(l, d);
                 if (conversion) effect = conversion == XDC_X86_HELPER_DTOL3 ? 0 : -1;
-            } else effect = xdc_x86_x87_effect(d);
+            } else effect = xdc_x86_x87_effect(d, (unsigned)depth);
             depth = effect == XDC_X86_X87_UNKNOWN || depth + effect < 0 || depth + effect > 8 ? UNKNOWN : depth + effect;
         }
         const size_t count = x87_successors(l, off, to, sizeof(to) / sizeof(*to));
@@ -2981,6 +3295,44 @@ static bool x87_read_slots(x64_lifter *l, size_t off)
     l->x87_depth = (unsigned)depth;
     return true;
 }
+static xdc_ir_id x87_math(x64_lifter *l, xdc_ir_op op, xdc_ir_id a, xdc_ir_id b)
+{
+    xdc_ir_id args[] = {xdc_ir_read(l->graph, XDC_X64_FP_STATE), a, b};
+    xdc_ir_id result = xdc_ir_make(l->graph, op, float_type(80), args, op == XDC_IR_FP_ATAN2 ? 3 : 2, 0, origin(l, 0));
+    return x87_after(l, args[0], result) ? result : XDC_IR_NONE;
+}
+/* As with SSE math, DISPLAY assumes ordinary math inputs. C2 range
+ * handling and the x87 approximation error are not C library operations. */
+static int x87_math_instruction(x64_lifter *l, unsigned name)
+{
+    xdc_ir_op op;
+    switch (name) {
+        case CDISASM_X86_NAME_FSQRT: op = XDC_IR_FP_SQRT; break;
+        case CDISASM_X86_NAME_FSIN:
+        case CDISASM_X86_NAME_FSINCOS: op = XDC_IR_FP_SIN; break;
+        case CDISASM_X86_NAME_FCOS: op = XDC_IR_FP_COS; break;
+        case CDISASM_X86_NAME_FPTAN: op = XDC_IR_FP_TAN; break;
+        case CDISASM_X86_NAME_FPATAN: op = XDC_IR_FP_ATAN2; break;
+        default: return 0;
+    }
+    if (!l->x87_depth || (op == XDC_IR_FP_ATAN2 && l->x87_depth < 2)) return -1;
+    for (unsigned i = 0; i < 3; i++) l->x87_cc[i] = XDC_IR_NONE;
+    xdc_ir_id x = l->x87[0];
+    if (op == XDC_IR_FP_ATAN2) {
+        if (!x87_pop(l)) return -1;
+        l->x87[0] = x87_math(l, op, l->x87[0], x);
+        return l->x87[0] != XDC_IR_NONE ? 1 : -1;
+    }
+    l->x87[0] = x87_math(l, op, x, XDC_IR_NONE);
+    if (l->x87[0] == XDC_IR_NONE) return -1;
+    /* FSINCOS leaves cos above sin. FPTAN leaves 1 above tan. */
+    if (name == CDISASM_X86_NAME_FSINCOS) return x87_push(l, x87_math(l, XDC_IR_FP_COS, x, XDC_IR_NONE)) ? 1 : -1;
+    if (name == CDISASM_X86_NAME_FPTAN) {
+        xdc_ir_id one = bitcast(l, xdc_ir_constant(l->graph, 64, UINT64_C(0x3ff0000000000000)), float_type(64));
+        return x87_push(l, x87_widen(l, one)) ? 1 : -1;
+    }
+    return 1;
+}
 /* 1 lifted, 0 not an x87 instruction handled here, -1 unsupported form. */
 static int x87_instruction(x64_lifter *l)
 {
@@ -3002,6 +3354,14 @@ static int x87_instruction(x64_lifter *l)
         const int c_form = x87_c_instruction(l);
         if (c_form) return c_form;
     }
+    if (l->input->c_division && !l->machine) {
+        const int math = x87_math_instruction(l, name);
+        if (math) return math;
+    }
+    /* FILD converts a signed memory integer directly to extended precision
+     * on both x86-32 and x86-64, including a System V red-zone spill. */
+    if (name == CDISASM_X86_NAME_FILD && l->input->c_division && !l->machine)
+        return d->operand_count == 1 && x87_push(l, x87_whole(l, p)) ? 1 : -1;
     if (name != CDISASM_X86_NAME_FLD && name != CDISASM_X86_NAME_FST && name != CDISASM_X86_NAME_FSTP && name != CDISASM_X86_NAME_FXCH && name != CDISASM_X86_NAME_FLDZ &&
         name != CDISASM_X86_NAME_FLD1 && !arith && !compare && name != CDISASM_X86_NAME_FNSTSW && name != CDISASM_X86_NAME_FSTSW)
         return 0;
@@ -3035,9 +3395,12 @@ static int x87_instruction(x64_lifter *l)
             right = b->inputs[1];
         } else if (l->input->c_division && l->gpr == 32 && !l->machine) {
             const xdc_ir_id narrow_right = x87_is_zero(l, left) ? x87_signed(l, right) : x87_double(l, right), narrow_left = x87_is_zero(l, right) ? x87_signed(l, left) : x87_double(l, left);
-            if (narrow_left == XDC_IR_NONE || narrow_right == XDC_IR_NONE) return -1;
-            left = narrow_left;
-            right = narrow_right;
+            /* A product or a carried x87 value need not be representable
+             * as a double. Keep both original operands in that case. */
+            if (narrow_left != XDC_IR_NONE && narrow_right != XDC_IR_NONE) {
+                left = narrow_left;
+                right = narrow_right;
+            } else if (l->graph->error) return -1;
         }
         xdc_ir_id state = xdc_ir_read(l->graph, XDC_X64_FP_STATE), args[] = {state, left, right};
         xdc_ir_id value = xdc_ir_make(l->graph, XDC_IR_FP_COMPARE, integer(8), args, 3, quiet, origin(l, 0));
@@ -3059,7 +3422,9 @@ static int x87_instruction(x64_lifter *l)
          * other bits (TOP, exception flags) are not modelled. */
         if (d->operand_count != 1 || p->type != CDISASM_OPERAND_REGISTER || p->reg != CDISASM_X86_REG_AX || l->x87_cc[0] == XDC_IR_NONE) return -1;
         static const unsigned position[3] = {8, 10, 14};
-        xdc_ir_id word = make(l, XDC_IR_UNDEFINED, 16, NULL, 0, 0, 0);
+        /* Its unmodelled fields are no part of an ABI result when AL
+         * subsequently receives a byte. A real read still needs proof. */
+        xdc_ir_id word = make(l, XDC_IR_UNDEFINED, 16, NULL, 0, XDC_X64_NO_RESULT, 0);
         for (unsigned k = 0; k < 3; k++) {
             xdc_ir_id in[] = {word, l->x87_cc[k]};
             word = make(l, XDC_IR_INSERT, 16, in, 2, position[k], 0);
@@ -3093,6 +3458,9 @@ static int x87_instruction(x64_lifter *l)
         if (p->type == CDISASM_OPERAND_REGISTER) {
             if (p->reg < CDISASM_X86_REG_ST0 || p->reg > CDISASM_X86_REG_ST7) return -1;
             unsigned i = (unsigned)(p->reg - CDISASM_X86_REG_ST0);
+            /* FST(P) writes the destination without reading it. Keep the
+             * live slots contiguous, including when ST(1) was empty. */
+            if (xdc_x86_x87_store_extends(d, l->x87_depth)) l->x87_depth++;
             if (i >= l->x87_depth) return -1;
             l->x87[i] = value;
         } else if (p->type == CDISASM_OPERAND_MEMORY && p->size == 10) {
@@ -3168,19 +3536,31 @@ static bool adjust_sp(x64_lifter *l, int64_t delta)
  * steps, LOOP and JCXZ, word and byte shifts by CL, and rotates through the
  * carry. 1 lowered, -1 refused, 0 not one of these.
  *
- * A segment register's value is never stated: nothing a near-data program
- * computes may depend on it, so what reads one reads an undefined value, which
- * no output survives. What is kept is one fact, es_data, along a straight
- * line: ES was just loaded from DS or SS (PUSH DS, POP ES or MOV r, DS; MOV
- * ES, r), so ES:[DI] is the data segment's. */
+ * The incoming segment numbers are unspecified. ES can be the original
+ * data segment, an explicit value from a far pointer, or unknown. Track
+ * explicit values along one straight line, as for the near-data fact. */
 static bool real_segment(const cdisasm_opcode *p)
 {
     return p->type == CDISASM_OPERAND_REGISTER && p->reg >= CDISASM_X86_REG_ES && p->reg <= CDISASM_X86_REG_DS;
 }
+/* A changed DS cannot silently become the default data segment at a
+ * join, call or implicit string operation. */
+static bool real_data_flow(const x64_lifter *l, size_t off)
+{
+    const cdisasm_instruction *d = l->instruction;
+    if (l->ds_value == XDC_IR_NONE) return true;
+    if (!l->x87_carry[off] || (d->opcode_groups & (CDISASM_GROUP_JUMP | CDISASM_GROUP_CALL))) return false;
+    switch (d->name_id) {
+        case CDISASM_X86_NAME_LODSB: case CDISASM_X86_NAME_LODSW:
+        case CDISASM_X86_NAME_MOVSB: case CDISASM_X86_NAME_MOVSW:
+        case CDISASM_X86_NAME_CMPSB: case CDISASM_X86_NAME_CMPSW: return false;
+        case CDISASM_X86_NAME_PUSH: return !d->operand_count || !real_segment(d->opcode) || d->opcode[0].reg != CDISASM_X86_REG_DS;
+        default: return true;
+    }
+}
 static xdc_ir_id real_pair(x64_lifter *l, unsigned low, unsigned high)
 {
-    xdc_ir_id in[] = {resize(l, xdc_ir_read(l->graph, low), 16, 32, false), xdc_ir_read(l->graph, high)};
-    return make(l, XDC_IR_INSERT, 32, in, 2, 16, 0);
+    return join_words16(l, xdc_ir_read(l->graph, low), xdc_ir_read(l->graph, high));
 }
 static bool real_write_pair(x64_lifter *l, unsigned low, unsigned high, xdc_ir_id value)
 {
@@ -3195,9 +3575,8 @@ static xdc_ir_id real_stack_long(x64_lifter *l, unsigned offset)
     return value;
 }
 /* A call of one of the compilers' long-arithmetic routines, known by its
- * exact bytes (xdc_x86_runtime_helper), as the operation it performs. The
- * shifts are exact for a count below 32, which is all C defines; a division's
- * conditions are the source program's own, as for the instruction. */
+ * exact bytes (xdc_x86_runtime_helper), as the operation it performs.
+ * A division's conditions are the source program's own, as for the instruction. */
 static bool real_helper(x64_lifter *l, unsigned code)
 {
     const unsigned kind = code & 0xff, lost = code >> 8 & 0xff;
@@ -3209,10 +3588,18 @@ static bool real_helper(x64_lifter *l, unsigned code)
         case XDC_X86_HELPER16_MUL: result = binary(l, XDC_IR_MUL, 32, real_pair(l, 0, 2), real_pair(l, low, high)); break;
         case XDC_X86_HELPER16_SHL:
         case XDC_X86_HELPER16_LSHR:
-        case XDC_X86_HELPER16_ASHR:
-            result = binary(l, kind == XDC_X86_HELPER16_SHL ? XDC_IR_SHL : kind == XDC_X86_HELPER16_LSHR ? XDC_IR_LSHR : XDC_IR_ASHR, 32, real_pair(l, 0, 2),
-                            (code & XDC_X86_HELPER16_COUNT_CX) ? xdc_ir_read(g, 1) : resize(l, xdc_ir_read(g, 1), 16, 8, false));
+        case XDC_X86_HELPER16_ASHR: {
+            /* The helpers take all of CL (early Turbo C: CX). Keep the
+             * full count for the guard and bound the C shift itself. */
+            const unsigned bits = code & XDC_X86_HELPER16_COUNT_CX ? 16 : 8;
+            xdc_ir_id value = real_pair(l, 0, 2), count = resize(l, xdc_ir_read(g, 1), 16, bits, false);
+            xdc_ir_id within = binary(l, XDC_IR_AND, bits, count, xdc_ir_constant(g, bits, 31));
+            xdc_ir_id shifted = binary(l, kind == XDC_X86_HELPER16_SHL ? XDC_IR_SHL : kind == XDC_X86_HELPER16_LSHR ? XDC_IR_LSHR : XDC_IR_ASHR, 32, value, within);
+            xdc_ir_id beyond = kind == XDC_X86_HELPER16_ASHR ? binary(l, XDC_IR_ASHR, 32, value, xdc_ir_constant(g, bits, 31)) : xdc_ir_constant(g, 32, 0);
+            xdc_ir_id in[] = {binary(l, XDC_IR_ULT, 1, count, xdc_ir_constant(g, bits, 32)), shifted, beyond};
+            result = make(l, XDC_IR_SELECT, 32, in, 3, 0, 0);
             break;
+        }
         case XDC_X86_HELPER16_SDIV:
         case XDC_X86_HELPER16_UDIV:
         case XDC_X86_HELPER16_SREM:
@@ -3331,6 +3718,28 @@ static int real_win16_frame(x64_lifter *l)
     }
     return 0;
 }
+/* A 386 dword push occupies two ordinary 16-bit argument slots, with
+ * the low word at the new SP. Keep the two words visible to calls. */
+static bool real_stack_dword(x64_lifter *l, const cdisasm_opcode *p, bool push)
+{
+    xdc_ir_graph *g = l->graph;
+    if (p->type != CDISASM_OPERAND_IMMEDIATE && p->size != 4) return false;
+    const xdc_ir_id four = xdc_ir_constant(g, 16, 4), two = xdc_ir_constant(g, 16, 2);
+    xdc_ir_id sp = xdc_ir_read(g, XDC_X64_SP);
+    if (push) {
+        const xdc_ir_id value = read_operand(l, p, 32);
+        if (value == XDC_IR_NONE) return false;
+        sp = binary(l, XDC_IR_SUB, 16, sp, four);
+        return xdc_ir_write(g, XDC_X64_SP, sp) && store_at(l, sp, resize(l, value, 32, 16, false)) &&
+               store_at(l, binary(l, XDC_IR_ADD, 16, sp, two), make(l, XDC_IR_EXTRACT, 16, &value, 1, 16, 0));
+    }
+    if (p->type != CDISASM_OPERAND_REGISTER || p->reg == CDISASM_X86_REG_ESP) return false;
+    xdc_ir_id in[] = {xdc_ir_read(g, XDC_X64_MEMORY), sp};
+    const xdc_ir_id low = make(l, XDC_IR_LOAD, 16, in, 2, 0, 0);
+    in[1] = binary(l, XDC_IR_ADD, 16, sp, two);
+    const xdc_ir_id high = make(l, XDC_IR_LOAD, 16, in, 2, 0, 0);
+    return write_register(l, p->reg, join_words16(l, low, high)) && xdc_ir_write(g, XDC_X64_SP, binary(l, XDC_IR_ADD, 16, sp, four));
+}
 static int real_mode_instruction(x64_lifter *l)
 {
     const cdisasm_instruction *d = l->instruction;
@@ -3342,6 +3751,8 @@ static int real_mode_instruction(x64_lifter *l)
         const int frame = real_win16_frame(l);
         if (frame) return frame;
     }
+    if ((name == CDISASM_X86_NAME_PUSH || name == CDISASM_X86_NAME_POP) && (d->opcode_flags & CDISASM_PREFIX_OPERAND_SIZE))
+        return d->operand_count == 1 && real_stack_dword(l, p, name == CDISASM_X86_NAME_PUSH) ? 1 : -1;
     if (name == CDISASM_X86_NAME_PUSH && d->operand_count == 1 && real_segment(p)) {
         xdc_ir_id sp = binary(l, XDC_IR_SUB, 16, xdc_ir_read(g, XDC_X64_SP), xdc_ir_constant(g, 16, 2));
         xdc_ir_id in[] = {xdc_ir_read(g, XDC_X64_MEMORY), sp, make(l, XDC_IR_UNDEFINED, 16, NULL, 0, 0, 0)};
@@ -3366,12 +3777,15 @@ static int real_mode_instruction(x64_lifter *l)
         return in[2] != XDC_IR_NONE && xdc_ir_write(g, XDC_X64_SP, sp) && xdc_ir_write(g, XDC_X64_MEMORY, xdc_ir_make(g, XDC_IR_STORE, memory_type(), in, 3, XDC_IR_STORE_CONTROL_WORD, origin(l, 0))) ? 1 : -1; /* Only a read back wants it. */
     }
     if (name == CDISASM_X86_NAME_POP && d->operand_count == 1 && real_segment(p)) {
-        if (p->reg != CDISASM_X86_REG_ES) return -1; /* DS and SS are the model's; CS cannot be. */
+        if (p->reg != CDISASM_X86_REG_ES) return -1;
         l->es_data = l->seg_previous == 1;
+        l->es_value = XDC_IR_NONE;
         return xdc_ir_write(g, XDC_X64_SP, binary(l, XDC_IR_ADD, 16, xdc_ir_read(g, XDC_X64_SP), xdc_ir_constant(g, 16, 2))) ? 1 : -1;
     }
     if (name == CDISASM_X86_NAME_MOV && d->operand_count == 2 && (real_segment(p) || real_segment(p + 1))) {
         if (real_segment(p + 1)) {
+            if (p[1].reg == CDISASM_X86_REG_ES && l->es_value != XDC_IR_NONE) return write_operand(l, p, l->es_value) ? 1 : -1;
+            if (p[1].reg == CDISASM_X86_REG_DS && l->ds_value != XDC_IR_NONE) return write_operand(l, p, l->ds_value) ? 1 : -1;
             xdc_ir_id value = make(l, XDC_IR_UNDEFINED, 16, NULL, 0, XDC_X64_NO_RESULT, 0); /* No C value: left in AX it is no result. */
             if (real_segment(p) || value == XDC_IR_NONE) return -1;
             if (p->type == CDISASM_OPERAND_REGISTER) {
@@ -3381,19 +3795,33 @@ static int real_mode_instruction(x64_lifter *l)
             }
             return write_operand(l, p, value) ? 1 : -1;
         }
-        if (p->reg != CDISASM_X86_REG_ES) return -1;
-        l->es_data = p[1].type == CDISASM_OPERAND_REGISTER && l->seg_previous == 2 && storage(l, p[1].reg, &bits, &shift) == (int)l->seg_previous_register && bits == 16;
+        if (p->reg != CDISASM_X86_REG_ES && p->reg != CDISASM_X86_REG_DS) return -1;
+        const int index = p[1].type == CDISASM_OPERAND_REGISTER ? storage(l, p[1].reg, &bits, &shift) : -1;
+        const bool data = index >= 0 && bits == 16 && (l->data_regs & (1u << index));
+        const xdc_ir_id value = data ? XDC_IR_NONE : read_operand(l, p + 1, 16);
+        if (!data && (!l->input->c_division || value == XDC_IR_NONE)) return -1;
+        if (p->reg == CDISASM_X86_REG_ES) {
+            l->es_data = data;
+            l->es_value = value;
+        } else l->ds_value = value;
         return 1;
     }
-    if (name == CDISASM_X86_NAME_LES) {
-        cdisasm_opcode low;
-        if (d->operand_count != 2 || p->type != CDISASM_OPERAND_REGISTER || p[1].type != CDISASM_OPERAND_MEMORY) return -1;
-        low = p[1];
-        low.size = 2;
-        l->es_data = false;
-        return write_register(l, p->reg, read_operand(l, &low, 16)) ? 1 : -1;
+    if (name == CDISASM_X86_NAME_LES || name == CDISASM_X86_NAME_LDS) {
+        if (!l->input->c_division || d->operand_count != 2 || p->type != CDISASM_OPERAND_REGISTER || p->size != 2 || p[1].type != CDISASM_OPERAND_MEMORY || p[1].size != 4) return -1;
+        /* Read both words through the old registers before writing either
+         * destination. Each half can be a separate stack argument. */
+        cdisasm_opcode offset = p[1];
+        offset.size = 2;
+        const cdisasm_opcode segment = next_word16(offset);
+        const xdc_ir_id low = read_operand(l, &offset, 16);
+        const xdc_ir_id high = read_operand(l, &segment, 16);
+        if (low == XDC_IR_NONE || high == XDC_IR_NONE || !write_register(l, p->reg, low)) return -1;
+        if (name == CDISASM_X86_NAME_LES) {
+            l->es_data = false;
+            l->es_value = high;
+        } else l->ds_value = high;
+        return 1;
     }
-    if (name == CDISASM_X86_NAME_LDS) return -1;
     if (name == CDISASM_X86_NAME_CWD) {
         if (d->operand_count) return -1;
         return write_register(l, CDISASM_X86_REG_DX, binary(l, XDC_IR_ASHR, 16, read_register(l, CDISASM_X86_REG_AX), xdc_ir_constant(g, 8, 15))) ? 1 : -1;
@@ -3465,21 +3893,6 @@ static int real_mode_instruction(x64_lifter *l)
             if (!xdc_ir_write(g, i, make(l, XDC_IR_SELECT, 1, in, 3, 0, 0))) return -1;
         }
         return write_operand(l, p, result) ? 1 : -1;
-    }
-    if ((name == CDISASM_X86_NAME_RCL || name == CDISASM_X86_NAME_RCR) && (bits == 8 || bits == 16) &&
-        (d->operand_count == 1 || (d->operand_count == 2 && p[1].type == CDISASM_OPERAND_IMMEDIATE && p[1].imm == 1))) {
-        /* Through the carry by one place: the second half of a long shift. */
-        const bool left = name == CDISASM_X86_NAME_RCL;
-        xdc_ir_id value = read_operand(l, p, bits), carry = resize(l, xdc_ir_read(g, XDC_X64_CF), 1, bits, false);
-        if (value == XDC_IR_NONE || carry == XDC_IR_NONE) return -1;
-        xdc_ir_id result = left ? binary(l, XDC_IR_OR, bits, binary(l, XDC_IR_SHL, bits, value, xdc_ir_constant(g, 8, 1)), carry)
-                                : binary(l, XDC_IR_OR, bits, binary(l, XDC_IR_LSHR, bits, value, xdc_ir_constant(g, 8, 1)),
-                                         binary(l, XDC_IR_SHL, bits, carry, xdc_ir_constant(g, 8, bits - 1)));
-        xdc_ir_id out = make(l, XDC_IR_EXTRACT, 1, &value, 1, left ? bits - 1 : 0, 0);
-        if (result == XDC_IR_NONE || out == XDC_IR_NONE) return -1;
-        xdc_ir_id top = make(l, XDC_IR_EXTRACT, 1, &result, 1, bits - 1, 0);
-        xdc_ir_id overflow = left ? binary(l, XDC_IR_XOR, 1, top, out) : binary(l, XDC_IR_XOR, 1, top, make(l, XDC_IR_EXTRACT, 1, &result, 1, bits - 2, 0));
-        return xdc_ir_write(g, XDC_X64_CF, out) && xdc_ir_write(g, XDC_X64_OF, overflow) && write_operand(l, p, result) ? 1 : -1;
     }
     return 0;
 }
@@ -3843,14 +4256,17 @@ static bool plain_instruction(x64_lifter *l)
         if (halves) return halves > 0;
     }
     /* The ABI leaves the x87 stack empty across calls and returns here. */
-    bool float_result = l->gpr == 32 && l->input->return_type.kind == XDC_IR_FLOAT && !l->input->xmm_result;
+    bool float_result = (l->gpr == 32 || l->input->return_type.bits == 80) && l->input->return_type.kind == XDC_IR_FLOAT && !l->input->xmm_result;
     /* Only the two checks that touch nothing may run with values on it. */
     bool check = false;
     if (l->x87_depth && d->name_id == CDISASM_X86_NAME_CALL && direct_target(d, &target)) {
         const xdc_x64_callee *callee = callee_at(l, target);
         check = (l->input->cookie_check && target == l->input->cookie_check) || (callee && (callee->runtime_helper == 4 || callee->runtime_helper == XDC_X86_HELPER_CHOP)) || helper_call(l, d) >= 4;
     }
-    if (l->x87_depth && ((d->name_id == CDISASM_X86_NAME_CALL && !check) || (d->name_id == CDISASM_X86_NAME_RET && !float_result))) return false;
+    if (l->x87_depth && d->name_id == CDISASM_X86_NAME_CALL && !check) return false;
+    if (l->x87_depth && d->name_id == CDISASM_X86_NAME_RET && !float_result)
+        return error_at(l, XXDECOMPILER_UNSUPPORTED, "unsupported-semantics",
+                        l->x87_depth > 1 ? "x87 stack depth at return is not 1" : "x87 value at return without a floating result", d->address);
     if (l->input->cookie_check) {
         if (d->name_id == CDISASM_X86_NAME_CALL && direct_target(d, &target) && target == l->input->cookie_check) return true;
         if (d->name_id == CDISASM_X86_NAME_MOV && d->operand_count == 2 && p[1].type == CDISASM_OPERAND_MEMORY && !p[1].index_reg && !p[1].segment_reg &&
@@ -4009,6 +4425,16 @@ static bool plain_instruction(x64_lifter *l)
                            CDISASM_PREFIX_APX_NDD | CDISASM_PREFIX_APX_NF | CDISASM_PREFIX_APX_ZU | CDISASM_X86_INSTRUCTION_FLAG_OPERANDS_OPAQUE))
         return false;
     if ((d->opcode_flags & CDISASM_PREFIX_ADDRESS_SIZE) && !address_size_supported(l, d)) return false;
+    if (l->gpr == 64 && !l->machine && (d->opcode_flags & CDISASM_PREFIX_VEX)) {
+        if (d->name_id == CDISASM_X86_NAME_VZEROUPPER) {
+            for (unsigned i = YMM_UPPER; l->ymm && i < YMM_END; i++)
+                if (!xdc_ir_write(l->graph, i, xdc_ir_constant(l->graph, 64, 0))) return false;
+            return true;
+        }
+        if (!xdc_x86_vex_xmm(d) || d->name_id == CDISASM_X86_NAME_VPBROADCASTD || d->name_id == CDISASM_X86_NAME_VPCMPEQD ||
+            d->name_id == CDISASM_X86_NAME_VPSRLD || d->name_id == CDISASM_X86_NAME_VPSLLD)
+            return avx_dwords(l);
+    }
     if (d->name_id == CDISASM_X86_NAME_NOP) return true;
     /* Hints with no architectural effect: a prefetch moves no data and cannot
      * fault, and PAUSE only tells the processor this is a spin. Nothing of the
@@ -4230,6 +4656,7 @@ static bool plain_instruction(x64_lifter *l)
                     return xdc_ir_noreturn(l->graph);
                 return xdc_ir_jump(l->graph, l->blocks[only - l->input->address]);
             }
+            if (l->gpr == 32 && !l->probe && !l->machine) l->graph->nodes[site->value].table_target = true;
             site->selector = remap_selector(l, site);
             return jump_chain(l, site, 0);
         }
@@ -4238,6 +4665,8 @@ static bool plain_instruction(x64_lifter *l)
         if (block == XDC_IR_NONE) return false;
         if (d->name_id == CDISASM_X86_NAME_JMP) return xdc_ir_jump(l->graph, block);
         size_t next = (size_t)(d->address - l->input->address) + d->opcode_size;
+        if (l->false_branches && l->false_branches[d->address - l->input->address])
+            return next < l->input->code_size && xdc_ir_jump(l->graph, l->blocks[next]);
         return next < l->input->code_size && xdc_ir_branch(l->graph, condition(l, condition_index(d->name_id)), block, l->blocks[next]);
     }
     for (size_t i = 0; i < l->input->room_count; i++)
@@ -4245,9 +4674,12 @@ static bool plain_instruction(x64_lifter *l)
     if (d->name_id == CDISASM_X86_NAME_PUSH) {
         if (d->operand_count != 1 || (d->opcode_flags & CDISASM_PREFIX_OPERAND_SIZE)) return false;
         const unsigned w = l->gpr;
-        /* Nobody looks at the word: only its room counts. The call passes 0. */
-        if (l->input->zero_unread && pushed_unread(l)) return adjust_sp(l, -8);
+        unsigned bits = w;
+        if ((l->input->zero_unread || l->input->c_division) && pushed_argument_bits(l, &bits)) {
+            if (!bits) return adjust_sp(l, -8);
+        } else bits = w;
         xdc_ir_id value = read_operand(l, p, w);
+        if (value != XDC_IR_NONE && bits < w) value = resize(l, resize(l, value, w, bits, false), bits, w, false);
         xdc_ir_id sp = binary(l, XDC_IR_SUB, w, xdc_ir_read(l->graph, XDC_X64_SP), xdc_ir_constant(l->graph, w, w / 8));
         if (value == XDC_IR_NONE) return false;
         xdc_ir_id in[] = {xdc_ir_read(l->graph, XDC_X64_MEMORY), sp, value};
@@ -4316,12 +4748,24 @@ static bool plain_instruction(x64_lifter *l)
         /* Clang gives back the room of a pushed RAX by a POP of RCX, whose
          * value is made of two locals and belongs to nobody. */
         bool room = !leave && w == 64 && l->input->room_count && l->input->microsoft_abi && p->reg == CDISASM_X86_REG_RCX;
-        /* The same with (R)AX itself, when XMM0 or ST0 holds the result. */
+        /* The same with (R)AX itself. A final POP into the result
+         * register leaves no integer result, also for void x86-32 calls. */
         bool result_room = false;
         if (!leave && l->input->room_count && l->input->room[0] == l->input->address && (p->reg == CDISASM_X86_REG_RAX || p->reg == CDISASM_X86_REG_EAX))
             for (size_t i = 0; i < l->instruction_count; i++)
                 if (l->instructions[i].address == d->address + d->opcode_size && l->instructions[i].name_id == CDISASM_X86_NAME_RET) room = result_room = true;
-        xdc_ir_id value = room ? make(l, XDC_IR_UNDEFINED, w, NULL, 0, result_room && w == 64 ? XDC_X64_NO_RESULT : 0, 0) : make(l, XDC_IR_LOAD, w, in, 2, 0, 0);
+        /* An allocated local can itself have been filled with a result.
+         * In that case keep the actual read for the stack analysis. */
+        if (result_room && w == 32)
+            for (size_t i = 0; i < l->instruction_count; ++i) {
+                const cdisasm_instruction *q = l->instructions + i;
+                if (q->operand_count && q->opcode[0].type == CDISASM_OPERAND_MEMORY && (q->opcode[0].access & CDISASM_OPERAND_ACCESS_WRITE) &&
+                    (q->opcode[0].base_reg == CDISASM_X86_REG_ESP || q->opcode[0].base_reg == CDISASM_X86_REG_EBP)) {
+                    room = false;
+                    break;
+                }
+            }
+        xdc_ir_id value = room ? make(l, XDC_IR_UNDEFINED, w, NULL, 0, result_room ? XDC_X64_NO_RESULT : 0, 0) : make(l, XDC_IR_LOAD, w, in, 2, 0, 0);
         if (!xdc_ir_write(l->graph, XDC_X64_SP, binary(l, XDC_IR_ADD, w, sp, xdc_ir_constant(l->graph, w, w / 8)))) return false;
         return write_register(l, leave ? gp(l, 5) : p->reg, value);
     }
@@ -4340,7 +4784,7 @@ static bool plain_instruction(x64_lifter *l)
          * asked for, long or not (as ARM64's UMULH). */
         if ((p->type != CDISASM_OPERAND_REGISTER && p->type != CDISASM_OPERAND_MEMORY) || (bits != 8 && bits != 16 && bits != 32 && (bits != 64 || !l->input->c_division))) return false;
         xdc_ir_id b = read_operand(l, p, bits), rax = xdc_ir_read(l->graph, 0);
-        xdc_ir_id a = resize(l, rax, l->gpr, bits, false);
+        xdc_ir_id a = l->gpr == 16 && bits == 32 ? read_register(l, CDISASM_X86_REG_EAX) : resize(l, rax, l->gpr, bits, false);
         if (a == XDC_IR_NONE || b == XDC_IR_NONE) return false;
         xdc_ir_id low, high;
         if (bits < 64) {
@@ -4353,6 +4797,9 @@ static bool plain_instruction(x64_lifter *l)
                 xdc_ir_id in[] = {rax, product};
                 if (!xdc_ir_write(l->graph, 0, make(l, XDC_IR_INSERT, l->gpr, in, 2, 0, 0))) return false;
             }
+        } else if (l->wide_unsigned && !sign) {
+            low = binary(l, XDC_IR_MUL, 64, a, b);
+            high = binary(l, XDC_IR_UMULH, 64, a, b);
         } else {
             xdc_ir_id mask = xdc_ir_constant(l->graph, 64, UINT32_MAX), shift = xdc_ir_constant(l->graph, 8, 32);
             xdc_ir_id a0 = binary(l, XDC_IR_AND, 64, a, mask), a1 = binary(l, XDC_IR_LSHR, 64, a, shift);
@@ -4581,6 +5028,22 @@ static bool plain_instruction(x64_lifter *l)
         }
         return write_operand(l, p, result);
     }
+    if ((d->name_id == CDISASM_X86_NAME_RCL || d->name_id == CDISASM_X86_NAME_RCR) && (bits == 8 || bits == 16 || bits == 32) &&
+        (d->operand_count == 1 || (d->operand_count == 2 && p[1].type == CDISASM_OPERAND_IMMEDIATE && p[1].imm == 1))) {
+        /* Through the carry by one place: the second half of a long shift. */
+        xdc_ir_graph *g = l->graph;
+        const bool left = d->name_id == CDISASM_X86_NAME_RCL;
+        xdc_ir_id value = read_operand(l, p, bits), carry = resize(l, xdc_ir_read(g, XDC_X64_CF), 1, bits, false);
+        if (value == XDC_IR_NONE || carry == XDC_IR_NONE) return false;
+        xdc_ir_id result = left ? binary(l, XDC_IR_OR, bits, binary(l, XDC_IR_SHL, bits, value, xdc_ir_constant(g, 8, 1)), carry)
+                                : binary(l, XDC_IR_OR, bits, binary(l, XDC_IR_LSHR, bits, value, xdc_ir_constant(g, 8, 1)),
+                                         binary(l, XDC_IR_SHL, bits, carry, xdc_ir_constant(g, 8, bits - 1)));
+        xdc_ir_id out = make(l, XDC_IR_EXTRACT, 1, &value, 1, left ? bits - 1 : 0, 0);
+        if (result == XDC_IR_NONE || out == XDC_IR_NONE) return false;
+        xdc_ir_id top = make(l, XDC_IR_EXTRACT, 1, &result, 1, bits - 1, 0);
+        xdc_ir_id overflow = left ? binary(l, XDC_IR_XOR, 1, top, out) : binary(l, XDC_IR_XOR, 1, top, make(l, XDC_IR_EXTRACT, 1, &result, 1, bits - 2, 0));
+        return xdc_ir_write(g, XDC_X64_CF, out) && xdc_ir_write(g, XDC_X64_OF, overflow) && write_operand(l, p, result);
+    }
     if (d->name_id == CDISASM_X86_NAME_SHR || d->name_id == CDISASM_X86_NAME_SHL || d->name_id == CDISASM_X86_NAME_SAR) {
         if (p[1].type != CDISASM_OPERAND_IMMEDIATE) return false;
         bool left = d->name_id == CDISASM_X86_NAME_SHL, arithmetic = d->name_id == CDISASM_X86_NAME_SAR;
@@ -4648,13 +5111,28 @@ static bool plain_instruction(x64_lifter *l)
     if (d->name_id == CDISASM_X86_NAME_BT || d->name_id == CDISASM_X86_NAME_BTS || d->name_id == CDISASM_X86_NAME_BTR || d->name_id == CDISASM_X86_NAME_BTC) {
         /* The selected bit goes to CF; ZF is unaffected and the rest are
          * architecturally undefined. A register destination takes the offset
-         * modulo its width, which is what makes a register offset statable
-         * here; on a memory destination a register offset moves the effective
-         * address instead, and that is refused rather than approximated. */
+         * modulo its width. With a memory destination a register index is
+         * signed and selects a word before or after the base. */
         if (bits != 16 && bits != 32 && bits != 64) return false;
         bool immediate = p[1].type == CDISASM_OPERAND_IMMEDIATE;
-        if (!immediate && p[0].type != CDISASM_OPERAND_REGISTER) return false;
-        xdc_ir_id value = read_operand(l, p, bits);
+        const xdc_ir_id offset = immediate ? XDC_IR_NONE : read_operand(l, p + 1, bits);
+        if (!immediate && offset == XDC_IR_NONE) return false;
+        xdc_ir_id value, at = XDC_IR_NONE;
+        if (!immediate && p[0].type == CDISASM_OPERAND_MEMORY) {
+            if (l->gpr == 16 || l->machine || p->segment_reg || p[1].type != CDISASM_OPERAND_REGISTER) return false;
+            const xdc_ir_id base = address(l, p);
+            if (base == XDC_IR_NONE) return false;
+            /* Arithmetic shift rounds down. Index -1 addresses the final bit
+             * of the preceding word, with the same address for read and write. */
+            const unsigned shift = bits == 16 ? 4 : bits == 32 ? 5 : 6;
+            const xdc_ir_id word = binary(l, XDC_IR_ASHR, bits, offset, xdc_ir_constant(l->graph, 8, shift));
+            const xdc_ir_id delta = binary(l, XDC_IR_MUL, l->gpr, resize(l, word, bits, l->gpr, true), xdc_ir_constant(l->graph, l->gpr, bits / 8));
+            at = binary(l, XDC_IR_ADD, l->gpr, base, delta);
+            if (at == XDC_IR_NONE) return false;
+            xdc_ir_id in[] = {xdc_ir_read(l->graph, XDC_X64_MEMORY), at};
+            value = make(l, XDC_IR_LOAD, bits, in, 2, 0, 0);
+            if (value != XDC_IR_NONE) l->graph->nodes[value].effects = XDC_IR_EFFECT_READ;
+        } else value = read_operand(l, p, bits);
         if (value == XDC_IR_NONE) return false;
         unsigned width_mask = bits - 1;
         xdc_ir_id selected, one = xdc_ir_constant(l->graph, bits, 1), bit;
@@ -4663,8 +5141,6 @@ static bool plain_instruction(x64_lifter *l)
             selected = make(l, XDC_IR_EXTRACT, 1, &value, 1, index, 0);
             bit = xdc_ir_constant(l->graph, bits, UINT64_C(1) << index);
         } else {
-            xdc_ir_id offset = read_operand(l, p + 1, bits);
-            if (offset == XDC_IR_NONE) return false;
             xdc_ir_id index = resize(l, binary(l, XDC_IR_AND, bits, offset, xdc_ir_constant(l->graph, bits, width_mask)), bits, 8, false);
             selected = binary(l, XDC_IR_NE, 1, binary(l, XDC_IR_AND, bits, binary(l, XDC_IR_LSHR, bits, value, index), one), xdc_ir_constant(l->graph, bits, 0));
             bit = binary(l, XDC_IR_SHL, bits, one, index);
@@ -4678,7 +5154,7 @@ static bool plain_instruction(x64_lifter *l)
         xdc_ir_op op = d->name_id == CDISASM_X86_NAME_BTS ? XDC_IR_OR : d->name_id == CDISASM_X86_NAME_BTC ? XDC_IR_XOR : XDC_IR_AND;
         xdc_ir_id operand = d->name_id == CDISASM_X86_NAME_BTR ? binary(l, XDC_IR_XOR, bits, bit, xdc_ir_constant(l->graph, bits, xdc_pc_width_mask(bits))) : bit;
         xdc_ir_id result = binary(l, op, bits, value, operand);
-        return result != XDC_IR_NONE && write_operand(l, p, result);
+        return result != XDC_IR_NONE && (at == XDC_IR_NONE ? write_operand(l, p, result) : store_at(l, at, result));
     }
     if (d->name_id == CDISASM_X86_NAME_XCHG) {
         /* Two locations exchange their values and no flag is affected. The
@@ -4789,9 +5265,13 @@ static bool decode(x64_lifter *l, size_t limit)
         if (l->jumps[j].resolved)
             for (unsigned k = 0; ok && k < l->jumps[j].proof.count; k++) {
                 uint64_t target = l->jumps[j].proof.targets[k];
-                if (target < l->input->address || target - l->input->address >= l->input->code_size)
+                if (target < l->input->address || target - l->input->address >= l->input->code_size) {
+                    const xdc_jumptable_proof *p = &l->jumps[j].proof;
+                    if (l->original->table_tail && l->jump_count == 1 && !p->assumed && !p->keep_load && p->element_bits == 64 &&
+                        !p->target_base && !p->first && p->guard == XDC_IR_NONE && p->count >= 2 && p->count == p->entries)
+                        *l->original->table_tail = (xdc_x64_table_tail){l->jumps[j].address, p->table_base, p->count};
                     ok = error_at(l, XXDECOMPILER_UNSUPPORTED, "cfg-structuring", "jump-table target outside supplied code", l->jumps[j].address);
-                else ok = enqueue(l, (size_t)(target - l->input->address), queue, &tail, queued, capacity, l->jumps[j].address);
+                } else ok = enqueue(l, (size_t)(target - l->input->address), queue, &tail, queued, capacity, l->jumps[j].address);
             }
     while (ok && head < tail) {
         size_t off = queue[head++], available = l->input->code_size - off;
@@ -4973,12 +5453,13 @@ static int real_dirty(x64_lifter *l)
     unsigned bits = 0, shift = 0;
     if (d->name_id == CDISASM_X86_NAME_CALL) return 0; /* call() adds its own. */
     if (d->name_id == CDISASM_X86_NAME_PUSH || d->name_id == CDISASM_X86_NAME_PUSHF) {
-        l->dirty_slots <<= 1;
+        l->dirty_slots <<= (d->opcode_flags & CDISASM_PREFIX_OPERAND_SIZE) ? 2 : 1;
         return 0;
     }
     if (d->name_id == CDISASM_X86_NAME_POP || d->name_id == CDISASM_X86_NAME_POPF) {
-        const bool dirty = l->dirty_slots & 1;
-        l->dirty_slots >>= 1;
+        const bool wide = (d->opcode_flags & CDISASM_PREFIX_OPERAND_SIZE) != 0;
+        const bool dirty = l->dirty_slots & (wide ? 3 : 1);
+        l->dirty_slots >>= wide ? 2 : 1;
         if (!dirty) return 0;
         if (d->name_id != CDISASM_X86_NAME_POP || d->operand_count != 1 || p->type != CDISASM_OPERAND_REGISTER || p->size != 2) return -1;
         const int index = storage(l, p->reg, &bits, &shift);
@@ -5005,6 +5486,13 @@ static bool instruction(x64_lifter *l)
 {
     const cdisasm_instruction *d = l->instruction;
     const cdisasm_opcode *p = d->opcode;
+    /* Legacy SSE preserves the top 128 bits. A VEX.128 write always
+     * clears them, including forms normalized to SSE by the decoder. */
+    if (l->ymm && (d->opcode_flags & CDISASM_PREFIX_VEX) && d->operand_count && p->type == CDISASM_OPERAND_REGISTER &&
+        (p->access & CDISASM_OPERAND_ACCESS_WRITE) && xmm_storage(p->reg) >= 0) {
+        xdc_ir_id zero = xdc_ir_constant(l->graph, 64, 0), halves[] = {zero, zero};
+        if (!upper_half(l, p->reg - CDISASM_X86_REG_XMM0, halves, true)) return false;
+    }
     if (l->gpr == 16 && l->dirty_slots) {
         const int done = real_dirty(l);
         if (done) return done > 0;
@@ -5054,8 +5542,13 @@ static bool instruction(x64_lifter *l)
 static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
 {
     xdc_ir_graph *g = l->graph;
-    unsigned widths[XDC_X64_VARIABLES + 8];
-    const unsigned variables = XDC_X64_VARIABLES + (l->x87_joined ? 8u : 0u);
+    unsigned widths[YMM_END];
+    for (size_t i = 0; l->gpr == 64 && l->input->microsoft_abi && i < l->input->callee_count; i++)
+        if (l->input->callees[i].runtime_helper == 1) l->wide_unsigned = true;
+    for (size_t i = 0; l->gpr == 64 && !l->machine && i < l->instruction_count; i++)
+        if ((l->instructions[i].opcode_flags & CDISASM_PREFIX_VEX) && !xdc_x86_vex_xmm(l->instructions + i)) l->ymm = true;
+    for (unsigned i = YMM_UPPER; i < YMM_END; i++) widths[i] = 64;
+    const unsigned variables = l->ymm ? YMM_END : XDC_X64_VARIABLES + (l->x87_joined ? 8u : 0u);
     l->divide_count = 0;
     l->return_count = 0;
     l->sequence = 0;
@@ -5088,6 +5581,9 @@ static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
         if ((l->input->undefined_registers >> i & 1) && !xdc_ir_set_initial(g, i, make(l, XDC_IR_UNDEFINED, l->gpr, NULL, 0, 0, i))) return false;
     for (unsigned i = 0; i < 16; i++)
         if ((l->input->saved_registers >> i & 1) && !xdc_ir_set_initial(g, i, make(l, XDC_IR_CONSTANT, l->gpr, NULL, 0, 0, i))) return false;
+    if (l->gpr == 16)
+        for (unsigned i = 8; i < 16; ++i)
+            if (!xdc_ir_set_initial(g, i, make(l, XDC_IR_UNDEFINED, 16, NULL, 0, 0, i))) return false;
     xdc_ir_type pointer = integer(l->gpr);
     pointer.kind = XDC_IR_POINTER;
     if (!xdc_ir_set_initial(g, XDC_X64_SP, xdc_ir_make(g, XDC_IR_STACK_ADDRESS, pointer, NULL, 0, 0, origin(l, 0)))) return false;
@@ -5160,6 +5656,7 @@ static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
     free(l->x87_preds);
     l->x87_preds = preds;
     l->win16_known = false;
+    l->es_value = l->ds_value = XDC_IR_NONE;
     l->x87_waiting_count = 0;
     l->x87_depth = 0;
     for (size_t off = 0; off < l->input->code_size; off++)
@@ -5187,20 +5684,24 @@ static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
                 }
             }
             if (l->gpr == 16) {
-                if (!l->x87_carry[off]) l->es_data = false, l->seg_last = 0, l->dirty_slots = 0;
+                if (!l->x87_carry[off]) {
+                    l->es_data = false;
+                    l->es_value = XDC_IR_NONE;
+                    l->seg_last = l->data_regs = 0;
+                    l->dirty_slots = 0;
+                }
                 l->seg_previous = l->seg_last;
-                l->seg_previous_register = l->seg_register;
                 l->seg_last = 0;
             }
             l->code_read = false;
             if (l->gpr == 16 && !l->x87_carry[off]) memset(l->half, 0xff, sizeof(l->half));
-            xdc_ir_id word_before[4] = {XDC_IR_NONE, XDC_IR_NONE, XDC_IR_NONE, XDC_IR_NONE};
+            xdc_ir_id word_before[8];
             bool begun = xdc_ir_begin_block(g, l->blocks[off]);
-            for (unsigned k = 0; begun && l->gpr == 16 && k < 4; k++) word_before[k] = xdc_ir_read(g, k);
+            for (unsigned k = 0; begun && l->gpr == 16 && k < 8; k++) word_before[k] = xdc_ir_read(g, k);
             begun = begun && (x87_known || x87_read_slots(l, off));
             const bool jumps = (l->instruction->opcode_groups & CDISASM_GROUP_JUMP) != 0;
             if (begun && jumps) begun = x87_write_slots(l, off);
-            bool lifted = begun && instruction(l);
+            bool lifted = begun && (l->gpr != 16 || real_data_flow(l, off)) && instruction(l);
             if (lifted && !jumps && l->x87_joined && g->blocks[l->blocks[off]].terminator == XDC_IR_OPEN) lifted = x87_write_slots(l, off);
             if (l->x87_again) return false;
             if (!lifted) {
@@ -5208,10 +5709,17 @@ static bool build_once(x64_lifter *l, size_t limit, size_t block_limit)
                 const bool limit = g->error && strcmp(g->error, "invalid SSA operand");
                 if (!l->diagnostic || l->diagnostic->status == XXDECOMPILER_OK)
                     error_at(l, limit ? XXDECOMPILER_LIMIT_REACHED : XXDECOMPILER_UNSUPPORTED, limit ? "resource-limit" : "unsupported-semantics",
-                             limit ? g->error : "instruction semantics", l->instruction->address);
+                             limit ? g->error : NULL, l->instruction->address);
                 return false;
             }
             if (l->gpr == 32 && !x87_leave(l, off)) return false;
+            /* A copy of DS or SS survives unrelated instructions. Compare
+             * whole register values so implicit and partial writes count. */
+            if (l->gpr == 16) {
+                for (unsigned k = 0; l->data_regs && k < 8; k++)
+                    if (g->current_block != l->blocks[off] || xdc_ir_read(g, k) != word_before[k]) l->data_regs &= (unsigned char)~(1u << k);
+                if (l->seg_last == 2) l->data_regs |= (unsigned char)(1u << l->seg_register);
+            }
             /* A byte stays known only while the register holds the word its
              * write made: any other write, and any other block, forgets it. */
             for (unsigned k = 0; l->gpr == 16 && k < 4; k++)
@@ -5280,7 +5788,7 @@ static bool metadata(x64_lifter *l)
             const xdc_x64_parameter *p = c->parameters + j;
             /* Stack argument slot at SP + 8k: Microsoft integers (positions 5..);
              * SysV integers or x87 extended values. */
-            if (p->reg >= (l->input->microsoft_abi ? 68u : 64u) && p->reg < 80) {
+            if (p->reg >= (l->input->microsoft_abi ? 68u : 64u) && p->reg < (l->gpr == 32 ? 96u : 80u)) {
                 bool x87 = !l->input->microsoft_abi && p->type.kind == XDC_IR_FLOAT && p->type.bits == 80;
                 if (!x87 && ((p->type.kind == XDC_IR_FLOAT && l->gpr != 32) || !p->type.bits || p->type.bits > 64 || p->type.bits % 8)) return false;
                 continue;
@@ -5309,7 +5817,7 @@ static bool metadata(x64_lifter *l)
             if (l->input->indirect_calls[j].address == c->address) return false;
         for (size_t j = 0; j < c->parameter_count; j++) {
             const xdc_x64_parameter *p = c->parameters + j;
-            if (p->reg >= (l->input->microsoft_abi ? 68u : 64u) && p->reg < 80) {
+            if (p->reg >= (l->input->microsoft_abi ? 68u : 64u) && p->reg < (l->gpr == 32 ? 96u : 80u)) {
                 if ((p->type.kind == XDC_IR_FLOAT && l->gpr != 32) || !p->type.bits || p->type.bits > 64 || p->type.bits % 8) return false;
                 continue;
             }
@@ -5325,7 +5833,7 @@ static bool metadata(x64_lifter *l)
  * or a disjointness proof; the supplied immutable contract remains explicit. */
 static bool table_regions_writes(x64_lifter *l)
 {
-    if (!l->table_count) return true;
+    if (!l->table_count && !l->control_count) return true;
     const xdc_ir_graph *g = l->graph;
     size_t work = 10000000;
     for (size_t i = 0; i < g->node_count; i++) {
@@ -5334,7 +5842,13 @@ static bool table_regions_writes(x64_lifter *l)
         if (n->op != XDC_IR_STORE || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
         const xdc_ir_node *a = g->nodes + n->inputs[1];
         unsigned bits = g->nodes[n->inputs[2]].type.bits;
-        if (a->type.bits != 64 || !a->facts_reached || !xdc_pc_bits_constant(a->facts) || !bits || bits > 64 || bits % 8) continue;
+        if (!a->facts_reached || !xdc_pc_bits_constant(a->facts) || !bits || bits % 8) continue;
+        for (unsigned j = 0; j < l->control_count; j++) {
+            const uint32_t delta = l->control_words[j] - (uint32_t)a->facts.value;
+            if (delta < bits / 8 || delta == UINT32_MAX)
+                return error_at(l, XXDECOMPILER_UNSUPPORTED, "unsupported-semantics", "write overlaps x87 control word", n->origin.address);
+        }
+        if (a->type.bits != 64 || bits > 64) continue;
         for (unsigned b = 0; b < bits / 8; b++) {
             uint64_t address = a->facts.value + b;
             for (size_t j = 0; j < l->table_count; j++) {
@@ -5350,34 +5864,43 @@ static bool table_regions_writes(x64_lifter *l)
 /* Table candidates only extend decoding. Every candidate is independently
  * re-proved on the final CFG; no incomplete-CFG constant survives closure. */
 /* Evaluate a dispatch target whose table address is already fixed by the
- * partial closure graph: LOAD64(table) or base + SEXT(LOAD32(table)). */
+ * partial closure graph. Follow only the single mapped entry until the
+ * loop backedge supplies the other possible selector values. */
 static bool closure_target(const x64_lifter *l, xdc_ir_id value, uint64_t *target)
 {
     const xdc_ir_graph *g = l->graph;
     value = xdc_ir_resolve(g, value);
     if (value >= g->node_count) return false;
     const xdc_ir_node *n = g->nodes + value;
-    uint64_t base = 0;
-    unsigned bytes = 8;
     if (n->facts_reached && xdc_pc_bits_constant(n->facts)) {
         *target = n->facts.value;
         return true;
     }
-    if (n->op == XDC_IR_ADD && n->input_count == 2) {
-        for (unsigned side = 0; side < 2; side++) {
+    const unsigned bits = n->type.bits;
+    if (bits != 32 && bits != 64) return false;
+    unsigned bytes = bits / 8;
+    uint64_t base = 0;
+    const bool subtract = bits == 32 && n->op == XDC_IR_SUB;
+    bool sign_extend = false;
+    if ((n->op == XDC_IR_ADD || subtract) && n->input_count == 2) {
+        for (unsigned side = 0; side < (subtract ? 1u : 2u); side++) {
             const xdc_ir_node *c = g->nodes + xdc_ir_resolve(g, n->inputs[side]), *e = g->nodes + xdc_ir_resolve(g, n->inputs[side ^ 1]);
-            if (!c->facts_reached || !xdc_pc_bits_constant(c->facts) || e->op != XDC_IR_SEXT || e->input_count != 1) continue;
+            if (!c->facts_reached || !xdc_pc_bits_constant(c->facts)) continue;
+            if (bits == 32 && e->op == XDC_IR_LOAD) n = e;
+            else if (bits == 64 && e->op == XDC_IR_SEXT && e->input_count == 1) {
+                sign_extend = true;
+                n = g->nodes + xdc_ir_resolve(g, e->inputs[0]);
+            } else continue;
             base = c->facts.value;
-            n = g->nodes + xdc_ir_resolve(g, e->inputs[0]);
             bytes = 4;
             break;
         }
-        if (bytes != 4) return false;
     }
     if (n->op != XDC_IR_LOAD || n->type.bits != bytes * 8) return false;
     const xdc_ir_node *address = g->nodes + xdc_ir_resolve(g, n->inputs[1]);
     if (!address->facts_reached || !xdc_pc_bits_constant(address->facts)) return false;
     uint64_t at = address->facts.value, raw = 0;
+    if (address->type.bits != bits || at > xdc_pc_width_mask(bits) - (bytes - 1)) return false;
     for (unsigned b = 0; b < bytes; b++) {
         bool found = false;
         for (size_t r = 0; r < l->table_count && !found; r++)
@@ -5387,8 +5910,8 @@ static bool closure_target(const x64_lifter *l, xdc_ir_id value, uint64_t *targe
             }
         if (!found) return false;
     }
-    if (bytes == 4 && (raw & UINT64_C(0x80000000))) raw |= UINT64_C(0xffffffff00000000);
-    *target = bytes == 4 ? base + raw : raw;
+    if (sign_extend && (raw & UINT64_C(0x80000000))) raw |= UINT64_C(0xffffffff00000000);
+    *target = (subtract ? base - raw : base + raw) & xdc_pc_width_mask(bits);
     return true;
 }
 /* A jump through DS, [bx + table] or [di + table]: Zortech C's switch. */
@@ -5446,6 +5969,18 @@ static bool prove_tables(x64_lifter *l, bool require_same)
 {
     xdc_ir_graph *g = l->graph;
     if (!table_regions_writes(l)) return false;
+    /* In the final graph omit the very same impossible edges as in
+     * the table proof. Keep discovery conservative until CFG closure. */
+    if (require_same && l->gpr == 32 && l->jump_count && !l->machine) {
+        if (!l->false_branches) l->false_branches = calloc(l->input->code_size, 1);
+        for (size_t i = 0; l->false_branches && i < g->block_count; ++i) {
+            const xdc_ir_block *b = g->blocks + i;
+            const uint64_t offset = b->address - l->input->address;
+            if (b->reachable && b->synthetic_parent == XDC_IR_NONE && offset < l->input->code_size && l->map[offset] != XDC_IR_NONE &&
+                l->instructions[l->map[offset]].name_id == CDISASM_X86_NAME_JB && xdc_jumptable_false_branch(g, b))
+                l->false_branches[offset] = 1;
+        }
+    }
     /* On every path the register has what the loader put into that slot. */
     for (size_t j = 0; j < l->import_count; j++)
         if (xdc_import_called(g, l->imports[j].value, l->input->import_slots, l->input->import_slot_count) != l->imports[j].target)
@@ -5470,8 +6005,12 @@ static bool prove_tables(x64_lifter *l, bool require_same)
         }
         const xxdecompiler_pseudoc_readonly *regions = l->gpr == 16 ? &code_segment : l->table_regions;
         const size_t region_count = l->gpr == 16 ? (code_segment.size ? 1 : 0) : l->table_count;
-        bool proved = (l->input->signature_probe ? xdc_jumptable_recover_probe : xdc_jumptable_recover)(g, l->blocks[site->address - l->input->address], site->value, regions,
-                                                                                                    region_count, 0, &proof);
+        const size_t offset = (size_t)(site->address - l->input->address);
+        const uint32_t dispatch = l->blocks[offset];
+        bool proved = o->local_cases_end
+                      ? xdc_jumptable_display_x86(g, dispatch, site->value, regions, region_count, l->input->signature_probe,
+                                                   site->address + l->instructions[l->map[offset]].opcode_size, o->local_cases_end, &proof)
+                      : (l->input->signature_probe ? xdc_jumptable_recover_probe : xdc_jumptable_recover)(g, dispatch, site->value, regions, region_count, 0, &proof);
         /* A table byte that the loader changes (a relocation) is not one. */
         for (uint64_t k = 0; proved && l->gpr == 16 && o->image_valid && k < (uint64_t)proof.entries * (proof.element_bits / 8); k++)
             if (o->image_valid[(size_t)(segment - o->image_address + proof.table_base + k)] != 1) {
@@ -5516,7 +6055,7 @@ static bool prove_tables(x64_lifter *l, bool require_same)
         /* Real mode: an entry is an offset in the code segment. */
         for (unsigned k = 0; l->gpr == 16 && k < proof.count; k++) proof.targets[k] = l->original->segment_base + (proof.targets[k] & 0xffff);
         if (require_same &&
-            (!site->resolved || proof.count != site->proof.count || proof.first != site->proof.first || proof.table_base != site->proof.table_base || proof.target_base != site->proof.target_base ||
+            (!site->resolved || proof.assumed != site->proof.assumed || proof.count != site->proof.count || proof.first != site->proof.first || proof.table_base != site->proof.table_base || proof.target_base != site->proof.target_base ||
              proof.element_bits != site->proof.element_bits || proof.entries != site->proof.entries || memcmp(proof.targets, site->proof.targets, proof.count * sizeof(*proof.targets)) ||
              memcmp(proof.values, site->proof.values, proof.count * sizeof(*proof.values))))
             return error_at(l, XXDECOMPILER_UNSUPPORTED, "cfg-structuring", "jump table changed after complete-CFG proof", site->address);
@@ -5788,7 +6327,8 @@ bool xdc_x64_lift(const xdc_x64_input *input, const xxdecompiler_options *option
     memset(g, 0, sizeof(*g));
     if (!input || !input->code || !input->code_size || input->code_size > 16u * 1024u * 1024u || input->address > UINT64_MAX - input->code_size ||
         input->parameter_count > 31 || (input->parameter_count && !input->parameters) || input->callee_count > 64 || (input->callee_count && !input->callees) ||
-        !return_type(input->return_type)) {
+        (!return_type(input->return_type) && !((input->x86_32 || (!input->x86_16 && !input->microsoft_abi)) && !input->xmm_result && input->return_type.kind == XDC_IR_FLOAT &&
+                                               input->return_type.bits == 80 && !input->return_type.pointee_bits))) {
         xdc_fail(diagnostic, XXDECOMPILER_INVALID_ARGUMENT, 0, "x64: invalid function input");
         return false;
     }
@@ -5992,7 +6532,7 @@ bool xdc_x64_lift(const xdc_x64_input *input, const xxdecompiler_options *option
         l.instruction = NULL;
     }
     if (ok) ok = build(&l, limit, block_limit);
-    if (ok && (l.jump_count || l.divide_count || l.string_count || l.scan_count)) {
+    if (ok && (l.jump_count || l.divide_count || l.string_count || l.scan_count || l.control_count)) {
         ok = xdc_ir_finalize(g) && xdc_ir_analyze(g, 0) && prove_tables(&l, true) && prove_divides(&l) && prove_strings(&l);
         if (ok) prove_scans(&l);
         xdc_ir_graph_free(g);
@@ -6042,6 +6582,7 @@ bool xdc_x64_lift(const xdc_x64_input *input, const xxdecompiler_options *option
     free(l.map);
     free(l.blocks);
     free(l.covered);
+    free(l.false_branches);
     free(l.instructions);
     free(l.sites);
     free(l.jumps);
@@ -6100,9 +6641,10 @@ bool xdc_x64_returns_validate_abi(const xdc_ir_graph *g, const xdc_stack_proof *
     if (!ok && g && failed < g->node_count) address = g->nodes[failed].origin.address;
     xdc_memory_free(&memory);
     if (!ok) {
-        xdc_fail(diagnostic, XXDECOMPILER_UNSUPPORTED, 0, "x64: %s", problem ? problem : "return continuation proof");
+        const char *cpu = stack && stack->address_bits != 64 ? "x86" : "x64";
+        xdc_fail(diagnostic, XXDECOMPILER_UNSUPPORTED, 0, "%s: %s", cpu, problem ? problem : "return continuation proof");
         if (diagnostic) {
-            snprintf(diagnostic->detail.phase, sizeof(diagnostic->detail.phase), "x64-return-proof");
+            snprintf(diagnostic->detail.phase, sizeof(diagnostic->detail.phase), "%s-return-proof", cpu);
             snprintf(diagnostic->detail.category, sizeof(diagnostic->detail.category), "unsupported-semantics");
             snprintf(diagnostic->detail.missing_contract, sizeof(diagnostic->detail.missing_contract), "%s", problem ? problem : "return continuation proof");
             if (address) {

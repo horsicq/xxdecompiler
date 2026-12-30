@@ -35,6 +35,10 @@ typedef struct xdc_signature_contract {
     bool neutral_arguments;   /* An argument used as a pointer and as an integer is an integer of the whole register. */
     unsigned return_high;     /* Holds the high half of a result of two registers, or 0. */
     bool mixed_arguments;     /* An argument demanded as two kinds is a plain integer, as with `settled`. */
+    bool empty_return;       /* The ABI and body scan permit an untouched entry result to rule out any scalar return. */
+    bool transfer_temporaries; /* x86 C inference can distinguish scratch values used to transfer data. */
+    bool stored_result;      /* A computed scalar reused by an external store can still be returned. */
+    uint64_t partial_temporaries; /* GPRs whose entry high bits above a narrow write are not arguments. */
 } xdc_signature_contract;
 /* Some bit of the value may come from a register that a call destroyed: no C
  * value. What a register held at the entry is not meant. False when the search
@@ -54,6 +58,9 @@ typedef struct xdc_signature {
     uint64_t required_bits;
     const char *error;
 } xdc_signature;
+
+/* Report only register failures provable without any memory facts. */
+bool xdc_signature_bad_branch(const xdc_ir_graph *, const xdc_signature_contract *, xdc_signature *);
 
 /* Read-only, bounded scalar ABI recovery from a finalized, analyzed graph with
  * initially undefined physical registers. No unknown callee prototype is

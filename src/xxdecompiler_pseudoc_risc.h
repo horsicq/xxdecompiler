@@ -21,6 +21,7 @@ enum { XDC_ROP_FIELD0 = 64, XDC_ROP_CARRY = 96, XDC_ROP_SHADOW = 97 };
 typedef enum xdc_rop_kind {
     XDC_ROP_SET,      /* rd = imm */
     XDC_ROP_ALU,      /* rd = rs ir (rt or imm), computed in `bits`, then sign extended */
+    XDC_ROP_SCALED_ADD, /* rd = rt + (rs << imm) */
     XDC_ROP_TEST,     /* rd = rs ir (rt or imm) as 0 or 1, the whole register compared */
     XDC_ROP_REST,     /* rd = rs % rt; `sign` */
     XDC_ROP_HIGH,     /* rd = the high half of rs * rt; `sign`: rs signed, `sign2`: rt signed */
@@ -31,6 +32,7 @@ typedef enum xdc_rop_kind {
     XDC_ROP_CHOOSE,   /* rd = (rt ir 0) ? rs : ru */
     XDC_ROP_LOAD,     /* rd = memory at rs + ru + imm; `sign`; `sign2`: of any alignment */
     XDC_ROP_STORE,    /* memory at rs + ru + imm = rt; `sign2` likewise */
+    XDC_ROP_SQRT,     /* rd = square root of rs */
     XDC_ROP_FLOAT,    /* rd = rs ir rt, floating */
     XDC_ROP_FUSED,    /* rd = +-(rs * rt) +- ru; `sign`: product negated, `sign2`: ru negated */
     XDC_ROP_SIGN,     /* rd = rs with the sign of rt; `sign`: inverted, `sign2`: exclusive or */
@@ -52,11 +54,14 @@ typedef enum xdc_rop_kind {
     XDC_ROP_SHIFT,    /* rd = rs shifted by rt or imm, which counts to 2 * `bits` - 1; ASHR also sets the carry: a negative value lost ones */
     XDC_ROP_MASK,     /* rd = (rs turned left by `bytes`, or by rt when `sign2`) & imm, in `bits` and never sign extended; `sign`: only those bits of rd change */
     XDC_ROP_LOGIC,    /* rd = rs ir rt, `sign2`: rt inverted, `sign`: the result inverted; of any registers */
+    XDC_ROP_READ_CR,  /* Snapshot the condition bits selected by imm. */
+    XDC_ROP_WRITE_CR, /* Restore one field of a saved condition register. */
     XDC_ROP_BIT,      /* rd = the one-bit rs shifted left by imm */
     XDC_ROP_TEST_LOW, /* rd = the low `bits` of rs ir (rt or imm) as 0 or 1 */
     XDC_ROP_PRODUCT,  /* rd = the low `bits` of rs times those of rt, as wide as the register; `sign` */
     XDC_ROP_REVERSE,  /* rd = the low `bytes` bytes of rs in the other order, then zeros */
     XDC_ROP_STORE_REVERSED, /* memory at rs + ru + imm = the low `bytes` bytes of rt in the other order */
+    XDC_ROP_PACK_SINGLE, /* PowerPC: pack a single held as a double into the low word. */
     XDC_ROP_SINGLE    /* rd = rs ir rt (FUSED: * rt + ru, `sign2`: - ru; conversions: of rs, an integer of `bytes` bytes) computed as a single, registers holding doubles */
 } xdc_rop_kind;
 typedef struct xdc_rop {
@@ -79,6 +84,7 @@ typedef struct xdc_risc_instruction {
     uint64_t address;
     uint8_t size, count;
     bool refused; /* Not described at all. */
+    bool return_taken; /* The taken branch returns directly, without a target instruction. */
     bool delayed; /* The end's registers are read before the operations. */
     xdc_rop op[4];
     uint8_t end, ir, rs, rt;
@@ -96,6 +102,7 @@ typedef struct xdc_risc_image {
     unsigned bits;
     bool big; /* Most significant byte first. */
     bool has_global;
+    bool mips_pic; /* On entry, t9 holds the address of this function. */
     uint64_t global; /* What gp holds everywhere. */
     uint64_t body, body_size; /* The function decompiled. */
     uint8_t *seen;   /* A bit per halfword where an instruction was read. */
@@ -118,6 +125,20 @@ struct xdc_risc_target {
     uint8_t link; /* Bytes at the entry's stack pointer that are the callee's to write: not arguments. */
     uint8_t window; /* SPARC: a call's arguments and result are in the slots this many after the argument ones; the lifter and the callee scan trade the two sets around a call. */
 };
+
+/* The first argument beyond the registers, measured from the incoming
+ * (unbiased) stack pointer. ELFv2 PPC64 reserves eight GPR homes. */
+static inline unsigned xdc_risc_stack_start(const xdc_risc_target *t, unsigned width)
+{
+    if (t->pairs) return 16;
+    if (t->window) return t->link + 48;
+    return t->link + (t->doubles && width == 64 ? 64 : 0);
+}
+static inline unsigned xdc_risc_float_return(const xdc_risc_target *t, unsigned bits)
+{
+    if (bits == 32 && t->window) return XDC_A64_V0 + 16; /* SPARC %f0 high word. */
+    return (t->pairs && bits == 32 ? XDC_A64_HIGH0 : XDC_A64_V0) + t->float_result;
+}
 
 const xdc_risc_target *xdc_risc_target_of(xxdecompiler_family family, xxdecompiler_mode mode);
 unsigned xdc_risc_bits(xxdecompiler_family family, xxdecompiler_mode mode);
@@ -142,6 +163,7 @@ typedef struct xdc_risc_indirect {
     uint64_t address;
     unsigned slot;
     bool stacked; /* It leaves arguments on the stack. */
+    bool unary_tail; /* Pointer saved from slot 0, slot 1 copied over it. */
 } xdc_risc_indirect;
 bool xdc_risc_indirect_sites(const xdc_risc_image *, uint64_t entry, size_t size, xdc_risc_indirect *, size_t capacity, size_t *count);
 bool xdc_risc_site_at(const xdc_risc_image *, uint64_t entry, uint64_t site, xdc_risc_site *);

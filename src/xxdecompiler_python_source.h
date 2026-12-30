@@ -288,6 +288,12 @@ typedef struct py_source
     size_t k95_copy_count;
     const xxbyte_python_file *file;
     xdc_arena arena;
+    /* Scratch stacks belong to active recoveries, not every sibling. */
+    py_expr **recovery_stacks[65];
+    void *borrow_stack, *borrow_sites;
+    struct detached_handle *object_index;
+    const char **text_cache;
+    size_t text_count;
     py_code *codes;
     /* K40: per code object, its 3.6 scalar constant-folding history or NULL; NULL without any. */
     struct py_fold36 **fold36;
@@ -328,8 +334,12 @@ typedef struct py_source
 } py_source;
 typedef struct py_loop py_loop;
 typedef struct py_try_region py_try_region;
+bool py_pending_finally(const py_code *);
+bool py_pending_manager(const py_code *);
+bool py_pending_body(py_source *, py_code *);
 bool py_exception_prepare(py_source *, py_code *);
 bool py_star_prepare(py_source *, py_code *);
+void py_star_resume_cuts(const py_code *, uint8_t *);
 bool py_star_dispatch(const py_code *, uint32_t);
 int py_star_region(py_source *, py_code *, size_t, uint32_t, uint32_t, py_loop *, unsigned, uint32_t *);
 bool py_star_orphan(const py_code *, uint32_t, uint32_t);
@@ -392,6 +402,14 @@ bool py_print_code(py_source *, xdc_writer *, size_t, unsigned);
 bool py_print_body(py_source *, xdc_writer *, size_t, unsigned);
 /* Detached definitions: a structured child printed inside a fallback body. */
 bool py_detached_parents(py_source *);
+size_t py_child_index(py_source *, xxbyte_python_object);
+/* Allow more proof work for large modules, within the unit's 64 Mi limit.
+ * Explicit limits are never increased. */
+static inline size_t py_module_work(const xxdecompiler_unit_options *options, size_t count)
+{
+    if (options && options->max_instructions) return options->max_instructions;
+    return 8u * 1024u * 1024u + (count > 3584 ? 3584 : count) * 16384u;
+}
 bool py_detached_printable(py_source *, size_t);
 bool py_detached_alone(py_source *, size_t);
 bool py_detached_context(py_source *, py_code *);

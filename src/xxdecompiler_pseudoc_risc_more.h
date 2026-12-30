@@ -99,6 +99,8 @@ static bool r_more(risc_lifter *l, const xdc_rop *p)
             return r_more_store(l, r_more_address(l, p), r_cast(l, r_more_real(l, p->rt, 32), r_type(32)));
         case XDC_ROP_MOVE: /* The low word between the register files; `sign`: extended with its sign. */
             return r_write(l, p->rd, r_resize(l, r_read(l, p->rs, 32), 32, 64, p->sign), 64, false);
+        case XDC_ROP_PACK_SINGLE:
+            return r_write(l, p->rd, r_more_real(l, p->rs, 32), 32, false);
         case XDC_ROP_RESIZE: return r_more_set_real(l, p->rd, r_more_real(l, p->rs, 32), 32);
         case XDC_ROP_COUNT:
             if (p->ir == XDC_IR_CLZ) {
@@ -125,7 +127,7 @@ static bool r_more(risc_lifter *l, const xdc_rop *p)
             xdc_ir_id less, more, equal, last;
             if (r_bit(l, p->rd) == XDC_IR_NONE || r_bit(l, p->rd + 3u) == XDC_IR_NONE) return false;
             if (p->rs >= 32 && p->rs < 64) {
-                value = r_fp(l, XDC_IR_FP_COMPARE, r_type(8), (xdc_ir_id[]){r_real(l, p->rs, 64), r_real(l, p->rt, 64)}, 2, p->sign2);
+                value = r_fp(l, XDC_IR_FP_COMPARE, r_type(8), (xdc_ir_id[]){r_real(l, p->rs, bits), r_real(l, p->rt, bits)}, 2, p->sign2);
                 if (value == XDC_IR_NONE) return false;
                 /* COMISD's bits: less or unordered, unordered, equal or unordered. */
                 less = r_make(l, XDC_IR_EXTRACT, 1, &value, 1, 0), last = r_make(l, XDC_IR_EXTRACT, 1, &value, 1, 1), equal = r_make(l, XDC_IR_EXTRACT, 1, &value, 1, 2);
@@ -246,6 +248,23 @@ static bool r_more(risc_lifter *l, const xdc_rop *p)
             if (p->sign) value = p->rs == p->rt && !p->sign2 && p->ir == XDC_IR_XOR ? ones : r_binary(l, XDC_IR_XOR, width, value, ones);
             return a != XDC_IR_NONE && r_write(l, p->rd, value, width, false);
         }
+        case XDC_ROP_READ_CR:
+            /* PowerPC numbers CR bits from the most significant end. */
+            value = r_constant(l, 32, 0);
+            for (unsigned k = 0; k < 32; k++) {
+                if (!((uint64_t)p->imm >> (31 - k) & 1)) continue;
+                a = r_read(l, XDC_ROP_FIELD0 + k, 32);
+                if (k != 31) a = r_binary(l, XDC_IR_SHL, 32, a, r_constant(l, 32, 31 - k));
+                value = r_binary(l, XDC_IR_OR, 32, value, a);
+            }
+            return r_write(l, p->rd, value, 32, false);
+        case XDC_ROP_WRITE_CR:
+            value = r_read(l, p->rs, 32);
+            for (unsigned k = 0; k < 4; k++) {
+                a = p->sign && k == 3 ? r_more_unknown(l, 1) : r_make(l, XDC_IR_EXTRACT, 1, &value, 1, 31 - (unsigned)p->imm * 4 - k);
+                if (!r_write(l, p->rd + k, a, 1, false)) return false;
+            }
+            return true;
         case XDC_ROP_BIT:
             if (r_bit(l, p->rs) == XDC_IR_NONE || (uint64_t)p->imm >= whole) return false;
             value = r_read(l, p->rs, whole);

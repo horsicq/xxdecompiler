@@ -2,9 +2,10 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_arm64.h"
 #include "xxdecompiler_internal.h"
+#include "xxdecompiler_pseudoc_ordered.h"
 #include "xxdecompiler_pseudoc_risc_callee.h"
 #include "xxdecompiler_pseudoc_summary.h"
-#include <cdisasm/cdisasm_arm.h>
+#include "xxdecompiler_pseudoc_arm64_flow.h"
 #include <cdisasm/cdisasm_format.h>
 #include <stdlib.h>
 #include <string.h>
@@ -222,6 +223,7 @@ static bool a64_call_to(a64_lifter *l, uint64_t target, bool tail, xdc_ir_id ind
     const xdc_arm64_callee *callee = indirect_target != XDC_IR_NONE ? a64_indirect_contract(l, l->instruction->address) : a64_callee(l, target);
     for (size_t i = 0; indirect_target == XDC_IR_NONE && i < l->input->call_site_count; i++)
         if (l->input->call_sites[i].address == l->instruction->address) callee = l->input->call_sites + i;
+    const bool fixed_stack = callee && indirect_target == XDC_IR_NONE && callee == a64_callee(l, target);
     xdc_ir_id prior_link = xdc_ir_read(l->graph, 30);
     xdc_ir_id inputs[34], memory = xdc_ir_read(l->graph, XDC_A64_MEMORY);
     size_t count = 1;
@@ -229,17 +231,25 @@ static bool a64_call_to(a64_lifter *l, uint64_t target, bool tail, xdc_ir_id ind
     uint32_t clobbered = callee ? callee->clobbered_registers : UINT32_C(0x4007ffff);
     unsigned effects = callee ? callee->memory_effects : XDC_IR_EFFECT_READ | XDC_IR_EFFECT_WRITE | XDC_IR_EFFECT_UNKNOWN;
     if (callee) {
+        uint64_t packed_offset = 0;
         for (size_t i = 0; i < callee->parameter_count; i++) {
             const xdc_arm64_parameter *parameter = callee->parameters + i;
             xdc_ir_id value;
             if (parameter->reg >= XDC_A64_STACK) {
-                xdc_ir_id at[] = {xdc_ir_read(l->graph, XDC_A64_SP), a64_make(l, XDC_IR_CONSTANT, 64, NULL, 0, 8 * (uint64_t)(parameter->reg - XDC_A64_STACK), (unsigned)i)};
+                const unsigned bits = parameter->type.bits;
+                if (bits != 8 && bits != 16 && bits != 32 && bits != 64) return false;
+                const uint64_t bytes = bits / 8;
+                uint64_t offset = 8 * (uint64_t)(parameter->reg - XDC_A64_STACK);
+                if (l->input->packed_stack && !callee->imported && fixed_stack) {
+                    offset = (packed_offset + bytes - 1) & ~(bytes - 1);
+                    packed_offset = offset + bytes;
+                }
+                xdc_ir_id at[] = {xdc_ir_read(l->graph, XDC_A64_SP), a64_make(l, XDC_IR_CONSTANT, 64, NULL, 0, offset, (unsigned)i)};
                 xdc_ir_id in[] = {memory, a64_make(l, XDC_IR_ADD, 64, at, 2, 0, (unsigned)i)};
-                value = a64_make(l, XDC_IR_LOAD, 64, in, 2, 0, (unsigned)i);
+                value = a64_make(l, XDC_IR_LOAD, bits, in, 2, 0, (unsigned)i);
                 if (value == XDC_IR_NONE) return false;
                 l->graph->nodes[value].effects = XDC_IR_EFFECT_READ;
-            } else value = xdc_ir_read(l->graph, parameter->reg);
-            value = a64_resize(l, value, 64, parameter->type.bits, false, (unsigned)i);
+            } else value = a64_resize(l, xdc_ir_read(l->graph, parameter->reg), 64, parameter->type.bits, false, (unsigned)i);
             inputs[count++] = xdc_ir_make(l->graph, parameter->type.kind == XDC_IR_FLOAT ? XDC_IR_BITCAST : XDC_IR_COPY, parameter->type, &value, 1, 0, a64_origin(l, (unsigned)i));
         }
     } else {
@@ -1007,6 +1017,10 @@ static int a64_floating(a64_lifter *l, uint32_t w)
         if (op == 0) return a64_set_vector(l, rd, a64_vector(l, rn, bits), bits, XDC_IR_NONE) ? 1 : -1;
         if (op == 1) return a64_set_vector(l, rd, a64_binary(l, XDC_IR_AND, bits, a64_vector(l, rn, bits), xdc_ir_constant(l->graph, bits, xdc_pc_width_mask(bits - 1))), bits, XDC_IR_NONE) ? 1 : -1;
         if (op == 2) return a64_set_vector(l, rd, a64_binary(l, XDC_IR_XOR, bits, a64_vector(l, rn, bits), xdc_ir_constant(l->graph, bits, UINT64_C(1) << (bits - 1))), bits, XDC_IR_NONE) ? 1 : -1;
+        if (whole == 32 && (op == 3 || op == 10)) { /* FSQRT, FRINTM */
+            value = a64_fp(l, op == 3 ? XDC_IR_FP_SQRT : XDC_IR_FP_FLOOR, a64_float(bits), &a, 1, 0);
+            return a64_set_vector(l, rd, value, bits, XDC_IR_NONE) ? 1 : -1;
+        }
         if ((op == 4 && bits == 64) || (op == 5 && bits == 32)) return a64_set_vector(l, rd, a64_fp(l, XDC_IR_FP_F_TO_F, a64_float(96 - bits), &a, 1, 0), 96 - bits, XDC_IR_NONE) ? 1 : -1;
         return -1;
     }
@@ -1031,6 +1045,62 @@ static bool a64_case(a64_lifter *l, a64_switch *s, unsigned k)
     return yes != XDC_IR_NONE && no != XDC_IR_NONE && s->selector != XDC_IR_NONE &&
            xdc_ir_branch(l->graph, a64_binary(l, XDC_IR_EQ, 1, s->selector, xdc_ir_constant(l->graph, 64, k)), yes, no);
 }
+typedef struct a64_update {
+    unsigned count, width, base, old, src, tmp, status;
+    bool add, immediate;
+} a64_update;
+static uint32_t a64_code_word(const a64_lifter *l, size_t i)
+{
+    const uint8_t *c = l->input->code + i * 4;
+    return c[0] | (uint32_t)c[1] << 8 | (uint32_t)c[2] << 16 | (uint32_t)c[3] << 24;
+}
+/* LDADDAL / SWPAL or an entire LDAXR [ADD] STLXR CBNZ retry.
+ * No side entry and no changing input on a failed iteration. */
+static bool a64_update_at(const a64_lifter *l, size_t i, a64_update *u)
+{
+    const uint32_t w = a64_code_word(l, i);
+    *u = (a64_update){1, w >> 30 == 3 ? 64 : 32, w >> 5 & 31, w & 31, w >> 16 & 31, 31, 31, false, false};
+    if (u->base == 31 || u->old == 31) return false;
+    if ((w & 0xbfe07c00u) == 0xb8e00000u) {
+        u->add = !(w & 0x8000);
+        return true;
+    }
+    if ((w & 0xbffffc00u) != 0x885ffc00u || u->old == u->base || i + 2 >= l->words) return false;
+    const uint32_t next = a64_code_word(l, i + 1);
+    const bool wide = u->width == 64;
+    u->immediate = (next & 0xffc00000u) == (wide ? 0x91000000u : 0x11000000u);
+    u->add = u->immediate || (next & 0xffe0fc00u) == (wide ? 0x8b000000u : 0x0b000000u);
+    u->count = u->add ? 4 : 3;
+    if (i + u->count > l->words) return false;
+    for (unsigned j = 1; j < u->count; j++)
+        if (l->map[i + j] == XDC_IR_NONE || l->targeted[i + j]) return false;
+    const uint32_t store = a64_code_word(l, i + u->count - 2);
+    const uint32_t retry = a64_code_word(l, i + u->count - 1);
+    u->status = store >> 16 & 31;
+    if ((store & 0xffe0ffe0u) != ((wide ? 0xc800fc00u : 0x8800fc00u) | (u->base << 5)) ||
+        retry != ((u->add ? 0x35ffffa0u : 0x35ffffc0u) | u->status) ||
+        u->status == 31 || u->status == u->base || u->status == (store & 31)) return false;
+    u->src = store & 31;
+    if (u->add) {
+        u->tmp = next & 31;
+        if (u->tmp == 31 || u->tmp == u->base || u->tmp != u->src) return false;
+        const unsigned lhs = next >> 5 & 31, rhs = next >> 16 & 31;
+        if (lhs != u->old && (u->immediate || rhs != u->old)) return false;
+        u->src = u->immediate ? (next >> 10 & 4095) : lhs == u->old ? rhs : lhs;
+    }
+    return u->immediate || u->src == 31 || (u->src != u->old && u->src != u->tmp && u->src != u->status);
+}
+static bool a64_apply_update(a64_lifter *l, const a64_update *u)
+{
+    const unsigned id = (u->add ? XDC_INTRINSIC_ADD32 : XDC_INTRINSIC_SWAP32) + (u->width == 64);
+    xdc_ir_id address = a64_general(l, u->base, 64);
+    xdc_ir_id value = u->immediate ? xdc_ir_constant(l->graph, u->width, u->src) : a64_general(l, u->src, u->width);
+    xdc_ir_id old = xdc_ordered_update(l->graph, XDC_A64_MEMORY, id, u->width, address, value, a64_origin(l, 0));
+    l->sequence++;
+    if (!a64_set_general(l, u->old, old, u->width)) return false;
+    if (u->tmp != 31 && !a64_set_general(l, u->tmp, a64_binary(l, XDC_IR_ADD, u->width, old, value), u->width)) return false;
+    return u->status == 31 || a64_set_general(l, u->status, xdc_ir_constant(l->graph, 32, 0), 32);
+}
 static bool a64_instruction(a64_lifter *l)
 {
     const cdisasm_arm_instruction *d = l->instruction;
@@ -1052,7 +1122,7 @@ static bool a64_instruction(a64_lifter *l)
         if (!done) done = a64_floating(l, word);
         if (!done) done = a64_lanes(l, word);
         if (done) return done > 0;
-        if (d->name_id == CDISASM_ARM_NAME_BR) {
+        if (xdc_a64_jump_name(d->name_id)) {
             for (size_t i = 0; i < l->switch_count; i++)
                 if (l->switches[i].address == d->address) {
                     l->switches[i].selector = xdc_ir_read(l->graph, XDC_A64_SELECTOR);
@@ -1065,8 +1135,8 @@ static bool a64_instruction(a64_lifter *l)
     }
     /* A trap: the compiler's test for a zero divisor, undefined in C. */
     if (name == CDISASM_ARM_NAME_BRK && l->input->c_division) return xdc_ir_noreturn(l->graph);
-    if (name == CDISASM_ARM_NAME_RET) {
-        if (d->operand_count != 1 || p[0].reg != CDISASM_ARM_REG_X30) return false;
+    if (xdc_a64_return_name(name)) {
+        if (name == CDISASM_ARM_NAME_RET && (d->operand_count != 1 || p[0].reg != CDISASM_ARM_REG_X30)) return false;
         xdc_ir_id value = a64_result(l);
         if (l->input->return_type.bits && value == XDC_IR_NONE) return false;
         return xdc_ir_return(l->graph, value);
@@ -1086,12 +1156,12 @@ static bool a64_instruction(a64_lifter *l)
         }
         return a64_call(l, d->branch_target, false);
     }
-    if (name == CDISASM_ARM_NAME_BLR) {
+    if (xdc_a64_call_name(name)) {
         /* A call through a register. Its prototype has to be supplied for the
          * site -- an indirect target has no declaration to read and no other
          * site to merge with -- and without one this refuses rather than
          * printing a call that passes nothing. */
-        if (d->operand_count != 1 || p[0].type != CDISASM_OPERAND_REGISTER || a64_width(p[0].reg) != 64) return false;
+        if (!d->operand_count || p[0].type != CDISASM_OPERAND_REGISTER || a64_width(p[0].reg) != 64) return false;
         if (a64_direct_site(l, d->address)) return a64_call(l, *a64_direct_site(l, d->address), false);
         if (!a64_indirect_contract(l, d->address)) return false;
         xdc_ir_id value = a64_read_register(l, p[0].reg, 0);
@@ -1267,10 +1337,10 @@ static bool a64_decode(a64_lifter *l, size_t limit)
         bool direct = d->name_id == CDISASM_ARM_NAME_B || d->name_id == CDISASM_ARM_NAME_CBZ || d->name_id == CDISASM_ARM_NAME_CBNZ ||
                       d->name_id == CDISASM_ARM_NAME_TBZ || d->name_id == CDISASM_ARM_NAME_TBNZ;
         bool conditional = direct && (d->name_id != CDISASM_ARM_NAME_B || d->condition < CDISASM_ARM_CONDITION_AL);
-        bool terminal = d->name_id == CDISASM_ARM_NAME_RET || (d->name_id == CDISASM_ARM_NAME_BRK && l->input->c_division) || (direct && !conditional);
+        bool terminal = xdc_a64_return_name(d->name_id) || (d->name_id == CDISASM_ARM_NAME_BRK && l->input->c_division) || (direct && !conditional);
         const xdc_arm64_callee *callee = d->name_id == CDISASM_ARM_NAME_BL ? a64_callee(l, d->branch_target) : NULL;
         if (callee && callee->does_not_return) terminal = true;
-        if (d->name_id == CDISASM_ARM_NAME_BR) {
+        if (xdc_a64_jump_name(d->name_id)) {
             terminal = true;
             a64_switch *grown = (a64_switch *)realloc(l->switches, (l->switch_count + 1) * sizeof(*grown));
             if (!grown) {
@@ -1446,6 +1516,8 @@ static bool a64_lift(const xdc_arm64_input *input, const xxdecompiler_options *o
         if ((atomic_blocks || l.leaders[i]) && l.map[i] != XDC_IR_NONE) {
             l.blocks[i] = xdc_ir_add_block(graph, input->address + i * 4);
             ok = l.blocks[i] != XDC_IR_NONE;
+            a64_update update;
+            if (a64_update_at(&l, i, &update)) i += update.count - 1;
         }
     for (size_t i = 0; ok && i < l.switch_count; i++)
         for (unsigned k = 1; ok && k < l.switches[i].table.count; k++) {
@@ -1464,7 +1536,10 @@ static bool a64_lift(const xdc_arm64_input *input, const xxdecompiler_options *o
                 }
                 l.instruction = l.instructions + l.map[i];
                 l.sequence = 0;
-                if (!a64_instruction(&l)) {
+                a64_update update;
+                bool atomic = a64_update_at(&l, i, &update);
+                if (atomic) i += update.count - 1;
+                if (!(atomic ? a64_apply_update(&l, &update) : a64_instruction(&l))) {
                     ok = a64_error(&l, graph->error ? XXDECOMPILER_LIMIT_REACHED : XXDECOMPILER_UNSUPPORTED, graph->error ? "resource-limit" : "unsupported-semantics",
                                    graph->error ? graph->error : "instruction semantics", l.instruction->address);
                     break;

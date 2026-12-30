@@ -56,6 +56,17 @@ static bool split_constant(const xdc_ast *a, xdc_ast_id id, unsigned op, uint64_
         }
     return false;
 }
+/* Unsigned comparison against zero cannot borrow. A compiler may
+ * still branch on that borrow before comparing the low word. */
+bool xdc_jumptable_false_branch(const xdc_ir_graph *g, const xdc_ir_block *block)
+{
+    if (block->terminator != XDC_IR_BRANCH || block->condition >= g->node_count || block->successor_count != 2) return false;
+    const xdc_ir_node *c = g->nodes + xdc_ir_resolve(g, block->condition);
+    if (c->op == XDC_IR_CONSTANT) return !c->immediate;
+    if (c->op != XDC_IR_SUB_BORROW || c->input_count != 2) return false;
+    const xdc_ir_node *right = g->nodes + xdc_ir_resolve(g, c->inputs[1]);
+    return right->op == XDC_IR_CONSTANT && !right->immediate;
+}
 /* Removing the guarding edge must make dispatch unreachable. Ordinary block
  * dominance alone is insufficient if the other arm can rejoin dispatch. */
 static bool edge_dominates(table_query *q, uint32_t from, uint32_t to, uint32_t target)
@@ -82,6 +93,7 @@ static bool edge_dominates(table_query *q, uint32_t from, uint32_t to, uint32_t 
         for (unsigned e = 0; e < b->successor_count; e++) {
             uint32_t next = b->successors[e];
             if (block == from && next == to) continue;
+            if (!e && xdc_jumptable_false_branch(q->g, b)) continue;
             if (!seen[next]) {
                 seen[next] = 1;
                 queue[tail++] = next;
@@ -433,20 +445,49 @@ static bool every_value(table_query *q, xdc_ast_id index, bool is_signed, bool m
     *count = (unsigned)(high - low) + 1;
     return true;
 }
+/* SUB limit, lo; SBB zero, hi. The no-borrow edge requires both
+ * hi < 1 and (limit < lo) <= (0 - hi). Substituting hi = 0 leaves
+ * lo <= limit. Keep the high-word test in the actual control flow. */
+xdc_ast_expression xdc_jumptable_borrow_bound(const xdc_ast *ast, xdc_ast_expression condition, xdc_ast_id *high)
+{
+    if (condition.op != XDC_IR_AND || condition.input_count != 2 || condition.type.bits != 1) return condition;
+    for (unsigned i = 0; i < 2; ++i) {
+        const xdc_ast_expression *hi = ast->expressions + condition.inputs[i], *lo = ast->expressions + condition.inputs[i ^ 1];
+        uint64_t limit;
+        if (hi->op != XDC_IR_ULT || lo->op != XDC_IR_ULE || !constant(ast, hi->inputs[1], &limit) || limit != 1) continue;
+        const xdc_ast_expression *word = ast->expressions + lo->inputs[1], *bit = ast->expressions + lo->inputs[0];
+        if (word->op != XDC_IR_SUB || !constant(ast, word->inputs[0], &limit) || limit ||
+            word->inputs[1] != hi->inputs[0] || bit->op != XDC_IR_ZEXT) continue;
+        xdc_ast_expression cmp = ast->expressions[bit->inputs[0]];
+        if (cmp.op != XDC_IR_ULT || !constant(ast, cmp.inputs[0], &limit)) continue;
+        cmp.op = XDC_IR_ULE;
+        const xdc_ast_id value = cmp.inputs[1];
+        cmp.inputs[1] = cmp.inputs[0];
+        cmp.inputs[0] = value;
+        if (high) *high = hi->inputs[0];
+        return cmp;
+    }
+    return condition;
+}
 static bool find_guard(table_query *q, xdc_ast_id selector, unsigned *count, uint64_t *first, uint32_t *guard, uint32_t *fallback)
 {
     *first = 0;
     const xdc_ir_graph *g = q->g;
+    /* Block dominance is only a fast prefilter. Where a branch is
+     * impossible, test reachability without the chosen guard edge. */
+    bool impossible = false;
+    for (size_t b = 0; !impossible && b < g->block_count; ++b)
+        impossible = g->blocks[b].reachable && xdc_jumptable_false_branch(g, g->blocks + b);
     for (size_t b = 0; b < g->block_count; b++) {
         if (!spend(q, 1)) return false;
         const xdc_ir_block *block = g->blocks + b;
         if (!block->reachable || block->terminator != XDC_IR_BRANCH || block->successor_count != 2 || block->successors[0] == block->successors[1] ||
-            !xdc_ir_dominates(g, (uint32_t)b, q->dispatch))
+            (!impossible && !xdc_ir_dominates(g, (uint32_t)b, q->dispatch)))
             continue;
         for (unsigned arm = 0; arm < 2; arm++) {
             xdc_ast_id condition = xdc_ast_condition(&q->ast, block->condition, arm != 0);
             if (condition >= q->ast.count) return false;
-            const xdc_ast_expression e = q->ast.expressions[condition];
+            const xdc_ast_expression e = xdc_jumptable_borrow_bound(&q->ast, q->ast.expressions[condition], NULL);
             uint64_t bound, low = 0, shift = 0;
             const xdc_ast_id tested = e.input_count == 2 ? e.inputs[0] : XDC_IR_NONE;
             const bool is_signed = e.op == XDC_IR_SLT || e.op == XDC_IR_SLE, inclusive = e.op == XDC_IR_ULE || e.op == XDC_IR_SLE;
@@ -537,6 +578,12 @@ static bool table_address(table_query *q, xdc_ast_id address, uint64_t *base, ui
 {
     xdc_ast_id scaled;
     if (!split_constant(&q->ast, address, XDC_IR_ADD, base, &scaled)) return fail(q, "table address has no constant base");
+    /* The field displacement may be added before the table base. */
+    uint64_t offset;
+    while (split_constant(&q->ast, scaled, XDC_IR_ADD, &offset, &scaled)) {
+        if (!spend(q, 1)) return false;
+        *base = (*base + offset) & xdc_pc_width_mask(q->ast.expressions[address].type.bits);
+    }
     if (split_constant(&q->ast, scaled, XDC_IR_MUL, stride, index)) return true;
     if (scaled < q->ast.count && q->ast.expressions[scaled].op == XDC_IR_SHL && constant(&q->ast, q->ast.expressions[scaled].inputs[1], stride)) {
         if (*stride >= 64) return fail(q, "unsupported jump-table stride");
@@ -548,8 +595,34 @@ static bool table_address(table_query *q, xdc_ast_id address, uint64_t *base, ui
     *stride = 1;
     return true;
 }
+/* A compiler may omit the check for an unreachable default. Restrict
+ * this assumption to an unguarded dispatch immediately followed by its
+ * cases. A region boundary or padding must separate the final entry
+ * from other data. Never truncate a table at an unknown code address. */
+static unsigned local_extent(table_query *q, const xxdecompiler_pseudoc_readonly *regions, size_t count, uint64_t base, uint64_t next, uint64_t end)
+{
+    if (!next || next >= end || (base & 3) || !spend(q, q->g->block_count)) return 0;
+    for (size_t i = 0; i < q->g->block_count; ++i) {
+        const xdc_ir_block *b = q->g->blocks + i;
+        if (i != q->dispatch && b->reachable && b->terminator == XDC_IR_BRANCH && xdc_ir_dominates(q->g, (uint32_t)i, q->dispatch)) return 0;
+    }
+    for (size_t r = 0; r < count; ++r) {
+        if (base < regions[r].address || base - regions[r].address >= regions[r].size) continue;
+        const size_t available = regions[r].size - (size_t)(base - regions[r].address);
+        bool first = false, another = false;
+        for (unsigned n = 0; n <= 128; ++n) {
+            uint64_t value = 0;
+            if (n * 4 != available && base + n * 4 != end && (n * 4 + 4 > available || !read_element(q, regions, count, base + n * 4, 4, &value))) return 0;
+            if (!value || value == UINT32_C(0xcccccccc)) return n >= 4 && first && another ? n : 0;
+            if (value < next || value >= end || (base >= next && value >= base)) return 0;
+            if (value == next) first = true;
+            else another = true;
+        }
+    }
+    return 0;
+}
 static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, const xxdecompiler_pseudoc_readonly *regions, size_t region_count, size_t limit,
-                    bool signature_probe, xdc_jumptable_proof *out)
+                    bool signature_probe, uint64_t next, uint64_t end, xdc_jumptable_proof *out)
 {
     if (!out) return false;
     memset(out, 0, sizeof(*out));
@@ -620,7 +693,9 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
     uint64_t base, stride, index_base = 0;
     if (!table_address(&q, load.inputs[0], &base, &stride, &index)) goto done;
     if (stride != (relative ? 4u : address_bits / 8)) {
-        q.error = "jump-table stride differs from element size";
+        q.error = !relative && stride > address_bits / 8 && !(stride % (address_bits / 8))
+                      ? "jump-table stride larger than a pointer"
+                      : "jump-table stride differs from element size";
         goto done;
     }
     bool extended_index = false;
@@ -692,11 +767,16 @@ static bool recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, 
         size_t range_work = q.work < 4096 ? q.work : 4096;
         bool intrinsic = range_work && spend(&q, range_work) && xdc_ast_unsigned_range(&q.ast, index, &minimum, &maximum, range_work) && minimum == 0 &&
                          maximum < XDC_JUMPTABLE_MAX_CASES;
-        if (!intrinsic) {
-            q.error = "unsigned table bound does not dominate dispatch and has no intrinsic range";
-            goto done;
+        if (intrinsic) out->count = (unsigned)maximum + 1;
+        else {
+            if (next && address_bits == 32 && !mapped && !relative && !subtracted && stride == 4 && !q.error)
+                out->count = local_extent(&q, regions, region_count, base, next, end);
+            if (!out->count) {
+                q.error = "unsigned table bound does not dominate dispatch and has no intrinsic range";
+                goto done;
+            }
+            out->assumed = true;
         }
-        out->count = (unsigned)maximum + 1;
     }
     /* The indices are out->first and the count - 1 after it. Extended to the
      * address they still follow each other only when none of them passes the
@@ -779,10 +859,15 @@ done:
 bool xdc_jumptable_recover(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, const xxdecompiler_pseudoc_readonly *regions, size_t region_count, size_t limit,
                            xdc_jumptable_proof *out)
 {
-    return recover(g, dispatch, target, regions, region_count, limit, false, out);
+    return recover(g, dispatch, target, regions, region_count, limit, false, 0, 0, out);
 }
 bool xdc_jumptable_recover_probe(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, const xxdecompiler_pseudoc_readonly *regions, size_t region_count,
                                  size_t limit, xdc_jumptable_proof *out)
 {
-    return recover(g, dispatch, target, regions, region_count, limit, true, out);
+    return recover(g, dispatch, target, regions, region_count, limit, true, 0, 0, out);
+}
+bool xdc_jumptable_display_x86(const xdc_ir_graph *g, uint32_t dispatch, xdc_ir_id target, const xxdecompiler_pseudoc_readonly *regions, size_t region_count,
+                               bool signature_probe, uint64_t next, uint64_t end, xdc_jumptable_proof *out)
+{
+    return recover(g, dispatch, target, regions, region_count, 0, signature_probe, next, end, out);
 }

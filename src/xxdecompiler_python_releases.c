@@ -17,7 +17,19 @@ bool py_release_pair(const py_op *p)
 int py_release_map(const xxbyte_python_code_view *v, py_op *p, xxdecompiler_unit_code_result *r)
 {
     if (v->mode == PY(14)) return py314_map(v, p, r);
-    if (v->mode < PY(6) || v->mode > PY(9)) return 0;
+    if (v->mode < PY(0) || v->mode > PY(9)) return 0;
+    if (v->mode < PY(6))
+    {
+        if (p->id == OP(MAKE_CLOSURE)) { p->id = OP(MAKE_FUNCTION); return 1; }
+        if (p->id == OP(STORE_MAP)) return 1;
+        if (p->id == OP(BUILD_MAP) && v->mode < PY(5)) { p->arg = 0; return 1; }
+        if (p->id == OP(CALL_FUNCTION_KW) || p->id == OP(CALL_FUNCTION_VAR) || p->id == OP(CALL_FUNCTION_VAR_KW)
+            || p->id == OP(SETUP_EXCEPT) || p->id == OP(SETUP_ASYNC_WITH))
+        {
+            py_reason(r, p, "pre-wordcode stack protocol is outside the supported subset");
+            return -1;
+        }
+    }
     switch (p->id)
     {
 #define BIN(n, a) case OP(BINARY_##n): p->id = OP(BINARY_OP); p->arg = a; return 1; \
@@ -177,14 +189,9 @@ bool py_release_qualname(py_source *s, py_code *c, py_expr **stack, size_t *top,
 {
     if (*top < 2 || stack[*top - 1]->kind != PE_CONST || stack[*top - 2]->kind != PE_CONST) return false;
     const char *qual = py_text(s, stack[*top - 1]->object, false);
-    py_code *child = NULL;
-    for (size_t i = 0; i < s->count; ++i)
-    {
-        if (!s->work) return false;
-        --s->work;
-        if (s->codes[i].view.object == stack[*top - 2]->object) { child = s->codes + i; break; }
-    }
-    if (!child || !qual) return false;
+    size_t index = py_child_index(s, stack[*top - 2]->object);
+    if (index == SIZE_MAX || !qual) return false;
+    py_code *child = s->codes + index;
     const char *name = py_text(s, child->view.members[XXBYTE_PYTHON_CODE_NAME], false);
     if (!name) return false;
     if (!(child->view.metadata.flags & 1) && !strcmp(qual, name))

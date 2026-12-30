@@ -61,6 +61,16 @@ static uint32_t rv_expand(uint32_t c, bool wide)
         case 1: return rv_i(twin, rsc, 3, rdc, 0x07);
         case 2: return rv_i(word, rsc, 2, rdc, 0x03);
         case 3: return wide ? rv_i(twin, rsc, 3, rdc, 0x03) : rv_i(word, rsc, 2, rdc, 0x07);
+        case 4: /* Zcb: the two offset bits of C.LBU are not contiguous in significance. */
+            if (rv_field(c, 12, 10) == 0) {
+                imm = rv_field(c, 5, 5) << 1 | rv_field(c, 6, 6);
+                return rv_i(imm, rsc, 4, rdc, 0x03);
+            }
+            if (rv_field(c, 12, 10) == 1) {
+                /* C.LH / C.LHU use bit 6 for sign extension and bit 5 for offset 2. */
+                return rv_i(rv_field(c, 5, 5) << 1, rsc, rv_field(c, 6, 6) ? 1 : 5, rdc, 0x03);
+            }
+            return 0;
         case 5: return rv_s(twin, rdc, rsc, 3, 0x27);
         case 6: return rv_s(word, rdc, rsc, 2, 0x23);
         case 7: return wide ? rv_s(twin, rdc, rsc, 3, 0x23) : rv_s(word, rdc, rsc, 2, 0x27);
@@ -85,6 +95,8 @@ static uint32_t rv_expand(uint32_t c, bool wide)
                 case 2: return rv_i(imm6, rsc, 7, rsc, 0x13);
                 default:
                     if (rv_field(c, 12, 12)) {
+                        /* Zcb C.MUL is a full XLEN multiply, even beside C.SUBW/C.ADDW. */
+                        if (rv_field(c, 6, 5) == 2) return rv_r(1, rdc, rsc, 0, rsc, 0x33);
                         if (!wide || rv_field(c, 6, 5) > 1) return 0;
                         return rv_r(rv_field(c, 6, 5) ? 0 : 0x20, rdc, rsc, 0, rsc, 0x3b);
                     }
@@ -185,7 +197,7 @@ static void rv_float(xdc_risc_instruction *d, uint32_t w, unsigned bits)
             return;
         case 24: /* To an integer: C truncates. */
             if (rs2 > (bits == 64 ? 3u : 1u)) break;
-            p = rv_add(d, funct3 == 1 && rs2 != 3 ? XDC_ROP_TO_INT : XDC_ROP_OPAQUE, 0, width, xd, fa, XDC_ROP_ZERO);
+            p = rv_add(d, funct3 == 1 ? XDC_ROP_TO_INT : XDC_ROP_OPAQUE, 0, width, xd, fa, XDC_ROP_ZERO);
             p->bytes = rs2 & 2 ? 8 : 4;
             p->sign = !(rs2 & 1);
             return;
@@ -304,6 +316,11 @@ bool xdc_riscv_decode(const xdc_risc_image *image, uint64_t address, xdc_risc_in
             const bool narrow = w & 8;
             const unsigned width = narrow ? 32 : bits;
             if (narrow && bits == 32) break;
+            if (!narrow && funct7 == 0x10 && (funct3 == 2 || funct3 == 4 || funct3 == 6)) {
+                /* Zba SH1ADD, SH2ADD and SH3ADD. The destination can be the base. */
+                rv_add(d, XDC_ROP_SCALED_ADD, 0, bits, xd, xa, xb)->imm = funct3 / 2;
+                return true;
+            }
             if (funct7 == 1) {
                 if (narrow && funct3 >= 1 && funct3 <= 3) break;
                 if (!funct3) rv_add(d, XDC_ROP_ALU, XDC_IR_MUL, width, xd, xa, xb);

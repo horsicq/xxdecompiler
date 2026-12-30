@@ -5,7 +5,7 @@
 #include "xxdecompiler_python_legacy_history.h"
 #define OP(n) XXBYTE_PYTHON_ID_##n
 #define PY(n) XXBYTE_PYTHON_MODE(3, n)
-static bool spend(py_source *s, py_code *c)
+static bool spend(py_source *s, const py_code *c)
 {
     if (!s->work) { py_reason(c->result, NULL, "legacy dead handler epilogue proof work limit"); return false; }
     --s->work;
@@ -46,7 +46,7 @@ static uint32_t header(py_source *s, py_code *c, uint32_t pc, uint32_t unwind)
     if (n->ops[branch].target != unwind || !bare_header(n, branch + 1)) return PY_NO_INDEX;
     return branch + 4;
 }
-static bool no_entry(py_source *s, py_code *c, uint32_t first, uint32_t end)
+static bool no_entry(py_source *s, const py_code *c, uint32_t first, uint32_t end)
 {
     for (uint32_t j = 0; j < c->norm.count; ++j)
     {
@@ -63,7 +63,14 @@ static bool no_entry(py_source *s, py_code *c, uint32_t first, uint32_t end)
 bool py_legacy_finally_exit_epilogue(py_source *s, const py_code *c, const py_cfg *g,
     uint32_t first, uint32_t end)
 {
-    py_norm *n = &c->norm;
+    const py_norm *n = &c->norm;
+    if ((c->view.mode == PY(8) || c->view.mode == PY(9)) && py_pending_finally(c))
+    {
+        /* Only the fallthrough cleanup and implicit None after two returns. */
+        const uint32_t target = n->ops[0].target;
+        if ((first >= target - (c->view.mode == PY(8) ? 2 : 5) && end <= target)
+            || first >= n->count - 2) return true;
+    }
     if (c->view.mode < PY(6) || c->view.mode > PY(9) || first < 2 || first + 2 != end
         || end >= n->count || g->flow_reachable[g->block_at[first]]) return false;
     const py_op *pop = n->ops + first, *jump = n->ops + first + 1;

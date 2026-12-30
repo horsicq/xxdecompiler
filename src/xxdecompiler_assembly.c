@@ -11,7 +11,7 @@
  * Branches inside the function go to labels, direct calls to names, and memory
  * addressed through RIP to DAT_ names, so none depends on where the code is
  * placed. An instruction with no certain spelling is written as its bytes.
- * What the walk cannot settle (an unread jump table) is said in the header. */
+ * An unread dispatch table prevents a complete, relocatable listing. */
 #include "xxdecompiler_assembly.h"
 #include "xxdecompiler_internal.h"
 #include "xxdecompiler_call_arguments.h"
@@ -29,7 +29,7 @@
 
 #define ASM_MAX_CODE (1u << 20)
 #define ASM_TEXT 512u
-enum { ASM_START = 1, ASM_BODY = 2, ASM_LABEL = 4, ASM_DATA = 8 };
+enum { ASM_START = 1, ASM_BODY = 2, ASM_LABEL = 4 };
 
 typedef struct asm_text {
     char *data;
@@ -49,7 +49,6 @@ typedef struct asm_function {
     uint8_t *marks;
     uint32_t *work;
     size_t work_count, instructions, limit;
-    size_t indirect_jumps;
     bool failed;
 } asm_function;
 
@@ -149,8 +148,11 @@ static void asm_follow(asm_function *a, size_t at)
             if (x.name_id != CDISASM_X86_NAME_CALL) asm_push(a, x.branch_target);
             if (x.name_id == CDISASM_X86_NAME_JMP) return;
         } else if (x.name_id == CDISASM_X86_NAME_JMP) {
-            /* Through a register: a jump table. Through a fixed slot: a tail call. */
-            if (x.operand_count && (x.opcode[0].type != CDISASM_OPERAND_MEMORY || x.opcode[0].index_reg != CDISASM_X86_REG_NONE)) ++a->indirect_jumps;
+            /* A fixed memory slot can be a tail call. For indexed and
+             * register dispatch we have no labels for the possible targets.
+             * Even a stated byte extent cannot relocate the table entries. */
+            if (!x.operand_count || x.opcode[0].type != CDISASM_OPERAND_MEMORY || x.opcode[0].index_reg != CDISASM_X86_REG_NONE)
+                a->failed = true;
             return;
         }
         if (x.name_id == CDISASM_X86_NAME_RET || x.name_id == CDISASM_X86_NAME_RETF || x.name_id == CDISASM_X86_NAME_IRET || x.name_id == CDISASM_X86_NAME_IRETD || x.name_id == CDISASM_X86_NAME_IRETQ || x.name_id == CDISASM_X86_NAME_UD2 ||
@@ -163,34 +165,6 @@ static void asm_follow(asm_function *a, size_t at)
         if (x.name_id == CDISASM_X86_NAME_CALL && at >= a->size) return;
     }
 }
-/* With a jump table unread, the rest of a stated extent is listed as it lies:
- * what does not decode is data. */
-static void asm_sweep(asm_function *a)
-{
-    size_t at = 0;
-    while (at < a->size) {
-        cdisasm_x86_instruction x;
-        uint32_t length, i;
-        if (a->marks[at] & (ASM_START | ASM_BODY)) {
-            ++at;
-            continue;
-        }
-        length = asm_decode(a, at, &x);
-        for (i = 0; i < length; ++i)
-            if ((a->marks[at + i] & (ASM_START | ASM_BODY)) || (i && (a->marks[at + i] & ASM_LABEL))) break;
-        if (!length || i < length) {
-            a->marks[at++] |= ASM_START | ASM_DATA;
-            continue;
-        }
-        a->marks[at] |= ASM_START;
-        for (i = 1; i < length; ++i) a->marks[at + i] |= ASM_BODY;
-        if ((x.opcode_groups & CDISASM_GROUP_RELATIVE_BRANCH) && x.name_id != CDISASM_X86_NAME_CALL && x.branch_target >= a->f->address &&
-            x.branch_target - a->f->address < a->size)
-            a->marks[x.branch_target - a->f->address] |= ASM_LABEL;
-        at += length;
-    }
-}
-
 /* A name both assemblers read as a symbol. */
 static bool asm_symbol(const char *name)
 {
@@ -293,6 +267,14 @@ static bool asm_spell(const asm_function *a, const cdisasm_x86_instruction *x, b
         const char *size_name = strstr(text, " m");
         if (size_name[2] >= '0' && size_name[2] <= '9') return false;
     }
+    /* MS inline assembly only accepts the implied base ten. Other
+     * bases and the undocumented SALC must retain their exact bytes. */
+    if (microsoft && x->name_id == CDISASM_X86_NAME_SALC) return false;
+    if (microsoft && (x->name_id == CDISASM_X86_NAME_AAM || x->name_id == CDISASM_X86_NAME_AAD)) {
+        if (x->operand_count != 1 || x->opcode[0].type != CDISASM_OPERAND_IMMEDIATE || x->opcode[0].imm != 10) return false;
+        snprintf(out, size, "%s", x->name_id == CDISASM_X86_NAME_AAM ? "aam" : "aad");
+        return true;
+    }
     if (microsoft && !strcmp(text, "int3")) {
         snprintf(out, size, "int 3");
         return true;
@@ -316,8 +298,8 @@ static bool asm_spell(const asm_function *a, const cdisasm_x86_instruction *x, b
             if (!(o->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS) || !asm_note(data, o->address)) return false;
             snprintf(tail, sizeof(tail), "%s", close + 1);
             *open = 0;
-            snprintf(out, size, "%sDAT_%llx[rip]%s", text, (unsigned long long)o->address, tail);
-            return true;
+            const int length = snprintf(out, size, "%sDAT_%llx[rip]%s", text, (unsigned long long)o->address, tail);
+            return length >= 0 && (size_t)length < size;
         }
         if (o->base_reg == CDISASM_X86_REG_NONE && o->index_reg == CDISASM_X86_REG_NONE) {
             /* Without a segment both assemblers may read a number. */
@@ -325,8 +307,8 @@ static bool asm_spell(const asm_function *a, const cdisasm_x86_instruction *x, b
                 char tail[ASM_TEXT];
                 snprintf(tail, sizeof(tail), "%s", open);
                 *open = 0;
-                snprintf(out, size, "%sds:%s", text, tail);
-                return true;
+                const int length = snprintf(out, size, "%sds:%s", text, tail);
+                return length >= 0 && (size_t)length < size;
             }
         }
         break;
@@ -376,27 +358,23 @@ static bool asm_build(const xxdecompiler_source_function *f, const xxdecompiler_
     a.work[a.work_count++] = 0;
     while (a.work_count && !a.failed) asm_follow(&a, a.work[--a.work_count]);
     if (a.failed || !(a.marks[0] & ASM_START)) goto done;
-    if (a.indirect_jumps && f->code_size_stated && a.size == f->code_size) asm_sweep(&a);
     for (at = 0; at < a.size; ++at) {
         cdisasm_x86_instruction x;
         char text[ASM_TEXT + 300];
-        uint32_t length = 1, k;
+        uint32_t length, k;
         bool spelled;
         const unsigned long long address = (unsigned long long)(f->address + at);
         if (!(a.marks[at] & ASM_START)) continue;
         if (a.marks[at] & ASM_LABEL) asm_put(&body, microsoft ? "    L_%llx:\n" : "        \".L_%llx:\\n\"\n", address);
-        spelled = false;
-        if (!(a.marks[at] & ASM_DATA)) {
-            length = asm_decode(&a, at, &x);
-            if (!length) goto done;
-            spelled = asm_spell(&a, &x, microsoft, text, sizeof(text), &calls, &data, &stubs);
-            /* The bytes of a relative branch or a RIP address mean something
-             * else anywhere but here. */
-            if (!spelled) {
-                if (x.opcode_groups & CDISASM_GROUP_RELATIVE_BRANCH) goto done;
-                for (k = 0; k < x.operand_count && k < CDISASM_MAX_OPERANDS; ++k)
-                    if (x.opcode[k].type == CDISASM_OPERAND_MEMORY && x.opcode[k].base_reg == CDISASM_X86_REG_RIP) goto done;
-            }
+        length = asm_decode(&a, at, &x);
+        if (!length) goto done;
+        spelled = asm_spell(&a, &x, microsoft, text, sizeof(text), &calls, &data, &stubs);
+        /* The bytes of a relative branch or a RIP address mean something
+         * else anywhere but here. */
+        if (!spelled) {
+            if (x.opcode_groups & CDISASM_GROUP_RELATIVE_BRANCH) goto done;
+            for (k = 0; k < x.operand_count && k < CDISASM_MAX_OPERANDS; ++k)
+                if (x.opcode[k].type == CDISASM_OPERAND_MEMORY && x.opcode[k].base_reg == CDISASM_X86_REG_RIP) goto done;
         }
         if (spelled) asm_put(&body, microsoft ? "        %-48s /* %llx */\n" : "        \"    %s\\n\" /* %llx */\n", text, address);
         else if (microsoft) {
@@ -416,11 +394,15 @@ static bool asm_build(const xxdecompiler_source_function *f, const xxdecompiler_
     }
     asm_name(f, f->address, name, sizeof(name));
     asm_put(out, "/* Not decompiled: ");
-    asm_comment(out, reason->diagnostic[0] ? reason->diagnostic : xxdecompiler_status_string(reason->status));
+    /* The assembler may need a different spelling or the raw bytes.
+     * Refer to the instruction by its listing address here. The original
+     * diagnostic, including the decoder's spelling, stays on the result. */
+    const size_t message = strlen(reason->diagnostic), opcode = strlen(reason->detail.opcode);
+    if (reason->detail.has_instruction && reason->detail.has_opcode && opcode && message > opcode && reason->diagnostic[message - opcode - 1] == ' ' &&
+        !strcmp(reason->detail.category, "unsupported-semantics") && !strcmp(reason->diagnostic + message - opcode, reason->detail.opcode))
+        asm_put(out, "unsupported instruction at 0x%llx", (unsigned long long)reason->detail.instruction_address);
+    else asm_comment(out, reason->diagnostic[0] ? reason->diagnostic : xxdecompiler_status_string(reason->status));
     asm_put(out, ".\n * The function follows as inline assembly.");
-    if (a.indirect_jumps)
-        asm_put(out, "\n * It jumps through a table that was not read: the table's targets are%s.",
-                f->code_size_stated && a.size == f->code_size ? " listed\n * without labels, and the table still holds the original addresses" : " not listed here");
     asm_put(out, " */\n");
     if (!microsoft) asm_put(out, "#if defined(__GNUC__) || defined(__clang__)\n");
     for (i = 0; i < calls.count; ++i) {
@@ -477,7 +459,7 @@ static xxdecompiler_status mark_partial(const xxdecompiler_eh_function *eh, xxde
 xxdecompiler_status xxdecompiler_decompile_source_function(const xxdecompiler_source_function *function, const xxdecompiler_options *options, xxdecompiler_result *result)
 {
     xxdecompiler_status status;
-    if (result && function && function->msvc_c && function->left_out) {
+    if (result && function && function->left_out) {
         memset(result, 0, sizeof(*result));
         result->status = status = XXDECOMPILER_UNSUPPORTED;
         snprintf(result->diagnostic, sizeof(result->diagnostic), "%s", function->left_out);

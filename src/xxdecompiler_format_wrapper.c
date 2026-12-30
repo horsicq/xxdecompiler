@@ -28,6 +28,10 @@ static const struct {
                {"vwprintf_s", 1, 2, 'W'},
                {"_vscwprintf", 1, 2, 'W'},
                {"vfprintf", 2, 3, 'P'},
+               {"__vfprintf_chk", 3, 4, 'P'},
+               {"__vprintf_chk", 2, 3, 'P'},
+               {"__vsnprintf_chk", 5, 6, 'P'},
+               {"__vsprintf_chk", 4, 5, 'P'},
                {"vfprintf_s", 2, 3, 'P'},
                {"vsprintf", 2, 3, 'P'},
                {"vfwprintf", 2, 3, 'W'},
@@ -52,7 +56,7 @@ static const struct {
                {"wvsprintfA", 2, 3, 'w'},
                {"wvsprintfW", 2, 3, 'x'}};
 
-enum { FRAME_WORDS = 256, AREA_WORDS = 32, STEPS = 96, DEPTH = 4, UNKNOWN = 0, ENTRY = 1, PLACE = 2, IMPORT = 3, HANDED = 4 };
+enum { FRAME_WORDS = 256, AREA_WORDS = 32, STEPS = 96, DEPTH = 4, UNKNOWN = 0, ENTRY = 1, PLACE = 2, IMPORT = 3, HANDED = 4, LITERAL = 5 };
 /* What a register or a word of the stack holds. */
 typedef struct held {
     unsigned char is; /* ENTRY: argument `value`; PLACE: the address `value` bytes from the entry's stack pointer; IMPORT: the import at `value`; HANDED: what the caller left in a register that x86-32 has no name for. */
@@ -66,6 +70,7 @@ typedef struct walk {
     uint32_t used; /* Bit i: the code itself uses argument i. */
     int fixed;    /* How many there are before the variable ones; 0: not read yet. */
     int format, list_kind;
+    uint64_t literal; /* A constant format substituted by the compiler in a local clone. */
     int list;     /* A function that was handed a va_list: which parameter it is. */
     char result;
     unsigned depth;
@@ -219,6 +224,7 @@ static bool known_call(walk *w, const xxdecompiler_prototype *p, unsigned format
     held lent[2 * XXDECOMPILER_PROTOTYPE_PARAMETERS];
     size_t count = 0, lent_count = 0;
     const int fixed = w->fixed, format = w->format, kind = w->list_kind, list = w->list;
+    const uint64_t literal = w->literal;
     if (p->variadic || p->does_not_return || (w->word == 4 && p->convention == 's' && strncmp(p->name, "wvsprintf", 9)) ||
         !xxdecompiler_prototype_place(p, NULL, w->target, places, XXDECOMPILER_PROTOTYPE_PARAMETERS, &count))
         return false;
@@ -239,8 +245,13 @@ static bool known_call(walk *w, const xxdecompiler_prototype *p, unsigned format
                 continue;
             }
             if (list_at && i + 1 == format_at) {
-                if (v.is != ENTRY) return false;
-                w->format = (int)v.value + 1;
+                if (v.is == LITERAL && v.value && !w->depth) {
+                    w->literal = (uint64_t)v.value;
+                    w->format = 0;
+                } else if (v.is == ENTRY) {
+                    w->literal = 0;
+                    w->format = (int)v.value + 1;
+                } else return false;
                 w->list_kind = list_kind;
             }
             if (v.is == PLACE && (v.value >= 0 || (!list_at && holds_area(w)))) return false;
@@ -251,7 +262,7 @@ static bool known_call(walk *w, const xxdecompiler_prototype *p, unsigned format
         }
     }
     /* A second reader must read the same as the first. */
-    if (list_at && kind && (fixed != w->fixed || format != w->format || kind != w->list_kind || list != w->list)) return false;
+    if (list_at && kind && (fixed != w->fixed || format != w->format || kind != w->list_kind || list != w->list || literal != w->literal)) return false;
     if (list_at && w->fixed)
         /* Each of them is where the list says: the first four of x64 were
          * saved there, and nothing has been stored over the others. */
@@ -387,6 +398,8 @@ static bool step(walk *w, const cdisasm_instruction *d, bool *done)
             if (d->operand_count != 2 || !operand_place(w, o + 1, &stack, &offset)) return false;
             a.is = stack ? PLACE : UNKNOWN;
             a.value = offset;
+            if (word == 8 && o[1].base_reg == CDISASM_X86_REG_RIP && !o[1].index_reg)
+                a = (held){LITERAL, (int64_t)(d->address + d->opcode_size + o[1].imm)};
             return write(w, o, bytes, a);
         }
         case CDISASM_X86_NAME_ADD:
@@ -477,8 +490,8 @@ static bool run(walk *w, uint64_t address, unsigned branches)
             --*w->paths;
             walk other = *w;
             if (!run(&other, target, branches + 1) || !run(w, address + length, branches + 1)) return false;
-            if (other.list_kind && w->list_kind && (other.fixed != w->fixed || other.format != w->format || other.list != w->list || other.list_kind != w->list_kind)) return false;
-            if (other.list_kind) w->fixed = other.fixed, w->format = other.format, w->list = other.list, w->list_kind = other.list_kind;
+            if (other.list_kind && w->list_kind && (other.fixed != w->fixed || other.format != w->format || other.list != w->list || other.list_kind != w->list_kind || other.literal != w->literal)) return false;
+            if (other.list_kind) w->fixed = other.fixed, w->format = other.format, w->list = other.list, w->list_kind = other.list_kind, w->literal = other.literal;
             w->used |= other.used;
             if (w->result != other.result) w->result = strchr("dfq", w->result ? w->result : 'd') || strchr("dfq", other.result ? other.result : 'd') ? 'd' : w->result == 'Q' || w->result == 'p' || other.result == 'Q' || other.result == 'p' ? 'Q' : 'i';
             for (int i = 0; i < AREA_WORDS; ++i)
@@ -506,6 +519,156 @@ static bool follow(walk *w, uint64_t address)
     for (int i = w->word == 8 ? 4 : 0; i < AREA_WORDS - 1; ++i) w->memory[FRAME_WORDS + 1 + i] = (held){ENTRY, i};
     return run(w, address, 0);
 }
+/* A constant-propagated clone can still receive its original format
+ * in the last named slot. Only treat this as a format parameter when
+ * every direct call here prepares exactly the same address. */
+static bool caller_format(const walk *w, uint64_t address)
+{
+    static const unsigned regs[] = {1, 2, 8, 9};
+    const xxdecompiler_source_function *f = w->image_of;
+    if (w->word != 8 || w->fixed < 1 || w->fixed > 4 || (w->used >> (w->fixed - 1) & 1)) return false;
+    const unsigned slot = regs[w->fixed - 1];
+    bool ready = false, found = false;
+    uint64_t at = f->address;
+    for (unsigned i = 0; i < STEPS && at - f->address < f->code_size; i++) {
+        cdisasm_instruction d;
+        const uint32_t length = xdc_x86_decode_at(&w->image, at, &d);
+        if (!length || length > f->code_size - (at - f->address)) return false;
+        at += length;
+        if (d.name_id == CDISASM_X86_NAME_RET) return found;
+        const cdisasm_opcode *o = d.opcode;
+        if (d.name_id == CDISASM_X86_NAME_CALL || d.name_id == CDISASM_X86_NAME_JMP) {
+            const bool match = d.operand_count == 1 && o->type == CDISASM_OPERAND_IMMEDIATE && o->imm == address;
+            if (match && !ready) return false;
+            if (d.name_id == CDISASM_X86_NAME_JMP) return match;
+            found = found || match;
+            ready = false;
+            continue;
+        }
+        if (d.opcode_groups & CDISASM_GROUP_JUMP) return false;
+        /* Ignore only instructions with no implicit register writes. */
+        if (d.name_id != CDISASM_X86_NAME_MOV && d.name_id != CDISASM_X86_NAME_LEA && d.name_id != CDISASM_X86_NAME_NOP) ready = false;
+        for (unsigned k = 0; k < d.operand_count; ++k) {
+            unsigned bits;
+            if (o[k].type != CDISASM_OPERAND_REGISTER || !(o[k].access & CDISASM_OPERAND_ACCESS_WRITE) || general(o[k].reg, &bits) != (int)slot) continue;
+            ready = bits == 64 && d.name_id == CDISASM_X86_NAME_LEA && d.operand_count == 2 && o[1].base_reg == CDISASM_X86_REG_RIP &&
+                    !o[1].index_reg && at + o[1].imm == w->literal;
+        }
+    }
+    return false;
+}
+/* A SysV AMD64 va_list is a descriptor, not a cursor into the caller's
+ * stack. Check the descriptor that actually reaches a vprintf reader,
+ * including its incoming stack pointer and both register save areas. */
+static const unsigned sysv_gprs[] = {7, 6, 2, 1, 8, 9};
+static bool sysv_reader(walk *w, uint64_t address, int64_t vectors)
+{
+    xxdecompiler_prototype p = {0};
+    if (!w->lookup(w->user, address, &p) || p.variadic || p.does_not_return || p.result != 'i') return false;
+    size_t i = 0;
+    while (i < sizeof(readers) / sizeof(*readers) && strcmp(readers[i].name, p.name)) ++i;
+    if (i == sizeof(readers) / sizeof(*readers) || readers[i].kind != 'P') return false;
+    const unsigned last = readers[i].list, format = readers[i].format;
+    if (last > 6 || strlen(p.parameters) != last || p.parameters[last - 1] != 'p' || p.parameters[format - 1] != 'p') return false;
+    const held list = w->reg[sysv_gprs[last - 1]], text = w->reg[sysv_gprs[format - 1]];
+    if (list.is != PLACE || list.value < w->reg[4].value || list.value > -24 || text.is != ENTRY) return false;
+    const held *const cursor = word_at(w, list.value);
+    if (!cursor || cursor[0].is != LITERAL || cursor[1].is != PLACE || cursor[1].value != 8 || cursor[2].is != PLACE) return false;
+    /* Only named integer arguments. The first unused vector is XMM0. */
+    const uint64_t offsets = (uint64_t)cursor[0].value;
+    const unsigned gp = (uint32_t)offsets;
+    if (offsets >> 32 != 48 || !gp || gp > 48 || gp % 8 || text.value >= gp / 8) return false;
+    const int64_t saved = cursor[2].value;
+    if (saved < w->reg[4].value || saved + 48 != vectors || saved + 176 > 0) return false;
+    for (unsigned j = gp / 8; j < 6; ++j) {
+        const held *const slot = word_at(w, saved + 8 * j);
+        if (!slot || slot->is != ENTRY || slot->value != j) return false;
+    }
+    for (unsigned j = 0; j + 1 < last; ++j) {
+        const held v = w->reg[sysv_gprs[j]];
+        if (v.is == PLACE || !use(w, v)) return false;
+        if (v.is == ENTRY) w->letters[v.value] = p.parameters[j];
+    }
+    w->fixed = (int)(gp / 8);
+    w->format = (int)text.value + 1;
+    w->list_kind = 'P';
+    w->result = p.result;
+    return true;
+}
+/* AL guards eight consecutive XMM saves and no other work. */
+static bool sysv_vectors(walk *w, uint64_t *at, int64_t *start)
+{
+    cdisasm_instruction d;
+    uint32_t length = xdc_x86_decode_at(&w->image, *at, &d);
+    if (!length || d.name_id != CDISASM_X86_NAME_JE || d.operand_count != 1 || d.opcode[0].type != CDISASM_OPERAND_IMMEDIATE) return false;
+    const uint64_t end = d.opcode[0].imm;
+    *at += length;
+    for (unsigned j = 0; j < 8; ++j) {
+        bool stack;
+        int64_t offset;
+        length = xdc_x86_decode_at(&w->image, *at, &d);
+        if (!length || d.name_id != CDISASM_X86_NAME_MOVAPS || d.operand_count != 2 || d.opcode[0].type != CDISASM_OPERAND_MEMORY ||
+            d.opcode[1].type != CDISASM_OPERAND_REGISTER || d.opcode[1].reg != CDISASM_X86_REG_XMM0 + j ||
+            !operand_place(w, d.opcode, &stack, &offset) || !stack) return false;
+        if (!j) *start = offset;
+        if (offset != *start + j * 16 || offset < w->reg[4].value || offset > -16) return false;
+        *at += length;
+    }
+    return *at == end;
+}
+static bool sysv_wrapper(walk *w, uint64_t address)
+{
+    const xxdecompiler_source_function *f = w->image_of;
+    int64_t vectors = 0;
+    w->word = 8;
+    w->image = (xdc_x86_image){f->image_code, f->image_valid, f->image_size, f->image_address, 64, .sysv = true, .cache = f->code_cache};
+    w->reg[4].is = PLACE;
+    for (unsigned i = 0; i < 6; ++i) w->reg[sysv_gprs[i]] = (held){ENTRY, i};
+    for (unsigned i = 0; i < STEPS; ++i) {
+        cdisasm_instruction d;
+        const uint32_t length = xdc_x86_decode_at(&w->image, address, &d);
+        if (!length) return false;
+        address += length;
+        const cdisasm_opcode *const p = d.opcode;
+        bool done = false;
+        if (w->fixed) {
+            /* The reader's result is still in EAX at RET. */
+            if (d.name_id != CDISASM_X86_NAME_RET && d.name_id != CDISASM_X86_NAME_LEAVE && d.name_id != CDISASM_X86_NAME_NOP &&
+                !(d.name_id == CDISASM_X86_NAME_POP && p->reg != CDISASM_X86_REG_RAX) &&
+                !(d.name_id == CDISASM_X86_NAME_ADD && p->reg == CDISASM_X86_REG_RSP)) return false;
+        } else if (d.name_id == CDISASM_X86_NAME_TEST && d.operand_count == 2 && p[0].type == CDISASM_OPERAND_REGISTER &&
+                   p[1].type == CDISASM_OPERAND_REGISTER && p[0].reg == CDISASM_X86_REG_AL && p[1].reg == CDISASM_X86_REG_AL) {
+            if (vectors || w->result || !sysv_vectors(w, &address, &vectors)) return false;
+            continue;
+        } else if (d.name_id == CDISASM_X86_NAME_CALL) {
+            if (!vectors || d.operand_count != 1 || p->type != CDISASM_OPERAND_IMMEDIATE || !sysv_reader(w, p->imm, vectors)) return false;
+            continue;
+        } else if (d.name_id == CDISASM_X86_NAME_MOVABS && d.operand_count == 2 && p[1].type == CDISASM_OPERAND_IMMEDIATE) {
+            /* Clang sets gp_offset and fp_offset with one qword. */
+            if (p->type != CDISASM_OPERAND_REGISTER || p->size != 8 || !write(w, p, 8, (held){LITERAL, (int64_t)p[1].imm})) return false;
+            continue;
+        } else if (d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && p->type == CDISASM_OPERAND_MEMORY) {
+            bool stack;
+            int64_t offset;
+            if (!operand_place(w, p, &stack, &offset) || !stack || (vectors && offset < vectors + 128 && offset + p->size > vectors)) return false;
+            if (p->size == 4 && p[1].type == CDISASM_OPERAND_IMMEDIATE) {
+                /* GCC may initialize the two offsets in either order. */
+                if (offset % 4) return false;
+                const unsigned shift = (offset & 4) ? 32 : 0;
+                held *const pair = word_at(w, offset - (offset & 4));
+                if (!pair) return false;
+                const uint64_t before = pair->is == LITERAL ? (uint64_t)pair->value : 0;
+                *pair = (held){LITERAL, (int64_t)((before & ~((uint64_t)UINT32_MAX << shift)) | ((uint64_t)(uint32_t)p[1].imm << shift))};
+                continue;
+            }
+        } else if (d.name_id != CDISASM_X86_NAME_ENDBR64 && d.name_id != CDISASM_X86_NAME_NOP && d.name_id != CDISASM_X86_NAME_MOV &&
+                   d.name_id != CDISASM_X86_NAME_LEA && !(d.name_id == CDISASM_X86_NAME_SUB && p->reg == CDISASM_X86_REG_RSP && !vectors) &&
+                   !(d.name_id == CDISASM_X86_NAME_PUSH && !vectors)) return false;
+        if (!step(w, &d, &done)) return false;
+        if (done) return w->fixed != 0;
+    }
+    return false;
+}
 #endif
 
 bool xxdecompiler_prototype_of_wrapper(const xxdecompiler_source_function *image, uint64_t address, xxdecompiler_prototype_lookup lookup, void *user, xxdecompiler_prototype *found)
@@ -514,13 +677,21 @@ bool xxdecompiler_prototype_of_wrapper(const xxdecompiler_source_function *image
     xxdecompiler_prototype_target target;
     walk w;
     uint32_t paths = 48;
-    if (!image || !lookup || !found || !image->image_code || image->family != XXDECOMPILER_FAMILY_X86 || image->system != XXDECOMPILER_SOURCE_SYSTEM_WINDOWS) return false;
-    if (image->mode != XXDECOMPILER_X86_32 && !(image->mode == XXDECOMPILER_X86_64 && image->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS)) return false;
+    if (!image || !lookup || !found || !image->image_code || image->family != XXDECOMPILER_FAMILY_X86) return false;
+    const bool sysv = image->mode == XXDECOMPILER_X86_64 && image->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV && image->system == XXDECOMPILER_SOURCE_SYSTEM_LINUX;
+    if (!sysv && (image->system != XXDECOMPILER_SOURCE_SYSTEM_WINDOWS ||
+                  (image->mode != XXDECOMPILER_X86_32 && !(image->mode == XXDECOMPILER_X86_64 && image->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS)))) return false;
     xxdecompiler_prototype_target_of(image, &target);
     memset(&w, 0, sizeof(w));
     w.paths = &paths, w.image_of = image, w.target = &target, w.lookup = lookup, w.user = user;
     /* The variable arguments are all behind the last one the code uses. */
-    if (!follow(&w, address) || !w.fixed || w.fixed > XXDECOMPILER_PROTOTYPE_PARAMETERS || w.used >> w.fixed || w.format > w.fixed) return false;
+    if (!(sysv ? sysv_wrapper(&w, address) : follow(&w, address))) return false;
+    if (!w.fixed || w.fixed > XXDECOMPILER_PROTOTYPE_PARAMETERS || w.used >> w.fixed || w.format > w.fixed) return false;
+    if (w.literal) {
+        if (!caller_format(&w, address)) return false;
+        w.format = w.fixed;
+        w.letters[w.fixed - 1] = 'p';
+    }
     if (strchr("dfqQ", w.result) && !(w.word == 8 && w.result == 'Q')) return false;
     memset(found, 0, sizeof(*found));
     found->result = w.result == 'Q' || w.result == 'p' ? 'Q' : 'i';

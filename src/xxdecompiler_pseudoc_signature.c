@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_signature.h"
+#include "xxdecompiler_pseudoc_intrinsic.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,6 +17,7 @@ typedef struct signature_context {
     /* Set while the demand is an indirect call's target operand: a live-in
      * there is the called address (a presentation input), not a data value. */
     bool call_target_demand;
+    bool registers_only;
     uint64_t incoming[16], type_hints[16], explicit_hints[16];
     bool arithmetic;
     unsigned arithmetic_use; /* Reached through ADD/SUB/MUL operands. */
@@ -132,6 +134,7 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
         }
         case XDC_IR_CONSTANT:
         case XDC_IR_STACK_ADDRESS:
+        case XDC_IR_RETURN_ADDRESS:
         case XDC_IR_SEGMENT_BASE: return true;
         case XDC_IR_PARAMETER: return fail(p, value, "signature probe already has parameter bindings");
         case XDC_IR_PHI: {
@@ -163,6 +166,11 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
             p->explicit_hint = explicit_hint;
             return ok;
         }
+        case XDC_IR_UMULH:
+        case XDC_IR_UREM128:
+            for (size_t i = 0; i < n->input_count; i++)
+                if (!require_full(p, a[i], n->type, depth + 1)) return false;
+            return true;
         case XDC_IR_RBIT:
         case XDC_IR_CLZ: return require_full(p, a[0], n->type, depth + 1);
         case XDC_IR_EXTRACT: return need(p, a[0], mask << n->immediate, none, depth + 1);
@@ -252,6 +260,7 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
         case XDC_IR_SUB_BORROW:
         case XDC_IR_SUB_OVERFLOW: return require_full(p, a[0], none, depth + 1) && require_full(p, a[1], none, depth + 1);
         case XDC_IR_LOAD: {
+            if (p->registers_only) return true;
             xdc_memory_proof proof;
             if (!xdc_memory_load(&p->memory, value, &proof)) return fail(p, value, p->memory.error);
             if (proof.forwarded_value != XDC_IR_NONE) return need(p, proof.forwarded_value, mask << proof.forwarded_bit_offset, hint, depth + 1);
@@ -264,6 +273,9 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
         case XDC_IR_FP_I_TO_F:
         case XDC_IR_FP_U_TO_F:
         case XDC_IR_FP_F_TO_F:
+        case XDC_IR_FP_SIN:
+        case XDC_IR_FP_COS:
+        case XDC_IR_FP_TAN:
         case XDC_IR_FP_SQRT:
         case XDC_IR_FP_FLOOR:
         case XDC_IR_FP_F_TO_I: return require_full(p, a[1], p->g->nodes[a[1]].type, depth + 1);
@@ -271,12 +283,31 @@ static bool need(signature_context *p, xdc_ir_id value, uint64_t mask, xdc_ir_ty
         case XDC_IR_FP_ADD:
         case XDC_IR_FP_SUB:
         case XDC_IR_FP_DIV:
+        case XDC_IR_FP_ATAN2:
         case XDC_IR_FP_COMPARE: return require_full(p, a[1], none, depth + 1) && require_full(p, a[2], none, depth + 1);
         case XDC_IR_FP_FUSED:
             return require_full(p, a[1], none, depth + 1) && require_full(p, a[2], none, depth + 1) && require_full(p, n->inputs[3], none, depth + 1);
         case XDC_IR_CALL: return n->name && *n->name ? true : fail(p, value, "unknown callee signature");
         default: return fail(p, value, "unsupported signature demand operation");
     }
+}
+/* A reachable branch always needs its condition. Reuse the normal
+ * bit demand rules, stopping at loads until frame recovery is done.
+ * An incomplete walk (including allocation/limit failures) says nothing. */
+bool xdc_signature_bad_branch(const xdc_ir_graph *g, const xdc_signature_contract *c, xdc_signature *result)
+{
+    *result = (xdc_signature){.failed_value = XDC_IR_NONE, .failed_register = UINT32_MAX};
+    signature_context p = {.g = g, .contract = c, .result = result, .work = 1000000, .registers_only = true};
+    p.seen = calloc(g->node_count, sizeof(*p.seen));
+    p.hints = calloc(g->node_count, sizeof(*p.hints));
+    bool ok = p.seen && p.hints;
+    for (size_t i = 0; ok && i < g->block_count; i++) {
+        const xdc_ir_block *b = g->blocks + i;
+        if (b->reachable && b->terminator == XDC_IR_BRANCH) ok = require_full(&p, b->condition, integer(0), 0);
+    }
+    free(p.seen);
+    free(p.hints);
+    return !ok && result->required_bits != 0;
 }
 static bool merge_return(signature_context *p, xdc_ir_id value, xdc_ir_type incoming, xdc_ir_type *type, bool *have)
 {
@@ -323,7 +354,8 @@ static bool merge_return(signature_context *p, xdc_ir_id value, xdc_ir_type inco
      * behind. An untouched register is not even that — it is undefined, and
      * a function whose result is undefined on a path has none to recover. */
     if (!type->bits != !incoming.bits) {
-        if (p->untouched_result && !p->contract->argument_result) return fail(p, value, "conflicting scalar return representations");
+        if (p->untouched_result && !p->contract->argument_result && !p->contract->empty_return)
+            return fail(p, value, "conflicting scalar return representations");
         *type = integer(0);
         return true;
     }
@@ -346,6 +378,7 @@ static int value_signedness(signature_context *p, xdc_ir_id value, unsigned dept
         case XDC_IR_CONSTANT:
         case XDC_IR_UNDEFINED: return -1; /* No view of its own. */
         case XDC_IR_SEXT: return 1;
+        case XDC_IR_ASHR: return (p->contract->partial_temporaries && (n->type.bits == 8 || n->type.bits == 16)) || n->type.is_signed;
         case XDC_IR_ZEXT:
             /* A 32-bit register write zero-extends: the value keeps its view. */
             if (n->type.bits == 64 && p->g->nodes[n->inputs[0]].type.bits == 32) return value_signedness(p, n->inputs[0], depth + 1);
@@ -404,7 +437,7 @@ static uint64_t entry_garbage(signature_context *p, xdc_ir_id value, unsigned de
     const xdc_ir_node *n = p->g->nodes + value;
     const uint64_t mask = xdc_pc_width_mask(n->type.bits);
     if (value == p->g->initial[p->contract->return_register]) return p->entry_argument ? 0 : mask;
-    if (n->op == XDC_IR_UNDEFINED && p->void_kill[value]) return mask;
+    if (n->op == XDC_IR_UNDEFINED && (p->void_kill[value] || n->immediate == XDC_X64_NO_RESULT)) return mask;
     if (depth > 24 || !p->view_work) return 0; /* The ordinary proof decides. */
     p->view_work--;
     const xdc_ir_id *a = n->inputs;
@@ -414,7 +447,16 @@ static uint64_t entry_garbage(signature_context *p, xdc_ir_id value, unsigned de
         case XDC_IR_ZEXT: return entry_garbage(p, a[0], depth + 1) & mask;
         case XDC_IR_INSERT: {
             const uint64_t inside = xdc_pc_width_mask(p->g->nodes[a[1]].type.bits) << n->immediate;
-            return ((entry_garbage(p, a[0], depth + 1) & ~inside) | (entry_garbage(p, a[1], depth + 1) << n->immediate)) & mask;
+            /* A full-width move or LEA after a low-byte or low-word
+             * load also carries the temporary's old high bits to EAX.
+             * Only narrow the return. Reads by other instructions still
+             * have to satisfy the ordinary bit demand proof. */
+            uint64_t before = entry_garbage(p, a[0], depth + 1);
+            if (!n->immediate && p->contract->partial_temporaries && (inside == 0xff || inside == 0xffff)) {
+                const int reg = incoming_register(p, xdc_ir_resolve(p->g, a[0]));
+                if (reg >= 0 && reg < 64 && (p->contract->partial_temporaries >> reg & 1)) before = mask;
+            }
+            return ((before & ~inside) | (entry_garbage(p, a[1], depth + 1) << n->immediate)) & mask;
         }
         case XDC_IR_ADD:
         case XDC_IR_SUB:
@@ -782,6 +824,81 @@ static bool preservation_observers(signature_context *p)
     }
     return true;
 }
+/* Follow the low part of a return register or a store operand through
+ * width changes and exact stack spills. Arithmetic and partial spills stop
+ * the walk. An XMM scalar often occupies a zero-filled wider register. */
+static xdc_ir_id transfer_source(signature_context *p, xdc_ir_id id, unsigned bits)
+{
+    const xdc_ir_graph *g = p->g;
+    for (unsigned depth = 0; depth < 32; ++depth) {
+        id = xdc_ir_resolve(g, id);
+        if (id >= g->node_count) break;
+        const xdc_ir_node *n = g->nodes + id;
+        if (n->type.bits < bits) break;
+        if (n->op == XDC_IR_TRUNC || n->op == XDC_IR_ZEXT || n->op == XDC_IR_SEXT || n->op == XDC_IR_COPY || n->op == XDC_IR_BITCAST ||
+            (n->op == XDC_IR_EXTRACT && !n->immediate))
+            id = n->inputs[0];
+        else if (n->op == XDC_IR_INSERT && !n->immediate) id = n->inputs[1];
+        else if (n->op == XDC_IR_LOAD) {
+            if (n->type.bits != bits || bits > 64 || (n->effects & XDC_IR_EFFECT_VOLATILE)) break;
+            xdc_memory_address address;
+            if (!xdc_memory_resolve_address(&p->memory, n->inputs[1], &address)) break;
+            if (address.kind != XDC_MEMORY_STACK_RELATIVE) return id;
+            xdc_memory_proof proof;
+            if (!xdc_memory_load(&p->memory, id, &proof) || proof.forwarded_value == XDC_IR_NONE || proof.forwarded_bit_offset) break;
+            id = proof.forwarded_value;
+        } else return id;
+    }
+    return XDC_IR_NONE;
+}
+/* A whole-register store normally leaves a possible result (return *p=x).
+ * During a multiword copy or exchange there is stronger evidence: the
+ * register is one of several independent loads transferred unchanged. Only
+ * withdraw a result if each of its words is accounted for in this way. */
+static bool transfer_temporary(signature_context *p, unsigned bits)
+{
+    const xdc_ir_graph *g = p->g;
+    const xdc_signature_contract *c = p->contract;
+    xdc_ir_id low = XDC_IR_NONE, high = XDC_IR_NONE, first = XDC_IR_NONE;
+    bool stored_low = false, stored_high = !c->return_high, multiple = false, disabled = false, written = false, output = false;
+    const bool real = g->variable_bits[c->return_register] == 16;
+    if (bits > 64 || !bits) return false;
+    for (size_t b = 0; b < g->block_count; b++) {
+        const xdc_ir_block *block = g->blocks + b;
+        if (!block->reachable) continue;
+        if (block->successor_count > 1) return false;
+        if (block->terminator != XDC_IR_RETURN) continue;
+        if (low != XDC_IR_NONE) return false;
+        low = transfer_source(p, block->output[c->return_register], bits);
+        if (c->return_high) high = transfer_source(p, block->output[c->return_high], bits);
+    }
+    if (low == XDC_IR_NONE || (c->return_high && high == XDC_IR_NONE)) return false;
+    if (!real && g->nodes[low].op != XDC_IR_LOAD) return false;
+    for (size_t i = 0; i < g->node_count; i++) {
+        const xdc_ir_node *n = g->nodes + i;
+        if (n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
+        if (real && n->op == XDC_IR_CALL) {
+            /* The 16-bit OUT operand must be in AX. Also recognize a
+             * value used by a store inside a CLI/STI pair. */
+            if (n->intrinsic == XDC_INTRINSIC_CLI) disabled = true, written = false;
+            else if (n->intrinsic == XDC_INTRINSIC_STI) output = written, disabled = written = false;
+            else if (n->intrinsic == XDC_INTRINSIC_OUT16 && n->input_count == 3)
+                output = transfer_source(p, n->inputs[2], 16) == low;
+            else disabled = written = output = false;
+        }
+        if (n->op != XDC_IR_STORE || n->input_count != 3 || (n->effects & XDC_IR_EFFECT_VOLATILE) || g->nodes[n->inputs[2]].type.bits != bits) continue;
+        xdc_memory_address address;
+        if (!xdc_memory_resolve_address(&p->memory, n->inputs[1], &address) || address.kind == XDC_MEMORY_STACK_RELATIVE) continue;
+        xdc_ir_id source = transfer_source(p, n->inputs[2], bits);
+        if (disabled && source == low && g->nodes[low].op == XDC_IR_CONSTANT) written = true;
+        if (source == XDC_IR_NONE || g->nodes[source].op != XDC_IR_LOAD) continue;
+        if (first == XDC_IR_NONE) first = source;
+        else if (first != source) multiple = true;
+        if (source == low) stored_low = true;
+        if (source == high) stored_high = true;
+    }
+    return (output && !c->return_high) || (multiple && stored_low && stored_high);
+}
 /* A register view or carry relocates a value without consuming it: a value
  * that reaches a return through one is still the same definition's value. */
 static bool result_view(xdc_ir_op op)
@@ -862,6 +979,7 @@ static bool result_uses_build(const xdc_ir_graph *g, result_uses *u)
         if ((q->effects & (XDC_IR_EFFECT_WRITE | XDC_IR_EFFECT_UNKNOWN | XDC_IR_EFFECT_VOLATILE)) || q->op == XDC_IR_STORE || q->op == XDC_IR_CALL ||
             q->op == XDC_IR_MEMORY_CLOBBER || xdc_ir_is_fp_operation(q->op))
             u->live[i] = 1;
+        if (q->table_target) u->live[i] = u->flag[i] = 1;
     }
     for (size_t b = 0; b < g->block_count; b++)
         if (g->blocks[b].reachable) {
@@ -919,6 +1037,78 @@ static bool result_accounted(const xdc_ir_graph *g, result_uses *u, xdc_ir_id d)
             }
             if (g->nodes[q].op == XDC_IR_FP_STATE_AFTER || g->nodes[q].op == XDC_IR_FP_STATE_CLOBBER) continue;
             if (u->live[q]) return true;
+        }
+    }
+    return false;
+}
+/* The same integer can be an index into an output buffer and the
+ * function's result. Follow the returned value through register views,
+ * optional scaling and a sum with another base to the store. A plain copy
+ * from one memory location to another is not a computed result. */
+static bool result_used_by_store(const xdc_ir_graph *g, result_uses *u, xdc_ir_id d, xdc_memory *memory)
+{
+    if (g->nodes[d].type.kind != XDC_IR_INTEGER || g->nodes[d].op == XDC_IR_CALL) return false;
+    enum { VALUE = 1, SCALED, ADDRESS };
+    memset(u->seen, 0, g->node_count);
+    size_t head = 0, tail = 0;
+    u->seen[d] = VALUE;
+    u->work[tail++] = d;
+    while (head < tail) {
+        const xdc_ir_id v = u->work[head++];
+        for (size_t i = u->offsets[v]; i < u->offsets[v + 1]; i++) {
+            const xdc_ir_id q = u->users[i];
+            const xdc_ir_node *n = g->nodes + q;
+            if (u->seen[q] || !u->live[q]) continue;
+            unsigned char stage = u->seen[v];
+            if (n->op == XDC_IR_STORE) {
+                if (stage == ADDRESS && xdc_ir_resolve(g, n->inputs[1]) == v) return true;
+                if (stage == VALUE && g->nodes[d].op != XDC_IR_LOAD && xdc_ir_resolve(g, n->inputs[2]) == v) {
+                    xdc_memory_address address;
+                    if (xdc_memory_resolve_address(memory, n->inputs[1], &address) && address.kind != XDC_MEMORY_STACK_RELATIVE) return true;
+                }
+                continue;
+            }
+            if (stage == VALUE && (n->op == XDC_IR_MUL || n->op == XDC_IR_SHL) && xdc_pc_bits_constant(g->nodes[n->inputs[1]].facts))
+                stage = SCALED;
+            else if (n->op == XDC_IR_ADD) {
+                const unsigned side = xdc_ir_resolve(g, n->inputs[0]) == v ? 1 : 0;
+                const xdc_ir_id other = xdc_ir_resolve(g, n->inputs[side]);
+                if (other == v) continue;
+                if (!xdc_pc_bits_constant(g->nodes[other].facts)) stage = ADDRESS;
+                else if (stage == VALUE && g->nodes[other].facts.value) stage = SCALED;
+            } else if (!result_view(n->op)) continue;
+            u->seen[q] = stage;
+            u->work[tail++] = q;
+        }
+    }
+    return false;
+}
+/* A factory may initialize a freshly returned object through the very
+ * register in which it passes that pointer on. A write to the object or a
+ * field accounts for the initialization, but cannot rule out that result. */
+static bool result_initializes_object(const xdc_ir_graph *g, result_uses *u, xdc_ir_id d)
+{
+    const unsigned bits = g->nodes[d].type.bits;
+    if (g->nodes[d].op != XDC_IR_CALL || !xdc_ir_address_bits(g, bits)) return false;
+    memset(u->seen, 0, g->node_count);
+    size_t head = 0, tail = 0;
+    u->seen[d] = 1;
+    u->work[tail++] = d;
+    while (head < tail) {
+        const xdc_ir_id v = u->work[head++];
+        for (size_t i = u->offsets[v]; i < u->offsets[v + 1]; i++) {
+            const xdc_ir_id q = u->users[i];
+            const xdc_ir_node *n = g->nodes + q;
+            if (u->seen[q] || !u->live[q]) continue;
+            if (n->op == XDC_IR_STORE && n->input_count == 3 && xdc_ir_resolve(g, n->inputs[1]) == v) return true;
+            if (n->type.bits != bits) continue;
+            if ((n->op == XDC_IR_ADD || n->op == XDC_IR_SUB) && n->input_count == 2) {
+                const bool right = xdc_ir_resolve(g, n->inputs[1]) == v;
+                const xdc_ir_id offset = xdc_ir_resolve(g, n->inputs[right ? 0 : 1]);
+                if ((right && n->op == XDC_IR_SUB) || offset >= g->node_count || !xdc_pc_bits_constant(g->nodes[offset].facts)) continue;
+            } else if (!result_view(n->op)) continue;
+            u->seen[q] = 1;
+            u->work[tail++] = q;
         }
     }
     return false;
@@ -991,7 +1181,7 @@ static bool result_alone(signature_context *p)
  * value, and the result stands. Mixed paths keep the result.
  * This never applies to a declared result or to a separately proved floating
  * one, and an allocation failure keeps the result rather than withdrawing it. */
-static bool result_undemanded(const xdc_ir_graph *g, const xdc_signature_contract *c)
+static bool result_undemanded(const xdc_ir_graph *g, const xdc_signature_contract *c, xdc_memory *memory)
 {
     result_uses u;
     unsigned char *reach = NULL;
@@ -1035,7 +1225,8 @@ static bool result_undemanded(const xdc_ir_graph *g, const xdc_signature_contrac
             break;
         }
         defs++;
-        if (result_accounted(g, &u, (xdc_ir_id)i) && !result_kept_aside(g, &u, (xdc_ir_id)i)) accounted++;
+        if (result_accounted(g, &u, (xdc_ir_id)i) && !result_kept_aside(g, &u, (xdc_ir_id)i) && !result_initializes_object(g, &u, (xdc_ir_id)i) &&
+            !(c->stored_result && result_used_by_store(g, &u, (xdc_ir_id)i, memory))) accounted++;
     }
     withdraw = defs && defs == accounted;
 done:
@@ -1149,7 +1340,10 @@ static bool signature_infer(const xdc_ir_graph *g, const xdc_signature_contract 
      * a result this library chooses for itself, whichever register carries it,
      * and never of one the caller asked to have inferred. See
      * result_undemanded. */
-    if (ok && chosen && !c->settled && !c->keep_result && result->return_type.bits && !p.alone && result_undemanded(g, c)) result->return_type = integer(0);
+    if (ok && chosen && !c->settled && result->return_type.bits &&
+        ((!c->keep_result && !p.alone && result_undemanded(g, c, &p.memory)) ||
+         (c->transfer_temporaries && transfer_temporary(&p, result->return_type.bits))))
+        result->return_type = integer(0);
     for (size_t b = 0; ok && b < g->block_count; b++)
         if (g->blocks[b].reachable) {
             const xdc_ir_block *block = g->blocks + b;

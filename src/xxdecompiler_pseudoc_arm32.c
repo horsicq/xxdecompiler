@@ -296,6 +296,27 @@ static bool a32_memory(a32_lifter *l, bool load, bool sign)
     }
     return !writeback || a32_write(l, m->base_reg, adjusted, 32, false);
 }
+/* A Thumb leaf can return by loading the saved LR into PC. Prove the
+ * stack slot from the entry save and a straight-line register-only body.
+ * Other PC loads still need an indirect-flow contract. */
+static bool a32_leaf_return(const a32_lifter *l, unsigned regs)
+{
+    const cdisasm_arm_instruction *save = &l->instructions[0].decoded;
+    if (l->input->mode != XXDECOMPILER_ARM_THUMB || l->current != l->instructions + l->count - 1 ||
+        l->current->condition != 14 || l->instructions[0].condition != 14 || save->name_id != CDISASM_ARM_NAME_STMDB ||
+        save->operand_count != 2 || save->operand[0].reg != CDISASM_ARM_REG_SP_A32 || !(save->instruction_flags & CDISASM_ARM_INSTRUCTION_FLAG_WRITEBACK) ||
+        save->operand[1].register_list != (regs ^ (1u << XDC_A32_LR) ^ (1u << XDC_A32_PC))) return false;
+    for (size_t i = 1; i + 1 < l->count; i++) {
+        const cdisasm_arm_instruction *d = &l->instructions[i].decoded;
+        if (d->opcode_groups & (CDISASM_GROUP_JUMP | CDISASM_GROUP_CALL | CDISASM_GROUP_RETURN)) return false;
+        for (unsigned j = 0; j < d->operand_count; j++) {
+            const cdisasm_arm_operand *p = d->operand + j;
+            if (p->type == CDISASM_OPERAND_MEMORY || p->type == CDISASM_ARM_OPERAND_REGISTER_LIST ||
+                (p->reg == CDISASM_ARM_REG_SP_A32 && (p->access & CDISASM_OPERAND_ACCESS_WRITE))) return false;
+        }
+    }
+    return true;
+}
 static bool a32_multiple(a32_lifter *l, bool load)
 {
     const cdisasm_arm_instruction *d = &l->current->decoded;
@@ -309,13 +330,16 @@ static bool a32_multiple(a32_lifter *l, bool load)
         base = a32_storage(d->operand[0].reg);
         list = d->operand + 1;
     }
-    if (!list || base < 0 || base == XDC_A32_PC || list->type != CDISASM_ARM_OPERAND_REGISTER_LIST || !list->register_list || (list->register_list & (1u << XDC_A32_PC)))
-        return false; /* PC loads require an indirect-flow contract. */
+    if (!list || base < 0 || base == XDC_A32_PC || list->type != CDISASM_ARM_OPERAND_REGISTER_LIST || !list->register_list)
+        return false;
+    const bool returns = (list->register_list & (1u << XDC_A32_PC)) != 0;
     bool writeback = (d->instruction_flags & CDISASM_ARM_INSTRUCTION_FLAG_WRITEBACK) != 0;
     bool up = (d->instruction_flags & CDISASM_ARM_INSTRUCTION_FLAG_ADDRESS_INCREMENT) != 0;
     bool down = (d->instruction_flags & CDISASM_ARM_INSTRUCTION_FLAG_ADDRESS_DECREMENT) != 0;
     bool pre = (d->instruction_flags & CDISASM_ARM_INSTRUCTION_FLAG_PRE_INDEX) != 0;
     if (up == down || (writeback && (list->register_list & (1u << base)))) return false;
+    if (returns && (!load || base != XDC_A32_SP || !writeback || !up || pre ||
+                    (list->register_list & (1u << XDC_A32_LR)) || !a32_leaf_return(l, list->register_list))) return false;
     unsigned count = 0;
     for (unsigned reg = 0; reg < 16; reg++) count += (list->register_list >> reg) & 1u;
     xdc_ir_id original = xdc_ir_read(l->g, (unsigned)base), values[16];
@@ -340,7 +364,8 @@ static bool a32_multiple(a32_lifter *l, bool load)
             if (list->register_list & (1u << reg))
                 if (!xdc_ir_write(l->g, reg, values[reg])) return false;
     if (!load && !xdc_ir_write(l->g, XDC_A32_MEMORY, token)) return false;
-    return !writeback || xdc_ir_write(l->g, (unsigned)base, a32_binary(l, XDC_IR_ADD, 32, original, a32_constant(l, 32, up ? count * 4 : 0u - count * 4)));
+    if (writeback && !xdc_ir_write(l->g, (unsigned)base, a32_binary(l, XDC_IR_ADD, 32, original, a32_constant(l, 32, up ? count * 4 : 0u - count * 4)))) return false;
+    return !returns || a32_return(l);
 }
 static uint32_t a32_target(a32_lifter *l, uint32_t address)
 {
@@ -380,7 +405,7 @@ static bool a32_lift_instruction(a32_lifter *l)
     if (name == CDISASM_ARM_NAME_LDR || name == CDISASM_ARM_NAME_LDRB || name == CDISASM_ARM_NAME_LDRH) return a32_memory(l, true, false);
     if (name == CDISASM_ARM_NAME_LDRSB || name == CDISASM_ARM_NAME_LDRSH) return a32_memory(l, true, true);
     if (name == CDISASM_ARM_NAME_STR || name == CDISASM_ARM_NAME_STRB || name == CDISASM_ARM_NAME_STRH) return a32_memory(l, false, false);
-    if (name == CDISASM_ARM_NAME_PUSH || name == CDISASM_ARM_NAME_STM || name == CDISASM_ARM_NAME_STMDA || name == CDISASM_ARM_NAME_STMIB) return a32_multiple(l, false);
+    if (name == CDISASM_ARM_NAME_PUSH || name == CDISASM_ARM_NAME_STM || name == CDISASM_ARM_NAME_STMDA || name == CDISASM_ARM_NAME_STMDB || name == CDISASM_ARM_NAME_STMIB) return a32_multiple(l, false);
     if (name == CDISASM_ARM_NAME_POP || name == CDISASM_ARM_NAME_LDM || name == CDISASM_ARM_NAME_LDMDA || name == CDISASM_ARM_NAME_LDMDB ||
         name == CDISASM_ARM_NAME_LDMIB)
         return a32_multiple(l, true);

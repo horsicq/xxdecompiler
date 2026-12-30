@@ -355,7 +355,29 @@ static xxdecompiler_status xs_classify(xs_state *s)
                     id == XXBYTE_LUA_ID_LOADTRUE || id == XXBYTE_LUA_ID_LOADBOOL || id == XXBYTE_LUA_ID_LFALSESKIP || id == XXBYTE_LUA_ID_LOADNIL ||
                     id == XXBYTE_LUA_ID_UNM || id == XXBYTE_LUA_ID_NOT || id == XXBYTE_LUA_ID_LEN || id == XXBYTE_LUA_ID_BNOT)
                     ok = 1;
-                else if (xs_lua_binary(id) != NULL) {
+                else if (id == XXBYTE_LUA_ID_VARARGPREP)
+                    /* A fixed-argument body can ignore the prepared vararg
+                     * area. A VARARG read still requires explicit support. */
+                    ok = i == 0 && in->operand_count == 1 && (uint64_t)in->operands[0].value == s->method->parameter_count;
+                else if (id == XXBYTE_LUA_ID_GETGLOBAL || id == XXBYTE_LUA_ID_SETGLOBAL)
+                    ok = in->operand_count == 2 && in->operands[1].type == XXBYTE_OPERAND_INDEX;
+                else if (id == XXBYTE_LUA_ID_CALL) {
+                    const int64_t base = in->operands[0].value, args = in->operands[1].value, results = in->operands[2].value;
+                    /* B includes the function and C is one plus the result
+                     * count. A zero field refers to a dynamic stack top. */
+                    if (!args || !results) return xs_error(s, n, XXDECOMPILER_UNSUPPORTED, "open Lua call argument or result list");
+                    if (base + args > 255 || base + results - 1 > 255)
+                        return xs_error(s, n, XXDECOMPILER_INVALID_IMAGE, "Lua call register range");
+                    ok = 1;
+                } else if (id == XXBYTE_LUA_ID_TEST || id == XXBYTE_LUA_ID_TESTSET) {
+                    /* The operand before the implicit skip target is C in
+                     * 5.0-5.3 and the single k bit from 5.4 onwards. */
+                    if (in->operand_count < 3 || in->operands[in->operand_count - 2].value > 1 ||
+                        i + 1 >= s->count || s->nodes[i + 1].ins.id != XXBYTE_LUA_ID_JMP)
+                        return xs_error(s, n, XXDECOMPILER_INVALID_IMAGE, "invalid Lua truth test or following jump");
+                    n->conditional = 1;
+                    ok = 1;
+                } else if (xs_lua_binary(id) != NULL) {
                     ok = 1;
                     if (XXBYTE_LUA_MODE_MINOR(s->mode) >= 4) {
                         uint32_t tm = 0;
@@ -394,9 +416,15 @@ static xxdecompiler_status xs_classify(xs_state *s)
                     ok = 1;
                     n->conditional = 1;
                 } else if (id == XXBYTE_LUA_ID_RETURN || id == XXBYTE_LUA_ID_RETURN0 || id == XXBYTE_LUA_ID_RETURN1) {
-                    if (id == XXBYTE_LUA_ID_RETURN &&
-                        (in->operands[1].value == 0 || (XXBYTE_LUA_MODE_MINOR(s->mode) >= 4 && (in->operands[2].value != 0 || in->operands[3].value != 0))))
-                        break;
+                    if (id == XXBYTE_LUA_ID_RETURN) {
+                        if (in->operands[1].value == 0) break;
+                        if (XXBYTE_LUA_MODE_MINOR(s->mode) >= 4) {
+                            /* C restores the caller's frame after VARARGPREP.
+                             * The k bit would also require closing locals. */
+                            size_t frame = s->nodes[0].ins.id == XXBYTE_LUA_ID_VARARGPREP ? s->method->parameter_count + 1 : 0;
+                            if ((uint64_t)in->operands[2].value != frame || in->operands[3].value != 0) break;
+                        }
+                    }
                     ok = 1;
                     n->terminal = 1;
                 }
@@ -772,6 +800,32 @@ static int xs_lua_value(xs_state *s, xdc_buffer *b, const xxbyte_operand *o)
     if (o->type == XXBYTE_OPERAND_REGISTER) return xs_register(s, o->value) && xdc_printf(b, "__xdc_r[%" PRId64 "]", o->value);
     return xs_value(s, b, o);
 }
+static int xs_lua_call(xdc_buffer *b, const xxbyte_operand *o)
+{
+    const int64_t base = o[0].value, args = o[1].value - 1, results = o[2].value - 1;
+    /* Evaluate the function and arguments before replacing registers.
+     * Lua's parallel assignment adjusts the return list, including nils. */
+    xdc_append(b, "      ");
+    for (int64_t i = 0; i < results; ++i) xdc_printf(b, "%s__xdc_r[%" PRId64 "]", i ? ", " : "", base + i);
+    if (results) xdc_append(b, " = ");
+    xdc_printf(b, "__xdc_r[%" PRId64 "](", base);
+    for (int64_t i = 0; i < args; ++i) xdc_printf(b, "%s__xdc_r[%" PRId64 "]", i ? ", " : "", base + i + 1);
+    return xdc_append(b, ")\n");
+}
+static int xs_lua_global(xs_state *s, xdc_buffer *b, const xxbyte_operand *o, int store)
+{
+    xxdecompiler_symbol symbol;
+    if (!xs_resolve(s, XXDECOMPILER_SYMBOL_CONSTANT, o[1].value, &symbol) || symbol.type.kind != XXDECOMPILER_TYPE_STRING) return 0;
+    /* A quoted key also handles reserved words and names colliding with
+     * registers or parameters in the generated function. */
+    xdc_append(b, "      ");
+    if (!store) xdc_printf(b, "__xdc_r[%" PRId64 "] = ", o[0].value);
+    xdc_append(b, "_G[");
+    if (!xs_literal(s, b, &symbol)) return 0;
+    xdc_append(b, "]");
+    if (store) xdc_printf(b, " = __xdc_r[%" PRId64 "]", o[0].value);
+    return xdc_append(b, "\n");
+}
 static int xs_lua_emit(xs_state *s, xdc_buffer *b, const xs_node *n, size_t index)
 {
     const xxbyte_instruction *in = &n->ins;
@@ -779,6 +833,8 @@ static int xs_lua_emit(xs_state *s, xdc_buffer *b, const xs_node *n, size_t inde
     const xxbyte_operand *o = in->operands;
     int64_t dst = in->operand_count ? o[0].value : 0;
     const char *binary = xs_lua_binary(id);
+    if (id == XXBYTE_LUA_ID_CALL) return xs_lua_call(b, o);
+    if (id == XXBYTE_LUA_ID_GETGLOBAL || id == XXBYTE_LUA_ID_SETGLOBAL) return xs_lua_global(s, b, o, id == XXBYTE_LUA_ID_SETGLOBAL);
     if (binary != NULL) {
         xdc_printf(b, "      __xdc_r[%" PRId64 "] = ", dst);
         /* A literal can start with unary minus, which binds less tightly than ^. */
@@ -814,18 +870,21 @@ static int xs_lua_emit(xs_state *s, xdc_buffer *b, const xs_node *n, size_t inde
         if (!xs_lua_value(s, b, &o[right])) return 0;
         xdc_printf(b, ") %s then __xdc_pc = %u else __xdc_pc = %zu end\n", o[flag].value ? "== false" : "== true", n->target, index + 1);
         /* Lua skips the following JMP when comparison != inversion flag. */
-    } else if (id == XXBYTE_LUA_ID_TEST) {
-        unsigned flag = XXBYTE_LUA_MODE_MINOR(s->mode) >= 4 ? 1 : 2;
-        if (in->operand_count <= flag) return 0;
-        xdc_printf(b, "      if not not __xdc_r[%" PRId64 "] == %s then __xdc_pc = %zu else __xdc_pc = %u end\n", dst, o[flag].value ? "true" : "false", index + 1,
-                   n->target);
+    } else if (id == XXBYTE_LUA_ID_TEST || id == XXBYTE_LUA_ID_TESTSET) {
+        /* Lua 5.0 TEST also copies the selected value, like later TESTSET. */
+        const int copy = id == XXBYTE_LUA_ID_TESTSET || XXBYTE_LUA_MODE_MINOR(s->mode) == 0;
+        const int64_t tested = copy ? o[1].value : dst;
+        const int sense = o[in->operand_count - 2].value != 0;
+        xdc_printf(b, "      if %s__xdc_r[%" PRId64 "] then ", sense ? "" : "not ", tested);
+        if (copy) xdc_printf(b, "__xdc_r[%" PRId64 "] = __xdc_r[%" PRId64 "]; ", dst, tested);
+        xdc_printf(b, "__xdc_pc = %zu else __xdc_pc = %u end\n", index + 1, n->target);
     } else if (id == XXBYTE_LUA_ID_RETURN || id == XXBYTE_LUA_ID_RETURN0 || id == XXBYTE_LUA_ID_RETURN1) {
         int64_t count = id == XXBYTE_LUA_ID_RETURN0 ? 0 : id == XXBYTE_LUA_ID_RETURN1 ? 1 : o[1].value - 1, k;
         if (count < 0 || count >= (int64_t)XS_REGS || dst < 0 || dst + count > (int64_t)XS_REGS) return 0;
         xdc_append(b, "      return");
         for (k = 0; k < count; ++k) xdc_printf(b, "%s__xdc_r[%" PRId64 "]", k ? ", " : " ", dst + k);
         xdc_append(b, "\n");
-    } else if (id != XXBYTE_LUA_ID_JMP && id != XXBYTE_LUA_ID_MMBIN) return 0;
+    } else if (id != XXBYTE_LUA_ID_JMP && id != XXBYTE_LUA_ID_MMBIN && id != XXBYTE_LUA_ID_VARARGPREP) return 0;
     return b->status == XXDECOMPILER_OK;
 }
 static int xs_jit_emit(xs_state *s, xdc_buffer *b, const xs_node *n, size_t index)

@@ -27,10 +27,11 @@ enum {
      * order: a BYTE_JOIN that is exactly that, when byte_swaps is set. */
     XDC_AST_BYTESWAP = 264
 };
+enum { XDC_AST_MAX_INPUTS = 4 };
 typedef struct xdc_ast_expression {
     unsigned op;
     xdc_ir_type type;
-    xdc_ast_id inputs[3];
+    xdc_ast_id inputs[XDC_AST_MAX_INPUTS];
     unsigned input_count;
     uint64_t immediate;
     xdc_ir_id source;
@@ -40,7 +41,8 @@ typedef struct xdc_ast {
     xdc_ast_expression *expressions;
     size_t count, capacity, limit;
     size_t identity_work;   /* Bounded, optional identical-phi proof. */
-    size_t select_work;     /* Joins put together below select_depth: the arms are read anew for each. */
+    size_t select_work;     /* Distinct joins expanded below this root. */
+    xdc_ast_id *select_values; /* Completed joins for this immutable graph. */
     unsigned select_depth;
     size_t projection_work; /* Exact bit-range reconstruction budget. */
     xdc_ast_id *values;

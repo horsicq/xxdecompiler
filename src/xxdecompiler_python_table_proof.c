@@ -3,6 +3,7 @@
 #include "xxdecompiler_python_table_proof.h"
 #include "xxdecompiler_python_cleanup.h"
 #include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_proof.h"
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_k97.h" /* K97 */
 #include <string.h>
@@ -551,12 +552,14 @@ static py_table_region *region_new(py_source *s, const py_code *c, const py_stmt
     r->next = s->table_regions; s->table_regions = r;
     return r;
 }
-bool py_table_region_try(py_source *s, const py_code *c, const py_stmt *st, const py_try_region *region)
+bool py_table_region_try(py_source *s, const py_code *c, const py_stmt *st, const py_try_region *region,
+    const struct py_cleanup_region *cleanup)
 {
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11)) return true;
     py_table_region *r = region_new(s, c, st);
     if (!r) return false;
     r->try_region = region;
+    r->cleanup_region = cleanup;
     return true;
 }
 bool py_table_region_star(py_source *s, const py_code *c, const py_stmt *st, const py_table_star_layout *layout)
@@ -1528,6 +1531,10 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
                 if (r && r->with && in_span(pc, r->dispatch, r->handler_end))
                     expected = record->exit_set ? record->exit_label : record->parent_label;
             }
+        /* CPython leaves the jump from the async else to the shared
+         * terminal outside the StopIteration wrapper. */
+        if (c->edges && c->edges[pc].kind == PY_EDGE_THREADED && py_async_else_header(c, pc) != PY_NO_INDEX)
+            expected = PY_NO_INDEX;
         if (actual == PY_NO_INDEX && c->edges && c->edges[pc].kind == PY_EDGE_CLONED_EXIT)
             expected = PY_NO_INDEX;
         if (op->comp_filter_jump && actual == PY_NO_INDEX) expected = PY_NO_INDEX;

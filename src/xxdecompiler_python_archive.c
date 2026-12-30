@@ -387,7 +387,7 @@ uint32_t xxdecompiler_python_archive_member_magic(const xxdecompiler_python_arch
     free(bytes);
     return xx_io_memory_only_end(&scope) ? magic : 0;
 }
-xxdecompiler_status xxdecompiler_python_archive_decompile(const xxdecompiler_python_archive *a, size_t index,
+static xxdecompiler_status arc_read_member(const xxdecompiler_python_archive *a, size_t index, xxdecompiler_program **opened,
     const xxdecompiler_unit_options *options, const xxdecompiler_python_presentation *presentation, xxdecompiler_unit_result *result)
 {
     arc_work work = {0};
@@ -417,10 +417,11 @@ xxdecompiler_status xxdecompiler_python_archive_decompile(const xxdecompiler_pyt
     if (s != XXDECOMPILER_OK) goto done;
     if (e->bare && !e->magic) { s = XXDECOMPILER_UNSUPPORTED; goto done; }
     program = e->bare ? xxdecompiler_open_python_marshal(data, size, e->magic, &s) : xxdecompiler_open_memory(data, size, &open, &s);
-    if (program) s = xxdecompiler_decompile_python_unit(program, 0, options, presentation, result);
+    if (program && opened && !xxdecompiler_unit_count(program)) s = XXDECOMPILER_INVALID_IMAGE;
+    if (program && !opened) s = xxdecompiler_decompile_python_unit(program, 0, options, presentation, result);
     if (arc_stop(NULL, &work)) { xxdecompiler_unit_result_free(result); s = XXDECOMPILER_LIMIT_REACHED; }
  done:
-    free(data); xxdecompiler_close(program);
+    free(data);
     if (scope.internal && !xx_io_memory_only_end(&scope)) { xxdecompiler_unit_result_free(result); s = XXDECOMPILER_LIMIT_REACHED; }
     result->struct_size = sizeof(*result); result->version = 1;
     result->status = s;
@@ -432,5 +433,20 @@ xxdecompiler_status xxdecompiler_python_archive_decompile(const xxdecompiler_pyt
             snprintf(result->diagnostic, sizeof(result->diagnostic), "archive member has no exact Python magic; provide an explicit override");
         else snprintf(result->diagnostic, sizeof(result->diagnostic), "archive member: %s", xxdecompiler_status_string(s));
     }
+    if (opened && s == XXDECOMPILER_OK) *opened = program;
+    else xxdecompiler_close(program);
     return s;
+}
+xxdecompiler_program *xxdecompiler_python_archive_open_member(const xxdecompiler_python_archive *a, size_t index, xxdecompiler_status *status)
+{
+    xxdecompiler_unit_result result = {0};
+    xxdecompiler_program *program = NULL;
+    const xxdecompiler_status s = arc_read_member(a, index, &program, NULL, NULL, &result);
+    if (status) *status = s;
+    return program;
+}
+xxdecompiler_status xxdecompiler_python_archive_decompile(const xxdecompiler_python_archive *a, size_t index,
+    const xxdecompiler_unit_options *options, const xxdecompiler_python_presentation *presentation, xxdecompiler_unit_result *result)
+{
+    return arc_read_member(a, index, NULL, options, presentation, result);
 }

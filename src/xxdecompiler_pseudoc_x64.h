@@ -63,7 +63,7 @@ typedef struct xdc_x64_callee {
     /* x86-32: bytes the callee's RET removes beyond the return address. */
     uint32_t stack_pop;
     uint32_t preserved_xmm; /* Bit n: the callee never writes XMMn. */
-    unsigned runtime_helper; /* x86-32 runtime shift of EDX:EAX by CL: 1 left, 2 logical, 3 arithmetic right. */
+    unsigned runtime_helper; /* Win64: 1 __umodti3, 2 setjmp. x86-32 shift of EDX:EAX by CL: 1 left, 2 logical, 3 arithmetic right. */
     bool xmm_result; /* x86-32 __vectorcall: a floating result is in XMM0, not ST0. */
     bool upper_zero; /* x64: a 32-bit result leaves the upper half of RAX zero. */
     bool imported; /* A function of another file. */
@@ -92,6 +92,10 @@ typedef struct xdc_x64_node_storage {
     unsigned char variable, shift, valid;
     unsigned short bits;
 } xdc_x64_node_storage;
+typedef struct xdc_x64_table_tail {
+    uint64_t address, base;
+    unsigned count;
+} xdc_x64_table_tail;
 typedef struct xdc_x64_input {
     const uint8_t *code, *code_valid;
     size_t code_size;
@@ -168,6 +172,7 @@ typedef struct xdc_x64_input {
     /* C semantics of a compiler's own output: a divide's faulting inputs are
      * the ones the source leaves undefined. */
     bool c_division;
+    bool linux_tls; /* Linux x86-64 C, where FS points at the thread control block. */
     bool windows_thread; /* A Windows program: FS (x86-32) or GS (x64) leads to the thread's block. */
     bool xmm_result; /* x86-32 __vectorcall, as in xdc_x64_callee. */
     const uint64_t *room; /* x86-32 pushes that only make room for a local. */
@@ -196,12 +201,20 @@ typedef struct xdc_x64_input {
     const struct xxdecompiler_source_import_slot *import_slots;
     size_t import_slot_count;
     uint64_t *tail;
+    /* Out: a bounded absolute table with targets outside the body. */
+    xdc_x64_table_tail *table_tail;
     /* Or NULL, x86-32: what the callee of a tail jump removes of this
      * function's own stack arguments, plus one; UINT32_MAX when two of them
      * remove different amounts. */
     uint32_t *tail_pop;
     bool zero_unread; /* xxdecompiler_source_function.zero_unread */
+    bool shared_fallthrough; /* A complete 16-bit body can reach its return past a symbol boundary. */
+    uint64_t local_cases_end; /* x86 C display only: upper limit for local case labels when the compiler omitted the guard. */
 } xdc_x64_input;
+
+/* Complete packed integer leaf expressions, before splitting XMM lanes. */
+struct xxdecompiler_source_function;
+bool xdc_x64_vector_body(const struct xxdecompiler_source_function *, const xxdecompiler_options *, xxdecompiler_result *);
 
 /* XMM variables represent only their low 64 raw bits. Supported scalar SSE
  * operations preserve the unused low-lane bits; instructions that could

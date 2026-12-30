@@ -15,6 +15,34 @@
 #pragma STDC FENV_ACCESS ON
 #endif
 
+bool xdc_float_literal_x87(const uint8_t bytes[10], char *out, size_t capacity)
+{
+    if (!bytes || !out || !capacity) return false;
+    uint64_t significand = 0;
+    for (unsigned i = 0; i < 8; ++i) significand |= (uint64_t)bytes[i] << (8 * i);
+    const unsigned high = (unsigned)bytes[8] | (unsigned)bytes[9] << 8;
+    const unsigned biased = high & 0x7fff;
+    const char *sign = high >> 15 ? "-" : "";
+    int written;
+    if (biased == 0x7fff || (biased && !(significand >> 63))) {
+        /* NaN payloads, infinity and unsupported "unnormal" encodings. */
+        written = snprintf(out, capacity, "FLOAT10_BITS(0x%04x, 0x%016" PRIx64 "ULL)", high, significand);
+    } else if (!significand) written = snprintf(out, capacity, "%s0.0L", sign);
+    else {
+        /* The integer bit is explicit. Subnormals and pseudo-denormals
+         * use the same exponent as the least positive normal number. */
+        int exponent = (biased ? (int)biased : 1) - 16383 - 63;
+        while (!(significand & 1)) {
+            significand >>= 1;
+            ++exponent;
+        }
+        written = snprintf(out, capacity, "%s0x%" PRIx64 "p%+dL", sign, significand, exponent);
+    }
+    if (written >= 0 && (size_t)written < capacity) return true;
+    *out = 0;
+    return false;
+}
+
 static bool fl_host_format(void)
 {
     const float one4 = 1.0f, zero4 = -0.0f;

@@ -196,6 +196,21 @@ bool xdc_demand_simplify(xdc_ir_graph *g, uint64_t scratch, bool fields)
             if (pass && fields) narrow_fields(g);
             for (size_t i = 0; i < g->node_count; i++) {
                 xdc_ir_node *n = g->nodes + i;
+                /* A bit-field update first preserves other fields. If the
+                 * complete demand lies outside that mask, the preserved
+                 * register bits cannot supply a parameter or a result. */
+                uint64_t mask;
+                if (fields && n->op == XDC_IR_AND && n->input_count == 2 && plain(n) && !n->effects && !n->name && s.bits[i] &&
+                    (constant_input(&s, n->inputs[1], &mask) || constant_input(&s, n->inputs[0], &mask)) && !(s.bits[i] & mask)) {
+                    changed = true;
+                    if (!pass) break;
+                    free(n->inputs);
+                    n->inputs = NULL;
+                    n->input_count = 0;
+                    n->op = XDC_IR_CONSTANT;
+                    n->immediate = 0;
+                    n->replacement = XDC_IR_NONE;
+                }
                 if (n->op != XDC_IR_INSERT || n->input_count != 2 || !plain(n) || n->immediate >= 64 || !s.bits[i] || !plain(g->nodes + n->inputs[0]) || !plain(g->nodes + n->inputs[1])) continue;
                 const unsigned part = g->nodes[n->inputs[1]].type.bits;
                 const uint64_t inside = low_mask(part) << n->immediate;

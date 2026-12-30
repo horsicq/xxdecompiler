@@ -151,6 +151,7 @@ typedef struct xxdecompiler_eh_function {
     bool calls_unknown;
     const xxdecompiler_eh_try *tries;
     size_t try_count;
+    bool asynchronous; /* Visual C++ /EHa: a hardware fault may enter a handler. */
 } xxdecompiler_eh_function;
 
 /* The code the functions are in. */

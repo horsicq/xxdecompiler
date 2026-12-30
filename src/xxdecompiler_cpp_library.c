@@ -904,8 +904,8 @@ static const cpp_name *sets(cpp_lifter *l, const cpp_node *s, const char *names,
 }
 static bool moves_end(cpp_lifter *l, const cpp_node *s, const cpp_name *v)
 {
-    const cpp_node *to;
-    if (!s) return false;
+    const cpp_node *to = NULL;
+    if (!s || !v) return false;
     if (s->kind == CPP_BLOCK) {
         for (size_t i = 0; i < s->count; ++i)
             if (moves_end(l, s->items[i], v)) return true;

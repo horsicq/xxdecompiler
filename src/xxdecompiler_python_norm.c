@@ -124,9 +124,11 @@ void py_reason(xxdecompiler_unit_code_result *r, const py_op *op, const char *wh
 bool py_normalize(const xxbyte_python_code_view *v, xdc_arena *a, size_t *work, py_norm *n, xxdecompiler_unit_code_result *r)
 {
     uint32_t off = 0;
-    size_t cap = (size_t)v->metadata.code_size / 2 + 1;
+    const uint32_t stride = v->mode < XXBYTE_PYTHON_MODE(3, 6) ? 1 : 2;
+    const uint32_t arg_size = stride == 1 ? 3 : 2;
+    size_t cap = (size_t)v->metadata.code_size / stride + 1;
     memset(n, 0, sizeof(*n));
-    if (v->mode < XXBYTE_PYTHON_MODE(3, 6) || v->mode > XXBYTE_PYTHON_MODE(3, 14))
+    if (v->mode < XXBYTE_PYTHON_MODE(3, 0) || v->mode > XXBYTE_PYTHON_MODE(3, 14))
     {
         py_reason(r, NULL, "normalizer table missing for this release");
         return false;
@@ -166,14 +168,14 @@ bool py_normalize(const xxbyte_python_code_view *v, xdc_arena *a, size_t *work, 
         p->offset = off;
         p->target = PY_NO_INDEX;
         p->restore_target = PY_NO_INDEX;
-        while (!strcmp(xxbyte_python_opname(v->mode, v->code[rawoff]), "EXTENDED_ARG") && rawoff + 2 < off + ins.size)
-            rawoff += 2;
+        while (!strcmp(xxbyte_python_opname(v->mode, v->code[rawoff]), "EXTENDED_ARG") && rawoff + arg_size < off + ins.size)
+            rawoff += arg_size;
         p->raw_opcode = v->code[rawoff];
         p->arg = ins.operand_count ? (uint32_t)ins.operands[0].value : 0;
-        /* The decoder's index operands are already shifted. Preserve the
-         * original argument, including flags, from the wordcode itself. */
-        p->raw_arg = 0;
-        for (uint32_t j = off; j <= rawoff; j += 2)
+        /* Before 3.6 a no-argument opcode has no padding byte. The
+         * decoder keeps the original unshifted argument in extra. */
+        if (stride == 1) p->raw_arg = ins.operand_count ? (uint32_t)ins.operands[0].extra : 0;
+        else for (uint32_t j = off; j <= rawoff; j += 2)
             p->raw_arg = (p->raw_arg << 8) | v->code[j + 1];
         bool adapter = v->mode < XXBYTE_PYTHON_MODE(3, 10) || v->mode == XXBYTE_PYTHON_MODE(3, 14);
         int release = adapter ? py_release_map(v, p, r) : 0;
@@ -185,7 +187,7 @@ bool py_normalize(const xxbyte_python_code_view *v, xdc_arena *a, size_t *work, 
             py_reason(r, p, p->id == OP(GEN_START) ? "generator start protocol requires P9" : "unmapped opcode in explicit release row");
             return false;
         }
-        n->offsets[off / 2] = (uint32_t)n->count;
+        n->offsets[off / stride] = (uint32_t)n->count;
         if (v->mode == XXBYTE_PYTHON_MODE(3, 14)
             && (p->id == OP(POP_JUMP_IF_FALSE) || p->id == OP(POP_JUMP_IF_TRUE)
                 || p->id == OP(POP_JUMP_IF_NONE) || p->id == OP(POP_JUMP_IF_NOT_NONE))
@@ -287,12 +289,12 @@ bool py_normalize(const xxbyte_python_code_view *v, xdc_arena *a, size_t *work, 
         off += ins.size;
     }
     if (!py314_fold_with(v, n, a, r)) return false;
-    n->offsets[v->metadata.code_size / 2] = (uint32_t)n->count;
+    n->offsets[v->metadata.code_size / stride] = (uint32_t)n->count;
     for (size_t i = 0; i < n->count; i++)
         if (n->ops[i].flags & (PY_JUMP | PY_SETUP))
         {
             uint32_t target = n->ops[i].target;
-            if (target >= v->metadata.code_size || target % 2 || n->offsets[target / 2] == PY_NO_INDEX)
+            if (target >= v->metadata.code_size || target % stride || n->offsets[target / stride] == PY_NO_INDEX)
             {
                 py_reason(r, n->ops + i, "normalizer jump target is not a boundary");
                 return false;
@@ -303,7 +305,7 @@ bool py_normalize(const xxbyte_python_code_view *v, xdc_arena *a, size_t *work, 
                 py_reason(r, n->ops + i, "3.14 jump enters a NOT_TAKEN marker instead of a source branch target");
                 return false;
             }
-            n->ops[i].target = n->offsets[target / 2];
+            n->ops[i].target = n->offsets[target / stride];
         }
     return v->mode > XXBYTE_PYTHON_MODE(3, 7) || py_legacy_loops(n, a, work, r);
 }

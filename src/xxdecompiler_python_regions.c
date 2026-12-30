@@ -173,18 +173,6 @@ py_stmt *py_add_stmt(py_source *s, py_code *c, py_stmt_kind kind, py_expr *a, py
 {
     return stmt(s, c, kind, a, b);
 }
-static size_t child_code(py_source *s, xxbyte_python_object object)
-{
-    for (size_t i = 0; i < s->count; i++)
-    {
-        if (!s->work)
-            return SIZE_MAX;
-        --s->work;
-        if (s->codes[i].view.object == object)
-            return i;
-    }
-    return SIZE_MAX;
-}
 static bool constant_contains(py_source *s, xxbyte_python_object root, xxbyte_python_object wanted, unsigned depth)
 {
     xxbyte_python_object_desc d;
@@ -1690,7 +1678,8 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
         bool pool_ok = py_shape_pool(s, c, index, class_body, expanded_call);
         if (!py_tables_preflight_done(s, c) || !pool_ok) return false;
     }
-    stack = py_items(s, PY_MAX_STACK);
+    if (!s->recovery_stacks[depth]) s->recovery_stacks[depth] = py_items(s, PY_MAX_STACK);
+    stack = s->recovery_stacks[depth];
     if (!stack)
         goto resource;
     /* Dead stores can leave a local in metadata even when only its load is
@@ -1741,7 +1730,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
             }
     }
     if (!py_source_edge_proof(s, c)
-        || !recover_range(s, c, index, 0, (uint32_t)c->norm.count, stack, &top, NULL, depth)
+        || !((py_pending_finally(c) || py_pending_manager(c)) ? py_pending_body(s, c) : recover_range(s, c, index, 0, (uint32_t)c->norm.count, stack, &top, NULL, depth))
         || !leading_true_if_apply(s, c) || !seed_empty_apply(s, c) || !seed_assert_else_apply(s, c)
         || !bool_fold_apply(s, c) || !false_seed_assert_apply(s, c))
         return false;
@@ -1771,6 +1760,7 @@ bool py_recover(py_source *s, size_t index, bool class_body, unsigned depth)
                 || (c->norm.ops[pc].cleanup_gap && c->edges[pc].kind == PY_EDGE_CONTINUE
                     && c->norm.ops[pc].target < c->norm.count && c->norm.ops[c->norm.ops[pc].target].id == OP(FOR_ITER)))
             && c->edges[pc].kind != PY_EDGE_LATCH
+            && !(c->edges[pc].kind == PY_EDGE_THREADED && py_async_else_header(c, pc) != PY_NO_INDEX)
             && !(c->edges[pc].kind == PY_EDGE_CLONED_EXIT && c->edges[pc].target < c->norm.count
                 && c->edges[c->edges[pc].target].kind == PY_EDGE_LATCH)
             && !(c->edges[pc].kind == PY_EDGE_CONTINUE && c->norm.ops[pc].target < c->norm.count
@@ -1981,7 +1971,7 @@ resource:
 }
 
 static int mixed_value_and(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
-    py_expr *first_value, py_expr **stack, size_t *top, py_loop *loop, unsigned depth, py_expr **result)
+    py_expr *first_value, size_t *top, py_loop *loop, unsigned depth, py_expr **result)
 {
     const py_op *ops = c->norm.ops;
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 11)
@@ -2155,18 +2145,19 @@ static int mixed_value_and(py_source *s, py_code *c, size_t index, uint32_t pc, 
     return (int)join;
 }
 
-/* Module `if A or (B == C == D): suite`: the first OR test jumps straight
+/* In `if A or (B == C == D): suite` the first OR test jumps straight
  * to the suite, while the fallthrough contains a chained comparison whose
  * middle value is duplicated on the stack. Its first test jumps to a cleanup
- * POP_TOP after the suite, and the second test jumps directly to the join. */
+ * POP_TOP and the second test jumps directly to the join. Short terminal
+ * suites can be copied over both of the compiler's forward jumps. */
 static int or_chained_compare(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
-    py_expr *first, py_expr **stack, size_t *top, py_loop *loop, unsigned depth)
+    py_expr *first, size_t *top, py_loop *loop, unsigned depth)
 {
     const py_op *ops = c->norm.ops;
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)
-        || c->exception_count || c->norm.generator || index != s->root || c->class_body
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
+        || c->exception_count || c->norm.generator || c->class_body
         || depth >= 60 || pc >= end || end > c->norm.count || *top != 0 || !first
-        || first->kind != PE_COMPARE || ops[pc].id != OP(POP_JUMP_IF_TRUE)) return 0;
+        || ops[pc].id != OP(POP_JUMP_IF_TRUE)) return 0;
     uint32_t body = ops[pc].target;
     if (body <= pc + 2 || body >= end) return 0;
     uint32_t t1 = pc + 1;
@@ -2185,12 +2176,17 @@ static int or_chained_compare(py_source *s, py_code *c, size_t index, uint32_t p
     }
     if (t2 >= end || t2 == t1 + 1 || ops[t2].id != OP(POP_JUMP_IF_FALSE)) return 0;
     uint32_t join = ops[t2].target;
-    if (t2 + 1 >= cleanup || cleanup + 1 >= body || body >= join || join > end) return 0;
-    if ((ops[t2 + 1].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[t2 + 1].target != body
-        || ops[cleanup].id != OP(POP_TOP)
-        || (ops[cleanup + 1].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[cleanup + 1].target != join)
+    if (t2 + 1 >= cleanup || cleanup >= body - 1 || body >= join || join > end) return 0;
+    if (ops[cleanup].id != OP(POP_TOP)) return 0;
+    bool copied = index != s->root && join < end
+        && py_plain_chain_copy(c, t2 + 1, cleanup, body, join)
+        && py_plain_chain_copy(c, cleanup + 1, body, join, end)
+        && ops[join - 1].id == OP(RETURN_VALUE);
+    if (!copied && (index != s->root || first->kind != PE_COMPARE || c->view.mode >= XXBYTE_PYTHON_MODE(3, 14)
+        || (ops[t2 + 1].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[t2 + 1].target != body
+        || (ops[cleanup + 1].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[cleanup + 1].target != join))
         return 0;
-    for (uint32_t j = body; j < join; j++)
+    for (uint32_t j = body; !copied && j < join; j++)
     {
         if (!s->work) return -1;
         --s->work;
@@ -2228,8 +2224,8 @@ static int or_chained_compare(py_source *s, py_code *c, size_t index, uint32_t p
         || body_top || !body_code.first) return -1;
     if (!stmt(s, c, PS_IF, cond, NULL)) return -1;
     c->last->body = body_code.first;
-    c->owners[t1] = c->owners[t2] = c->owners[t2 + 1] = cond->identity;
-    c->owners[cleanup] = c->owners[cleanup + 1] = cond->identity;
+    c->owners[t1] = cond->identity;
+    for (uint32_t j = t2; j < body; ++j) c->owners[j] = cond->identity;
     return (int)join;
 }
 
@@ -2247,6 +2243,44 @@ static bool protected_skeleton_guard(py_source *s, const py_code *c, uint32_t pc
         || py_branches_loop_guard(s, &plain, pc, target, end, loop);
 }
 
+/* A retry whose try body returns has no normal-flow back edge. The
+ * handler alone reaches the loop header, directly in 3.14 or through the
+ * jump after the unwind island in 3.11-3.13. */
+static int retry_loop(py_source *s, py_code *c, size_t index, uint32_t pc, uint32_t end,
+    py_loop *outer, unsigned depth, uint32_t *after)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || pc + 2 >= end || outer
+        || ops[pc].raw.id != OP(NOP) || ops[pc + 1].raw.id != OP(NOP)) return 0;
+    for (const py_try_region *r = c->tries; r; r = r->next)
+    {
+        if (!s->work) return -1;
+        --s->work;
+        const exception_handler *h = r->handlers;
+        if (r->active || r->first != pc + 2 || r->protected_end + 1 != r->dispatch || r->dispatch >= end
+            || ops[r->protected_end].id != OP(RETURN_VALUE) || !h || h->following || h->tail >= h->end
+            || h->end > end || h->pop >= h->tail || h->pop + 1 != h->tail || ops[h->pop].id != OP(POP_EXCEPT)) continue;
+        bool direct = c->view.mode == XXBYTE_PYTHON_MODE(3, 14);
+        uint32_t latch = direct ? h->tail : r->after, header = direct ? pc : pc + 1;
+        if (r->after != end - (direct ? 0u : 1u) || latch >= end || ops[latch].id != OP(JUMP_BACKWARD)
+            || ops[latch].target != header || (!direct && (ops[h->tail].id != OP(JUMP_FORWARD)
+                || ops[h->tail].target != latch))) continue;
+        py_loop loop = {pc, end, end, latch, PY_NO_INDEX, PY_NO_INDEX, depth + 1, 3, outer};
+        py_code body;
+        part_code(&body, c);
+        uint32_t resume;
+        if (py_exception_region(s, &body, index, pc + 1, r->after, &loop, depth + 1, &resume) != 1
+            || resume != r->after || !body.first || body.first != body.last || body.first->kind != PS_TRY) return -1;
+        py_expr *test = NULL;
+        if (loop_test_literal(s, c, index, pc, &test) <= 0 || !stmt(s, c, PS_WHILE, test, NULL)) return -1;
+        c->last->body = body.first;
+        c->owners[pc] = c->owners[latch] = c->last->identity;
+        c->edges[latch] = (py_edge_annotation){PY_EDGE_LATCH, header, c->last->identity};
+        *after = end;
+        return 1;
+    }
+    return 0;
+}
 static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first, uint32_t end,
     py_expr **stack, size_t *stack_depth, py_loop *loop, unsigned depth)
 {
@@ -2366,7 +2400,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             int legacy = py_k78_protected_loop(s, c, index, (uint32_t)pc, end, loop, depth, &after);
             if (legacy < 0) return false;
             if (legacy > 0) { pc = after - 1; continue; }
-            int recovered = py_star_region(s, c, index, (uint32_t)pc, end, loop, depth + 1, &after);
+            int recovered = retry_loop(s, c, index, (uint32_t)pc, end, loop, depth, &after);
+            if (!recovered) recovered = py_star_region(s, c, index, (uint32_t)pc, end, loop, depth + 1, &after);
             if (!recovered) recovered = py_exception_region(s, c, index, (uint32_t)pc, end, loop, depth + 1, &after);
             if (recovered < 0) return false;
             if (recovered > 0)
@@ -2596,7 +2631,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 continue;
             }
         }
-        int release = (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13)) ? 0 : py_release_expr(s, c, p, stack, &top);
+        int release = (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13))
+            ? py_classdict_expr(s, c, p, stack, &top) : py_release_expr(s, c, p, stack, &top);
         if (release < 0) goto shape;
         if (release > 0) goto accounted;
         switch (p->id)
@@ -2728,7 +2764,21 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
             inner_top = 0;
             uint32_t suite_end = child.clone_first != PY_NO_INDEX ? end : child.exit;
-            if (threaded_break) suite_end = after;
+            /* An out-of-line async else joins the terminal at the break
+             * instead of carrying a separate copy of the return. */
+            bool shared = end >= 3 && py_async_else_header(c, end - 3) == pc;
+            if (shared)
+            {
+                suite_end = end - 3;
+                if (threaded_break || child.clone_first != c->norm.ops[suite_end].target
+                    || child.clone_end != normal - 2) goto control;
+            }
+            /* A break threaded to the enclosing branch join bypasses
+             * the rest of this arm. On 3.6-3.9 that suffix belongs to
+             * the for-else suite, entered only on normal exhaustion. */
+            bool legacy_threaded = threaded_break && c->view.mode >= XXBYTE_PYTHON_MODE(3, 6)
+                && c->view.mode < XXBYTE_PYTHON_MODE(3, 10);
+            if (threaded_break) suite_end = legacy_threaded ? end : after;
             if (suite_end > after && (!subrange(s, &otherwise, index, after, suite_end, inner_stack, &inner_top, loop, depth)
                     || inner_top))
                 goto control;
@@ -2752,27 +2802,31 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 }
                 if (target_nop) c->last->flags |= 2;
             }
-            if (child.clone_first != PY_NO_INDEX && !otherwise.seen_return)
-            {
-                pc = suite_end - 1;
-                break;
-            }
+            /* A cloned terminal must be reattached after the loop. Without
+             * a terminal else there is no proof that normal fallthrough
+             * can reach that same exit. Never silently lose the clone. */
             if (child.clone_first != PY_NO_INDEX)
             {
                 py_code exit_code;
                 part_code(&exit_code, c);
                 inner_top = 0;
-                if (!otherwise.seen_return || !subrange(s, &exit_code, index, child.clone_first, child.clone_end,
+                if (shared)
+                {
+                    if (!otherwise.first || otherwise.seen_return) goto control;
+                    c->owners[suite_end] = c->last->identity;
+                    c->edges[suite_end] = (py_edge_annotation){PY_EDGE_THREADED, child.clone_first, c->last->identity};
+                }
+                if ((!shared && !otherwise.seen_return) || !subrange(s, &exit_code, index, child.clone_first, child.clone_end,
                         inner_stack, &inner_top, loop, depth) || inner_top || !exit_code.seen_return || !exit_code.first)
                     goto control;
                 c->last->next = exit_code.first;
                 c->last = exit_code.last;
                 c->seen_return = true;
-                pc = suite_end - 1;
+                pc = shared ? suite_end : suite_end - 1;
             }
             else
             {
-                uint32_t resume = threaded_break ? (normal < end ? normal : end) : child.exit;
+                uint32_t resume = threaded_break ? (legacy_threaded ? end : normal) : child.exit;
                 pc = resume - 1;
             }
             break;
@@ -3177,6 +3231,17 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             PUSH(e);
             break;
         }
+        case OP(STORE_MAP):
+        {
+            /* Until 3.5 the compiler evaluates the value before the key
+             * and appends the pair to an already-created dictionary. */
+            NEED(3);
+            py_expr *key = POP(), *value = POP();
+            e = stack[top - 1];
+            py_expr *pair[2] = { key, value };
+            if (e->kind != PE_DICT || !extend(s, e, pair, 2)) goto shape;
+            break;
+        }
         case OP(MAP_ADD):
         {
             NEED(2);
@@ -3366,6 +3431,36 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         case OP(CALL_FUNCTION_EX):
         {
             py_op call = *p;
+            if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6) && p->raw.id == OP(CALL_FUNCTION) && arg > 255)
+            {
+                /* CALL_FUNCTION carries packed counts. Keyword names are
+                 * stack constants interleaved with their values. */
+                if (arg > 65535u) goto shape;
+                size_t pairs = arg >> 8;
+                NEED(1 + (arg & 255u) + 2 * pairs);
+                py_expr *dict = py_new_expr(s, PE_DICT), *keywords = py_new_expr(s, PE_DSTAR);
+                if (!dict || !keywords || !(dict->items = py_items(s, 2 * pairs))) goto resource;
+                dict->flags |= 1;
+                dict->count = 2 * pairs;
+                top -= dict->count;
+                memcpy(dict->items, stack + top, dict->count * sizeof(*stack));
+                for (size_t i = 0; i < dict->count; i += 2)
+                {
+                    py_expr *key = dict->items[i];
+                    const char *name = key->kind == PE_CONST ? py_text(s, key->object, true) : NULL;
+                    if (!name) goto shape;
+                    for (size_t j = 0; j < i; j += 2)
+                    {
+                        if (!s->work) goto resource;
+                        --s->work;
+                        const char *prior = py_text(s, dict->items[j]->object, true);
+                        if (!prior || !strcmp(name, prior)) goto shape;
+                    }
+                }
+                keywords->a = dict;
+                PUSH(keywords);
+                call.arg = (arg & 255u) + 1;
+            }
             if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && p->id == OP(CALL_FUNCTION_EX))
             {
                 NEED(4);
@@ -3554,7 +3649,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
         case OP(MAKE_FUNCTION):
         {
             xxbyte_python_object legacy_qualobject = 0;
-            if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && !py_release_qualname(s, c, stack, &top, &legacy_qualobject))
+            if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 3) && c->view.mode < XXBYTE_PYTHON_MODE(3, 10) && !py_release_qualname(s, c, stack, &top, &legacy_qualobject))
                 goto shape;
             NEED(1);
             a = POP();
@@ -3571,7 +3666,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
             if (a->kind != PE_CONST)
                 goto shape;
-            size_t ci = child_code(s, a->object);
+            size_t ci = py_child_index(s, a->object);
             if (ci == SIZE_MAX)
                 goto shape;
             if (++s->codes[ci].creation_count != 1 && !s->codes[ci].genexpr)
@@ -3593,6 +3688,12 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             }
             if (qualname && ((s->codes[ci].view.metadata.flags & 1u) || !s->codes[ci].qualname))
                 s->codes[ci].qualname = qualname;
+            if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6))
+            {
+                bool closure = p->raw.id == OP(MAKE_CLOSURE);
+                if (closure != (s->codes[ci].view.metadata.free_count != 0)) goto shape;
+                arg = closure ? 8u : 0u;
+            }
             if (arg & 8)
             {
                 NEED(1);
@@ -3616,6 +3717,47 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                             goto shape;
                         ++freeindex;
                     }
+            }
+            if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6))
+            {
+                /* Raw defaults precede the code object. 3.4 reversed
+                 * the placement of positional and keyword-only groups. */
+                size_t pos = p->raw_arg & 255u, pairs = (p->raw_arg >> 8) & 255u, annotations = p->raw_arg >> 16;
+                if (pos > (size_t)s->codes[ci].view.metadata.argcount || pairs > (size_t)s->codes[ci].view.metadata.kwonlyargcount)
+                    goto shape;
+                NEED(pos + 2 * pairs + annotations);
+                if (annotations)
+                {
+                    py_expr *keys = POP();
+                    xxbyte_python_object_desc d;
+                    if (keys->kind != PE_CONST || xxbyte_python_object_info(s->file, keys->object, &d) != XXBYTE_STATUS_OK
+                        || d.kind != XXBYTE_PYTHON_OBJECT_TUPLE || d.count != annotations - 1) goto shape;
+                    if (!(e->c = py_new_expr(s, PE_DICT)) || !(e->c->items = py_items(s, d.count * 2))) goto resource;
+                    e->c->count = d.count * 2;
+                    top -= d.count;
+                    for (uint32_t i = 0; i < d.count; ++i)
+                    {
+                        xxbyte_python_object key;
+                        if (xxbyte_python_object_child(s->file, keys->object, i, &key) != XXBYTE_STATUS_OK
+                            || !(e->c->items[i * 2] = py_constant(s, key))) goto shape;
+                        e->c->items[i * 2 + 1] = stack[top + i];
+                    }
+                    if (!py_release_annotations(s, e)) goto shape;
+                }
+                top -= pos + 2 * pairs;
+                bool kw_first = c->view.mode < XXBYTE_PYTHON_MODE(3, 4);
+                if (pos)
+                {
+                    if (!(e->a = py_new_expr(s, PE_TUPLE)) || !(e->a->items = py_items(s, pos))) goto resource;
+                    e->a->count = pos;
+                    memcpy(e->a->items, stack + top + (kw_first ? pairs * 2 : 0), pos * sizeof(*stack));
+                }
+                if (pairs)
+                {
+                    if (!(e->b = py_new_expr(s, PE_DICT)) || !(e->b->items = py_items(s, pairs * 2))) goto resource;
+                    e->b->count = pairs * 2;
+                    memcpy(e->b->items, stack + top + (kw_first ? 0 : pos), pairs * 2 * sizeof(*stack));
+                }
             }
             if (arg & 4)
             {
@@ -3855,7 +3997,20 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 /* Iterator-discard edge stub, proven by the surrounding for
                  * region. The raw flow already checked the actual slot. */
                 c->owners[pc] = PY_NO_INDEX;
-                if (index == s->root && !loop->parent && c->expression_base == 1 && !c->exception_count
+                /* If an inner break jumps here over its else: continue,
+                 * this terminal discard/None is the enclosing break. Keep
+                 * both jumps distinct on versions that emitted them. */
+                bool outer_break = c->view.mode >= XXBYTE_PYTHON_MODE(3, 13)
+                    && c->last && c->last->kind == PS_FOR && c->last->orelse
+                    && c->last->orelse->kind == PS_CONTINUE && !c->last->orelse->next
+                    && pc + 3 == end && pc && unconditional(c->norm.ops + pc - 1)
+                    && c->norm.ops[pc - 1].target == loop->header;
+                bool async_break = c->view.mode >= XXBYTE_PYTHON_MODE(3, 12)
+                    && (c->norm.ops[loop->header].flags & PY_ASYNC_FOR)
+                    && pc && unconditional(c->norm.ops + pc - 1) && c->norm.ops[pc - 1].target == loop->header
+                    && pc + 3 < end && (c->norm.ops[pc + 3].flags & PY_GEN_SKIP)
+                    && c->norm.ops[pc + 3].raw.id == OP(CLEANUP_THROW);
+                if ((index == s->root || outer_break || async_break) && !loop->parent && c->expression_base == 1 && !c->exception_count
                     && pc + 2 < end && c->norm.ops[pc + 1].id == OP(LOAD_CONST)
                     && c->norm.ops[pc + 2].id == OP(RETURN_VALUE))
                 {
@@ -3866,9 +4021,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     if (!literal) goto resource;
                     if (is_none(s, literal))
                     {
-                        /* A module cannot return explicitly. This terminal
-                         * iterator discard is a break whose destination is
-                         * the implicit module exit, bypassing the for else. */
+                        /* This terminal discard bypasses the for else and
+                         * goes to the implicit module or function exit. */
                         loop->exit = (uint32_t)c->norm.count;
                         if (!stmt(s, c, PS_BREAK, NULL, NULL)) goto resource;
                         c->owners[pc + 1] = c->owners[pc + 2] = c->last->identity;
@@ -3894,6 +4048,30 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 }
                 if (finish < end && (c->norm.ops[finish].id == OP(RETURN_VALUE) || c->norm.ops[finish].id == OP(RAISE_VARARGS)))
                 {
+                    /* A nested return discards each live iterator. The second
+                     * POP_TOP is not part of a cloned exit from the inner for.
+                     * Leave the literal and RETURN_VALUE in the branch. */
+                    if (index != s->root && !class_body && loop->parent && loop->parent->form == 1
+                        && finish == pc + 3 && c->norm.ops[pc + 1].id == OP(POP_TOP)
+                        && c->norm.ops[pc + 2].id == OP(LOAD_CONST) && c->norm.ops[finish].id == OP(RETURN_VALUE))
+                        break;
+                    /* 3.14 moved small literals out of the constant pool.
+                     * An out-of-line handler after the loop is likewise no
+                     * evidence for moving such a return past a for-else. */
+                    if (index != s->root && !class_body && c->view.mode == XXBYTE_PYTHON_MODE(3, 14)
+                        && finish == pc + 2 && c->norm.ops[pc + 1].id == OP(LOAD_SMALL_INT)
+                        && c->norm.ops[finish].id == OP(RETURN_VALUE))
+                    {
+                        const py_try_region *r = c->tries;
+                        for (; r; r = r->next)
+                        {
+                            if (!s->work) goto resource;
+                            --s->work;
+                            if (r->protected_end <= loop->header && r->dispatch >= loop->normal_exit)
+                                break;
+                        }
+                        if (r) break;
+                    }
                     if (c->exception_count && finish > pc + 2 && c->norm.ops[finish - 1].id == OP(LOAD_CONST)
                         && c->norm.ops[finish].id == OP(RETURN_VALUE))
                     {
@@ -3937,6 +4115,16 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                                             goto shape;
                                         before |= constant_contains(s, prior, wanted, 0);
                                     }
+                                }
+                                /* An earlier try can store its handlers out
+                                 * of line, after the loop's normal exit. Its
+                                 * literals precede this for in source order. */
+                                for (const py_try_region *r = c->tries; r && !before; r = r->next)
+                                {
+                                    if (!s->work) goto resource;
+                                    --s->work;
+                                    if (r->protected_end <= loop->header && r->dispatch <= j && j < r->after)
+                                        before = true;
                                 }
                                 if (!before)
                                     first_other = c->norm.ops[j].arg;
@@ -4281,14 +4469,14 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             uint32_t body_start = (uint32_t)pc + 1;
             if (!keep && !duplicate && assert_target == PY_NO_INDEX && threaded == PY_NO_INDEX)
             {
-                int ored = or_chained_compare(s, c, index, (uint32_t)pc, end, a, stack, &top, loop, depth);
+                int ored = or_chained_compare(s, c, index, (uint32_t)pc, end, a, &top, loop, depth);
                 if (ored < 0) goto control;
                 if (ored > 0) { pc = (size_t)ored - 1; break; }
                 /* K84: a 3.6-3.9 and/or value whose left operands pop into the alternative. */
                 int chained = py_k84_value_chain(s, c, index, (uint32_t)pc, end, a, stack, top, loop, depth, &e);
                 if (chained < 0) { if (!s->work) goto resource; goto control; } /* I14: keep the work-limit reason */
                 if (chained > 0) { PUSH(e); pc = (size_t)chained - 1; break; }
-                int mixed = mixed_value_and(s, c, index, (uint32_t)pc, end, a, stack, &top, loop, depth, &e);
+                int mixed = mixed_value_and(s, c, index, (uint32_t)pc, end, a, &top, loop, depth, &e);
                 if (mixed < 0) goto control;
                 if (mixed > 0) { PUSH(e); pc = (size_t)mixed - 1; break; }
             }
@@ -4887,8 +5075,10 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             bool empty_else_jump = (c->view.mode == XXBYTE_PYTHON_MODE(3, 7) || c->view.mode == XXBYTE_PYTHON_MODE(3, 8))
                 && !c->exception_count && c->norm.ops[branch_tail].raw.id == OP(JUMP_FORWARD)
                 && c->norm.ops[branch_tail].target == target;
+            bool protected_latch = !top && !factored_join && join == target && branch_tail == target - 1
+                && loop && loop->latch < end && py_compose_for_exit(s, c, loop, body_start, branch_tail);
             if (target > pc + 1 && unconditional(c->norm.ops + branch_tail)
-                && (c->norm.ops[branch_tail].target > target || empty_else_jump
+                && (protected_latch || c->norm.ops[branch_tail].target > target || empty_else_jump
                     || (c->exception_count && c->region_exit && c->norm.ops[branch_tail].target == c->region_exit
                         && c->region_exit < first))
                 && (c->norm.ops[branch_tail].target <= end || c->norm.ops[branch_tail].target == c->region_exit
@@ -4900,6 +5090,7 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                 yes->region_exit = no->region_exit = c->norm.ops[branch_tail].target;
                 c->edges[branch_tail] = (py_edge_annotation){PY_EDGE_THREADED, yes->region_exit, 0};
                 join = yes->region_exit > end || yes->region_exit < target ? end : yes->region_exit;
+                if (protected_latch) join = loop->latch;
             }
             /* 3.12/3.13: when a nested condition in the true arm jumps past
              * the physical else suite to its join, the compiler omitted the
@@ -4950,6 +5141,30 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             memcpy(branch_stack, stack, top * sizeof(*stack));
             if (join == target && !branch_join && latchless_loop_join(s, c, body_start, target, end, &join))
                 yes->region_exit = no->region_exit = join;
+            /* A try at the end of the true arm can jump back to the
+             * for header before its handler table. No handler or nested
+             * branch may enter the remaining arm. */
+            if (join == target && !branch_join && !factored_join && !top
+                && loop && loop->form == 1 && target < loop->latch && loop->latch < end
+                && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 11)
+                && yes->last && yes->last->kind == PS_TRY && branch_tail < target - 1
+                && unconditional(c->norm.ops + branch_tail) && c->norm.ops[branch_tail].target == loop->header
+                && unconditional(c->norm.ops + loop->latch) && c->norm.ops[loop->latch].target == loop->header)
+            {
+                bool closed = (c->norm.ops[target - 1].flags & PY_STOP) != 0;
+                for (uint32_t j = body_start; closed && j < target; ++j)
+                {
+                    if (!s->work) goto resource;
+                    --s->work;
+                    const py_op *edge = c->norm.ops + j;
+                    if ((edge->flags & PY_JUMP) && edge->target >= target) closed = false;
+                }
+                if (closed)
+                {
+                    join = loop->latch;
+                    no->region_exit = loop->header;
+                }
+            }
             if (join != target && !subrange(s, no, index, target, join, branch_stack, &no_top, loop, depth))
                 goto control;
             if (empty_else_jump && branch_join && join == target && !no->first && no_top == top
@@ -5070,13 +5285,19 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     }
                     if (markers && !stmt(s, yes, PS_PASS, NULL, NULL)) goto resource;
                 }
-                bool has_terminal = false;
+                bool has_terminal = false, threaded_for_exit = false;
                 for (uint32_t j = body_start; j < yes_end; j++)
                 {
                     if (!s->work) goto resource;
                     --s->work;
                     if ((c->norm.ops[j].id == OP(RETURN_VALUE) || c->norm.ops[j].id == OP(RAISE_VARARGS))
                         && (!c->exc_skip || !c->exc_skip[j])) has_terminal = true;
+                    /* A terminal for-else need not postdominate this arm.
+                     * Its break is a proven direct edge to the branch join. */
+                    if (branch_join && c->view.mode >= XXBYTE_PYTHON_MODE(3, 6) && c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+                        && yes->last && yes->last->kind == PS_FOR && yes->last->orelse
+                        && c->edges[j].kind == PY_EDGE_BREAK && c->norm.ops[j].target == yes->region_exit)
+                        threaded_for_exit = true;
                 }
                 bool protected_skeleton = false;
                 if (c->exception_count)
@@ -5093,7 +5314,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                             branch_join ? yes->region_exit : join, loop);
                     }
                 }
-                if (!protected_skeleton && !terminal_suite(s, yes) && !postdominated(c, (uint32_t)original_pc,
+                if (!protected_skeleton && !(threaded_for_exit && has_terminal)
+                    && !terminal_suite(s, yes) && !postdominated(c, (uint32_t)original_pc,
                         branch_join ? yes->region_exit : join)
                     && !py_branches_join(s, c, (uint32_t)original_pc, end,
                         branch_join ? yes->region_exit : join)
@@ -5165,7 +5387,8 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                  * continues, regardless of nested-if versus elif spelling. */
                 int k71_marker = py_k71_for_marker(s, c, loop, (uint32_t)original_pc, join, yes);
                 if (k71_marker < 0) goto control;
-                if ((branch_join && loop && loop->form == 1 && join == loop->latch) || k71_marker > 0)
+                if ((branch_join && loop && loop->form == 1 && join == loop->latch
+                        && yes->region_exit != loop->header) || k71_marker > 0)
                     c->last->flags |= 1u;
                 if (yes->seen_return && no->seen_return && join != target)
                     c->seen_return = true;

@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_arm32_code.h"
+#include "xxdecompiler/xxdecompiler_source.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -427,7 +428,16 @@ static void arm_word(xdc_a32_op *o, uint32_t w)
     if (o->condition == 15) {
         o->condition = 14;
         if ((w & 0xfe000000u) == 0xf2000000u || (w & 0xff100000u) == 0xf4000000u) o->kind = XDC_A32_VECTOR, o->word = w;
+        else if (w == 0xf57ff05bu || w == 0xf57ff05fu) o->kind = XDC_A32_BARRIER;
         else if ((w & 0xfd70f000u) == 0xf550f000u) o->kind = XDC_A32_NOTHING; /* PLD */
+        return;
+    }
+    if (rn < 13 && rd < 13 && ((w & 0xfff00fffu) == 0xe1900f9fu || (rm < 13 && (w & 0xfff00ff0u) == 0xe1800f90u))) {
+        o->kind = XDC_A32_EXCLUSIVE;
+        o->rn = (uint8_t)rn;
+        o->rd = (uint8_t)rd;
+        o->rm = (uint8_t)rm;
+        o->load = flags;
         return;
     }
     switch (w >> 25 & 7) {
@@ -610,13 +620,22 @@ bool xdc_a32_decode(const xdc_arm32_code *c, uint32_t address, unsigned it, xdc_
             o->condition = o->it >> 4;
         }
     }
+    if (c->tls_count && o->size == 4 && !o->it && (o->word & 0xffff0fffu) == 0xee1d0f70u && (o->word >> 12 & 15) < 13) {
+        o->kind = XDC_A32_THREAD;
+        o->rd = (uint8_t)(o->word >> 12 & 15);
+    }
     if (o->kind == XDC_A32_DATA) {
         const bool compares = o->op >= XDC_A32_TST && o->op <= XDC_A32_CMN;
         if (compares && !o->flags) o->kind = XDC_A32_UNKNOWN;
         if (compares) o->rd = 15;
         else if (o->rd == 15) { /* A jump: only the plain forms. */
             if (o->op == XDC_A32_MOV && !o->immediate && !o->amount && !o->by_register && !o->flags) o->kind = XDC_A32_JUMP_REGISTER;
-            else if (o->op != XDC_A32_ADD || o->flags) o->kind = XDC_A32_UNKNOWN;
+            else if (!c->thumb && o->op == XDC_A32_ADD && !o->flags && !o->immediate && !o->by_register &&
+                     !o->shift && !o->amount && o->rn != 15 && o->rm != 15 && o->condition == 14) {
+                /* A32 PIC switches load their relative word separately. */
+                o->kind = XDC_A32_TABLE;
+                o->bytes = 0;
+            } else if (o->op != XDC_A32_ADD || o->flags) o->kind = XDC_A32_UNKNOWN;
         }
     }
     if (o->kind == XDC_A32_ONE && ((o->rd == 15 && (!o->load || o->bytes != 4)) || (o->rn == 15 && o->back))) o->kind = XDC_A32_UNKNOWN;
@@ -644,12 +663,24 @@ bool xdc_a32_vector_memory(uint32_t w, xdc_a32_vectors *v)
     v->rm = 15;
     if ((w & 0xff100000u) == 0xf4000000u) { /* VLD1, VST1 of whole registers; the others move elements about. */
         const unsigned type = w >> 8 & 15;
-        if (w >> 23 & 1 || (type != 2 && type != 6 && type != 7 && type != 10) || v->rn == 15) return false;
+        if (v->rn == 15) return false;
+        if (w >> 23 & 1) { /* VLD1 of a single lane. */
+            if (!(w >> 21 & 1) || (type != 0 && type != 4 && type != 8)) return false;
+            const unsigned size = type >> 2;
+            const unsigned field = w >> 4 & 15;
+            if ((!size && (field & 1)) || (size == 1 && (field & 2)) ||
+                (size == 2 && (field & 7) && (field & 7) != 3)) return false;
+            v->lane_bytes = 1u << size;
+            v->lane = field >> (size + 1);
+            v->count = 1;
+        } else {
+            if (type != 2 && type != 6 && type != 7 && type != 10) return false;
+            v->count = registers[type];
+        }
         v->first = (w >> 22 & 1) << 4 | (w >> 12 & 15);
-        v->count = registers[type];
         v->load = w >> 21 & 1;
         v->back = (w & 15) != 15;
-        v->by = (int32_t)v->count * 8;
+        v->by = v->lane_bytes ? (int32_t)v->lane_bytes : (int32_t)v->count * 8;
         if (v->back && (w & 15) != 13) v->rm = w & 15;
         return v->first + v->count <= 32;
     }
@@ -773,7 +804,8 @@ void xdc_a32_vector_decode(uint32_t w, xdc_a32_vector *v)
             return;
         }
         int op = -1;
-        if (a == 8) op = b ? (u ? XDC_A32_LEQ : XDC_A32_LTST) : u ? XDC_A32_LSUB : XDC_A32_LADD;
+        if (a == 4 && !b && u && size == 2) op = XDC_A32_LSHIFT;
+        else if (a == 8) op = b ? (u ? XDC_A32_LEQ : XDC_A32_LTST) : u ? XDC_A32_LSUB : XDC_A32_LADD;
         else if (a == 9 && b && !u) op = XDC_A32_LMUL;
         else if (a == 9 && !b) op = u ? XDC_A32_LMLS : XDC_A32_LMLA;
         else if (a == 3) op = b ? XDC_A32_LGE : XDC_A32_LGT;
@@ -783,6 +815,13 @@ void xdc_a32_vector_decode(uint32_t w, xdc_a32_vector *v)
         if (op < 0 || (size == 3 && op != XDC_A32_LADD && op != XDC_A32_LSUB)) return;
         v->kind = XDC_A32_V_SAME;
         v->op = (uint8_t)op;
+        return;
+    }
+    if (!b && a == 1 && size < 3 && !(w & 64) && !(d & 1) && !(n & 1)) { /* VADDW */
+        v->kind = XDC_A32_V_WIDEN;
+        v->op = 1;
+        v->count = 2;
+        v->size *= 2;
         return;
     }
     if (b) {
@@ -808,6 +847,12 @@ void xdc_a32_vector_decode(uint32_t w, xdc_a32_vector *v)
             return;
         }
         v->size = code >> 6 ? 64 : code >> 5 ? 32 : code >> 4 ? 16 : 8;
+        if (a == 10 && code == v->size && code <= 32 && !(d & 1) && !(w & 64)) { /* VMOVL */
+            v->kind = XDC_A32_V_WIDEN;
+            v->count = 2;
+            v->size *= 2;
+            return;
+        }
         if (v->count == 2 && m & 1) return;
         if (a < 2) v->op = (uint8_t)a, v->amount = (uint8_t)(v->size * 2 - code);
         else if (a == 5 && !u) v->op = 2, v->amount = (uint8_t)(code - v->size);
@@ -978,7 +1023,8 @@ static bool a32_vector_effect(uint32_t w, xdc_risc_effect *e)
     if (xdc_a32_vector_memory(w, &t)) {
         a32_reads(e, t.rn, 32, false);
         if (t.rm != 15) a32_reads(e, t.rm, 32, false);
-        e->memory = t.rn != 15, e->load = t.load, e->base = (uint8_t)t.rn, e->offset = t.offset, e->bytes = t.count * (t.single ? 4 : 8);
+        e->memory = t.rn != 15, e->load = t.load, e->base = (uint8_t)t.rn, e->offset = t.offset, e->bytes = t.lane_bytes ? t.lane_bytes : t.count * (t.single ? 4 : 8);
+        if (t.lane_bytes) a32_reads_d(e, t.first, false);
         for (unsigned i = 0; i < t.count; i++) {
             const unsigned reg = t.first + i;
             if (!t.load) {
@@ -1057,6 +1103,12 @@ static bool a32_vector_effect(uint32_t w, xdc_risc_effect *e)
             a32_reads(e, v.rt, 32, false);
             for (unsigned i = 0; i < v.count; i++) a32_writes_d(e, v.d + i);
             return true;
+        case XDC_A32_V_WIDEN:
+            a32_reads_d(e, v.m, false);
+            if (v.op) a32_reads_d(e, v.n, false), a32_reads_d(e, v.n + 1, false);
+            a32_writes_d(e, v.d);
+            a32_writes_d(e, v.d + 1);
+            return true;
         case XDC_A32_V_UNKNOWN: return false;
         default: {
             const bool same = v.kind == XDC_A32_V_SAME, bits = v.kind == XDC_A32_V_BITS;
@@ -1087,14 +1139,35 @@ static bool a32_helper_effect(const xdc_arm32_code *c, uint32_t target, xdc_risc
         a32_writes(e, 14, 0);
         return true;
     }
-    if (!helper) return false;
+    if (!helper) {
+        /* No body to scan at an external's stand-in. Account for the words
+         * its prototype consumes, even when the caller just passes R0 on. */
+        for (size_t i = 0; i < c->image.callee_count; i++) {
+            const xxdecompiler_source_callee *f = c->image.callees + i;
+            if (f->address != target || f->does_not_return || f->variadic || f->runtime_helper || f->parameter_count > 4) continue;
+            if (!f->imported && target - c->image.address < c->image.size) continue;
+            const xxdecompiler_type_kind kind = f->return_type.kind;
+            if (!f->return_type.is_pointer && (kind == XXDECOMPILER_TYPE_F4 || kind == XXDECOMPILER_TYPE_F8)) return false;
+            for (size_t j = 0; j < f->parameter_count; j++)
+                if (f->parameters[j].register_index >= 4) return false;
+            for (size_t j = 0; j < f->parameter_count; j++)
+                a32_reads(e, f->parameters[j].register_index, 32, false);
+            const bool pair = !f->return_type.is_pointer && (kind == XXDECOMPILER_TYPE_I8 || kind == XXDECOMPILER_TYPE_U8);
+            for (unsigned j = 0; j < 4; j++)
+                a32_writes(e, j, j == 0 ? (kind != XXDECOMPILER_TYPE_VOID || f->return_type.is_pointer ? 32 : 0) : j == 1 && pair ? 32 : 0);
+            a32_writes(e, 12, 0);
+            a32_writes(e, 14, 0);
+            return true;
+        }
+        return false;
+    }
     if (helper == XDC_A32_HELPER_COOKIE_PUSH || helper == XDC_A32_HELPER_COOKIE_POP) {
         a32_writes(e, 13, 32);
         e->moves = true, e->to = e->from = 13, e->by = helper == XDC_A32_HELPER_COOKIE_PUSH ? -4 : 4;
         if (helper == XDC_A32_HELPER_COOKIE_POP) a32_writes(e, 3, 0);
     } else {
         const bool one = helper <= XDC_A32_HELPER_UDIV_SWAPPED, shift = helper >= XDC_A32_HELPER_ASR64;
-        for (unsigned i = 0; i < (one ? 2u : shift ? 3u : 4u); i++) a32_reads(e, i, 32, false);
+        for (unsigned i = 0; i < (one || helper == XDC_A32_HELPER_D2ULZ ? 2u : shift ? 3u : 4u); i++) a32_reads(e, i, 32, false);
         a32_writes(e, 0, 32);
         a32_writes(e, 1, one ? 0 : 32);
         e->rest = one ? 2 : shift ? 0 : 12;
@@ -1112,7 +1185,13 @@ static bool a32_effect(const xdc_arm32_code *c, const xdc_a32_op *o, xdc_risc_ef
     e->condition = o->condition < 14 ? (uint8_t)(o->condition + 1) : 0;
     e->flags = o->flags || o->kind == XDC_A32_CALL || o->kind == XDC_A32_CALL_REGISTER || o->kind == XDC_A32_VECTOR || o->kind == XDC_A32_UNKNOWN;
     switch (o->kind) {
+        case XDC_A32_BARRIER:
         case XDC_A32_NOTHING: return true;
+        case XDC_A32_EXCLUSIVE:
+            a32_reads(e, o->rn, 32, false);
+            if (!o->load) a32_reads(e, o->rm, 32, true);
+            a32_writes(e, o->rd, 32);
+            return true;
         case XDC_A32_DATA:
             if (o->op != XDC_A32_MOV && o->op != XDC_A32_MVN) a32_reads(e, o->rn, 32, false);
             if (!o->immediate) a32_reads(e, o->rm, 32, false);
@@ -1122,12 +1201,19 @@ static bool a32_effect(const xdc_arm32_code *c, const xdc_a32_op *o, xdc_risc_ef
                 return true;
             }
             a32_writes(e, o->rd, 32);
+            /* LSLS r1, rn, #31 tests bit zero in the flags. Its
+             * temporary is not the upper word on the zero path. */
+            if (o->rd == 1 && o->op == XDC_A32_MOV && o->flags && !o->immediate && !o->by_register &&
+                !o->shift && o->amount == 31 && e->write_count) e->write[0].tested = true;
             e->sign = o->op == XDC_A32_MOV && !o->immediate && !o->by_register && !o->rm && o->rd == 1 && o->shift == 2 && o->amount >= 31;
             e->carries = o->op == XDC_A32_ADC || o->op == XDC_A32_SBC || o->op == XDC_A32_RSC;
             if (o->immediate ? o->op == XDC_A32_ADD || o->op == XDC_A32_SUB : o->op == XDC_A32_MOV && !o->by_register && !o->amount) {
                 e->moves = true, e->to = o->rd, e->from = o->op == XDC_A32_MOV ? o->rm : o->rn;
                 e->by = o->op == XDC_A32_MOV ? 0 : o->op == XDC_A32_ADD ? (int64_t)(uint32_t)o->imm : -(int64_t)(uint32_t)o->imm;
             }
+            return true;
+        case XDC_A32_THREAD:
+            a32_writes(e, o->rd, 32);
             return true;
         case XDC_A32_TOP:
         case XDC_A32_INSERT:
@@ -1296,6 +1382,7 @@ typedef struct line_value {
 } line_value;
 typedef struct line_run {
     line_value reg[16];
+    uint32_t callback; /* Last BLX target preserved in a nonvolatile register. */
     struct {
         line_value at, value;
     } slot[24];
@@ -1396,6 +1483,20 @@ static bool line_step(const xdc_arm32_code *c, line_run *r, const xdc_a32_op *o)
     xdc_risc_effect e;
     memset(&e, 0, sizeof(e));
     if (!a32_effect(c, o, &e) || e.kind == XDC_RISC_LOST) return false;
+    if (always && e.kind == XDC_RISC_CALL_REG && o->rm >= 4 && o->rm <= 11) {
+        /* An epilogue may copy this same pointer to a scratch register
+         * before restoring the saved one and ending with BX. BLX destroys
+         * the flags, scratch registers, link and tracked memory. */
+        const line_value target = r->reg[o->rm];
+        if (!target.unknown || target.plus || target.fixed) return false;
+        r->callback = target.unknown;
+        for (unsigned i = 0; i < 4; ++i) r->reg[i] = line_fresh(r, false);
+        r->reg[12] = line_fresh(r, false);
+        r->reg[14] = line_fresh(r, false);
+        r->slots = 0;
+        r->compared = r->found = false;
+        return true;
+    }
     if (e.kind != XDC_RISC_PLAIN) {
         if (e.kind != XDC_RISC_BRANCH && !(e.conditional && (e.kind == XDC_RISC_RETURN || e.kind == XDC_RISC_JUMP_REG || e.kind == XDC_RISC_STOP))) return false;
         if (r->compared && (o->condition == 8 || o->condition == 2)) {
@@ -1488,6 +1589,11 @@ static bool line_target(const xdc_arm32_code *c, line_run *r, const xdc_a32_op *
     } else if (o->kind == XDC_A32_TABLE) {
         const line_value base = o->rn == 15 ? line_known(pc) : r->reg[o->rn], index = r->reg[o->rm];
         uint64_t entry;
+        if (!o->bytes) {
+            if (base.unknown || index.unknown) return false;
+            *to = line_known(base.plus + index.plus);
+            return true;
+        }
         if (base.unknown || index.unknown || !xdc_a32_literal(c, base.plus + index.plus * o->bytes, o->bytes, &entry)) return false;
         *to = line_known(pc + (uint32_t)entry * 2);
         return true;
@@ -1502,6 +1608,10 @@ int xdc_arm32_jump(const xdc_arm32_code *c, const xdc_a32_op *line, size_t count
     line_run plain = {0};
     line_value to = {0};
     if (!line_walk(c, line, count, &plain)) return -1;
+    if (plain.callback) {
+        if (o->kind != XDC_A32_JUMP_REGISTER || o->condition != 14 || !line_target(c, &plain, o, &to)) return -1;
+        return to.unknown == plain.callback && !to.plus ? 0 : -1;
+    }
     if (plain.compared && !plain.found && (o->condition == 9 || o->condition == 3)) { /* LDRLS pc */
         plain.found = true;
         plain.found_selector = plain.selector;
@@ -1631,6 +1741,7 @@ static xdc_risc_machine walk_machine(const xdc_arm32_code *c, uint32_t entry)
 {
     xdc_risc_machine m = {walk_effect, walk_targets, 32, 13, walk_frame(c, entry), 0, 4, 0, 32, 16, 32, UINT64_C(0x0000ffff0000500f), 4, XDC_RISC_RULES_ARM32, 1};
     if (c->image.this_function_count) m.named = &c->image;
+    m.endings = &c->image;
     return m;
 }
 static void walk_narrow(xdc_x86_callee_contract *contract)

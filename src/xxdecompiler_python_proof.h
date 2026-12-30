@@ -11,11 +11,14 @@
 /* Whole-code facts, checked before recovery (release-specific rules):
  * - a lambda keeps None in constant slot zero;
  * - an uninterruptible backward jump is the send-loop edge (3.11, 3.12 and
- *   code without exception entries) and never a for-loop latch, and an
+ *   code without exception entries except a proven async-for else exit)
+ *   and never a for-loop latch, and an
  *   interruptible one never closes a send loop;
  * - every instruction that can call user code while a handled exception is
  *   live (PUSH_EXC_INFO up to POP_EXCEPT) has an exception entry. */
 bool py_proof_code(py_source *, py_code *);
+/* Header of the async for whose else jumps back to the break continuation. */
+uint32_t py_async_else_header(const py_code *, uint32_t tail);
 /* A None test cannot consume a truth conversion erased by source recovery. */
 bool py_proof_test(const py_code *, uint32_t);
 /* Admission for all recovery entry points, including retries and annotations.

@@ -266,7 +266,7 @@ static bool cil_flow_condition(cil_flow *f, size_t node, xdc_buffer *condition, 
     while (cursor > b->first) {
         const cil_ins *ins = f->c->instructions + cursor - 1;
         if (!cil_flow_foldable(ins->decoded.opcode)) break;
-        if (ins->expression_kind == CIL_F && ins->decoded.opcode >= 0x58 && ins->decoded.opcode <= 0x66) break;
+        if (cil_floating(ins->expression_kind) && ins->decoded.opcode >= 0x58 && ins->decoded.opcode <= 0x66) break;
         --cursor;
         if (!ins->stack_before) candidate = cursor;
     }

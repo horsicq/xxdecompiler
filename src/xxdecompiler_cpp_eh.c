@@ -24,6 +24,7 @@ typedef struct eh {
     const xxdecompiler_eh_flat *flat;
     unsigned variables, labels;
     size_t made;
+    bool shared_return;
     struct {
         const cpp_name *at;
         int64_t offset, end;
@@ -144,11 +145,6 @@ static const cpp_node *called(const cpp_node *x)
 }
 static bool is_callee(const cpp_node *call, const char *name) { return call && call->a->kind == CPP_NAME && !strcmp(call->a->name->text, name); }
 static bool is_runtime(const cpp_node *s, const char *name) { return s->kind == CPP_EXPRESSION && is_callee(called(s->a), name); }
-static bool is_verbatim_call(const cpp_node *s, const char *name)
-{
-    const cpp_node *x = s->kind == CPP_EXPRESSION ? called(s->a) : NULL;
-    return x && x->a->kind == CPP_VERBATIM && !strcmp(x->a->text, name);
-}
 static bool has_break(cpp_node *b)
 {
     for (size_t i = 0; i < b->count; ++i) {
@@ -187,6 +183,10 @@ static bool goes_on(cpp_node *s) /* Whether control can come out behind the stat
         case CPP_THROW: return false;
         case CPP_EXPRESSION: {
             const cpp_node *x = called(s->a);
+            int64_t assumed;
+            if (x && x->count == 1 && (is_callee(x, "__assume") ||
+                (x->a->kind == CPP_VERBATIM && !strcmp(x->a->text, "__assume"))) &&
+                cpp_number_of(x->items[0], &assumed) && !assumed) return false;
             return !x || !((x->a->kind == CPP_NAME && x->a->name->no_return) || (x->a->kind == CPP_VERBATIM && (!strcmp(x->a->text, "__builtin_unreachable") || !strcmp(x->a->text, "__builtin_trap") || !strcmp(x->a->text, "std::terminate") || !strcmp(x->a->text, "__cxxabiv1::__cxa_throw"))));
         }
         case CPP_BLOCK: return falls(s->items, s->count);
@@ -209,16 +209,6 @@ static bool falls(cpp_node *const *items, size_t count)
         if (on) on = goes_on(items[i]);
     }
     return on;
-}
-static bool goes_to(cpp_node *const *items, size_t count, const char *label)
-{
-    for (size_t i = 0; i < count; ++i) {
-        cpp_node *in[INNER];
-        if (items[i]->kind == CPP_GOTO && !strcmp(items[i]->text, label)) return true;
-        for (size_t n = inner(items[i], in, INNER); n--;)
-            if (goes_to(in[n]->items, in[n]->count, label)) return true;
-    }
-    return false;
 }
 static bool defines(cpp_node *const *items, size_t count, const char *label)
 {
@@ -618,6 +608,8 @@ static cpp_node *replace(eh *e, caught *c, cpp_node *x)
     }
     if (c->at) {
         /* Into the copy. */
+        if (!c->offset && x->kind == CPP_UNARY && !strcmp(x->op, "&") && x->a->kind == CPP_NAME && x->a->name == c->at)
+            return address_of(e, c, cpp_pointer_to(e->f, c->at->type->to));
         const cpp_node *base = NULL;
         if (x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == c->at && cpp_number_of(x->b, &n)) base = x->a;
         else if (x->kind == CPP_BINARY && !strcmp(x->op, "+") && x->a->kind == CPP_NAME && x->a->name == c->at && cpp_number_of(x->b, &n)) base = x->a;
@@ -648,19 +640,45 @@ static cpp_node *replace(eh *e, caught *c, cpp_node *x)
     for (size_t i = 0; i < x->count; ++i) x->items[i] = replace(e, c, x->items[i]);
     return x;
 }
+static const cpp_node *copy_address(const cpp_node *argument, int64_t *n)
+{
+    const cpp_node *q = bare(argument);
+    *n = 0;
+    if (q->kind == CPP_BINARY && !strcmp(q->op, "+") && cpp_number_of(q->b, n)) q = q->a;
+    if (q->kind == CPP_UNARY && !strcmp(q->op, "&") && !*n) {
+        q = q->a;
+        if (q->kind == CPP_INDEX && cpp_number_of(q->b, n)) q = q->a;
+    }
+    return q->kind == CPP_NAME && q->name->type && q->name->type->kind == CPP_ARRAY && *n >= 0 && (uint64_t)*n < q->name->type->count ? q : NULL;
+}
 /* The array and the item that "__eh_copy_3(aiStack_38 + 8);" names. False: another statement; *p is NULL if it is not known. */
 static bool copy_place(const cpp_node *s, const cpp_node **p, int64_t *n)
 {
     const cpp_node *x = s->kind == CPP_EXPRESSION ? called(s->a) : NULL;
-    *n = 0;
-    *p = NULL;
     if (!x || x->a->kind != CPP_NAME || strncmp(x->a->name->text, "__eh_copy_", 10)) return false;
-    if (!x->count) return true;
-    const cpp_node *q = bare(x->items[0]);
-    if (q->kind == CPP_BINARY && !strcmp(q->op, "+") && cpp_number_of(q->b, n)) q = q->a;
-    if (q->kind == CPP_UNARY && !strcmp(q->op, "&") && q->a->kind == CPP_INDEX && !*n && cpp_number_of(q->a->b, n)) q = q->a->a;
-    if (q->kind == CPP_NAME && q->name->type && q->name->type->kind == CPP_ARRAY && *n >= 0 && (uint64_t)*n < q->name->type->count) *p = q;
+    *p = x->count ? copy_address(x->items[0], n) : NULL;
     return true;
+}
+/* On x86 the PUSH before the synthetic copy can survive as a separate
+ * assignment. Accept only the immediately preceding, private one-use
+ * word. The object must fit in the frame and have a known extent. */
+static const cpp_node *pushed_copy(const cpp_node *before, const cpp_node *s, uint64_t size, int64_t *n)
+{
+    const cpp_node *call = called(s->a), *set = before->kind == CPP_EXPRESSION ? before->a : NULL;
+    if (!size || !call || call->count != 1 || !set || set->kind != CPP_ASSIGN || strcmp(set->op, "=") || set->a->kind != CPP_NAME) return NULL;
+    const cpp_name *word = set->a->name;
+    const cpp_node *argument = call->items[0];
+    if (argument->kind != CPP_NAME || argument->name != word || word->kind != CPP_LOCAL || !word->type || word->type->size != 4 ||
+        word->type->kind != CPP_INTEGER || word->type->is_volatile || word->addressed || word->writes != 1 || word->reads != 1) return NULL;
+    const cpp_node *address = set->b;
+    while (address->kind == CPP_CAST) {
+        if (!address->type || address->type->size != 4 || (address->type->kind != CPP_INTEGER && address->type->kind != CPP_POINTER)) return NULL;
+        address = address->a;
+    }
+    const cpp_node *p = copy_address(address, n);
+    if (!p || p->name->kind != CPP_LOCAL || !p->name->type->to || !p->name->type->to->size ||
+        size > p->name->type->size || (uint64_t)*n > (p->name->type->size - size) / p->name->type->to->size) return NULL;
+    return p;
 }
 /* "__eh_copy_3(aiStack_38 + 8);" goes; its argument is where the object is. */
 static bool take_copy(eh *e, caught *c, cpp_node *b)
@@ -669,6 +687,10 @@ static bool take_copy(eh *e, caught *c, cpp_node *b)
         const cpp_node *p;
         int64_t n;
         if (!copy_place(b->items[i], &p, &n)) continue;
+        if (!p && i && e->l->p->x86_32 && !c->h->by_reference && c->h->scalar == 'c') {
+            p = pushed_copy(b->items[i - 1], b->items[i], c->h->object_size, &n);
+            if (p && (b->items[i - 1] = node(e, CPP_EMPTY)) == NULL) return false;
+        }
         if (!p) return give_up(e, "where the caught object is copied to is not known");
         c->at = p->name;
         c->offset = n * (int64_t)p->name->type->to->size;
@@ -1449,6 +1471,9 @@ static bool transform(eh *e, cpp_node *b, size_t k, size_t which)
             }
             if (e->l->failed) return false;
             c->name = what.used ? what.e : NULL;
+            /* Both reference and value catches use an address in the tree.
+             * Only a value catch owns a copy that C++ will destroy. */
+            if (c->name && what.h->scalar == 'c' && !what.h->by_reference) c->of = c->name->of;
             if (what.h->type && !what.h->type_known) return give_up(e, "the file does not say the name of a type that is caught");
             if ((!what.e || what.h->scalar == 'p') && !declare_type(e, what.h)) return false;
         } else if (leaves_only(h)) continue; /* What C++ does by itself. */
@@ -1526,17 +1551,32 @@ static bool drop_jumps(eh *e, cpp_node *b, const char *next)
 
 /* The end of a block, from a label on, that others go to as well: it goes to
  * the end of the function, out of the handlers. */
-static bool shared_ends(eh *e, cpp_node *b, cpp_node *root, list *ends)
+static bool shared_ends(eh *e, cpp_node *b, cpp_node *root, list *ends, cpp_node *finish)
 {
     for (size_t i = 0; i < b->count; ++i) {
-        cpp_node *in[INNER];
+        cpp_node *in[INNER], *after = NULL;
+        /* GCC shares the assignment of the result at the very end of
+         * nested branches. It falls straight through to the same return
+         * in the enclosing block. Take that return along with the label. */
+        if (b->items[i]->kind == CPP_IF && e->flat->eh->itanium) {
+            if (i + 1 == b->count) after = finish;
+            else if (b == root && b->items[i + 1]->kind == CPP_RETURN &&
+                     b->items[i + 1]->a && b->items[i + 1]->a->kind == CPP_NAME) after = b->items[i + 1];
+        }
         for (size_t n = inner(b->items[i], in, INNER); n--;)
-            if (!shared_ends(e, in[n], root, ends)) return false;
+            if (!shared_ends(e, in[n], root, ends, after)) return false;
     }
     if (b == root) return true;
     for (size_t i = 0; i < b->count; ++i) {
         const cpp_node *s = b->items[i];
-        if (s->kind != CPP_LABEL || uses_of(root->items, root->count, s->text) <= uses_of(b->items, b->count, s->text) || falls(b->items + i, b->count - i)) continue;
+        if (s->kind != CPP_LABEL || uses_of(root->items, root->count, s->text) <= uses_of(b->items, b->count, s->text)) continue;
+        const bool falls_out = falls(b->items + i, b->count - i);
+        if (falls_out) {
+            if (!finish || i + 1 == b->count) continue;
+            bool assignments = true;
+            for (size_t j = i + 1; j < b->count; ++j) assignments = assignments && pure_set(b->items[j]);
+            if (!assignments) continue;
+        }
         bool own = false;
         cpp_node whole = {.kind = CPP_BLOCK, .items = b->items + i, .count = b->count - i};
         own = asks_runtime(&whole);
@@ -1547,6 +1587,10 @@ static bool shared_ends(eh *e, cpp_node *b, cpp_node *root, list *ends)
         cpp_node *g = go(e, s->text);
         list kept = {0};
         if (!g || !add_all(e, ends, b->items + i, b->count - i) || !add_all(e, &kept, b->items, i) || !add(e, &kept, g)) return false;
+        if (falls_out) {
+            if (!add(e, ends, copy(e, &(copier){0}, finish))) return false;
+            e->shared_return = true;
+        }
         b->items = kept.items;
         b->count = kept.count;
         break;
@@ -1556,13 +1600,101 @@ static bool shared_ends(eh *e, cpp_node *b, cpp_node *root, list *ends)
 static bool move_ends(eh *e, cpp_node *root)
 {
     list ends = {0}, all = {0};
-    if (!shared_ends(e, root, root, &ends)) return false;
+    if (!shared_ends(e, root, root, &ends, NULL)) return false;
     if (!ends.count) return true;
     if (!add_all(e, &all, root->items, root->count)) return false;
     if (falls(all.items, all.count) && !add(e, &all, node(e, CPP_RETURN))) return false;
     if (!add_all(e, &all, ends.items, ends.count)) return false;
     root->items = all.items;
     root->count = all.count;
+    return true;
+}
+/* One try can have a different entrance to each catch for each call:
+ * GCC folds values known at that call into the assignments leading to
+ * a common exit. Combine only consecutive calls whose catches all go
+ * straight to those same exits. No handler falls into the next call. */
+static bool common_catches(const cpp_node *first, const cpp_node *next)
+{
+    if (next->kind != CPP_TRY || !next->count || next->count != first->count ||
+        next->a->count != 1 || next->a->items[0]->kind != CPP_EXPRESSION) return false;
+    for (size_t j = 0; j < next->count; ++j) {
+        const cpp_node *a = first->items[j], *b = next->items[j];
+        if (b->value == KIND_CLEANS || (b->text && b->value != KIND_PLAIN) || (a->text == NULL) != (b->text == NULL) ||
+            (b->text && strcmp(a->text, b->text)) || (a->name == NULL) != (b->name == NULL)) return false;
+        const cpp_node *body = b->b;
+        if (!a->b->count || !body->count || body->items[body->count - 1]->kind != CPP_GOTO ||
+            a->b->items[a->b->count - 1]->kind != CPP_GOTO ||
+            strcmp(a->b->items[a->b->count - 1]->text, body->items[body->count - 1]->text)) return false;
+        for (size_t i = 0; i + 1 < body->count; ++i)
+            if (!pure_set(body->items[i])) return false;
+    }
+    return true;
+}
+static void same_parameter(cpp_node *x, const cpp_name *from, cpp_name *to)
+{
+    if (!x || !from || from == to) return;
+    if (x->kind == CPP_NAME && x->name == from) x->name = to, x->text = to->text;
+    same_parameter(x->a, from, to);
+    same_parameter(x->b, from, to);
+    same_parameter(x->c, from, to);
+    same_parameter(x->d, from, to);
+    for (size_t i = 0; i < x->count; ++i) same_parameter(x->items[i], from, to);
+}
+static bool combine_calls(eh *e, cpp_node *root)
+{
+    list out = {0};
+    for (size_t i = 0; i < root->count;) {
+        cpp_node *first = root->items[i];
+        size_t n = 0;
+        /* Limit the nesting of the dispatch in each catch. */
+        while (i + n < root->count && n < 32 && common_catches(first, root->items[i + n])) ++n;
+        if (n < 2) {
+            if (!add(e, &out, first)) return false;
+            ++i;
+            continue;
+        }
+        const cpp_type *type = cpp_scalar(e->f, "uint32_t");
+        cpp_name *index = variable(e, "call_index", type);
+        cpp_node *decl = node(e, CPP_DECLARE);
+        if (!type || !index || !decl) return false;
+        decl->name = index;
+        decl->type = type;
+        list body = {0};
+        for (size_t k = 0; k < n; ++k) {
+            cpp_node *s = node(e, CPP_EXPRESSION), *set = cpp_node_new(e->f, CPP_ASSIGN, type);
+            if (!s || !set || !(set->a = cpp_name_node(e->f, index)) || !(set->b = cpp_number(e->f, k))) return false;
+            strcpy(set->op, "=");
+            s->a = set;
+            if (!add(e, &body, s) || !add(e, &body, root->items[i + k]->a->items[0])) return false;
+        }
+        if (!(first->a = block_of(e, &body))) return false;
+        for (size_t j = 0; j < first->count; ++j) {
+            cpp_node *c = first->items[j], *next = NULL;
+            cpp_node *exit = c->b->items[c->b->count - 1];
+            for (size_t k = n; k--;) {
+                cpp_node *other = root->items[i + k]->items[j];
+                cpp_node *arm = other->b;
+                --arm->count; /* Common jump. */
+                same_parameter(arm, other->name, c->name);
+                if (!next) next = arm;
+                else {
+                    cpp_node *branch = node(e, CPP_IF), *test = cpp_node_new(e->f, CPP_BINARY, type);
+                    if (!branch || !test || !(test->a = cpp_name_node(e->f, index)) || !(test->b = cpp_number(e->f, k))) return false;
+                    strcpy(test->op, "==");
+                    branch->a = test;
+                    branch->b = arm;
+                    branch->c = next;
+                    list part = {0};
+                    if (!add(e, &part, branch) || (!k && !add(e, &part, exit)) || !(next = block_of(e, &part))) return false;
+                }
+            }
+            c->b = next;
+        }
+        if (!add(e, &out, decl) || !add(e, &out, first)) return false;
+        i += n;
+    }
+    root->items = out.items;
+    root->count = out.count;
     return true;
 }
 /* goto end; ... end: return x; */
@@ -1770,6 +1902,47 @@ static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
         }
     return true;
 }
+static const cpp_node *word_casts(const cpp_node *x)
+{
+    while (x->kind == CPP_CAST && x->type && x->type->size == 4 &&
+           (x->type->kind == CPP_POINTER || x->type->kind == CPP_INTEGER)) x = x->a;
+    return x;
+}
+/* A push on x86 is often written as an assignment to a word on
+ * the stack. Only follow a local through the straight-line preparation
+ * of this call. In particular do not look past a store through a pointer. */
+static const cpp_node *throw_argument(const eh *e, const cpp_node *b, size_t at, const cpp_node *arg)
+{
+    if (!e->l->p->x86_32) return bare(arg);
+    arg = word_casts(arg);
+    if (arg->kind != CPP_NAME || arg->name->kind != CPP_LOCAL ||
+        !arg->type || arg->type->kind != CPP_INTEGER || arg->type->size != 4 || arg->type->is_volatile) return arg;
+    while (at) {
+        const cpp_node *const s = b->items[--at], *value;
+        const cpp_name *const to = set_by(s, &value);
+        if (!to || cpp_has_effect(value)) break;
+        if (to == arg->name) return word_casts(value);
+    }
+    return arg;
+}
+static cpp_node *throw_copy(eh *e, const xxdecompiler_cpp_thrown *t, cpp_node *arg, const cpp_node *address)
+{
+    if (e->l->p->x86_32 && address->kind == CPP_UNARY && !strcmp(address->op, "&") &&
+        address->a->kind == CPP_NAME && address->a->type && address->a->type->kind == CPP_INTEGER &&
+        address->a->type->size == t->size && (t->scalar == 'i' || t->scalar == 'u' || t->scalar == 'p')) {
+        /* Use the type from ThrowInfo even if the storage is unsigned. */
+        return thrown_value(e, t, address->a);
+    }
+    /* The runtime copies what stands there. */
+    cpp_node *const star = cpp_node_new(e->f, CPP_UNARY, NULL), *const cast = thrown_value(e, &(xxdecompiler_cpp_thrown){cpp_text(e->l->arena, "%s *", t->type), 'p', e->l->pointer, NULL}, arg);
+    if (!star || !cast) return NULL;
+    star->type = cpp_new(e->l->arena, sizeof(cpp_type));
+    if (!star->type) return NULL;
+    *(cpp_type *)star->type = (cpp_type){.kind = CPP_NAMED, .size = t->size, .name = t->type};
+    strcpy(star->op, "*");
+    star->a = cast;
+    return star;
+}
 static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
 {
     for (size_t i = 0; i < b->count; ++i) {
@@ -1779,25 +1952,20 @@ static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
         xxdecompiler_cpp_thrown t = {0};
         if (x && e->l->p->itanium) {
             if (is_callee(x, "__eh_throw") && x->count == 3 && !throws_value(e, b, i, root)) return false;
-        } else if (x && x->a->kind == CPP_NAME && x->a->name->address && x->count == 2 && e->l->p->thrown && cpp_number_of(bare(x->items[1]), &info) && e->l->p->thrown(e->l->p->context, x->a->name->address, (uint64_t)info, false, &t)) {
+        } else if (x && x->a->kind == CPP_NAME && x->a->name->address && x->count == 2 && e->l->p->thrown &&
+                   cpp_number_of(throw_argument(e, b, i, x->items[1]), &info) &&
+                   e->l->p->thrown(e->l->p->context, x->a->name->address, e->l->pointer == 4 ? (uint32_t)info : (uint64_t)info, false, &t)) {
+            const cpp_node *const address = throw_argument(e, b, i, x->items[0]);
             int64_t none;
             if (!info) {
-                if (!cpp_number_of(bare(x->items[0]), &none) || none) continue;
+                if (!cpp_number_of(address, &none) || none) continue;
                 if ((b->items[i] = node(e, CPP_THROW)) == NULL) return false;
             } else if (t.scalar == 'c' || t.scalar == 'e') {
                 cpp_say(e->l, "0x%llx: %s is thrown.", (unsigned long long)info, t.type);
                 continue;
             } else {
                 if (!declare_thrown_pointer(e, &t)) return false;
-                /* The runtime copies what stands there. */
-                cpp_node *const star = cpp_node_new(e->f, CPP_UNARY, NULL), *const cast = thrown_value(e, &(xxdecompiler_cpp_thrown){cpp_text(e->l->arena, "%s *", t.type), 'p', e->l->pointer, NULL}, x->items[0]);
-                if (!star || !cast || (s = node(e, CPP_THROW)) == NULL) return false;
-                star->type = cpp_new(e->l->arena, sizeof(cpp_type));
-                if (!star->type) return false;
-                *(cpp_type *)star->type = (cpp_type){.kind = CPP_NAMED, .size = t.size, .name = t.type};
-                strcpy(star->op, "*");
-                star->a = cast;
-                s->a = star;
+                if ((s = node(e, CPP_THROW)) == NULL || !(s->a = throw_copy(e, &t, x->items[0], address))) return false;
                 b->items[i] = s;
             }
             if (i + 1 < b->count && !goes_on(b->items[i + 1]) && b->items[i + 1]->kind == CPP_EXPRESSION && (b->items[i + 1] = node(e, CPP_EMPTY)) == NULL) return false; /* __assume(0) */
@@ -1933,7 +2101,7 @@ static bool gather(eh *e, cpp_node *b, cpp_node *root)
  * on every way out of there. Anything that does not fit leaves the text as it
  * is, which says the same with the calls written out. */
 typedef struct object_room {
-    cpp_name *room; /* An array of the frame, */
+    cpp_name *room; /* An array or one integer local in the frame, */
     int64_t offset; /* bytes in it, */
     int64_t need;   /* and how far behind that the text reads or writes. */
     const cpp_name *destructor;
@@ -1944,13 +2112,20 @@ typedef struct object_room {
     int64_t starts[16]; /* Every place in the array that is destroyed: an object ends where the next one starts. */
     size_t start_count;
 } object_room;
-/* The array and the offset an address in it is: room, room + 3, &room[3], (T *)(room + 3). */
+/* A single field can occupy a whole stack local. In that case only
+ * &room is its address. Passing room itself reads the field. */
 static bool place_in(const cpp_node *x, cpp_name **room, int64_t *offset)
 {
     int64_t n = 0;
     x = bare(x);
     if (x->kind == CPP_UNARY && !strcmp(x->op, "&")) {
         x = x->a;
+        if (x->kind == CPP_NAME && x->name->kind == CPP_LOCAL && x->name->type && x->name->type->kind == CPP_INTEGER &&
+            x->name->type->size && !x->name->type->is_volatile && !x->name->type->is_const && !x->name->type->reference) {
+            *room = x->name;
+            *offset = 0;
+            return true;
+        }
         if (x->kind == CPP_INDEX) {
             if (!cpp_number_of(x->b, &n)) return false;
             x = x->a;
@@ -1987,14 +2162,15 @@ static bool is_own(const object_room *o, int64_t offset)
         if (o->starts[i] <= offset && o->starts[i] > start) start = o->starts[i];
     return start < 0 || start == o->offset;
 }
-/* Uses of the array that are, or may be, the object's. */
+/* Uses of the storage that are, or may be, the object's. */
 static size_t own_uses(const object_room *o, const cpp_node *x, bool given)
 {
     cpp_name *room;
     int64_t offset = 0;
     if (!x) return 0;
     if (given && place_in(x, &room, &offset) && room == o->room) return is_own(o, offset);
-    if (x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == o->room && cpp_number_of(x->b, &offset)) return is_own(o, offset * (int64_t)o->room->type->to->size);
+    if (x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == o->room && o->room->type->kind == CPP_ARRAY && cpp_number_of(x->b, &offset))
+        return is_own(o, offset * (int64_t)o->room->type->to->size);
     size_t found = (x->kind == CPP_NAME && x->name == o->room) + own_uses(o, x->a, false) + own_uses(o, x->b, false) + own_uses(o, x->c, false) + own_uses(o, x->d, false);
     for (size_t i = 0; i < x->count; ++i) found += own_uses(o, x->items[i], x->kind == CPP_CALL);
     return found;
@@ -2010,7 +2186,12 @@ static bool uses_fit(object_room *o, const cpp_node *x, bool given)
         if (offset > o->need + o->offset) o->need = offset - o->offset;
         return room == o->room && offset >= o->offset;
     }
+    if (x->kind == CPP_NAME && x->name == o->room && o->room->type->kind == CPP_INTEGER) {
+        o->need = o->room->type->size;
+        return true;
+    }
     if (x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == o->room) {
+        if (o->room->type->kind != CPP_ARRAY) return false;
         int64_t n = 0;
         const int64_t size = o->room->type->to->size;
         if (!cpp_number_of(x->b, &n) || n * size < o->offset || (uint64_t)n >= o->room->type->count) return false;
@@ -2133,9 +2314,11 @@ static cpp_node *put_object_in(eh *e, const object_room *o, cpp_node *x, bool gi
     cpp_name *room;
     int64_t offset = 0;
     if (!x || e->l->failed || !own_uses(o, x, given)) return x;
-    const cpp_type *const item = o->room->type->to;
-    const bool address = given && place_in(x, &room, &offset), field = !address && x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == o->room;
-    if (field) {
+    const bool scalar = o->room->type->kind == CPP_INTEGER;
+    const cpp_type *const item = scalar ? o->room->type : o->room->type->to;
+    const bool address = given && place_in(x, &room, &offset);
+    const bool field = scalar ? x->kind == CPP_NAME && x->name == o->room : !address && x->kind == CPP_INDEX && x->a->kind == CPP_NAME && x->a->name == o->room;
+    if (field && !scalar) {
         (void)cpp_number_of(x->b, &offset);
         offset *= item->size;
     }
@@ -2256,7 +2439,8 @@ static int make_object(eh *e, object_room *o)
     for (size_t i = 0; i < o->count; ++i)
         if (!uses_fit(o, o->items[i], false)) return 0;
     /* Its class. */
-    int64_t size = (int64_t)(o->room->type->count * o->room->type->to->size) - o->offset;
+    const cpp_type *const storage = o->room->type;
+    int64_t size = (int64_t)(storage->kind == CPP_INTEGER ? storage->size : storage->count * storage->to->size) - o->offset;
     for (size_t i = 0; i < o->start_count; ++i)
         if (o->starts[i] > o->offset && o->starts[i] - o->offset < size) size = o->starts[i] - o->offset;
     xxdecompiler_cpp_known made, gone;
@@ -2409,6 +2593,7 @@ bool cpp_put_tries(cpp_lifter *l)
     }
     while (drop_jumps(&e, l->f->body, NULL) && tidy(&e, l->f->body)) {
     }
+    if (e.shared_return && !combine_calls(&e, l->f->body)) return cpp_give_up(l, "no memory");
     for (unsigned i = 0; i < 100 && inline_ends(&e, l->f->body) && tidy(&e, l->f->body); ++i) {
     }
     if (l->failed) return false;

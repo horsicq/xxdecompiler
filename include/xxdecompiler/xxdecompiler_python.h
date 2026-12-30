@@ -74,6 +74,9 @@ void xxdecompiler_python_archive_close(xxdecompiler_python_archive *);
 size_t xxdecompiler_python_archive_count(const xxdecompiler_python_archive *);
 xxdecompiler_status xxdecompiler_python_archive_member(const xxdecompiler_python_archive *, size_t,
     xxdecompiler_python_member *);
+/* Open one Python program for code-object enumeration. The caller owns
+ * the independent program and releases it with xxdecompiler_close. */
+xxdecompiler_program *xxdecompiler_python_archive_open_member(const xxdecompiler_python_archive *, size_t, xxdecompiler_status *);
 /* Probe a member's exact Python magic for inventory display. ZIP members
  * are decoded on demand. Zero means unavailable or invalid. */
 uint32_t xxdecompiler_python_archive_member_magic(const xxdecompiler_python_archive *, size_t);

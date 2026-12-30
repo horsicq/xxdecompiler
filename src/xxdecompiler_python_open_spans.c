@@ -485,6 +485,12 @@ uint32_t py_open_span(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
     span_code *o = k;
     uint32_t hi = span_end(c, k, s->open_spans->subtree, pc, end);
     if (hi == pc) return 0;
+    /* The open view strips exception regions. If a jump at its end
+     * skips a protected arm, recovering this prefix independently would
+     * make the following try unconditional. Keep the whole branch. */
+    if (hi < end && (c->norm.ops[hi - 1].flags & (PY_JUMP | PY_COND)) == PY_JUMP
+        && c->norm.ops[hi - 1].target > hi && c->norm.ops[hi - 1].target <= end)
+        return 0;
     if (k->zone[pc]) return 0;
     if (k->limit[pc] != hi) k->decision[pc] = SPAN_UNKNOWN;
     if (k->decision[pc] == SPAN_DECLINED) return 0;

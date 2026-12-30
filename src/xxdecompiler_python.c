@@ -267,6 +267,7 @@ static bool py_effect(py_backend *backend, py_instruction *instruction)
             instruction->delta = 1 - instruction->need;
             return true;
         case PY_ID(CALL_FUNCTION):
+            if (backend->mode < XXBYTE_PYTHON_MODE(3, 6) && instruction->arg > 255) return false;
             if (instruction->arg < 0 || instruction->arg >= PY_STACK_LIMIT || backend->mode > XXBYTE_PYTHON_MODE(3, 10)) return false;
             instruction->need = (int)instruction->arg + 1;
             instruction->delta = 1 - instruction->need;
@@ -617,8 +618,8 @@ xxdecompiler_status xdc_decompile_python(const xxdecompiler_method *method, cons
     backend.result = result;
     backend.options = xdc_options(options);
     backend.mode = method->mode ? method->mode : XXBYTE_PYTHON_MODE_DEFAULT;
-    if (backend.mode < XXBYTE_PYTHON_MODE(3, 6) || backend.mode > XXBYTE_PYTHON_MODE(3, 14))
-        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "Python source backend requires CPython3.6–3.14 wordcode");
+    if (backend.mode < XXBYTE_PYTHON_MODE(3, 0) || backend.mode > XXBYTE_PYTHON_MODE(3, 14))
+        return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "Python source backend requires CPython 3.0–3.14 bytecode");
     if ((method->flags & (XXDECOMPILER_METHOD_UNSUPPORTED | XXDECOMPILER_METHOD_EXCEPTION_HANDLERS)) || !method->code || !method->code_size)
         return xdc_fail(result, XXDECOMPILER_UNSUPPORTED, 0, "Python function metadata contains unsupported closures, arguments or exception handling");
     if (method->code_size > UINT32_MAX || method->local_count < method->parameter_count || method->local_count > 65535)
@@ -626,7 +627,7 @@ xxdecompiler_status xdc_decompile_python(const xxdecompiler_method *method, cons
     backend.stack_limit = method->max_stack ? method->max_stack : 256;
     if (backend.stack_limit > PY_STACK_LIMIT) return xdc_fail(result, XXDECOMPILER_LIMIT_REACHED, 0, "Python stacksize exceeds1024 supported slots");
     backend.mask_words = (backend.stack_limit + 63) / 64;
-    capacity = method->code_size / 2 + 1;
+    capacity = method->code_size / (backend.mode < XXBYTE_PYTHON_MODE(3, 6) ? 1u : 2u) + 1;
     if (capacity > backend.options.max_instructions) capacity = backend.options.max_instructions;
     if (!capacity || capacity > SIZE_MAX / sizeof(*backend.instructions) || method->code_size > 16u * 1024u * 1024u ||
         (uint64_t)capacity * (sizeof(*backend.instructions) + sizeof(*backend.queue) + sizeof(*backend.depths) + backend.mask_words * sizeof(*backend.masks)) +

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_graph.h"
 #include "xxdecompiler_pseudoc_stack.h"
+#include "xxdecompiler_variadic_body.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,14 +75,15 @@ bool xdc_ir_is_fp_operation(xdc_ir_op op)
 {
     return op == XDC_IR_FP_I_TO_F || op == XDC_IR_FP_U_TO_F || op == XDC_IR_FP_MUL || op == XDC_IR_FP_ADD || op == XDC_IR_FP_SUB || op == XDC_IR_FP_DIV ||
            op == XDC_IR_FP_F_TO_I || op == XDC_IR_FP_F_TO_F || op == XDC_IR_FP_COMPARE || op == XDC_IR_FP_FUSED ||
-           op == XDC_IR_FP_SQRT || op == XDC_IR_FP_FLOOR;
+           op == XDC_IR_FP_SQRT || op == XDC_IR_FP_FLOOR || op == XDC_IR_FP_SIN || op == XDC_IR_FP_COS ||
+           op == XDC_IR_FP_TAN || op == XDC_IR_FP_ATAN2;
 }
 xdc_ir_id xdc_ir_make(xdc_ir_graph *g, xdc_ir_op op, xdc_ir_type type, const xdc_ir_id *inputs, size_t count, uint64_t immediate, xdc_ir_origin origin)
 {
     if (!g || g->error) return XDC_IR_NONE;
     bool global = ir_global(op) && !(op == XDC_IR_UNDEFINED && count);
     bool entry_expression = !global && g->current_block == XDC_IR_NONE && op != XDC_IR_PHI && (op < XDC_IR_STACK_ADDRESS || op == XDC_IR_BITCAST);
-    if (g->finalized || (unsigned)op > XDC_IR_FP_FUSED || !ir_valid_type(type) || (count && !inputs) || count > g->node_limit ||
+    if (g->finalized || (unsigned)op > XDC_IR_UREM128 || !ir_valid_type(type) || (count && !inputs) || count > g->node_limit ||
         (!global && !entry_expression && g->current_block >= g->block_count)) {
         ir_error(g, "invalid SSA node");
         return XDC_IR_NONE;
@@ -387,7 +389,8 @@ static bool ir_control_blocks(xdc_ir_graph *g)
         uint32_t parent = b->synthetic_parent;
         if (parent == XDC_IR_NONE) continue;
         if (parent >= g->block_count || parent == i || g->blocks[parent].synthetic_parent != XDC_IR_NONE || b->address != g->blocks[parent].address ||
-            (b->reachable && !xdc_ir_dominates(g, parent, (uint32_t)i)) || (b->terminator != XDC_IR_JUMP && b->terminator != XDC_IR_BRANCH))
+            (b->reachable && !xdc_ir_dominates(g, parent, (uint32_t)i)) || (b->terminator != XDC_IR_JUMP && b->terminator != XDC_IR_BRANCH &&
+            !(b->terminator == XDC_IR_RETURN && !b->instruction_step && g->blocks[parent].terminator == XDC_IR_BRANCH)))
             return ir_error(g, "invalid synthetic control origin");
         for (size_t v = 0; !b->instruction_step && v < g->variable_count; v++)
             if (b->entry[v] != b->output[v]) return ir_error(g, "synthetic control changes physical storage");
@@ -496,6 +499,11 @@ bool xdc_ir_finalize(xdc_ir_graph *g)
     for (size_t i = 0; i < g->block_count; i++) {
         xdc_ir_block *b = g->blocks + i;
         if (b->reachable && i) {
+            /* The sole predecessor is also the immediate dominator. */
+            if (b->predecessor_count == 1) {
+                b->immediate_dominator = b->predecessors[0];
+                continue;
+            }
             const uint64_t *dom = g->dominators + i * words;
             size_t nearest = SIZE_MAX;
             for (size_t w = 0; w < words; w++)
@@ -582,6 +590,7 @@ static xdc_pc_bitvector ir_eval(const xdc_ir_node *n, const xdc_pc_bitvector *a)
         case XDC_IR_UNDEFINED: break;
         case XDC_IR_PARAMETER:
         case XDC_IR_STACK_ADDRESS:
+        case XDC_IR_RETURN_ADDRESS:
         case XDC_IR_SEGMENT_BASE: defined = mask; break;
         case XDC_IR_POPCOUNT:
             if (ir_full(x)) defined = mask;
@@ -646,6 +655,8 @@ static xdc_pc_bitvector ir_eval(const xdc_ir_node *n, const xdc_pc_bitvector *a)
             break;
         case XDC_IR_SDIV: return n->immediate ? xdc_pc_bits_checked_div(x, y, true) : xdc_pc_bits_sdiv(x, y);
         case XDC_IR_UDIV: return xdc_pc_bits_checked_div(x, y, false);
+        case XDC_IR_UMULH:
+        case XDC_IR_UREM128: return xdc_pc_bits_wide_unsigned(a, (unsigned)n->input_count);
         case XDC_IR_BYTE_JOIN: return xdc_pc_bits_byte_join(width, a, (unsigned)n->input_count, n->immediate);
         case XDC_IR_SHL:
         case XDC_IR_LSHR:
@@ -744,6 +755,9 @@ static xdc_pc_bitvector ir_eval(const xdc_ir_node *n, const xdc_pc_bitvector *a)
         case XDC_IR_FP_U_TO_F:
         case XDC_IR_FP_F_TO_F:
         case XDC_IR_FP_SQRT:
+        case XDC_IR_FP_SIN:
+        case XDC_IR_FP_COS:
+        case XDC_IR_FP_TAN:
         case XDC_IR_FP_FLOOR:
         case XDC_IR_FP_F_TO_I:
             if (ir_full(y)) defined = mask;
@@ -751,6 +765,7 @@ static xdc_pc_bitvector ir_eval(const xdc_ir_node *n, const xdc_pc_bitvector *a)
         case XDC_IR_FP_MUL:
         case XDC_IR_FP_ADD:
         case XDC_IR_FP_SUB:
+        case XDC_IR_FP_ATAN2:
             if (ir_full(y) && ir_full(a[2])) defined = mask;
             break;
         case XDC_IR_FP_DIV: return xdc_pc_bits_x86_fp_div(y, a[2]);
@@ -790,7 +805,10 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_PARAMETER:
         case XDC_IR_CONSTANT:
         case XDC_IR_STACK_ADDRESS: return count == 0 && w > 0;
-        case XDC_IR_SEGMENT_BASE: return count == 0 && ((w == 64 && n->immediate < 2) || ((w == 64 || w == 32) && n->immediate < 6));
+        case XDC_IR_RETURN_ADDRESS: return !count && (w == 32 || w == 64) && n->type.kind == XDC_IR_INTEGER;
+        case XDC_IR_SEGMENT_BASE:
+            /* In real mode only the variadic argument area has a 16-bit base. */
+            return count == 0 && (((w == 64 || w == 32) && n->immediate < 6) || (w == 16 && n->immediate == XDC_VARIADIC_AREA));
         case XDC_IR_MEMORY_ENTRY:
         case XDC_IR_FP_STATE_ENTRY: return count == 0 && n->type.kind == XDC_IR_MEMORY;
         case XDC_IR_PHI:
@@ -839,6 +857,15 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
                    n->type.kind == XDC_IR_INTEGER && g->nodes[n->inputs[0]].type.kind == XDC_IR_INTEGER;
         case XDC_IR_EXTRACT: return count == 1 && w > 0 && n->immediate < x && w <= x - n->immediate;
         case XDC_IR_INSERT: return count == 2 && w == x && y > 0 && n->immediate < w && y <= w - n->immediate;
+        case XDC_IR_UMULH:
+        case XDC_IR_UREM128:
+            if (w != 64 || n->type.kind != XDC_IR_INTEGER || n->effects ||
+                (n->op == XDC_IR_UMULH ? count != 2 || n->immediate : count != 4 || n->immediate > 1)) return false;
+            for (size_t i = 0; i < count; i++) {
+                xdc_ir_type t = g->nodes[n->inputs[i]].type;
+                if (t.bits != 64 || t.kind != XDC_IR_INTEGER) return false;
+            }
+            return true;
         case XDC_IR_BYTE_JOIN:
             if (n->type.kind != XDC_IR_INTEGER || (w != 8 && w != 16 && w != 32 && w != 64) || count != w / 8 || (n->immediate >> (count * 3)) || n->effects)
                 return false;
@@ -861,17 +888,25 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_FP_F_TO_F:
             return count == 2 && n->type.kind == XDC_IR_FLOAT && (w == 32 || w == 64 || w == 80) && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY &&
                    g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80) && y != w;
+        case XDC_IR_FP_ATAN2:
+            return count == 3 && n->type.kind == XDC_IR_FLOAT && !n->immediate && w == 80 &&
+                   g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && y == w &&
+                   g->nodes[n->inputs[2]].type.kind == XDC_IR_FLOAT && g->nodes[n->inputs[2]].type.bits == w;
+        case XDC_IR_FP_SIN:
+        case XDC_IR_FP_COS:
+        case XDC_IR_FP_TAN:
         case XDC_IR_FP_SQRT:
         case XDC_IR_FP_FLOOR:
-            return count == 2 && n->type.kind == XDC_IR_FLOAT && !n->immediate && (w == 32 || w == 64) &&
+            return count == 2 && n->type.kind == XDC_IR_FLOAT && !n->immediate &&
+                   (w == 80 ? n->op != XDC_IR_FP_FLOOR : ((w == 32 || w == 64) && (n->op == XDC_IR_FP_SQRT || n->op == XDC_IR_FP_FLOOR))) &&
                    g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && y == w;
         case XDC_IR_FP_F_TO_I:
             return count == 2 && n->type.kind == XDC_IR_INTEGER && (w == 32 || w == 64) &&
-                   (n->type.is_signed ? n->immediate == 1 : n->immediate == 2 && y != 80) &&
+                   (n->type.is_signed ? n->immediate == 1 : (n->immediate == 2 || (w == 64 && n->immediate == 1)) && y != 80) &&
                    g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80);
         case XDC_IR_FP_COMPARE:
             return count == 3 && n->type.kind == XDC_IR_INTEGER && w == 8 && !n->type.is_signed && n->immediate <= 1 &&
-                   g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64) &&
+                   g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY && g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80) &&
                    g->nodes[n->inputs[2]].type.kind == XDC_IR_FLOAT && g->nodes[n->inputs[2]].type.bits == y;
         case XDC_IR_FP_MUL:
         case XDC_IR_FP_ADD:

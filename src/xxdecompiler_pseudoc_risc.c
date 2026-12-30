@@ -2,6 +2,13 @@
  * SPDX-License-Identifier: MIT */
 #include "xxdecompiler_pseudoc_risc.h"
 #include "xxdecompiler_internal.h"
+#include <cdisasm/cdisasm_config.h>
+#if CDISASM_CONFIG_USE_ARCH_MIPS && CDISASM_CONFIG_USE_DISASM_FORMAT
+#include <cdisasm/cdisasm_mips.h>
+#endif
+#if CDISASM_CONFIG_USE_ARCH_PPC && CDISASM_CONFIG_USE_DISASM_FORMAT
+#include <cdisasm/cdisasm_ppc.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -142,6 +149,14 @@ static bool risc_effect(const void *context, uint64_t address, xdc_risc_effect *
     const xdc_risc_image *image = (const xdc_risc_image *)context;
     const xdc_risc_target *t = risc_target(image);
     xdc_risc_instruction d;
+    xdc_risc_image nested;
+    /* A leaf uses %o0..%o5 even when its caller opened a window. */
+    if (t->window && e->entry && e->entry != image->body) {
+        nested = *image;
+        nested.body = e->entry;
+        nested.body_size = 0;
+        image = &nested;
+    }
     if (!risc_decode(image, address, &d)) return false;
     e->size = d.size;
     e->target = d.target;
@@ -163,9 +178,23 @@ static bool risc_effect(const void *context, uint64_t address, xdc_risc_effect *
         return true;
     }
     e->kind = (xdc_risc_kind)kinds[d.end];
+    if (t->window && d.end == XDC_END_JUMP) {
+        uint32_t w;
+        /* CALL with RESTORE in its delay slot has already placed the
+         * arguments in the incoming slots. The target has its own window. */
+        if (xdc_risc_word(image, address, 4, &w) && w >> 30 == 1) {
+            e->kind = XDC_RISC_CALL;
+            e->tail = true;
+        }
+    }
     if (d.end == XDC_END_CALL_REG || d.end == XDC_END_JUMP_REG || d.end == XDC_END_BRANCH) {
         risc_reads(e, d.rs, image->bits, false);
-        if (d.end == XDC_END_BRANCH) risc_reads(e, d.rt, image->bits, false);
+        if (d.end == XDC_END_BRANCH) {
+            risc_reads(e, d.rt, image->bits, false);
+            if (t == &riscv_target && image->bits == 32 &&
+                ((d.rs == t->result_high && d.rt == XDC_ROP_ZERO) || (d.rt == t->result_high && d.rs == XDC_ROP_ZERO)))
+                e->pair_zero = d.ir == XDC_IR_EQ ? 1 : d.ir == XDC_IR_NE ? -1 : 0;
+        }
     }
     for (unsigned i = 0; i < d.count; i++) {
         const xdc_rop *p = d.op + i;
@@ -192,13 +221,31 @@ static bool risc_effect(const void *context, uint64_t address, xdc_risc_effect *
                 e->by = p->constant ? p->imm : 0;
             }
         }
+        if (d.count == 1 && image->big && image->bits == 32 && t->result_high && p->bits == 32 && p->constant) {
+            e->sign = (p->kind == XDC_ROP_ALU || p->kind == XDC_ROP_SHIFT) && p->ir == XDC_IR_ASHR &&
+                      p->imm == 31 && p->rd == t->result && (p->rs == t->result_high || p->rs == t->result);
+            e->sign_low = p->kind == XDC_ROP_ALU && p->ir == XDC_IR_OR && p->imm == 1 &&
+                          p->rd == t->result_high && p->rs == t->result;
+        }
         if (d.count == 1 && !p->constant && p->bits == image->bits) {
             e->adds = p->kind == XDC_ROP_ALU && p->ir == XDC_IR_ADD;
             e->below = p->kind == XDC_ROP_TEST && p->ir == XDC_IR_ULT;
+            /* MIPS may hoist the table page in v1 across the loop. It
+             * then forms the address for LW followed by JR through it. */
+            if (e->adds && image->family == XXDECOMPILER_FAMILY_MIPS && t->result_high &&
+                (p->rs == t->result_high || p->rt == t->result_high)) {
+                xdc_risc_instruction load, jump;
+                e->table_base = t->decode(image, address + d.size, &load) && !load.refused && load.count == 1 &&
+                                load.end == XDC_END_NONE && load.op[0].kind == XDC_ROP_LOAD && load.op[0].rs == p->rd &&
+                                t->decode(image, address + d.size + load.size, &jump) && !jump.refused &&
+                                jump.end == XDC_END_JUMP_REG && jump.rs == load.op[0].rd;
+            }
         }
         /* The whole register always changes. */
         if (p->kind != XDC_ROP_STORE)
-            risc_writes(e, p->rd, risc_general(p->rd) ? image->bits : p->kind == XDC_ROP_LOAD || p->kind == XDC_ROP_TO_INT ? p->bytes * 8u : p->kind == XDC_ROP_SET_TOP ? 64 : p->bits);
+            risc_writes(e, p->rd, p->kind == XDC_ROP_UNKNOWN ? 0 : risc_general(p->rd) ? image->bits : p->kind == XDC_ROP_LOAD || p->kind == XDC_ROP_TO_INT ? p->bytes * 8u : p->kind == XDC_ROP_SET_TOP ? 64 : p->bits);
+        /* V9 single results use %f0 (the high half), arguments use %f1. */
+        if (t->window && p->rd == 48 && p->bits == 32) risc_writes(e, 32, 32);
         if (p->kind == XDC_ROP_WIDE_ADD) risc_writes(e, p->ru, image->bits);
     }
     /* A tail call by a jump out of the body cannot be told from a jump
@@ -360,6 +407,13 @@ static void jump_op(jump_run *r, const xdc_rop *p, unsigned index)
                 jump_write(r, p->rd, jump_known(r, jump_compute(p->ir, p->bits, a.value, b.value)));
                 return;
             }
+            if (!p->constant && (p->ir == XDC_IR_ADD || p->ir == XDC_IR_OR) && (p->rs == XDC_ROP_ZERO || p->rt == XDC_ROP_ZERO)) {
+                /* RISC-V C.MV and SPARC MOV read the hardwired zero. Preserve
+                 * the original pointer, including any table provenance. */
+                const jump_value from = p->rs == XDC_ROP_ZERO ? b : a;
+                jump_write(r, p->rd, p->bits == whole ? from : jump_part(r, from, true));
+                return;
+            }
             if (p->constant && !p->imm && (p->ir == XDC_IR_ADD || p->ir == XDC_IR_OR)) { /* A copy, or SEXT.W */
                 jump_write(r, p->rd, p->bits == whole ? a : jump_part(r, a, true));
                 return;
@@ -498,6 +552,32 @@ static unsigned risc_line(const xdc_risc_image *image, uint64_t branch, uint64_t
     }
     return count;
 }
+/* A loop may start with a forward jump past a case to the guard.
+ * Use that incoming path to propose constants, including a MIPS delay
+ * slot. r_proved and xdc_risc_confirm check them on every way in. */
+static unsigned risc_table_line(const xdc_risc_image *image, uint64_t branch, uint64_t first, uint64_t line[RISC_LINE])
+{
+    unsigned count = risc_line(image, branch, first, line);
+    const unsigned step = risc_target(image)->step;
+    if (!count || count >= RISC_LINE || !step) return count;
+    uint64_t at = line[0];
+    for (unsigned i = 0; i < RISC_LINE && at >= first && at - first >= step; i++) {
+        xdc_risc_instruction d;
+        at -= step;
+        if (!risc_seen(image, at) || !risc_decode(image, at, &d) || d.refused || d.end != XDC_END_JUMP) continue;
+        unsigned start = 0;
+        while (start < count && line[start] != d.target) start++;
+        if (start == count) continue;
+        uint64_t prefix[RISC_LINE];
+        unsigned before = risc_line(image, at, first, prefix);
+        if (before + 1 + count - start > RISC_LINE) break;
+        memmove(line + before + 1, line + start, (count - start) * sizeof(*line));
+        memcpy(line, prefix, before * sizeof(*line));
+        line[before] = at;
+        return before + 1 + count - start;
+    }
+    return count;
+}
 /* Where a register jump goes: 1 a table, 0 through a pointer, 2 through a
  * variable at a fixed address, -1 unknown. [own, own + own_size) are
  * addresses that a function pointer cannot hold. */
@@ -506,7 +586,7 @@ static int risc_jump(const xdc_risc_image *image, uint64_t branch, uint64_t firs
     xdc_risc_instruction jump, d;
     uint64_t line[RISC_LINE];
     if (!risc_decode(image, branch, &jump) || jump.end != XDC_END_JUMP_REG || jump.rs >= 32) return -1;
-    const unsigned count = risc_line(image, branch, first, line);
+    const unsigned count = risc_table_line(image, branch, first, line);
     jump_run *r = (jump_run *)calloc(1, sizeof(*r)), *plain = (jump_run *)malloc(sizeof(*plain));
     int kind = -1;
     if (r && plain && jump_line(image, line, count, given, r)) {
@@ -577,12 +657,99 @@ static xdc_risc_machine risc_machine(const xdc_risc_image *image)
     const xdc_risc_target *t = risc_target(image);
     xdc_risc_machine m = {risc_effect, risc_targets, image->bits, XDC_A64_SP, t->window ? 27 : 29 /* %fp */, 0, t->arguments, t->result, 32, t->floats, 32 + t->float_result,
                           (uint64_t)t->volatile_float << 32 | t->volatile_general, image->bits / 8, XDC_RISC_RULES_SLOTS, image->bits == 32 ? t->result_high : 0, t->result == 0, t->pairs ? 16 : 0, image->big, t->window ? t->link + 48u /* The home of %i0..%i5. */ : t->link, t->doubles, t->fields, t->window ? 3 : 0, risc_window(image)};
+    m.endings = &image->code;
     return m;
+}
+static unsigned risc_result_use(const xdc_risc_image *, uint64_t, unsigned, unsigned, bool *);
+
+/* Recognize straight-line unaligned word copies, including a final store
+ * in the return delay slot. Use the same paired operations as the lifter.
+ * A later arithmetic instruction or a new value in v0 defeats the match. */
+static bool mips_copy_word(const xdc_risc_image *image, uint64_t entry)
+{
+    if (!image->body_size || image->body_size > 256) return false;
+    bool loaded = false, stored = false;
+    int64_t frame = 0;
+    for (uint64_t at = entry; at - entry < image->body_size;) {
+        xdc_risc_instruction d;
+        if (!xdc_mips_decode(image, at, &d) || d.refused || !d.size || (d.end != XDC_END_NONE && d.end != XDC_END_RETURN)) return false;
+        for (unsigned i = 0; i < d.count; i++) {
+            const xdc_rop *op = d.op + i;
+            /* A leaf can still save fp/ra, set fp from sp, then release
+             * the frame in the return delay slot. Only admit operations
+             * on the frame registers themselves, never a result update. */
+            if (op->kind == XDC_ROP_ALU && op->rt == XDC_ROP_ZERO) {
+                if (op->constant && op->ir == XDC_IR_ADD && op->rd == XDC_A64_SP && op->rs == XDC_A64_SP &&
+                    (at == entry ? op->imm < 0 : frame && op->imm == frame)) {
+                    frame -= op->imm;
+                    continue;
+                }
+                if (frame && !op->constant && (op->ir == XDC_IR_OR || op->ir == XDC_IR_ADD) &&
+                    ((op->rd == 29 && op->rs == XDC_A64_SP) || (op->rd == XDC_A64_SP && op->rs == 29))) continue;
+            }
+            if (op->kind != XDC_ROP_LOAD && op->kind != XDC_ROP_STORE) return false;
+            if (op->rs == mips_target.result) return false;
+            if (op->kind == XDC_ROP_LOAD && op->rd == mips_target.result) {
+                loaded = op->sign2 && op->bytes == 4;
+                stored = false;
+            }
+            if (op->kind == XDC_ROP_STORE && op->rt == mips_target.result && op->sign2 && op->bytes == 4) stored = loaded;
+        }
+        if (d.end == XDC_END_RETURN) return stored && !frame;
+        at += d.size;
+    }
+    return false;
+}
+/* Only a use after the delay slot is positive evidence. Merely returning
+ * with the same registers still live is ambiguous. Bound the optional
+ * caller search on large images. */
+static unsigned mips_copy_use(const xdc_risc_image *image, uint64_t entry)
+{
+    const xdc_arm64_code *code = &image->code;
+    unsigned bits = 0;
+    for (size_t i = 0; i + 8 <= code->size && i < 1048576; i += 4) {
+        uint32_t w;
+        const uint64_t at = code->address + i;
+        if (!xdc_risc_word(image, at, 4, &w) || (w >> 26 != 3 && w >> 16 != 0x411)) continue;
+        xdc_risc_instruction d;
+        if (!xdc_mips_decode(image, at, &d) || d.refused || d.end != XDC_END_CALL || d.target != entry) continue;
+        bool passed = false;
+        if (risc_result_use(image, at + d.size, mips_target.result, 0, &passed)) {
+            bits = 32;
+            if (risc_result_use(image, at + d.size, mips_target.result_high, 0, &passed)) return 64;
+        }
+    }
+    return bits;
 }
 bool xdc_risc_contract(const xdc_risc_image *image, uint64_t entry, xdc_x86_callee_contract *contract)
 {
+    xdc_risc_image local;
+    uint32_t first;
+    const bool copy_candidate = image->family == XXDECOMPILER_FAMILY_MIPS && image->bits == 32 &&
+                                xdc_risc_word(image, entry, 4, &first) &&
+                                ((first >> 26) == 34 || (first >> 26) == 38 ||
+                                 (first >> 16 == 0x27bd && (int16_t)first < 0)); /* addiu sp,sp,-frame */
+    if (copy_candidate && image->body != entry) {
+        /* Partial-word pairs are bounded by the body they occur in.
+         * Use a small leaf callee's own extent, including its delay slot. */
+        for (unsigned off = 0; off <= 248; off += 4) {
+            uint32_t word;
+            if (!xdc_risc_word(image, entry + off, 4, &word)) break;
+            if (word == 0x03e00008u) {
+                local = *image;
+                local.body = entry;
+                local.body_size = off + 8;
+                if (mips_copy_word(&local, entry)) image = &local;
+                break;
+            }
+        }
+    }
     const xdc_risc_machine m = risc_machine(image);
-    if (!xdc_risc_callee_scan(&m, image, entry, contract)) return false;
+    if (!xdc_risc_scan_with_calls(&m, image, entry, contract, m.window || entry == image->body ? &image->code : NULL)) return false;
+    if (copy_candidate && image->body == entry && mips_copy_word(image, entry)) {
+        contract->result_bits = mips_copy_use(image, entry);
+        contract->copy_result_ambiguous = !contract->result_bits;
+    }
     /* The source knows eight floating argument registers; PowerPC64 has thirteen. */
     for (unsigned i = 8; i < risc_target(image)->floats; i++)
         if (contract->xmm_bits[i]) return false;
@@ -714,12 +881,12 @@ static xxdecompiler_status risc_reach(const xdc_risc_image *image, uint64_t entr
             for (size_t i = 0; i < input->callee_count; i++)
                 if (input->callees[i].address == d->target && input->callees[i].does_not_return) on = false;
         if (d->end == XDC_END_JUMP_REG) jumps[jump_count++] = index;
-        if (d->end == XDC_END_BRANCH && !local) {
+        if (d->end == XDC_END_BRANCH && !d->return_taken && !local) {
             status = XXDECOMPILER_UNSUPPORTED;
             *error = "external conditional branch";
             break;
         }
-        if ((d->end == XDC_END_JUMP && local) || d->end == XDC_END_BRANCH) RISC_GO(d->target, true);
+        if ((d->end == XDC_END_JUMP && local) || (d->end == XDC_END_BRANCH && !d->return_taken)) RISC_GO(d->target, true);
         if (status == XXDECOMPILER_OK && on) RISC_GO(address + d->size, false);
     }
 #undef RISC_GO
@@ -875,6 +1042,25 @@ static bool risc_stacked(const xdc_risc_image *image, const risc_body *b, uint64
     }
     return false;
 }
+/* The wrapper takes its callback first, saves it, and moves the
+ * transformed second argument into the first outgoing position. The
+ * saved pointer and the old copy of the value are not extra arguments. */
+static bool risc_unary_tail(const xdc_risc_image *image, uint64_t entry, const xdc_risc_instruction *jump)
+{
+    const xdc_risc_target *t = risc_target(image);
+    if ((t != &riscv_target && !t->window) || jump->rs >= 32) return false;
+    uint64_t line[RISC_LINE];
+    unsigned count = risc_line(image, jump->address, entry, line);
+    jump_run run = {0};
+    if (!count || line[0] != entry || !jump_line(image, line, count, NULL, &run) || run.found) return false;
+    const jump_value target = run.reg[jump->rs];
+    if (target.id != 1 || target.part || target.known) return false;
+    for (unsigned i = 0; i < jump->count; i++) jump_op(&run, jump->op + i, i);
+    if (run.reg[0].known || run.reg[0].id < 2 || run.reg[0].id != run.reg[1].id || run.reg[0].part != run.reg[1].part) return false;
+    for (unsigned i = 2; i < t->arguments; ++i)
+        if (i != jump->rs && (run.reg[i].id != i + 1 || run.reg[i].known || run.reg[i].part)) return false;
+    return true;
+}
 bool xdc_risc_indirect_sites(const xdc_risc_image *image, uint64_t entry, size_t size, xdc_risc_indirect *sites, size_t capacity, size_t *count)
 {
     risc_body b;
@@ -893,6 +1079,7 @@ bool xdc_risc_indirect_sites(const xdc_risc_image *image, uint64_t entry, size_t
         if (table) continue;
         sites[*count].address = d->address;
         sites[*count].slot = d->rs;
+        sites[*count].unary_tail = d->end == XDC_END_JUMP_REG && risc_unary_tail(image, entry, d);
         sites[*count].stacked = d->end == XDC_END_CALL_REG && risc_stacked(image, &b, d->address);
         /* Out of a register window the arguments are the outgoing registers: the position among those, or none. */
         if (d->end == XDC_END_CALL_REG && risc_window(image)) sites[*count].slot = d->rs - risc_window(image) < risc_target(image)->arguments ? d->rs - risc_window(image) : 255;
@@ -942,7 +1129,37 @@ static xdc_ir_type r_memory_type(void)
 static bool r_error(risc_lifter *l, xxdecompiler_status status, const char *category, const char *message, uint64_t address)
 {
     xxdecompiler_result *r = l->diagnostic;
-    xdc_fail(r, status, (uint32_t)(address - l->input->address), "%s: %s", l->image->family == XXDECOMPILER_FAMILY_RISCV ? "RISC-V" : l->image->family == XXDECOMPILER_FAMILY_PPC ? "PowerPC" : l->image->family == XXDECOMPILER_FAMILY_SPARC ? "SPARC" : "MIPS", message);
+    const char *cpu = l->image->family == XXDECOMPILER_FAMILY_RISCV ? "RISC-V" :
+                      l->image->family == XXDECOMPILER_FAMILY_PPC ? "PowerPC" :
+                      l->image->family == XXDECOMPILER_FAMILY_SPARC ? "SPARC" : "MIPS";
+    char assembly[96] = {0};
+    /* Match the POWER8 and MIPS R2 listings while keeping the raw word
+     * in the structured diagnostic, also on builds without formatters. */
+    const uint64_t offset = address - l->input->address;
+    if (!strcmp(category, "unsupported-semantics") && address >= l->input->address &&
+        offset < l->input->code_size && l->input->code_size - offset >= 4) {
+#if CDISASM_CONFIG_USE_ARCH_PPC && CDISASM_CONFIG_USE_DISASM_FORMAT
+        if (l->image->family == XXDECOMPILER_FAMILY_PPC) {
+            cdisasm_ppc_instruction instruction;
+            cdisasm_decode_flags flags = {0};
+            flags.bitmap[0] = l->image->big ? CDISASM_PPC_DECODE_BIG_ENDIAN : CDISASM_PPC_DECODE_LITTLE_ENDIAN;
+            if (cdisasm_ppc_decode(CDISASM_PPC_CPU_POWER8, l->image->bits, l->input->code + offset, 4, address, &flags, &instruction) == 4 &&
+                !cdisasm_ppc_format(&instruction, CDISASM_PPC_FORMAT_REGISTER_NAMES, assembly, sizeof(assembly))) assembly[0] = 0;
+        }
+#endif
+#if CDISASM_CONFIG_USE_ARCH_MIPS && CDISASM_CONFIG_USE_DISASM_FORMAT
+        if (l->image->family == XXDECOMPILER_FAMILY_MIPS) {
+            cdisasm_mips_instruction instruction;
+            cdisasm_mips_decode_flags flags = CDISASM_MIPS_DECODE_FLAGS_NONE_INITIALIZER;
+            flags.bitmap[0] = CDISASM_MIPS_DECODE_FLAG_EXPLICIT_FAMILIES | CDISASM_MIPS_DECODE_FLAG_FPU |
+                              (l->image->bits == 64 ? CDISASM_MIPS_DECODE_FLAG_ISA_64R2 : CDISASM_MIPS_DECODE_FLAG_ISA_32R2);
+            if (l->image->big) flags.bitmap[0] |= CDISASM_MIPS_DECODE_FLAG_BIG_ENDIAN;
+            if (cdisasm_mips_decode(CDISASM_MIPS_CPU_ANY, l->image->bits, l->input->code + offset, 4, address, &flags, &instruction) == 4 &&
+                !cdisasm_mips_format(&instruction, 0, assembly, sizeof(assembly))) assembly[0] = 0;
+        }
+#endif
+    }
+    xdc_fail(r, status, (uint32_t)(address - l->input->address), "%s: %s%s%s", cpu, message, *assembly ? ": " : "", assembly);
     if (r) {
         snprintf(r->detail.phase, sizeof(r->detail.phase), "risc-lifting");
         snprintf(r->detail.category, sizeof(r->detail.category), "%s", category);
@@ -1120,6 +1337,11 @@ static bool r_operation(risc_lifter *l, const xdc_rop *p)
     if (p->kind > XDC_ROP_OPAQUE || (l->target->doubles && r_more_takes(p))) return r_more(l, p);
     switch (p->kind) {
         case XDC_ROP_SET: return r_write(l, p->rd, r_constant(l, whole, (uint64_t)p->imm), whole, false);
+        case XDC_ROP_SCALED_ADD:
+            a = r_read(l, p->rs, bits);
+            b = r_read(l, p->rt, bits);
+            value = r_binary(l, XDC_IR_SHL, bits, a, r_constant(l, bits, (uint64_t)p->imm));
+            return r_write(l, p->rd, r_binary(l, XDC_IR_ADD, bits, b, value), bits, false);
         case XDC_ROP_ALU:
             a = r_read(l, p->rs, bits);
             b = p->constant ? r_constant(l, bits, (uint64_t)p->imm) : r_read(l, p->rt, bits);
@@ -1223,6 +1445,10 @@ static bool r_operation(risc_lifter *l, const xdc_rop *p)
             l->graph->nodes[value].effects = XDC_IR_EFFECT_WRITE;
             return xdc_ir_write(l->graph, XDC_A64_MEMORY, value);
         }
+        case XDC_ROP_SQRT:
+            a = l->target->doubles ? r_more_real(l, p->rs, bits) : r_real(l, p->rs, bits);
+            value = r_fp(l, XDC_IR_FP_SQRT, r_real_type(bits), &a, 1, 0);
+            return l->target->doubles ? r_more_set_real(l, p->rd, value, bits) : r_write(l, p->rd, value, bits, false);
         case XDC_ROP_FLOAT:
             return r_write(l, p->rd, r_fp(l, (xdc_ir_op)p->ir, r_real_type(bits), (xdc_ir_id[]){r_real(l, p->rs, bits), r_real(l, p->rt, bits)}, 2, 0), bits, false);
         case XDC_ROP_FUSED: {
@@ -1281,11 +1507,12 @@ static bool r_operation(risc_lifter *l, const xdc_rop *p)
         }
         case XDC_ROP_TO_INT: { /* Outside the range C leaves the result undefined. */
             const unsigned to = p->bytes * 8u;
-            xdc_ir_type type = r_type(p->sign ? to : 64);
-            type.is_signed = true;
-            if (!l->input->c_division || (!p->sign && to == 64)) return false;
+            const bool direct = p->sign2 || (!p->sign && to == 64);
+            xdc_ir_type type = r_type(direct || p->sign ? to : 64);
+            type.is_signed = !direct;
+            if (!l->input->c_division) return false;
             a = r_real(l, p->rs, bits);
-            value = r_fp(l, XDC_IR_FP_F_TO_I, type, &a, 1, 1);
+            value = r_fp(l, XDC_IR_FP_F_TO_I, type, &a, 1, p->sign2 ? 2 : 1);
             return r_write(l, p->rd, r_resize(l, value, type.bits, to, false), to, true);
         }
         case XDC_ROP_RESIZE:
@@ -1310,6 +1537,7 @@ static xdc_ir_id r_result(risc_lifter *l)
 {
     const xdc_ir_type type = l->input->return_type;
     if (!type.bits) return XDC_IR_NONE;
+    if (l->target->window && type.kind == XDC_IR_FLOAT && type.bits == 32) return r_real(l, 48, 32);
     if (type.kind == XDC_IR_FLOAT) return l->target->doubles ? r_more_real(l, 32 + l->target->float_result, type.bits) : r_cast(l, r_read(l, 32 + l->target->float_result, type.bits), type);
     if (type.bits > l->bits) { /* A pair of registers; the target says which holds the high half. */
         const xdc_ir_id low = r_resize(l, xdc_ir_read(l->graph, l->target->result), 32, 64, false), high = r_resize(l, xdc_ir_read(l->graph, l->target->result_high), 32, 64, false);
@@ -1345,7 +1573,16 @@ static bool r_call(risc_lifter *l, uint64_t target, bool tail, xdc_ir_id through
     inputs[count++] = memory;
     for (size_t i = 0; i < callee->parameter_count; i++) {
         const xdc_arm64_parameter *p = callee->parameters + i;
-        if (p->reg >= XDC_A64_STACK) return r_error(l, XXDECOMPILER_UNSUPPORTED, "calls", "an argument on the stack", l->instruction->address);
+        if (p->reg >= XDC_A64_STACK) {
+            unsigned off = xdc_risc_stack_start(l->target, l->bits) + (p->reg - XDC_A64_STACK) * (l->bits / 8);
+            if (l->image->big) off += (l->bits - p->type.bits) / 8;
+            const xdc_ir_id at = r_binary(l, XDC_IR_ADD, l->bits, xdc_ir_read(l->graph, XDC_A64_SP), r_constant(l, l->bits, off));
+            const xdc_ir_id value = r_make(l, XDC_IR_LOAD, p->type.bits, (xdc_ir_id[]){memory, at}, 2, 0);
+            if (value == XDC_IR_NONE) return false;
+            l->graph->nodes[value].effects = XDC_IR_EFFECT_READ;
+            inputs[count++] = xdc_ir_make(l->graph, XDC_IR_COPY, p->type, &value, 1, 0, r_origin(l, (unsigned)i));
+            continue;
+        }
         const bool general = p->type.kind == XDC_IR_FLOAT && p->reg < 32; /* A variable argument. */
         xdc_ir_id value = general ? r_cast(l, r_read(l, p->reg, p->type.bits), p->type) : p->type.kind != XDC_IR_FLOAT ? r_read(l, p->reg, p->type.bits) : l->target->doubles ? r_more_real(l, 32 + p->reg - XDC_A64_V0, p->type.bits) : r_real(l, 32 + p->reg - XDC_A64_V0, p->type.bits);
         if (value == XDC_IR_NONE) return false;
@@ -1378,7 +1615,8 @@ static bool r_call(risc_lifter *l, uint64_t target, bool tail, xdc_ir_id through
                       xdc_ir_make(l->graph, XDC_IR_FP_STATE_CLOBBER, r_memory_type(), (xdc_ir_id[]){xdc_ir_read(l->graph, XDC_A64_FP_STATE), call}, 2, 0, r_origin(l, 0))))
         return false;
     if (type.bits) {
-        const unsigned whole = type.kind == XDC_IR_FLOAT ? 64 : l->bits, to = type.kind == XDC_IR_FLOAT ? XDC_A64_V0 + l->target->float_result : l->target->result;
+        const unsigned whole = type.kind == XDC_IR_FLOAT ? 64 : l->bits, to = type.kind == XDC_IR_FLOAT ?
+            XDC_A64_V0 + (l->target->window && type.bits == 32 ? 16 : l->target->float_result) : l->target->result;
         xdc_ir_id value = call;
         if (type.kind == XDC_IR_FLOAT && l->target->doubles) return r_more_set_real(l, 32 + l->target->float_result, value, type.bits) && (callee->does_not_return ? xdc_ir_noreturn(l->graph) : !tail || r_return(l));
         if (type.kind == XDC_IR_FLOAT) value = r_cast(l, value, r_type(type.bits));
@@ -1404,7 +1642,12 @@ static uint32_t r_block(const risc_lifter *l, uint64_t address)
 /* The test for one case, in a block of its own after the first. */
 static bool r_case(risc_lifter *l, risc_switch *s, unsigned k)
 {
-    const uint32_t yes = r_block(l, s->table.targets[k]), no = k + 1 < s->table.count ? s->helpers[k + 1] : r_block(l, s->table.fallback);
+    /* The guard already branched around this jump for every out-of-range
+     * selector. The last in-range case is unconditional. A second edge to
+     * the guard's fallback would carry a frame created only on this path. */
+    const uint32_t yes = r_block(l, s->table.targets[k]);
+    if (k + 1 == s->table.count) return yes != XDC_IR_NONE && xdc_ir_jump(l->graph, yes);
+    const uint32_t no = s->helpers[k + 1];
     return yes != XDC_IR_NONE && no != XDC_IR_NONE && s->selector != XDC_IR_NONE && xdc_ir_branch(l->graph, r_binary(l, XDC_IR_EQ, 1, s->selector, r_constant(l, l->bits, k)), yes, no);
 }
 /* A call out of a register window: the outgoing registers are the callee's
@@ -1465,7 +1708,14 @@ static bool r_instruction(risc_lifter *l)
             return to != XDC_IR_NONE ? xdc_ir_jump(l->graph, to) : r_call(l, d->target, true, XDC_IR_NONE);
         }
         case XDC_END_BRANCH: {
-            const uint32_t yes = r_block(l, d->target), no = r_block(l, d->address + d->size);
+            const uint32_t no = r_block(l, d->address + d->size);
+            if (d->return_taken) {
+                /* A loop can leave through bclr without a separate blr anywhere. */
+                const uint32_t yes = xdc_ir_add_control_block(l->graph, r_block(l, d->address));
+                return yes != XDC_IR_NONE && no != XDC_IR_NONE && xdc_ir_branch(l->graph, a, yes, no) &&
+                       xdc_ir_begin_block(l->graph, yes) && r_return(l);
+            }
+            const uint32_t yes = r_block(l, d->target);
             return yes != XDC_IR_NONE && no != XDC_IR_NONE && xdc_ir_branch(l->graph, a, yes, no);
         }
         case XDC_END_CALL: return r_window_call(l, d->target, XDC_IR_NONE);
@@ -1502,7 +1752,7 @@ static bool r_proved(const risc_lifter *l, risc_switch *s)
     const uint64_t from = l->input->address + at * step;
     if (r_same(l, s, from, NULL)) return true;
     uint64_t line[RISC_LINE];
-    const unsigned count = risc_line(l->image, s->address, l->input->address, line);
+    const unsigned count = risc_table_line(l->image, s->address, l->input->address, line);
     unsigned before = 0;
     while (before < count && line[before] != from) before++;
     jump_run *r = (jump_run *)calloc(1, sizeof(*r));
@@ -1526,6 +1776,8 @@ static bool r_entry(risc_lifter *l)
     const xdc_arm64_input *input = l->input;
     xdc_ir_graph *g = l->graph;
     uint64_t bound = 0;
+    if (l->image->mips_pic && !xdc_ir_set_initial(g, 17, r_constant(l, 32, input->address)))
+        return r_error(l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "PIC entry allocation", input->address);
     if (!xdc_ir_set_initial(g, XDC_A64_FP_STATE, xdc_ir_make(g, XDC_IR_FP_STATE_ENTRY, r_memory_type(), NULL, 0, 0, r_origin(l, 0))))
         return r_error(l, XXDECOMPILER_OUT_OF_MEMORY, "resource-limit", "floating state allocation", input->address);
     for (size_t i = 0; i < input->parameter_count; i++) {
@@ -1553,7 +1805,14 @@ static bool r_entry(risc_lifter *l)
         bool ok = c->parameter_count <= 31 && (!c->parameter_count || c->parameters) && !(c->clobbered_registers >> 31) && r_scalar(l, c->return_type, true) && !c->summary &&
                   !(c->does_not_return && c->return_type.bits);
         uint64_t taken = 0;
+        unsigned stack_count = 0;
         for (size_t k = 0; ok && k < c->parameter_count; k++) {
+            const xdc_arm64_parameter *p = c->parameters + k;
+            if (p->reg >= XDC_A64_STACK) {
+                ok = p->reg == XDC_A64_STACK + stack_count++ && p->type.kind == XDC_IR_INTEGER &&
+                     (p->type.bits == 32 || p->type.bits == l->bits);
+                continue;
+            }
             ok = c->parameters[k].type.bits != 1 && r_place(l, c->parameters + k) && !(taken >> c->parameters[k].reg & 1);
             taken |= UINT64_C(1) << c->parameters[k].reg;
         }

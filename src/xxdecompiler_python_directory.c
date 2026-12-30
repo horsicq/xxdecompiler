@@ -43,15 +43,23 @@ static xxdecompiler_status walk_add(walk_state *w,const char *path,const char *r
     w->files[w->count].path=copy;w->files[w->count++].relative=copy+a;w->bytes+=a+b;
     return XXDECOMPILER_OK;
 }
+/* All three paths are assembled only after their lengths are checked. */
+static void walk_join(char *out,const char *prefix,const char *name,bool slash)
+{
+    size_t n=strlen(prefix);
+    memcpy(out,prefix,n);
+    if(slash)out[n++]='/';
+    memcpy(out+n,name,strlen(name)+1);
+}
 static xxdecompiler_status walk_dir(walk_state *w,const char *root,const char *relative,unsigned depth)
 {
     char folder[WALK_PATH],path[WALK_PATH],rel[WALK_PATH];
     xxdecompiler_status status=XXDECOMPILER_OK;
     if(depth>64 || strlen(root)+strlen(relative)+4>=WALK_PATH)return XXDECOMPILER_LIMIT_REACHED;
-    snprintf(folder,sizeof(folder),"%s%s%s",root,*relative?"/":"",relative);
+    walk_join(folder,root,relative,*relative!=0);
 #ifdef _WIN32
     wchar_t wide[WALK_PATH];WIN32_FIND_DATAW data;HANDLE handle;DWORD error;
-    snprintf(path,sizeof(path),"%s/*",folder);
+    walk_join(path,folder,"*",true);
     if(!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,path,-1,wide,WALK_PATH))return XXDECOMPILER_IO_ERROR;
     handle=FindFirstFileW(wide,&data);
     if(handle==INVALID_HANDLE_VALUE)return GetLastError()==ERROR_FILE_NOT_FOUND?XXDECOMPILER_OK:XXDECOMPILER_IO_ERROR;
@@ -62,7 +70,7 @@ static xxdecompiler_status walk_dir(walk_state *w,const char *root,const char *r
         if(data.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)continue;
         if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,data.cFileName,-1,name,sizeof(name),NULL,NULL)){status=XXDECOMPILER_IO_ERROR;break;}
         if(strlen(folder)+strlen(name)+2>=sizeof(path)||strlen(relative)+strlen(name)+2>=sizeof(rel)){status=XXDECOMPILER_LIMIT_REACHED;break;}
-        snprintf(path,sizeof(path),"%s/%s",folder,name);snprintf(rel,sizeof(rel),"%s%s%s",relative,*relative?"/":"",name);
+        walk_join(path,folder,name,true);walk_join(rel,relative,name,*relative!=0);
         if(data.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)status=walk_dir(w,root,rel,depth+1);
         else if(walk_pyc(name))status=walk_add(w,path,rel);
         if(status!=XXDECOMPILER_OK)break;
@@ -79,7 +87,7 @@ static xxdecompiler_status walk_dir(walk_state *w,const char *root,const char *r
         if(!strcmp(name,".")||!strcmp(name,".."))continue;
         if(++w->visited>WALK_ENTRIES){status=XXDECOMPILER_LIMIT_REACHED;break;}
         if(strlen(folder)+strlen(name)+2>=sizeof(path)||strlen(relative)+strlen(name)+2>=sizeof(rel)){status=XXDECOMPILER_LIMIT_REACHED;break;}
-        snprintf(path,sizeof(path),"%s/%s",folder,name);snprintf(rel,sizeof(rel),"%s%s%s",relative,*relative?"/":"",name);
+        walk_join(path,folder,name,true);walk_join(rel,relative,name,*relative!=0);
         if(lstat(path,&st)){status=XXDECOMPILER_IO_ERROR;break;}
         if(S_ISLNK(st.st_mode))continue;
         if(S_ISDIR(st.st_mode))status=walk_dir(w,root,rel,depth+1);

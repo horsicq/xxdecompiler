@@ -8,6 +8,9 @@
 /* Validate borrowed immutable target bytes independently of the host address
  * width. All regions must be nonempty, disjoint and non-wrapping. */
 bool xdc_readonly_validate(const xxdecompiler_pseudoc_readonly *, size_t, unsigned address_bits, const char **error);
+/* Get all ten bytes of a nonvolatile x87 load from validated immutable
+ * regions. These values cannot be stored in a 64-bit IR immediate. */
+bool xdc_readonly_x87(const xdc_ir_graph *, xdc_ir_id, const xxdecompiler_pseudoc_readonly *, size_t, uint8_t bytes[10]);
 /* Fold complete nonvolatile little-endian LOADs with proven addresses. The
  * graph must already be finalized/analyzed. Node origins and identities stay
  * stable; folded LOADs become constants, and scalar facts are propagated again.

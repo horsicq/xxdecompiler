@@ -37,11 +37,12 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
     const xdc_i80_image body = {f->code, f->code_valid, f->code_size, f->address, XDC_I80_ABI_AZTEC};
     i8080_callees *bound = calloc(1, sizeof(*bound));
     if (!bound) return i8080_error(r, XXDECOMPILER_OUT_OF_MEMORY, "validation", "resource-limit", "callee allocation");
-    uint64_t targets[64];
+    xdc_i80_call targets[64];
+    bool has_indirect = false;
     size_t count = 0;
     const char *problem = NULL, *why = NULL;
     char text[160];
-    if (!xdc_i80_direct_call_targets(&machine.program, &body, targets, 64, &count, &problem)) {
+    if (!xdc_i80_call_targets(&machine.program, &body, targets, 64, &count, &problem)) {
         free(bound);
         return i8080_error(r, XXDECOMPILER_UNSUPPORTED, "calls", "missing-prototype", problem ? problem : "direct call target scan");
     }
@@ -49,11 +50,21 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
         xxdecompiler_source_callee *c = bound->callees + t;
         xdc_x86_callee_contract contract;
         unsigned how = 0;
-        if (targets[t] < machine.program.address || targets[t] - machine.program.address >= machine.program.size) {
+        const uint64_t target = targets[t].address;
+        const bool indirect = target >= XDC_I80_INDIRECT;
+        if (indirect) {
+            /* The first displayed argument carries the pointer in HL, just
+             * as it does for a register trampoline in the Z80 mode. */
+            has_indirect = true;
+            memset(&contract, 0, sizeof(contract));
+            contract.complete = contract.returns = true;
+            contract.stack_slots = targets[t].slots + 1;
+            contract.result_bits = 16;
+            contract.gpr_written = xdc_i80_volatile();
+        } else if (target < machine.program.address || target - machine.program.address >= machine.program.size) {
             problem = "a call leaves the program";
             break;
-        }
-        if (!xdc_i80_callee_scan(&machine.program, &machine.program, targets[t], true, &contract, &how, &why)) {
+        } else if (!xdc_i80_callee_scan(&machine.program, &machine.program, target, true, &contract, &how, &why)) {
             problem = "callee body scan allocation";
             break;
         }
@@ -63,8 +74,9 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
         }
         else if (contract.stack_slots > 16) problem = "the callee takes more than sixteen argument cells";
         if (problem) break;
-        snprintf(bound->names[t], sizeof(bound->names[t]), "func_0x%08" PRIx64, targets[t]);
-        c->address = targets[t];
+        snprintf(bound->names[t], sizeof(bound->names[t]), "%s_0x%08" PRIx64, indirect ? "call" : "func",
+            indirect ? target - XDC_I80_INDIRECT + XDC_I80_MEMORY : target);
+        c->address = target;
         c->name = bound->names[t];
         for (unsigned j = 0; j < contract.stack_slots; j++) {
             bound->parameters[t][j].register_index = XXDECOMPILER_SOURCE_X64_STACK0 + j;
@@ -106,6 +118,20 @@ xxdecompiler_status xdc_source_i8080_decompile(const xxdecompiler_source_functio
             *r = again;
             status = XXDECOMPILER_OK;
         } else xxdecompiler_result_free(&again);
+    }
+    if (status == XXDECOMPILER_OK && has_indirect) {
+        static const char note[] = "/* call_ADDRESS uses the function pointer in HL as its first argument. The remaining arguments come from the stack. */\n";
+        char *text = malloc(sizeof(note) + r->source_size);
+        if (!text) {
+            xxdecompiler_result_free(r);
+            status = i8080_error(r, XXDECOMPILER_OUT_OF_MEMORY, "rendering", "resource-limit", "indirect call comment allocation");
+        } else {
+            memcpy(text, note, sizeof(note) - 1);
+            memcpy(text + sizeof(note) - 1, r->source, r->source_size + 1);
+            free(r->source);
+            r->source = text;
+            r->source_size += sizeof(note) - 1;
+        }
     }
     if (status == XXDECOMPILER_OK) r->source_callee_used_mask = 0;
     free(bound);

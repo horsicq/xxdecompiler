@@ -4,6 +4,23 @@ A C11 library and `xxdecompile` CLI for converting supported bytecode to source
 and native instructions to pseudo-C. It produces functions and methods
 without executing the input. Released under the [MIT license](LICENSE).
 
+## Check compiler warnings
+
+From this directory, check both the default and Release builds. GCC can
+report different warnings depending on the optimization level.
+
+```sh
+cmake -S . -B build/strict-default -G Ninja -DXXDECOMPILER_WARNINGS_AS_ERRORS=ON
+cmake --build build/strict-default --target xxdecompiler
+
+cmake -S . -B build/strict -G Ninja -DCMAKE_BUILD_TYPE=Release -DXXDECOMPILER_WARNINGS_AS_ERRORS=ON
+cmake --build build/strict
+ctest --test-dir build/strict --output-on-failure
+```
+
+The option applies to the library target only. GCC and Clang accept omitted
+trailing fields in static tables, which C initializes to zero.
+
 ## Use in your program
 
 Build with CMake 3.20 or newer and a C11 compiler. In a source checkout, keep
@@ -99,6 +116,16 @@ int main(void)
 
 ## Supported inputs
 
+The integer WebAssembly backend handles single-result blocks, loops,
+conditionals, branches, bit counts, sign extension and wasm32 memory access.
+When a function uses linear memory, the generated C signature appends
+`uint8_t *memory, size_t memory_size` in bytes. Integer globals add
+`uint64_t *globals, size_t global_count` after any memory parameters.
+Supply i32 globals as zero-extended 32-bit words. Both arrays belong to
+the caller. Out-of-bounds accesses trap via `abort()`. Direct calls use
+the host function name and integer signature returned by the method
+resolver for the function index. Missing call signatures produce a diagnostic.
+
 CPython 3.14 recovery includes module deferred-annotation markers, retained
 integer-fold operands, folded display member order, local-read line boundaries,
 and distinct context-manager loop latches with an implicit edge or an explicit
@@ -118,7 +145,7 @@ Python container and presentation APIs are declared in
 [`xxdecompiler_python.h`](include/xxdecompiler/xxdecompiler_python.h).
 They add copied bare marshal input, archive members as module units,
 versioned literal/line presentation and bounded directory inventory.
-The additional 3.6-3.9 and 3.14 adapters have explicit protocol boundaries and
+The additional 3.0-3.9 and 3.14 adapters have explicit protocol boundaries and
 a **not checked** verification status.
 
 CPython 2.7 recovery covers:
@@ -128,6 +155,11 @@ CPython 2.7 recovery covers:
 - functions, classes, closures, tuple parameters, generators and scoped comprehensions.
 
 Unsupported bodies remain explicit fallbacks.
+
+CPython 3.0 to 3.5 release inputs use variable-width instructions. Supported
+shapes include assignments, arithmetic, loops, positional and keyword calls,
+defaults, annotations and closures. Unsupported shapes such as protected
+regions, star calls and older class prologues remain explicit fallbacks.
 
 CPython 3.6 to 3.9 recovery covers compiler history outside protected code
 (inaccessible jumps, 3.6 scalar constant folding, threaded tests, constant-test loops).

@@ -128,58 +128,11 @@ static bool legacy_filters(py_source *s, py_code *c, py_stmt *first, bool loop, 
     return true;
 }
 
-#define LEGACY_MAP 1u
-#define LEGACY_WALRUS 2u
-#define LEGACY_EMPTY_PACK 4u
-static bool legacy_expr(py_source *s, const py_expr *e, unsigned *features, unsigned depth)
-{
-    if (!e) return true;
-    if (depth > 64 || !legacy_tick(s)) return false;
-    if (e->kind == PE_COMPREHENSION && e->arg == OP(BUILD_MAP)) *features |= LEGACY_MAP;
-    if (e->kind == PE_WALRUS) *features |= LEGACY_WALRUS;
-    if (e->kind == PE_FUNCTION && e->code < s->count)
-    {
-        const py_code *child = s->codes + e->code;
-        const char *name = py_text(s, child->view.members[XXBYTE_PYTHON_CODE_NAME], false);
-        if (child->state == 2 && name && !strcmp(name, "<lambda>") && !legacy_expr(s, child->return_value, features, depth + 1)) return false;
-    }
-    if (e->kind == PE_CALL)
-        for (size_t i = 0; i < e->count; i++)
-        {
-            const py_expr *argument = e->items[i];
-            if (argument && argument->kind == PE_STAR && argument->a
-                && argument->a->kind == PE_TUPLE && !argument->a->count) *features |= LEGACY_EMPTY_PACK;
-        }
-    if (!legacy_expr(s, e->a, features, depth + 1) || !legacy_expr(s, e->b, features, depth + 1)
-        || !legacy_expr(s, e->c, features, depth + 1)) return false;
-    for (size_t i = 0; i < e->count; i++)
-        if (!legacy_expr(s, e->items[i], features, depth + 1)) return false;
-    for (const py_comp_clause *cl = e->clauses; cl; cl = cl->next)
-        if (!legacy_tick(s) || !legacy_expr(s, cl->target, features, depth + 1)
-            || !legacy_expr(s, cl->value, features, depth + 1)) return false;
-    return true;
-}
-static bool legacy_suite(py_source *s, const py_stmt *st, unsigned *features, unsigned depth)
-{
-    if (depth > 64) return false;
-    for (; st; st = st->next)
-    {
-        if (!legacy_tick(s) || !legacy_expr(s, st->a, features, depth + 1)
-            || !legacy_expr(s, st->b, features, depth + 1) || !legacy_expr(s, st->c, features, depth + 1)
-            || !legacy_suite(s, st->body, features, depth + 1) || !legacy_suite(s, st->orelse, features, depth + 1)
-            || !legacy_suite(s, st->finalbody, features, depth + 1)) return false;
-        for (const py_handler *h = st->handlers; h; h = h->next)
-            if (!legacy_tick(s) || !legacy_expr(s, h->type, features, depth + 1)
-                || !legacy_expr(s, h->name, features, depth + 1)
-                || !legacy_suite(s, h->body, features, depth + 1)) return false;
-    }
-    return true;
-}
 static bool legacy_guard(py_source *s, py_code *c, bool detached)
 {
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode > XXBYTE_PYTHON_MODE(3, 9)) return true;
     bool enabled = c->norm.generator;
-    unsigned generators = 0, features = 0;
+    unsigned generators = 0;
     /* A module/class assertion previously had no faithful LOAD_GLOBAL spelling
      * in the generic conditional-raise path. Do not expose another unproven
      * release protocol when recovering that enclosing body. */
@@ -227,7 +180,6 @@ static bool legacy_guard(py_source *s, py_code *c, bool detached)
     /* Expanded-call packs, MAP_ADD order and release-safe assignment chains
      * are owned by the release adapters (legacy_proof, syntax); they apply
      * to every recovered scope, including the ones enabled here. */
-    (void)features;
     return true;
 limit:
     py_reason(c->result, NULL, "legacy suspension source proof exceeds its work/depth limit");

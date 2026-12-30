@@ -577,6 +577,27 @@ static cpp_node *lift_effect(cpp_lifter *l, cpp_node *x)
     while (y && x->kind == CPP_ASSIGN && y->kind == CPP_CAST) y = y->a;
     return y;
 }
+/* A catch by value already destroys its variable on exit. Remove the
+ * compiler's matching final destructor, looking past copies of a saved
+ * return value. Preserve calls on other objects and explicit earlier calls. */
+static void catch_cleanup(cpp_node *handler)
+{
+    cpp_node *body = handler->b;
+    if (!handler->of || !handler->name || !body || body->kind != CPP_BLOCK) return;
+    for (size_t i = body->count; i; i--) {
+        cpp_node *s = body->items[i - 1];
+        const cpp_node *x = s->a;
+        if (s->kind == CPP_COMMENT || s->kind == CPP_EMPTY) continue;
+        if (s->kind == CPP_RETURN && !mentions(x, handler->name) && !cpp_has_effect(x)) continue;
+        if (s->kind != CPP_EXPRESSION || !x) break;
+        if (x->kind == CPP_ASSIGN && !x->op[1] && x->a->kind == CPP_NAME && x->a->name->kind == CPP_LOCAL &&
+            !mentions(x, handler->name) && !cpp_has_effect(x->b)) continue;
+        if (x->kind == CPP_METHOD && x->of == handler->of && x->text && x->text[0] == '~' && !x->count &&
+            x->a && x->a->kind == CPP_UNARY && x->a->op[0] == '&' && x->a->a->kind == CPP_NAME && x->a->a->name == handler->name)
+            *s = (cpp_node){.kind = CPP_EMPTY};
+        break;
+    }
+}
 static cpp_node *lift_statement(cpp_lifter *l, cpp_node *s)
 {
     if (!s) return NULL;
@@ -656,6 +677,7 @@ static cpp_node *lift_statement(cpp_lifter *l, cpp_node *s)
             PART(a, lift_statement);
             l->values = NULL;
             PART(b, lift_statement);
+            if (s->kind == CPP_CATCH) catch_cleanup(y);
             if (s->count && (y->items = cpp_new(l->arena, s->count * sizeof(*y->items))) == NULL) return NULL;
             for (size_t i = 0; i < s->count; ++i)
                 if ((y->items[i] = lift_statement(l, s->items[i])) == NULL) return NULL;
@@ -1027,7 +1049,13 @@ static void type_parameters(cpp_lifter *l, const xxdecompiler_cpp_known *k)
 static bool define_member(cpp_lifter *l, cpp_class_use *use, xxdecompiler_cpp_role role, const xxdecompiler_cpp_known *k, size_t slot, int64_t delta)
 {
     cpp_function *f = l->f;
-    if (!use || !use->exact || !cpp_whole(l, use) || !f->parameter_count || !pointer_sized(l, f->parameters[0]->type) || !untouched(f->parameters[0]) || k->result_in_memory) return false;
+    /* The slot identifies the class even when the declaration needs a
+     * neutral identifier, for example for a template specialization. */
+    if (!use || (!use->exact && slot == CPP_NONE) || !cpp_whole(l, use) || !f->parameter_count || k->result_in_memory) return false;
+    cpp_name *self = f->parameters[0];
+    /* A virtual slot establishes the receiver even when no instruction
+     * reads its register and the C text guessed a narrow integer for it. */
+    if (!untouched(self) || (!pointer_sized(l, self->type) && (slot == CPP_NONE || self->reads || self->type->kind != CPP_INTEGER))) return false;
     size_t skipped = 1;
     if (l->p->x86_32) {
         if (!f->type->convention || strcmp(f->type->convention, "__fastcall")) return false;
@@ -1047,7 +1075,6 @@ static bool define_member(cpp_lifter *l, cpp_class_use *use, xxdecompiler_cpp_ro
     l->owner = use;
     l->first_parameter = skipped;
     l->kept_parameters = count;
-    cpp_name *self = f->parameters[0];
     if (role == XXDECOMPILER_CPP_ROLE_CONSTRUCTOR || role == XXDECOMPILER_CPP_ROLE_DESTRUCTOR) {
         const bool makes = role == XXDECOMPILER_CPP_ROLE_CONSTRUCTOR;
         if (!makes && count) return false;
@@ -1148,13 +1175,21 @@ static bool define(cpp_lifter *l)
         for (size_t c = 0; k.class_name && c < l->p->class_count; ++c)
             if (!strcmp(l->p->classes[c].name, k.class_name)) whose = c;
         if (whose != CPP_NONE && k.role != XXDECOMPILER_CPP_ROLE_THUNK && cpp_slot_of_named(l, l->address, whose, &slot)) of_slot = slot;
+        /* Itanium names omit this. For a scoped name with a complete
+         * parameter list, an extra leading pointer is evidence for it.
+         * Exclude clones and a hidden result pointer returned to the caller. */
+        const bool inferred = of_slot == CPP_NONE && l->p->itanium && k.role == XXDECOMPILER_CPP_ROLE_SCOPED && k.one_meaning &&
+                              k.has_parameters && l->f->parameter_count && k.parameter_count == l->f->parameter_count - 1 &&
+                              l->f->parameters[0]->type->kind == CPP_POINTER && !gives_first(l, &k);
         if (!this_proven && of_slot == CPP_NONE && k.role != XXDECOMPILER_CPP_ROLE_DELETING_DESTRUCTOR) whose = CPP_NONE;
-        if ((this_proven || of_slot != CPP_NONE) && k.class_name && k.role <= XXDECOMPILER_CPP_ROLE_DESTRUCTOR) {
+        if ((this_proven || inferred || of_slot != CPP_NONE) && k.class_name && k.role <= XXDECOMPILER_CPP_ROLE_DESTRUCTOR) {
             const xxdecompiler_cpp_role role = this_proven ? k.role : XXDECOMPILER_CPP_ROLE_MEMBER;
             if (role != XXDECOMPILER_CPP_ROLE_MEMBER) of_slot = CPP_NONE;
             if (cpp_part_only(l, l->f->name, cpp_use_named(l, k.class_name))) why = "it makes or destroys only the part of a derived object";
-            else if (!l->free_form && define_member(l, cpp_use_named(l, k.class_name), role, &k, of_slot, 0)) return true;
-            else if (role != XXDECOMPILER_CPP_ROLE_MEMBER) why = "what the compiler adds to a constructor or destructor is not all there in the known form";
+            else if (!l->free_form && define_member(l, cpp_use_named(l, k.class_name), role, &k, of_slot, 0)) {
+                if (inferred) cpp_say(l, "The extra first pointer parameter is inferred to be this.");
+                return true;
+            } else if (role != XXDECOMPILER_CPP_ROLE_MEMBER) why = "what the compiler adds to a constructor or destructor is not all there in the known form";
             else why = "its parameters do not match its name one by one";
         } else if (k.role == XXDECOMPILER_CPP_ROLE_DELETING_DESTRUCTOR || k.role == XXDECOMPILER_CPP_ROLE_THUNK) why = "the compiler makes this function by itself; C++ has no text for it";
         else if (k.role == XXDECOMPILER_CPP_ROLE_SCOPED) why = "its name does not state whether it has a `this`";
@@ -1199,6 +1234,50 @@ static void note_tables(cpp_lifter *l, const cpp_node *x)
     note_tables(l, x->d);
     for (size_t i = 0; i < x->count; ++i) note_tables(l, x->items[i]);
 }
+/* The first unnamed x86 word may be read directly, without advancing
+ * the list. Only an unconditional scalar read can move before va_end. */
+static cpp_node *first_word(cpp_node *x, const cpp_name *area)
+{
+    if (!x) return NULL;
+    if (x->kind == CPP_CAST) return first_word(x->a, area);
+    if (x->kind == CPP_BINARY && strcmp(x->op, "&&") && strcmp(x->op, "||")) {
+        cpp_node *left = first_word(x->a, area);
+        return left ? left : first_word(x->b, area);
+    }
+    if (x->kind != CPP_UNARY || strcmp(x->op, "*") || !x->type || x->type->kind != CPP_INTEGER ||
+        x->type->size != 4 || x->type->is_volatile || x->a->kind != CPP_CAST) return NULL;
+    return x->a->a->kind == CPP_NAME && x->a->a->name == area ? x : NULL;
+}
+static void lift_first_word(cpp_lifter *l)
+{
+    cpp_function *f = l->f;
+    if (!l->p->x86_32 || l->p->itanium || !f->type->variadic || f->body->kind != CPP_BLOCK) return;
+    for (const cpp_name *n = f->names; n; n = n->next)
+        if (!strcmp(n->text, "va_word")) return;
+    cpp_node *area = NULL;
+    for (size_t i = 0; i < f->body->count; i++) {
+        cpp_node *s = f->body->items[i];
+        if (s->kind == CPP_EMPTY || s->kind == CPP_COMMENT || (s->kind == CPP_DECLARE && !s->a)) continue;
+        if (s->kind == CPP_EXPRESSION && s->a->kind == CPP_CALL && s->a->a->kind == CPP_VERBATIM &&
+            !strcmp(s->a->a->text, area ? "va_end" : "va_start")) continue;
+        if (!area && s->kind == CPP_DECLARE && !strcmp(s->name->text, "va_area") && s->name->writes == 1 &&
+            s->name->reads == 1 && s->a->kind == CPP_CAST && s->a->a->kind == CPP_NAME && !strcmp(s->a->a->name->text, "va_args")) {
+            area = s;
+            continue;
+        }
+        if (!area || s->kind != CPP_RETURN || cpp_has_effect(s->a)) return;
+        cpp_node *read = first_word(s->a, area->name);
+        if (!read) return;
+        cpp_node *argument = verbatim(l, "va_arg(va_args, int)", cpp_scalar(f, "int"));
+        if (!argument) return;
+        area->a = argument;
+        area->name->text = "va_word";
+        area->type = area->name->type = read->type;
+        cpp_node *word = cpp_name_node(f, area->name);
+        if (word) *read = *word;
+        return;
+    }
+}
 bool cpp_lift(cpp_lifter *l)
 {
     cpp_count_uses(l->f);
@@ -1227,6 +1306,7 @@ bool cpp_lift(cpp_lifter *l)
         l->f->body = body;
         do cpp_count_uses(l->f);
         while (sweep(l, l->f->body));
+        lift_first_word(l);
         drop_remarks(l, l->f->body);
         if (l->method && l->writes_this && l->method->is_const) {
             l->method->is_const = false;

@@ -72,6 +72,7 @@ typedef struct xdi_net_signature {
     xdi_net_type return_type, *parameters;
     size_t parameter_count;
     int has_this, explicit_this, generic, vararg, supported;
+    uint32_t generic_count;
 } xdi_net_signature;
 typedef struct xdi_net_method_info {
     uint32_t token, flags, impl_flags, rva, code_size;
@@ -79,7 +80,12 @@ typedef struct xdi_net_method_info {
     int is_defined, has_this, init_locals, has_exception_handlers, is_executable;
     const char *type_name, *name, *signature, *selector;
 } xdi_net_method_info;
+typedef struct xdi_net_generics {
+    char **names;
+    size_t count;
+} xdi_net_generics;
 typedef struct xdi_net_method {
+    xdi_net_generics generics;
     xdi_net_method_info info;
     const uint8_t *code;
     xdi_net_signature signature;
@@ -103,9 +109,11 @@ typedef struct xdi_net_property {
     size_t getter, setter;
 } xdi_net_property;
 typedef struct xdi_net_class {
+    xdi_net_generics generics;
+    uint32_t generic_definition;
     uint32_t token, flags, extends_token, resolution_scope;
-    int is_generic, has_method_impl, is_framework_reference;
-    int has_xml_reader_contract;
+    int has_method_impl, is_framework_reference;
+    int has_xml_reader_contract, is_collections_reference;
     char *name;
     uint32_t field_begin, field_end, method_begin, method_end;
     char *default_member;
@@ -138,6 +146,8 @@ typedef struct xdi_net_program {
     size_t property_count;
     xdi_net_string *user_strings;
     size_t user_string_count;
+    char **generic_names;
+    size_t generic_count;
 } xdi_net_program;
 static uint16_t xdi_net_u16(const uint8_t *p)
 {

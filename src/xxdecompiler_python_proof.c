@@ -464,6 +464,31 @@ bool py_proof_code(py_source *s, py_code *c)
     if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 10)) return true;
     return backedges(s, c) && handlers_covered(s, c) && bodies_covered(s, c) && py_table_proof(s, c);
 }
+/* 3.12+ lay out the break continuation before the hidden async-iteration
+ * cleanup. The out-of-line else falls back to precisely that continuation,
+ * immediately after the iterator discard. The generator proof has already
+ * checked the hidden handlers and the enclosing StopIteration wrapper. */
+uint32_t py_async_else_header(const py_code *c, uint32_t tail)
+{
+    const py_op *ops = c->norm.ops;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || !c->norm.generator || c->exception_count
+        || tail >= c->norm.count || c->norm.count - tail != 3 || !(ops[tail + 1].flags & PY_GEN_SKIP)
+        || !(ops[tail + 2].flags & PY_GEN_SKIP) || !ops[tail].gen_gap
+        || ops[tail].id != (c->view.mode == XXBYTE_PYTHON_MODE(3, 12) ? OP(JUMP_BACKWARD) : OP(JUMP_BACKWARD_NO_INTERRUPT)))
+        return PY_NO_INDEX;
+    uint32_t join = ops[tail].target;
+    if (join < 3 || join >= tail || ops[join - 1].id != OP(POP_TOP)
+        || ops[join - 2].id != OP(JUMP_BACKWARD) || ops[join - 3].id != OP(POP_JUMP_IF_TRUE)
+        || ops[join - 3].target != join - 1) return PY_NO_INDEX;
+    uint32_t header = ops[join - 2].target;
+    if (header >= join - 3 || !(ops[header].flags & PY_ASYNC_FOR)) return PY_NO_INDEX;
+    uint32_t normal = ops[header].target;
+    if (normal >= tail - 1 || normal <= join + 2 || ops[normal].raw.id != OP(END_ASYNC_FOR)
+        || !(ops[normal].flags & PY_GEN_SKIP) || !(ops[normal - 1].flags & PY_GEN_SKIP)
+        || !(ops[normal - 2].flags & PY_GEN_SKIP) || ops[normal - 2].raw.id != OP(CLEANUP_THROW)
+        || ops[normal - 3].id != OP(RETURN_VALUE)) return PY_NO_INDEX;
+    return header;
+}
 static bool backedges(py_source *s, py_code *c)
 {
     const py_op *ops = c->norm.ops;
@@ -484,7 +509,7 @@ static bool backedges(py_source *s, py_code *c)
             py_reason(c->result, p, "send loop is closed by an interruptible backward jump");
             return false;
         }
-        if (target == OP(SEND)) continue;
+        if (target == OP(SEND) || py_async_else_header(c, (uint32_t)pc) != PY_NO_INDEX) continue;
         /* 3.13 keeps an uninterruptible jump when a handler or protected
          * exit continues backward; only such code has exception entries. */
         if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && c->exception_count && target != OP(FOR_ITER)) continue;
@@ -781,6 +806,19 @@ bool py_proof_class_bindings(py_source *s, py_code *c)
         const char *text = py_text(s, c->locals[p->arg], false);
         bool found = false;
         if (!text) return false;
+        /* A folded bare reference to this name would also read the
+         * closure. It cannot regenerate an unused entry in co_names.
+         * A live attribute with that spelling is independent. */
+        for (size_t j = 0; c->dead_names && j < c->dead_names->count; ++j)
+        {
+            if (!work(s)) goto limit;
+            const py_expr *name = c->dead_names->items[j];
+            if (name->text && !strcmp(name->text, text))
+            {
+                py_reason(c->result, p, "class closure read cannot preserve an unused name slot of the same name");
+                return false;
+            }
+        }
         if (!annotated(s, c->first, text, 0, &found)) goto limit;
         if (found)
         {

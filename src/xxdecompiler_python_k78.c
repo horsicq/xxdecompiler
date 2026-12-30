@@ -273,8 +273,26 @@ int py_k78_protected_loop(py_source *s, py_code *c, size_t index, uint32_t pc, u
     else
     {
         if (ops[pc].raw.id != OP(SETUP_FINALLY) || (outer && outer->header == pc)
-            || !c->block_count || !c->loops || !c->block_at
-            || !c->loops[(size_t)c->block_at[pc] * c->block_count + c->block_at[pc]]) return 0;
+            || !c->block_count || !c->loops || !c->block_at) return 0;
+        if (!c->loops[(size_t)c->block_at[pc] * c->block_count + c->block_at[pc]])
+        {
+            /* A try that returns has no normal back edge. Its restored
+             * handler jumps to SETUP_FINALLY and leaves a dead latch. */
+            bool retry = false;
+            for (const py_try_region *r = c->tries; r; r = r->next)
+            {
+                if (!s->work) return -1;
+                --s->work;
+                const exception_handler *h = r->handlers;
+                if (r->first == pc && r->dispatch && r->dispatch < end && r->after < end
+                    && h && !h->following && h->end <= end
+                    && ops[r->dispatch - 1].id == OP(RETURN_VALUE) && (ops[r->after].flags & PY_LEGACY_DEAD)
+                    && jump(ops + r->after) && ops[r->after].target == pc && h->tail < h->end
+                    && h->pop < h->tail && ops[h->pop].raw.id == OP(POP_EXCEPT)
+                    && jump(ops + h->tail) && ops[h->tail].target == pc) retry = true;
+            }
+            if (!retry) return 0;
+        }
         for (uint32_t j = pc + 1; j < end; ++j)
         {
             if (!s->work) return -1;

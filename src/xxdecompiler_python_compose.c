@@ -17,12 +17,17 @@ int py_compose_latch_if(py_source *s, py_code *c, size_t index, uint32_t pc, uin
     const py_op *ops = c->norm.ops;
     int history = py_loop_history_if(s, c, index, pc, end, test, loop, depth);
     if (history) return history;
-    if (!loop || loop->form != 1 || loop->latch + 1 != end || pc + 2 >= end
+    if (!loop || loop->form != 1 || pc + 2 >= end
         || ops[pc].id != OP(POP_JUMP_IF_TRUE) || ops[pc].target != pc + 2
-        || !jump(ops + pc + 1) || ops[pc + 1].target != loop->header
-        || !jump(ops + end - 1) || ops[end - 1].target != loop->header) return 0;
-    bool gap = false;
-    for (size_t i = 1; i < c->exception_count; i++)
+        || !jump(ops + pc + 1) || ops[pc + 1].target != loop->header) return 0;
+    /* When the true arm discards the async iterator, only the false
+     * arm has a latch. The suspension cleanup follows the true arm. */
+    bool async_exit = loop->header < pc && (ops[loop->header].flags & PY_ASYNC_FOR)
+        && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12) && ops[pc + 1].id == OP(JUMP_BACKWARD)
+        && ops[pc + 2].id == OP(POP_TOP);
+    if (!async_exit && (loop->latch + 1 != end || !jump(ops + end - 1) || ops[end - 1].target != loop->header)) return 0;
+    bool gap = async_exit;
+    for (size_t i = 1; !gap && i < c->exception_count; i++)
     {
         if (!s->work) return -1;
         --s->work;
@@ -41,14 +46,18 @@ int py_compose_latch_if(py_source *s, py_code *c, size_t index, uint32_t pc, uin
     body.return_value = NULL;
     py_expr **stack = py_items(s, PY_MAX_STACK);
     size_t top = 0;
-    if (!stack || !py_recover_range(s, &body, index, pc + 2, end - 1, stack, &top, loop, depth + 1)
+    if (!stack || !py_recover_range(s, &body, index, pc + 2, async_exit ? end : end - 1, stack, &top, loop, depth + 1)
         || top || !body.first) return -1;
     py_stmt *st = py_add_stmt(s, c, PS_IF, test, NULL);
     if (!st) return -1;
     st->body = body.first;
-    c->owners[pc] = c->owners[pc + 1] = c->owners[end - 1] = st->identity;
+    c->owners[pc] = c->owners[pc + 1] = st->identity;
     c->edges[pc + 1] = (py_edge_annotation){PY_EDGE_LATCH, loop->header, st->identity};
-    c->edges[end - 1] = (py_edge_annotation){PY_EDGE_LATCH, loop->header, st->identity};
+    if (!async_exit)
+    {
+        c->owners[end - 1] = st->identity;
+        c->edges[end - 1] = (py_edge_annotation){PY_EDGE_LATCH, loop->header, st->identity};
+    }
     return 1;
 }
 bool py_compose_legacy_exits(py_source *s, py_code *c, py_try_region *r)
@@ -144,6 +153,33 @@ bool py_compose_join(py_source *s, const py_code *c, uint32_t first, uint32_t en
         }
     }
     return reached;
+}
+/* From 3.12 a loop's except suite can follow the loop in bytecode.
+ * When both the normal exit and the handler jump straight to FOR_ITER,
+ * they share the implicit latch. An explicit continue after the try would
+ * make the handler jump to that continue instead. */
+bool py_compose_for_exit(py_source *s, const py_code *c, const py_loop *loop, uint32_t first, uint32_t tail)
+{
+    const py_op *ops = c->norm.ops;
+    if (!loop || loop->form != 1 || c->view.mode < XXBYTE_PYTHON_MODE(3, 12)
+        || tail <= first || tail + 1 >= loop->latch || loop->latch >= c->norm.count
+        || ops[tail].id != OP(JUMP_BACKWARD) || ops[tail].target != loop->header
+        || ops[loop->latch].id != OP(JUMP_BACKWARD) || ops[loop->latch].target != loop->header) return false;
+    for (const py_try_region *r = c->tries; r; r = r->next)
+    {
+        if (!s->work) return false;
+        --s->work;
+        if (r->active || r->first < first || r->protected_end != tail || r->dispatch < loop->normal_exit || !r->handlers) continue;
+        for (const exception_handler *h = r->handlers; h; h = h->following)
+        {
+            if (!s->work) return false;
+            --s->work;
+            if (h->tail >= h->end || h->end > c->norm.count || ops[h->tail].id != OP(JUMP_BACKWARD)
+                || ops[h->tail].target != loop->header) return false;
+        }
+        return true;
+    }
+    return false;
 }
 bool py_compose_branch_tail(py_source *s, const py_code *c, uint32_t first, uint32_t end, uint32_t *tail)
 {

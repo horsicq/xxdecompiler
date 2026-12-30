@@ -19,6 +19,7 @@ enum { XDC_CPP_SITES = 64, XDC_CPP_PARAMETERS = 16 };
 typedef struct xdc_cpp_sites {
     size_t count, flow_count;
     xxdecompiler_source_indirect_call calls[XDC_CPP_SITES];
+    bool assumed[XDC_CPP_SITES]; /* Missing, incomplete or incompatible local evidence. */
     xxdecompiler_source_parameter parameters[XDC_CPP_SITES][XDC_CPP_PARAMETERS];
     xxdecompiler_source_flow_override flows[XDC_CPP_SITES]; /* Tail calls: jumps through a table. */
     const char *problem; /* Not NULL: a call was understood, and C has no text for it. */

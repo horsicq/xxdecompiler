@@ -74,6 +74,41 @@ int py314_map(const xxbyte_python_code_view *v, py_op *p, xxdecompiler_unit_code
     }
 }
 
+/* PEP 695 method scopes capture the compiler-generated class dictionary
+ * cell even when their annotations only use the method's own parameters. */
+int py_classdict_expr(py_source *s, py_code *c, const py_op *p, py_expr **stack, size_t *top)
+{
+    if (!c->class_body || c->view.mode < PY(12) || c->view.mode > PY(14)) return 0;
+    size_t pc = (size_t)(p - c->norm.ops);
+    py_expr *e;
+    if (p->id == OP(LOAD_LOCALS) && pc + 1 < c->norm.count)
+    {
+        const py_op *next = c->norm.ops + pc + 1;
+        if (next->id != OP(STORE_DEREF) || next->arg >= c->view.metadata.fast_count || c->class_dict_slot
+            || !(c->kinds[next->arg] & 64) || !name_is(s, c->locals[next->arg], "__classdict__")
+            || !(e = py_new_expr(s, PE_CLASSDICT)) || *top >= PY_MAX_STACK) return -1;
+        c->class_dict_slot = next->arg + 1;
+        stack[(*top)++] = e;
+        return 1;
+    }
+    if (p->id == OP(STORE_DEREF) && p->arg + 1 == c->class_dict_slot)
+    {
+        if (!*top || stack[*top - 1]->kind != PE_CLASSDICT) return -1;
+        --*top;
+        return 1;
+    }
+    if (p->id == OP(STORE_NAME) && c->class_dict_slot && *top
+        && stack[*top - 1]->kind == PE_CLOSURE && !strcmp(stack[*top - 1]->text, "__classdict__"))
+    {
+        xxbyte_python_object name;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_NAMES], p->arg, &name) != XXBYTE_STATUS_OK
+            || !name_is(s, name, "__classdictcell__")) return -1;
+        --*top;
+        return 1;
+    }
+    return 0;
+}
+
 int py314_expr(py_source *s, py_code *c, const py_op *p, py_expr **stack, size_t *top)
 {
     py_expr *e;
@@ -85,31 +120,8 @@ int py314_expr(py_source *s, py_code *c, const py_op *p, py_expr **stack, size_t
         stack[(*top)++] = e;
         return 1;
     }
-    if (p->id == OP(LOAD_LOCALS) && c->class_body && pc + 1 < c->norm.count)
-    {
-        const py_op *next = c->norm.ops + pc + 1;
-        if (next->id != OP(STORE_DEREF) || next->arg >= c->view.metadata.fast_count || c->class_dict_slot
-            || !name_is(s, c->locals[next->arg], "__classdict__")
-            || !(e = py_new_expr(s, PE_CLASSDICT)) || *top >= PY_MAX_STACK) return -1;
-        c->class_dict_slot = next->arg + 1;
-        stack[(*top)++] = e;
-        return 1;
-    }
-    if (p->id == OP(STORE_DEREF) && c->class_body && p->arg + 1 == c->class_dict_slot)
-    {
-        if (!*top || stack[*top - 1]->kind != PE_CLASSDICT) return -1;
-        --*top;
-        return 1;
-    }
-    if (p->id == OP(STORE_NAME) && c->class_body && c->class_dict_slot && *top
-        && stack[*top - 1]->kind == PE_CLOSURE && !strcmp(stack[*top - 1]->text, "__classdict__"))
-    {
-        xxbyte_python_object name;
-        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_NAMES], p->arg, &name) != XXBYTE_STATUS_OK
-            || !name_is(s, name, "__classdictcell__")) return -1;
-        --*top;
-        return 1;
-    }
+    int cell = py_classdict_expr(s, c, p, stack, top);
+    if (cell) return cell;
     if (p->id == OP(LOAD_DEREF) && p->arg < c->view.metadata.fast_count && pc + 1 < c->norm.count
         && (c->norm.ops[pc + 1].id == OP(LOAD_FROM_DICT_OR_GLOBALS) || c->norm.ops[pc + 1].id == OP(LOAD_FROM_DICT_OR_DEREF))
         && name_is(s, c->locals[p->arg], "__classdict__"))
@@ -425,6 +437,7 @@ bool py314_annotations(py_source *s, py_expr *fn, py_expr *value, unsigned depth
         }
     }
     py_code body = *ann;
+    body.annotation_owner = fn->code + 1;
     xxdecompiler_unit_code_result diagnostic = {0};
     body.result = &diagnostic;
     body.first = body.last = NULL;
@@ -442,7 +455,6 @@ bool py314_annotations(py_source *s, py_expr *fn, py_expr *value, unsigned depth
             stack, &top, NULL, depth + 1) || top || !body.first || body.first->next
         || body.first->kind != PS_RETURN || !body.first->a || body.first->a->kind != PE_DICT) return false;
     for (size_t i = start + 6; i < body.norm.count; ++i) if (!body.owners[i]) return false;
-    body.annotation_owner = fn->code + 1;
     if (!py_scope_order(s, &body))
     {
         ann->result->reason[0] = 0;

@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT
  * Bounded class-file metadata reader; JVMS 4. */
 #include "xxdecompiler_internal.h"
+#include "xxdecompiler_jvm_dynamic.h"
 #include <xxfclib/io/xx_io.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,7 +17,11 @@ typedef struct jvi_cp {
     size_t text_size;
     xxdecompiler_symbol symbol;
     bool symbol_ready;
+    const xxdecompiler_method *synthetic;
 } jvi_cp;
+typedef struct jvi_bootstrap {
+    uint16_t handle, count, *arguments;
+} jvi_bootstrap;
 typedef struct jvi_member {
     uint16_t flags, name, descriptor;
 } jvi_member;
@@ -28,17 +33,19 @@ typedef struct jvi_method {
 typedef struct jvi_definition {
     uint16_t name, descriptor, flags;
     bool method;
+    uint16_t method_index;
 } jvi_definition;
 typedef struct jvi_program {
     uint8_t *bytes;
     size_t size, budget;
     jvi_cp *pool;
-    uint16_t pool_count, major;
+    uint16_t pool_count, major, bootstrap_count;
+    jvi_bootstrap *bootstraps;
     jvi_member *fields;
     size_t field_count;
     jvi_method *methods;
     size_t method_count;
-    char *owner;
+    char *owner, *superclass;
     uint16_t class_flags, self_class;
     jvi_definition *definitions;
     size_t definition_capacity, comparison_bytes;
@@ -472,6 +479,28 @@ static bool jvi_inner_classes(jvi_cursor *c)
     }
     return true;
 }
+static bool jvi_bootstraps(jvi_cursor *c)
+{
+    jvi_program *p = c->program;
+    if (p->bootstraps || !jvi_u2(c, &p->bootstrap_count)) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+    p->bootstraps = jvi_alloc(p, p->bootstrap_count * sizeof(*p->bootstraps));
+    if (!p->bootstraps) return false;
+    for (size_t i = 0; i < p->bootstrap_count; ++i) {
+        jvi_bootstrap *b = p->bootstraps + i;
+        if (!jvi_u2(c, &b->handle) || !jvi_tag(p, b->handle, 15) || !jvi_u2(c, &b->count)) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+        if (!b->count) continue;
+        b->arguments = jvi_alloc(p, b->count * sizeof(*b->arguments));
+        if (!b->arguments) return false;
+        for (size_t j = 0; j < b->count; ++j) {
+            uint16_t id;
+            if (!jvi_u2(c, &id) || !id || id >= p->pool_count) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+            unsigned tag = p->pool[id].tag;
+            if (!((tag >= 3 && tag <= 8) || (tag >= 15 && tag <= 17))) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+            b->arguments[j] = id;
+        }
+    }
+    return c->offset == c->end || jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+}
 static bool jvi_attributes(jvi_cursor *c, jvi_method *method, bool class_scope)
 {
     jvi_program *p = c->program;
@@ -484,6 +513,10 @@ static bool jvi_attributes(jvi_cursor *c, jvi_method *method, bool class_scope)
         const char *name;
         const uint8_t *data;
         if (!jvi_u2(c, &index) || !jvi_u4(c, &size) || !(name = jvi_text(p, index)) || !(data = jvi_take(c, size))) return false;
+        if (class_scope && !strcmp(name, "BootstrapMethods")) {
+            jvi_cursor list = {p, c->offset - size, c->offset};
+            if (!jvi_bootstraps(&list)) return false;
+        }
         if (class_scope && !strcmp(name, "InnerClasses")) {
             jvi_cursor classes = {p, c->offset - size, c->offset};
             if (!jvi_inner_classes(&classes)) return false;
@@ -496,10 +529,18 @@ static bool jvi_attributes(jvi_cursor *c, jvi_method *method, bool class_scope)
                 return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
             has_code = true;
             method->view.code = data + code.code_offset;
+            method->view.address = (uint64_t)(method->view.code - p->bytes);
             method->view.code_size = code.code_length;
             method->view.max_stack = code.max_stack;
             method->view.local_count = code.max_locals;
-            if (code.exception_table_length) method->view.flags |= XXDECOMPILER_METHOD_EXCEPTION_HANDLERS;
+            xxdecompiler_exception_handler *handlers = NULL;
+            if (code.exception_table_length) {
+                handlers = jvi_alloc(p, (size_t)code.exception_table_length * sizeof(*handlers));
+                if (!handlers) return false;
+                method->view.flags |= XXDECOMPILER_METHOD_EXCEPTION_HANDLERS;
+                method->view.exception_handlers = handlers;
+                method->view.exception_handler_count = code.exception_table_length;
+            }
             for (j = 0; j < code.exception_table_length; ++j) {
                 const uint8_t *handler = data + code.exception_table_offset + (size_t)j * 8;
                 unsigned start = ((unsigned)handler[0] << 8) | handler[1], end = ((unsigned)handler[2] << 8) | handler[3];
@@ -507,6 +548,7 @@ static bool jvi_attributes(jvi_cursor *c, jvi_method *method, bool class_scope)
                 uint16_t type = (uint16_t)(((unsigned)handler[6] << 8) | handler[7]);
                 if (start >= end || end > code.code_length || target >= code.code_length || (type && !jvi_tag(p, type, 7)))
                     return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+                handlers[j] = (xxdecompiler_exception_handler){0, start, end - start, target, 0, type ? type : UINT32_MAX};
             }
             nested.program = p;
             nested.offset = (size_t)(data - p->bytes) + code.attributes_offset - 2;
@@ -541,7 +583,7 @@ static bool jvi_resolve(void *context, xxdecompiler_symbol_kind kind, uint32_t i
     memset(symbol, 0, sizeof(*symbol));
     if (!index || index >= p->pool_count) return false;
     entry = &p->pool[index];
-    if (kind == XXDECOMPILER_SYMBOL_CONSTANT) {
+    if (kind == XXDECOMPILER_SYMBOL_CONSTANT && entry->tag != 7) {
         if (entry->tag == 3) symbol->type.kind = XXDECOMPILER_TYPE_I4;
         else if (entry->tag == 4) symbol->type.kind = XXDECOMPILER_TYPE_F4;
         else if (entry->tag == 5) symbol->type.kind = XXDECOMPILER_TYPE_I8;
@@ -561,7 +603,7 @@ static bool jvi_resolve(void *context, xxdecompiler_symbol_kind kind, uint32_t i
         symbol->text_size = p->pool[entry->a].text_size;
         return true;
     }
-    if (kind == XXDECOMPILER_SYMBOL_TYPE && entry->tag == 7) {
+    if ((kind == XXDECOMPILER_SYMBOL_TYPE || kind == XXDECOMPILER_SYMBOL_CONSTANT) && entry->tag == 7) {
         symbol->type.kind = p->pool[entry->a].text[0] == '[' ? XXDECOMPILER_TYPE_ARRAY : XXDECOMPILER_TYPE_OBJECT;
         symbol->type.name = entry->class_name;
         return true;
@@ -619,8 +661,13 @@ static bool jvi_members(jvi_cursor *c, bool methods)
             method->view.return_type = signature.type;
             signature.type.name = NULL;
             if (flags & 8) method->view.flags |= XXDECOMPILER_METHOD_STATIC;
-            if (flags & (0x20u | 0x100u | 0x400u)) method->view.flags |= XXDECOMPILER_METHOD_UNSUPPORTED;
-            if (name[0] == '<') method->view.flags |= XXDECOMPILER_METHOD_CONSTRUCTOR;
+            if (flags & 0x20u) method->view.flags |= XXDECOMPILER_METHOD_SYNCHRONIZED;
+            if (flags & (0x100u | 0x400u)) method->view.flags |= XXDECOMPILER_METHOD_UNSUPPORTED;
+            if (name[0] == '<') {
+                unsigned access = flags & 1 ? 6 : flags & 2 ? 1 : flags & 4 ? 4 : 3;
+                method->view.flags |= XXDECOMPILER_METHOD_CONSTRUCTOR | (access << XXDECOMPILER_METHOD_ACCESS_SHIFT);
+                method->view.java_superclass = p->superclass;
+            }
             if (signature.parameter_count) {
                 parameters = (xxdecompiler_parameter *)jvi_alloc(p, signature.parameter_count * sizeof(*parameters));
                 if (!parameters) {
@@ -682,11 +729,23 @@ static bool jvi_symbols(jvi_program *p)
         entry->descriptor = descriptor_index;
         entry->flags = member->flags;
         entry->method = true;
+        entry->method_index = (uint16_t)j;
     }
     for (i = 1; i < p->pool_count; ++i) {
         jvi_cp *entry = &p->pool[i];
         jvi_cp *pair;
         bool method;
+        if (entry->tag == 16 || entry->tag == 18) {
+            if (entry->tag == 18 && entry->a >= p->bootstrap_count) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+            if (entry->tag == 18) {
+                entry->symbol.name = jvi_text(p, p->pool[entry->b].a);
+                if (!jvi_name(entry->symbol.name, false)) return jvi_fail(p, XXDECOMPILER_INVALID_IMAGE);
+            }
+            uint16_t descriptor = entry->tag == 16 ? entry->a : p->pool[entry->b].b;
+            if (!jvi_signature(p, jvi_text(p, descriptor), true, &entry->symbol)) return false;
+            entry->symbol_ready = true;
+            continue;
+        }
         if (entry->tag != 9 && entry->tag != 10 && entry->tag != 11) continue;
         pair = &p->pool[entry->b];
         method = entry->tag != 9;
@@ -703,11 +762,37 @@ static bool jvi_symbols(jvi_program *p)
                 if (definition->flags & 8) entry->symbol.flags |= XXDECOMPILER_METHOD_STATIC;
                 if (method && !(definition->flags & (8u | 2u))) entry->symbol.flags |= XXDECOMPILER_SYMBOL_VIRTUAL;
                 if (method && (definition->flags & 0x10)) entry->symbol.flags |= XXDECOMPILER_SYMBOL_FINAL;
+                if (method && (definition->flags & 0x1000)) entry->synthetic = &p->methods[definition->method_index].view;
             }
         }
         if (p->status) return false;
     }
     return true;
+}
+bool xdc_jvm_dynamic_site(const xxdecompiler_method *m, uint32_t index, xdc_jvm_site *site)
+{
+    memset(site, 0, sizeof(*site));
+    if (m->resolve != jvi_resolve || !m->resolve_context) return false;
+    const jvi_program *p = m->resolve_context;
+    if (!index || index >= p->pool_count) return false;
+    const jvi_cp *entry = p->pool + index;
+    if (entry->tag != 18 || !entry->symbol_ready || entry->a >= p->bootstrap_count) return false;
+    const jvi_bootstrap *b = p->bootstraps + entry->a;
+    const jvi_cp *handle = p->pool + b->handle;
+    site->bootstrap_kind = handle->kind;
+    site->bootstrap = &p->pool[handle->a].symbol;
+    site->call = &entry->symbol;
+    site->arguments = b->arguments;
+    site->count = b->count;
+    if (b->count == 3 && p->pool[b->arguments[0]].tag == 16 && p->pool[b->arguments[1]].tag == 15 && p->pool[b->arguments[2]].tag == 16) {
+        const jvi_cp *target = p->pool + b->arguments[1];
+        site->sam = &p->pool[b->arguments[0]].symbol;
+        site->implementation = &p->pool[target->a].symbol;
+        site->implementation_kind = target->kind;
+        site->instantiated = &p->pool[b->arguments[2]].symbol;
+        site->synthetic = p->pool[target->a].synthetic;
+    }
+    return site->bootstrap->name && site->bootstrap->owner;
 }
 static int jvi_compare_class(const void *a, const void *b)
 {
@@ -781,7 +866,11 @@ static void jvi_destroy(void *context)
             free((void *)m->parameters);
             free((void *)m->selector);
             free((void *)m->declared_exceptions);
+            free((void *)m->exception_handlers);
         }
+    if (p->bootstraps)
+        for (i = 0; i < p->bootstrap_count; ++i) free(p->bootstraps[i].arguments);
+    free(p->bootstraps);
     free(p->pool);
     free(p->methods);
     free(p->fields);
@@ -864,6 +953,7 @@ xxdecompiler_status xdc_open_jvm(const uint8_t *bytes, size_t size, xdc_input_ad
         goto invalid;
     p->self_class = self;
     p->owner = p->pool[self].class_name;
+    if (super) p->superclass = p->pool[super].class_name;
     if (!p->owner || p->pool[p->pool[self].a].text[0] == '[') goto invalid;
     for (i = 0; i < count; ++i) {
         uint16_t index;

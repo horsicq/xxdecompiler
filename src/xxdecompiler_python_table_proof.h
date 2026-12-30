@@ -8,7 +8,7 @@
 bool py_table_proof(py_source *, py_code *);
 /* Record the protected source node without adding state to recursive code
  * views. A merged finally retains the inner try's own handler identity. */
-bool py_table_region_try(py_source *, const py_code *, const py_stmt *, const struct py_try_region *);
+bool py_table_region_try(py_source *, const py_code *, const py_stmt *, const struct py_try_region *, const struct py_cleanup_region *);
 typedef struct py_table_star_layout
 {
     uint32_t first, end, dispatch, cleanup, after, depth, pop, alternate;

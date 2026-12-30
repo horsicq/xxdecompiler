@@ -292,6 +292,7 @@ static const struct {
 } helpers[] = {
     COMPARE_HELPER(FLOAT4_COMPARE, float),
     COMPARE_HELPER(FLOAT8_COMPARE, double),
+    COMPARE_HELPER(FLOAT10_COMPARE, long double),
     {"FLOAT4_BITS", "static inline float FLOAT4_BITS(uint32_t v) { float r; memcpy(&r, &v, 4); return r; }\n"},
     {"FLOAT8_BITS", "static inline double FLOAT8_BITS(uint64_t v) { double r; memcpy(&r, &v, 8); return r; }\n"},
     {"FLOAT4_RAW_BITS", "static inline uint32_t FLOAT4_RAW_BITS(float v) { uint32_t r; memcpy(&r, &v, 4); return r; }\n"},
@@ -670,7 +671,7 @@ static bool say_name(void *context, cpp_class_use *use)
     speaker *s = context;
     if (use->printed || use->laying) return true;
     use->laying = true; /* Its name is said now. */
-    if (use->scope && !xdc_printf(s->o, "namespace %s { ", use->scope)) return false;
+    if (use->scope && !xdc_printf(s->o, "namespace%s%s { ", *use->scope ? " " : "", use->scope)) return false;
     return xdc_printf(s->o, "%s %s;%s\n", use->key && !strcmp(use->key, "class") ? "class" : "struct", use->last, use->scope ? " }" : "");
 }
 static bool print_class(cpp_lifter *l, xdc_buffer *o, cpp_class_use *use)
@@ -698,7 +699,7 @@ static bool print_class(cpp_lifter *l, xdc_buffer *o, cpp_class_use *use)
     if (use->size && !xdc_printf(o, " Size %llu: %s.", (unsigned long long)use->size, use->why ? use->why : "stated")) return false;
     if (!xdc_append(o, use->size ? " */\n" : " Its size is not known. */\n")) return false;
     if (use->packed && !xdc_append(o, "#pragma pack(push, 4)\n")) return false;
-    if ((use->scope && !xdc_printf(o, "namespace %s {\n", use->scope)) || !xdc_printf(o, "%s %s", key, use->last)) return false;
+    if ((use->scope && !xdc_printf(o, "namespace%s%s {\n", *use->scope ? " " : "", use->scope)) || !xdc_printf(o, "%s %s", key, use->last)) return false;
     for (size_t i = 0; k && i < k->base_count; ++i)
         if (!xdc_printf(o, "%s public %s", i ? "," : " :", cpp_use_class(l, k->bases[i].type)->name)) return false;
     if (!xdc_append(o, " {\n") || (!strcmp(key, "class") && !xdc_append(o, "public:\n")) || !xdc_append(o, use->text) || !xdc_append(o, use->scope ? "};\n}\n" : "};\n")) return false;

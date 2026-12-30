@@ -1,6 +1,6 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
-#include "xxdecompiler_python_source.h"
+#include "xxdecompiler_python_compose.h"
 #include "xxdecompiler_python_table_proof.h"
 #include <string.h>
 #define OP(n) XXBYTE_PYTHON_ID_##n
@@ -27,6 +27,16 @@ static bool jump(const py_code *c, uint32_t i, uint32_t target)
 {
     return i < c->norm.count && (c->norm.ops[i].flags & (PY_JUMP | PY_COND)) == PY_JUMP
         && c->norm.ops[i].target == target;
+}
+/* In 3.14 the compiler's borrow pass cannot follow the hidden dispatch
+ * between a protected loop body and the next statement. That statement
+ * is already a block leader because the group handler jumps back to it. */
+void py_star_resume_cuts(const py_code *c, uint8_t *cut)
+{
+    for (const struct py_star_region *r = c->stars; r; r = r->next)
+        if (r->depth == 1 && r->protected_end < c->norm.count
+            && r->pop + 2 == r->alternate && jump(c, r->pop + 1, r->protected_end))
+            cut[r->protected_end] = 1;
 }
 static void claim(py_code *c, uint32_t first, uint32_t end)
 {
@@ -105,7 +115,7 @@ static bool prepare(py_source *s, py_code *c, const py_exception *x)
         const py_exception *e = c->exceptions + i;
         if (e->first == r->dispatch && e->depth == r->depth + 1 && e->lasti) r->cleanup = e->target;
     }
-    if (r->depth || r->cleanup >= count || count - r->cleanup < 3
+    if (r->depth > 1 || r->cleanup >= count || count - r->cleanup < 3
         || !op(c, r->cleanup, OP(COPY), 3) || !op(c, r->cleanup + 1, OP(POP_EXCEPT), 0)
         || !op(c, r->cleanup + 2, OP(RERAISE), 1)) return false;
     r->after = r->cleanup + 3;
@@ -307,7 +317,15 @@ int py_star_region(py_source *s, py_code *c, size_t index, uint32_t first, uint3
     uint32_t normal = r->wrapped ? r->recover_end : r->protected_end;
     uint32_t join = r->after, handler_tail = r->pop + 1;
     uint32_t common = 0, normal_end = r->dispatch;
-    if (!stack || depth > 64 || r->after > end || normal > r->dispatch
+    /* A for-loop leaves its iterator below both the protected suite and the
+     * exception-group machinery. In 3.11 the dispatch lies inside the loop
+     * range. Later compilers place it after the loop's normal exit. */
+    bool in_for = r->depth == 1 && loop && loop->form == 1 && !r->wrapped;
+    bool detached = in_for && normal < end && r->dispatch > end;
+    bool for_tail = in_for && handler_tail + 1 == r->alternate
+        && ((normal + 1 == r->dispatch && r->after == end) || (detached && normal + 1 == end))
+        && jump(c, normal, loop->header) && jump(c, handler_tail, loop->header);
+    if (!stack || depth > 64 || (r->depth && !in_for) || (r->after > end && !detached) || normal > r->dispatch
         || (r->wrapped && body_first >= normal)) goto refuse;
     if (!py_recover_range(s, &body, index, body_first, normal, stack, &top, loop, depth + 1)) goto refuse;
     if (top)
@@ -316,7 +334,19 @@ int py_star_region(py_source *s, py_code *c, size_t index, uint32_t first, uint3
             || !py_recover_range(s, &body, index, normal, normal + 1, stack, &top, loop, depth + 1) || top) goto refuse;
         ++normal;
     }
-    if (normal_end > normal && (p[normal_end - 1].flags & (PY_JUMP | PY_COND)) == PY_JUMP)
+    if (for_tail)
+    {
+        claim(c, normal, normal + 1);
+        c->edges[normal] = c->edges[handler_tail] = (py_edge_annotation){PY_EDGE_LATCH, loop->header, PY_NO_INDEX};
+        join = end;
+    }
+    else if (detached)
+    {
+        /* Both paths must resume at the same in-loop continuation. */
+        if (normal != r->protected_end || handler_tail + 1 != r->alternate || !jump(c, handler_tail, normal)) goto refuse;
+        join = normal;
+    }
+    else if (normal_end > normal && (p[normal_end - 1].flags & (PY_JUMP | PY_COND)) == PY_JUMP)
     {
         uint32_t else_first = p[normal_end - 1].target;
         if (normal + 1 != normal_end || handler_tail + 1 != r->alternate || !jump(c, handler_tail, p[handler_tail].target)

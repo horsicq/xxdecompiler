@@ -80,6 +80,7 @@ typedef struct xdc_arm64_input {
     /* BLR and BR instructions whose destination is known: address, target. */
     const uint64_t (*direct_sites)[2];
     size_t direct_site_count;
+    bool packed_stack; /* Darwin: stack arguments use natural size and alignment. */
 } xdc_arm64_input;
 
 /* Decode reachable instructions, validate targets and overrides, then lift to

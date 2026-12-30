@@ -54,8 +54,11 @@ static bool match_length_test(py_source *s, py_code *c, size_t branch)
     /* GET_LEN produces a built-in integer. Its comparison with an integer
      * literal is Boolean even without 3.13's explicit conversion bit. The
      * match recognizer still proves the surrounding pattern and cleanup. */
-    return compare->id == OP(COMPARE_OP) && (compare->arg == 2 || compare->arg == 5)
-        && ops[branch - 3].id == OP(GET_LEN) && ops[branch - 2].id == OP(LOAD_CONST)
+    if (compare->id != OP(COMPARE_OP) || (compare->arg != 2 && compare->arg != 5)
+        || ops[branch - 3].id != OP(GET_LEN)) return false;
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && ops[branch - 2].id == OP(LOAD_SMALL_INT))
+        return ops[branch - 2].raw_arg <= 255;
+    return ops[branch - 2].id == OP(LOAD_CONST)
         && xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS],
             ops[branch - 2].arg, &object) == XXBYTE_STATUS_OK
         && xxbyte_python_object_info(s->file, object, &d) == XXBYTE_STATUS_OK

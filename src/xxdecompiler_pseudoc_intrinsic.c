@@ -48,6 +48,18 @@ static const struct {
     [XDC_INTRINSIC_CPUID] = {"CPUID_REGISTER", NULL, "register r (0 EAX, 1 EBX, 2 ECX, 3 EDX) of CPUID for EAX = leaf, ECX = subleaf; __cpuidex"},
     [XDC_INTRINSIC_XGETBV] = {"_xgetbv", NULL, "<immintrin.h>"},
     [XDC_INTRINSIC_FASTFAIL] = {"__fastfail", NULL, "<intrin.h>; int 0x29, does not return"},
+    [XDC_INTRINSIC_IN8] = {"inportb", NULL, "read one byte from the I/O port"},
+    [XDC_INTRINSIC_IN16] = {"inport", NULL, "read one word from the I/O port"},
+    [XDC_INTRINSIC_OUT8] = {"outportb", NULL, "write one byte to the I/O port"},
+    [XDC_INTRINSIC_OUT16] = {"outport", NULL, "write one word to the I/O port"},
+    [XDC_INTRINSIC_CLI] = {"disable", NULL, "disable maskable interrupts"},
+    [XDC_INTRINSIC_FULL_BARRIER] = {"__sync_synchronize", NULL, "full memory barrier"},
+    [XDC_INTRINSIC_LONGJMP] = {"longjmp", NULL, "resumes at the saved context"},
+    [XDC_INTRINSIC_SETJMP] = {"setjmp", NULL, "returns again after longjmp"},
+    [XDC_INTRINSIC_ALLOCA_WIN64] = {"_alloca", NULL, "dynamic stack storage including 32 bytes for outgoing arguments"},
+    [XDC_INTRINSIC_FAR16] = {"FAR16", NULL, "host pointer for a segment and 16-bit offset"},
+    [XDC_INTRINSIC_ALLOCA] = {"__builtin_alloca", NULL, "aligned dynamic stack storage"},
+    [XDC_INTRINSIC_STI] = {"enable", NULL, "enable maskable interrupts"},
 };
 
 const char *xdc_intrinsic_name(unsigned id)

@@ -180,12 +180,26 @@ static cpp_class_use *new_use(cpp_lifter *l, const char *stated)
     cpp_class_use *use = cpp_new(l->arena, sizeof(*use)), **at = &l->uses;
     if (!use) return NULL;
     use->index = CPP_NONE;
-    use->name = use->stated = stated;
-    use->exact = scoped_name(l, use, stated);
+    /* An unnamed namespace gives its direct members unqualified names.
+     * Retain the full spelling for lookup and fall back on any conflict. */
+    static const char anonymous[] = "(anonymous namespace)::";
+    const bool unnamed = !strncmp(stated, anonymous, sizeof(anonymous) - 1) && cpp_plain_name(stated + sizeof(anonymous) - 1);
+    /* The definition's own name is separate from the local names below.
+     * A local class's outer scope cannot declare a namespace of that name. */
+    const bool local = l->f && l->f->name && scope_of(stated, l->f->name);
+    use->stated = stated;
+    use->name = unnamed ? stated + sizeof(anonymous) - 1 : local ? cpp_text(l->arena, "local_%s", stated) : stated;
+    if (!use->name) return NULL;
+    use->exact = scoped_name(l, use, use->name);
+    for (size_t i = 0; (unnamed || local) && use->exact && i < l->p->class_count; ++i)
+        if (!strcmp(l->p->classes[i].name, use->name) || scope_of(l->p->classes[i].name, use->name)) use->exact = false;
+    for (const cpp_class_use *o = l->uses; (unnamed || local) && use->exact && o; o = o->next)
+        if (!strcmp(o->name, use->name)) use->exact = false;
     for (const cpp_name *n = l->f ? l->f->names : NULL; n && use->exact; n = n->next)
-        if (!strcmp(n->text, stated) || scope_of(stated, n->text)) use->exact = false; /* The function or something in it is called the same. */
-    if (use->exact) use->stated = NULL;
-    else {
+        if (!strcmp(n->text, use->name) || scope_of(use->name, n->text)) use->exact = false; /* The function or something in it is called the same. */
+    if (use->exact && unnamed) use->scope = "";
+    else if (use->exact && !local) use->stated = NULL;
+    else if (!use->exact) {
         char *name = cpp_text(l->arena, "class_%s", stated);
         if (!name) return NULL;
         for (char *p = name; *p; ++p)

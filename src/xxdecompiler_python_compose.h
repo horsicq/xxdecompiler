@@ -29,6 +29,7 @@ struct py_try_region
 };
 /* Contract a trailing validated handler island, retaining its normal exit. */
 bool py_compose_branch_tail(py_source *, const py_code *, uint32_t, uint32_t, uint32_t *);
+bool py_compose_for_exit(py_source *, const py_code *, const py_loop *, uint32_t first, uint32_t tail);
 bool py_compose_join(py_source *, const py_code *, uint32_t, uint32_t, uint32_t);
 bool py_compose_legacy_else(py_source *, const py_code *, const py_try_region *, uint32_t, uint32_t);
 int py_compose_latch_if(py_source *, py_code *, size_t, uint32_t, uint32_t, py_expr *, py_loop *, unsigned);

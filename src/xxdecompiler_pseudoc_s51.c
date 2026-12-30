@@ -44,9 +44,9 @@ enum {
     I_THROUGH /* and the RET: a call of that function, which goes on at target. Without the LCALL a call and a return: target is NONE.
                * imm: the bytes it takes off the stack. */
 };
-enum { O_NONE, O_REG, O_MEM /* internal memory at n */, O_IND /* internal memory at R0 or R1 */, O_IMM, O_XDPTR, O_CDPTR /* the program at A+DPTR */, O_CPC /* at A + target */,
+enum { O_NONE, O_REG, O_SFR, O_MEM /* internal memory at n */, O_IND /* internal memory at R0 or R1 */, O_IMM, O_XDPTR, O_CDPTR /* the program at A+DPTR */, O_CPC /* at A + target */,
        O_SP /* the stack pointer, read: followed in a called function, not lifted */, O_XIND /* external memory at P2:R0 or P2:R1: followed in a called function, not lifted */, O_BAD };
-enum { B_NONE, B_FLAG, B_REG, B_MEM, B_BAD };
+enum { B_NONE, B_FLAG, B_REG, B_MEM, B_SFR, B_BAD };
 enum { WHY_NONE, WHY_SFR, WHY_OTHER };
 typedef struct s5_operand {
     uint8_t kind, n; /* REG: the register. MEM: the address. IND: 0 or 1. IMM: the byte. */
@@ -67,7 +67,7 @@ typedef struct s5_sum {
     uint16_t inputs; /* Read before it is written: what only saves a register to put it back is no reading of it. */
     uint16_t may;    /* Written on some way, and not what it was again at every return. */
     uint16_t must;   /* Written, whole, on every way to every return. */
-    uint16_t fresh;  /* And not read since, at every return. */
+    uint16_t fresh;  /* And not consumed since, at every return. */
     uint16_t clean;  /* Nor copied. */
     bool stack;      /* It, or a function it calls, reads the stack pointer: it may take arguments from the stack. */
     uint8_t reach;   /* Then: so many bytes below its return address, or REACH_UNKNOWN. */
@@ -176,7 +176,7 @@ static s5_operand direct(uint8_t a)
     if (a == 0x83) return (s5_operand){O_REG, R_DPH};
     if (a == 0xe0) return (s5_operand){O_REG, R_A};
     if (a == 0xf0) return (s5_operand){O_REG, R_B};
-    return (s5_operand){O_BAD, a};
+    return (s5_operand){a == 0xd0 ? O_BAD : O_SFR, a};
 }
 static s5_bit bit_of(uint8_t b)
 {
@@ -187,7 +187,7 @@ static s5_bit bit_of(uint8_t b)
     if (b == 0xd2) return (s5_bit){B_FLAG, F_OV, 0};
     if (b == 0xd5) return (s5_bit){B_FLAG, F_F0, 0};
     if (b == 0xd1) return (s5_bit){B_FLAG, F_F1, 0};
-    return (s5_bit){B_BAD, b, 0};
+    return (s5_bit){(b & 0xf8) == 0xd0 ? B_BAD : B_SFR, b, 0};
 }
 /* The operand the low four bits of an opcode name: 4 #, 5 direct, 6..7 @Ri, 8..15 Rn. */
 static s5_operand low_operand(unsigned low, const uint8_t *b, unsigned *n)
@@ -855,8 +855,11 @@ static bool s5_flow(s5_code *c, size_t i, s5_state *s)
             if ((w | part) & BIT(k)) s->tag[k] = TAG_OTHER;
         if (x->op == I_MOV && moved) s->tag[x->d.n] = from;
     }
-    /* A copy of it taken leaves a register what it was written as. */
-    s->fresh = (uint16_t)((s->fresh & ~((moved ? 0 : r) | part)) | w);
+    /* JB/JNB inspect a bit without consuming its byte. In particular SDCC
+     * tests ACC.4 before conditionally extending the sign of a long.
+     * Keep the read for liveness above. JBC also clears the bit. */
+    const bool tested = x->op == I_JB || x->op == I_JNB;
+    s->fresh = (uint16_t)((s->fresh & ~((moved || tested ? 0 : r) | part)) | w);
     s->clean = (uint16_t)((s->clean & ~(r | part)) | w);
     if (x->op == I_XCH && moved) s->fresh = (uint16_t)(s->fresh | w), s->clean = (uint16_t)(s->clean | w);
     if (x->op == I_DJNZ || x->op == I_DROP || x->op == I_SWITCH) s->fresh &= (uint16_t)~w, s->clean &= (uint16_t)~w; /* A count that ran out is no result, nor is the stack pointer. */
@@ -1167,8 +1170,16 @@ static bool s5_function(s5_code *c, s5_world *w, uint32_t start, uint32_t end, b
         if (c->nodes[i].x.op == I_SWITCH && c->nodes[i].x.s.n != 1 && ((c->leader[i] & 2) || !i || c->nodes[i - 1].x.op != I_MOVDPTR || c->nodes[i - 1].where + 3 != c->nodes[i].where))
             return s5_problem(c, "a jump through a register", c->nodes[i].where), true;
     }
+    /* Clearing the high word of a long leaves the low word in DPTR.
+     * Require both high bytes to be fresh and both low bytes untouched.
+     * Include the input in summaries even without a physical DPTR read. */
+    const uint16_t low = BIT(R_DPL) | BIT(R_DPH), high = BIT(R_B) | BIT(R_A);
+    if ((c->kept & low) == low && (c->clean & high) == high) {
+        c->written |= low;
+        c->passed |= low;
+    }
     if (strict) {
-        /* The result: DPL, DPH, B, A as far as each was written (put back as it was, too) and not read
+        /* The result: DPL, DPH, B, A as far as each was written (put back as it was, too) and not consumed
          * since, at every return. A register never touched is none of it: a function that returns its
          * argument as it came, or the low bytes of a wider number so, has no result or a shorter one here. */
         while (c->result < 4 && (c->written & BIT(arg_register[c->result]))) c->result_set |= (uint16_t)BIT(arg_register[c->result]), c->result++;
@@ -1446,20 +1457,20 @@ static xdc_ir_id dptr(s5_lifter *l)
 {
     return join16(l, reg(l, R_DPL), reg(l, R_DPH));
 }
-static xdc_ir_id load(s5_lifter *l, xdc_ir_id address, unsigned bits)
+static xdc_ir_id load(s5_lifter *l, xdc_ir_id address, unsigned bits, bool peripheral)
 {
     xdc_ir_id in[] = {vread(l, XDC_X64_MEMORY), address};
     const xdc_ir_id id = mk(l, XDC_IR_LOAD, bits, in, 2, 0);
-    if (id != XDC_IR_NONE) l->g->nodes[id].effects = XDC_IR_EFFECT_READ;
+    if (id != XDC_IR_NONE) l->g->nodes[id].effects = XDC_IR_EFFECT_READ | (peripheral ? XDC_IR_EFFECT_VOLATILE : 0);
     return id;
 }
-static bool store(s5_lifter *l, xdc_ir_id address, xdc_ir_id value)
+static bool store(s5_lifter *l, xdc_ir_id address, xdc_ir_id value, bool peripheral)
 {
     xdc_ir_id in[] = {vread(l, XDC_X64_MEMORY), address, value};
     if (address == XDC_IR_NONE || value == XDC_IR_NONE) return false;
     const xdc_ir_id id = xdc_ir_make(l->g, XDC_IR_STORE, i_memory(), in, 3, 0, i_origin(l, 0));
     if (id == XDC_IR_NONE) return false;
-    l->g->nodes[id].effects = XDC_IR_EFFECT_WRITE;
+    l->g->nodes[id].effects = XDC_IR_EFFECT_WRITE | (peripheral ? XDC_IR_EFFECT_VOLATILE : 0);
     return vwrite(l, XDC_X64_MEMORY, id);
 }
 /* A byte of one of the three address spaces, by its number there. */
@@ -1474,6 +1485,7 @@ static xdc_ir_id operand_address(s5_lifter *l, const s5_insn *x, s5_operand o)
 {
     switch (o.kind) {
         case O_MEM: return cst(l, 32, XDC_S51_DATA + o.n);
+        case O_SFR: return cst(l, 32, XDC_S51_SFR + o.n);
         case O_IND: return space(l, XDC_S51_DATA, reg(l, o.n), 8);
         case O_XDPTR: return space(l, XDC_S51_XDATA, dptr(l), 16);
         case O_CDPTR: return space(l, XDC_S51_CODE, bin(l, XDC_IR_ADD, 16, dptr(l), resize(l, reg(l, R_A), 8, 16)), 16);
@@ -1485,12 +1497,12 @@ static xdc_ir_id operand_read(s5_lifter *l, s5_operand o, xdc_ir_id address)
 {
     if (o.kind == O_REG) return reg(l, o.n);
     if (o.kind == O_IMM) return cst(l, 8, o.n);
-    return load(l, address, 8);
+    return load(l, address, 8, o.kind == O_SFR);
 }
 static bool operand_write(s5_lifter *l, s5_operand o, xdc_ir_id address, xdc_ir_id value)
 {
     if (o.kind == O_REG) return set_reg(l, o.n, value);
-    return store(l, address, value);
+    return store(l, address, value, o.kind == O_SFR);
 }
 static xdc_ir_id flag_read(s5_lifter *l, unsigned f)
 {
@@ -1508,18 +1520,22 @@ static xdc_ir_id bit_read(s5_lifter *l, const s5_bit *b)
 {
     if (b->kind == B_FLAG) return flag_read(l, b->at);
     if (b->kind == B_REG) return bit(l, reg(l, b->at), b->n);
-    return bit(l, load(l, cst(l, 32, XDC_S51_DATA + b->at), 8), b->n);
+    if (b->kind == B_SFR) return bit(l, load(l, cst(l, 32, XDC_S51_SFR_BIT + b->at), 8, true), 0);
+    return bit(l, load(l, cst(l, 32, XDC_S51_DATA + b->at), 8, false), b->n);
 }
 static bool bit_write(s5_lifter *l, const s5_bit *b, xdc_ir_id value)
 {
     uint64_t known;
     if (b->kind == B_FLAG) return flag_write(l, b->at, value);
+    /* Bit writes address the bit itself. Reading a peripheral byte first
+     * could acknowledge another interrupt or sample the pins instead. */
+    if (b->kind == B_SFR) return store(l, cst(l, 32, XDC_S51_SFR_BIT + b->at), resize(l, value, 1, 8), true);
     const xdc_ir_id address = b->kind == B_MEM ? cst(l, 32, XDC_S51_DATA + b->at) : XDC_IR_NONE;
-    const xdc_ir_id old = b->kind == B_REG ? reg(l, b->at) : load(l, address, 8);
+    const xdc_ir_id old = b->kind == B_REG ? reg(l, b->at) : load(l, address, 8, false);
     xdc_ir_id now;
     if (is_constant(l, value, &known)) now = known ? bin(l, XDC_IR_OR, 8, old, cst(l, 8, 1u << b->n)) : bin(l, XDC_IR_AND, 8, old, cst(l, 8, ~(1u << b->n)));
     else now = bin(l, XDC_IR_OR, 8, bin(l, XDC_IR_AND, 8, old, cst(l, 8, ~(1u << b->n))), bin(l, XDC_IR_SHL, 8, resize(l, value, 1, 8), cst(l, 8, b->n)));
-    return b->kind == B_REG ? set_reg(l, b->at, now) : store(l, address, now);
+    return b->kind == B_REG ? set_reg(l, b->at, now) : store(l, address, now, false);
 }
 static uint32_t block_at(s5_lifter *l, uint32_t address)
 {
@@ -1529,6 +1545,7 @@ static uint32_t block_at(s5_lifter *l, uint32_t address)
 /* A byte the function pushed: cell 1 is the first. */
 static bool cell_variable(s5_lifter *l, int at, unsigned *variable)
 {
+    *variable = XDC_IR_NONE;
     if (at < 1 || at > l->c.deepest) return i_refuse(l, "a byte of the stack that the function did not push");
     *variable = (unsigned)(XDC_S51_STACK0 + at - 1);
     return true;
@@ -1763,7 +1780,16 @@ static bool lift(s5_lifter *l)
         case I_JBC:
             v = bit_read(l, &x->bit);
             if (v == XDC_IR_NONE) return false;
-            /* JBC clears the bit where it was set: where it was not, clearing changes nothing. */
+            /* A peripheral observes every write. JBC clears only on the taken edge. */
+            if (x->op == I_JBC && x->bit.kind == B_SFR) {
+                const uint32_t clear = xdc_ir_add_block(l->g, (uint64_t)XDC_S51_CODE + 0x60000 + node->where);
+                if (clear == XDC_IR_NONE || !xdc_ir_branch(l->g, v, clear, no) || !xdc_ir_begin_block(l->g, clear)) return false;
+                l->address = l->g->blocks[clear].address;
+                l->sequence = 0;
+                l->shadow[XDC_X64_MEMORY] = XDC_IR_NONE;
+                return bit_write(l, &x->bit, cst(l, 1, 0)) && xdc_ir_jump(l->g, yes);
+            }
+            /* For ordinary bits, clearing an already clear bit changes nothing. */
             if (x->op == I_JBC && !bit_write(l, &x->bit, cst(l, 1, 0))) return false;
             return xdc_ir_branch(l->g, x->op == I_JNB ? inv(l, v) : v, yes, no);
         case I_CJNE:
@@ -1800,7 +1826,7 @@ static bool lift_entry(s5_lifter *l)
 {
     for (unsigned k = 0; 4 * k < l->signature.parameter; k++) {
         const unsigned left = l->signature.parameter - 4 * k, bytes = left < 4 ? left : 4, bits = xdc_s51_slot_bits(bytes);
-        const xdc_ir_id value = load(l, bin(l, XDC_IR_ADD, 32, l->stack, cst(l, 32, 4 + 4 * k)), bits);
+        const xdc_ir_id value = load(l, bin(l, XDC_IR_ADD, 32, l->stack, cst(l, 32, 4 + 4 * k)), bits, false);
         for (unsigned j = 0; j < bytes; j++)
             if (!set_reg(l, arg_register[4 * k + j], byte_of(l, value, bits, 8 * j))) return false;
     }

@@ -1169,6 +1169,7 @@ bool py_exception_prepare(py_source *s, py_code *c)
     if (!c->exc_skip || !c->exception_claimed) return false;
     memset(c->exc_skip, 0, c->norm.count);
     memset(c->exception_claimed, 0, c->exception_count);
+    if (py_pending_finally(c) || py_pending_manager(c)) return true;
     if (!py_cleanup_prepare(s, c)) return false;
     if (!py_k80_legacy_exit_entries(s, c)) return false; /* K80 */
     if (!py_handler_line_gaps(s, c)) return false;
@@ -1789,10 +1790,22 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         else if (c->view.mode <= XXBYTE_PYTHON_MODE(3, 10) && join < end)
         {
             uint32_t last = end;
-            bool straight = true, found = false;
+            bool candidate = true, found = false;
+            uint32_t conditional_end = 0;
             for (uint32_t j = join; j < last; j++)
-                if ((ops[j].flags & PY_JUMP) || ((ops[j].flags & PY_STOP) && j + 1 != last)) straight = false;
-            if (straight && (ops[last - 1].flags & PY_STOP))
+            {
+                if ((ops[j].flags & PY_STOP) && j + 1 != last) candidate = false;
+                if (!(ops[j].flags & PY_JUMP)) continue;
+                /* On 3.10 the compiler can copy a terminal return into
+                 * the handler, threading a successful arm's condition to
+                 * the original return. Require the exact same suffix. */
+                if (c->view.mode != XXBYTE_PYTHON_MODE(3, 10) || !(ops[j].flags & PY_COND)
+                    || ops[j].target <= j || ops[j].target >= last
+                    || (conditional_end && conditional_end != ops[j].target))
+                    candidate = false;
+                conditional_end = ops[j].target;
+            }
+            if (candidate && (ops[last - 1].flags & PY_STOP))
             {
                 uint32_t shared = last - join;
                 for (exception_handler *h = region->handlers; h; h = h->following)
@@ -1811,7 +1824,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
                         found = true;
                     }
                 if (shared && ops[last - shared].id == OP(RETURN_VALUE)) shared = 0;
-                if (found)
+                if (found && (!conditional_end || last - shared == conditional_end))
                 {
                     legacy_else_first = join;
                     legacy_else_end = last - shared;
@@ -2176,9 +2189,28 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
         bool same_copy = suite_end > h->first && nonjump(ops + suite_end - 1)
             && same_exit_sequence(c, ops[suite_end - 1].target, join, &copy_len);
         if (same_copy)
-            claim(c, ops[suite_end - 1].target, ops[suite_end - 1].target + copy_len);
+        {
+            uint32_t target = ops[suite_end - 1].target, limit = target + copy_len;
+            /* A break can jump to the last copy of a with cleanup. The
+             * normal loop exit then contains a clone of the statements
+             * after the with. Keep the continuation selected by the
+             * enclosing manager, even when both exits end identically. */
+            for (const struct py_cleanup_region *r = c->cleanups; r; r = r->next)
+                if (r->active && r->with && r->body_end == target
+                    && r->after >= target && r->after < limit) limit = r->after;
+            claim(c, target, limit);
+        }
+        /* A restored retry handler can reach the loop header directly.
+         * The compiler also leaves an unreachable latch in 3.8/3.9. */
+        bool retry_exit = loop && suite_end > h->first && suite_end - 1 == h->tail
+            && ops[h->tail].target == loop->header && h->pop < h->tail && h->pop + 1 == h->tail
+            && ((c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && loop->form == 3 && h->tail == loop->latch)
+                || (c->view.mode >= XXBYTE_PYTHON_MODE(3, 8) && c->view.mode <= XXBYTE_PYTHON_MODE(3, 9)
+                    && loop->form == 2 && region->first == loop->header && region->after == loop->latch
+                    && region->dispatch && ops[region->dispatch - 1].id == OP(RETURN_VALUE)));
         if (same_copy || (suite_end > h->first && nonjump(ops + suite_end - 1)
-            && (ops[suite_end - 1].target == join || (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && loop && loop->form == 3
+            && (ops[suite_end - 1].target == join || retry_exit
+                || (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && loop && loop->form == 3
                     && ops[suite_end - 1].target == loop->latch)
                 || (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && loop && loop->form == 1
                     && join == loop->exit && ops[suite_end - 1].target == loop->header
@@ -2227,6 +2259,11 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             py_code deferred;
             part(&deferred, c);
             top = 0;
+            /* The inner handler claimed this continuation while factoring
+             * its copied tail. Replay the original instructions here, just
+             * as for an immediate continuation, so a bare raise after
+             * POP_EXCEPT remains in the outer handler. */
+            for (uint32_t j = suite.deferred_first; j < suite.deferred_end; ++j) c->exc_skip[j] = 0;
             if (!py_recover_range(s, &deferred, index, suite.deferred_first, suite.deferred_end, stack, &top, loop, depth + 1) || top) goto refuse;
             return_tail(s, c, &deferred.first, 0);
             deferred.last = NULL;
@@ -2244,7 +2281,10 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
             }
             suite.deferred_first = suite.deferred_end = 0;
         }
-        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && h->name)
+        /* Clearing an exception binding also precedes an explicit bare
+         * return. Only discard None when falling through this try would
+         * itself leave the function. */
+        if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && h->name && !loop && join == c->norm.count)
         {
             return_tail(s, c, &suite.first, 0);
             suite.last = NULL;
@@ -2287,7 +2327,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     st->body = body.first;
     st->orelse = otherwise.first;
     st->handlers = handlers;
-    if (!py_table_region_try(s, c, st, region)) goto refuse;
+    if (!py_table_region_try(s, c, st, region, NULL)) goto refuse;
     if (composed == 3) st->flags |= 4;
     if (literal_tail) st->flags |= 8;
     if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && first == region->first)

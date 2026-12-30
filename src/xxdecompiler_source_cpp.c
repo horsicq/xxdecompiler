@@ -45,6 +45,7 @@ enum { RESULT_NONE, RESULT_INT32, RESULT_INT64, RESULT_FLOAT32, RESULT_FLOAT64, 
 /* What the functions of one family take, all of them together. */
 typedef struct taken {
     uint32_t family;
+    bool open; /* A body may forward arguments its scan did not account for. */
     bool conflict, any; /* any: some body was read. */
     bool pop_known, reads_register; /* x86-32: ECX. */
     bool on_stack;      /* x86-32: a body reads words of the stack. */
@@ -56,7 +57,7 @@ typedef struct taken {
 } taken;
 typedef struct site {
     uint64_t address;
-    bool jump, resolved, failed;
+    bool jump, resolved, failed, assumed;
     int pop;            /* x86-32: bytes the callee removes, -1: not known. */
     unsigned pops[4], pop_count; /* What it may be. */
     unsigned result;
@@ -1016,7 +1017,11 @@ static unsigned result_of(const walk *w, const xdc_x86_callee_contract *c)
 {
     if (c->x87_result == 1) return RESULT_FLOAT64;
     if (c->result_unsure && !c->x87_unknown && !c->path_lost && !c->unread && !c->cut) return RESULT_INTEGER;
-    if (c->x87_unknown || c->result_unsure || c->two_results || c->half_result) return RESULT_UNKNOWN;
+    /* An opaque call (e.g. operator delete) leaves the x87 depth open.
+     * Windows x64 does not use it to return a value. A subsequent write
+     * of the saved object to RAX on every return still defines the result. */
+    const bool integer = w->windows && c->result_bits && !c->path_lost && !c->cut && !c->unread;
+    if ((c->x87_unknown && !integer) || c->result_unsure || c->two_results || c->half_result) return RESULT_UNKNOWN;
     if (c->result_bits) return c->result_bits <= 32 ? RESULT_INT32 : RESULT_INT64;
     if (c->float_bits && (w->x64 || w->a64)) return c->float_bits == 32 ? RESULT_FLOAT32 : RESULT_FLOAT64;
     return c->path_lost || c->unread || c->cut || c->open_left || !c->returns ? RESULT_UNKNOWN : RESULT_NONE;
@@ -1049,6 +1054,7 @@ static bool add_function(walk *w, taken *t, uint64_t address)
     if (!t->any) t->result = result;
     else if (!joined_result(w, &t->result, result)) t->conflict = true;
     t->any = true;
+    if (w->x64 && w->windows && (c.path_lost || c.unread || c.cut || c.open_gpr)) t->open = true;
     t->second = t->second || (c.second_left && !w->windows);
     if (w->x86 && !w->x64) {
         if (c.stack_pop_known && c.returns) {
@@ -1178,7 +1184,7 @@ static unsigned result_used(const walk *w, uint64_t site_address)
         const cdisasm_instruction *const d = &x.d;
         bool written = false;
         if (!w->x64) {
-            const int effect = xdc_x86_x87_effect(d);
+            const int effect = xdc_x86_x87_effect(d, 0);
             const uint8_t first = w->f->code[at];
             if (effect < 0) return RESULT_FLOAT64;
             if (effect > 0) return RESULT_UNKNOWN; /* On top of it, or of nothing. */
@@ -1369,6 +1375,39 @@ static bool leaves_words(const walk *w, const site *t, state *s)
     }
     return false;
 }
+/* With no table, the stack depth at a straight-line return can still
+ * prove how many words the callee removed. An epilogue that restores ESP
+ * from the frame pointer would lose this evidence. */
+static bool balanced_return(walk *w, const site *t, const state *s, unsigned ready)
+{
+    size_t at = (size_t)(t->address - w->f->address);
+    way x;
+    int64_t by;
+    const uint32_t base = split(w, s->registers[w->sp], &by);
+    if (t->jump || ready > XDC_CPP_PARAMETERS - 2 || !way_at(w, at, &x) ||
+        value_of(w, base)->kind != MADE_BY_ENTRY || value_of(w, base)->a != w->sp) return false;
+    state after = *s;
+    after.registers[w->sp] = moved(w, base, by + ready * 4);
+    for (unsigned i = 0; i < 24; i++) {
+        at += x.length;
+        if (!way_at(w, at, &x) || x.call || x.branch || x.indirect || releases(&x.d)) break;
+        if (x.d.name_id == CDISASM_X86_NAME_RET) return after.registers[w->sp] == base;
+        if (!x.next || x.d.name_id == CDISASM_X86_NAME_PUSH) break;
+        if (x.d.operand_count && whole(w, x.d.opcode) == 4 &&
+            !(x.d.name_id == CDISASM_X86_NAME_ADD && x.d.opcode[1].type == CDISASM_OPERAND_IMMEDIATE)) break;
+        step_x86(w, &after, &x.d, at);
+    }
+    return false;
+}
+/* Windows x64 shares positions between the two kinds of registers.
+ * Even a body that ignores the object has a first position for it. */
+static unsigned windows_positions(const taken *f)
+{
+    if (f->slots) return 4;
+    for (unsigned i = 4; i > 1; i--)
+        if (f->general[i - 1] || f->floating[i - 1]) return i;
+    return 1;
+}
 /* Decides what the call at a site passes and returns, or leaves it open. */
 static bool resolve(walk *w, site *t, state *s, const char **problem)
 {
@@ -1414,6 +1453,19 @@ static bool resolve(walk *w, site *t, state *s, const char **problem)
         t->integers = t->integers && !families[i].memory_result && (kind_of(families[i].result) == RESULT_INT32 || families[i].result == RESULT_NONE);
         for (unsigned k = 0; k < 16; k++) t->integers = t->integers && !families[i].floating[k], t->reals = t->reals || families[i].floating[k];
     }
+    if (!kept && !hidden && !count) {
+        if (!wide && !open && balanced_return(w, t, s, ready)) {
+            t->pop = (int)ready * 4;
+            t->assumed = true;
+        }
+        if (w->x64 && w->windows && t->jump && !t->made) {
+            for (unsigned i = 0; i < 4; i++) if (t->floating[i]) return true;
+            t->assumed = true;
+            t->result = RESULT_INT64;
+            t->resolved = true;
+            return true;
+        }
+    }
     if (!wide && t->pop < 0) {
         t->pop_count = 0;
         for (size_t i = 0; i < kept; i++) {
@@ -1429,7 +1481,8 @@ static bool resolve(walk *w, site *t, state *s, const char **problem)
     if (!kept) {
         /* None of this program's classes: ECX and the words it removes are
          * what it takes all the same. */
-        if (wide || hidden || use == RESULT_UNKNOWN) return true;
+        if (wide || hidden || (use == RESULT_UNKNOWN && !t->assumed)) return true;
+        t->assumed = true;
         memset(&t->what, 0, sizeof(t->what));
         t->what.reads_register = true;
         t->result = use == RESULT_FLOAT64 ? RESULT_FLOAT64 : RESULT_INT32;
@@ -1482,6 +1535,17 @@ static bool resolve(walk *w, site *t, state *s, const char **problem)
     if (wide && what.second && t->jump && what.result <= RESULT_INT64) {
         *problem = "a virtual call may return a class in two registers";
         return true;
+    }
+    if (w->x64 && w->windows) {
+        const unsigned positions = windows_positions(&what);
+        /* A method that calls out may forward a register unseen. Keep
+         * its observed arguments if they agree, with a warning. */
+        for (size_t i = 0; i < kept; i++) {
+            what.open = what.open || families[i].open;
+            if (windows_positions(families + i) != positions) t->assumed = true;
+        }
+        for (unsigned i = positions; i < 4; i++)
+            if (t->general[i]) t->assumed = true;
     }
     t->what = what;
     t->result = what.result;
@@ -1572,14 +1636,19 @@ static bool describe(walk *w, const site *t, xdc_cpp_sites *out)
         for (unsigned i = 0; i < 8; i++) {
             if (what->general[i]) integers = i + 1;
             if (what->floating[i]) floats = i + 1;
-            bits[i] = t->general[i] && t->general[i] <= 32 ? 32 : 64;
+            /* A forwarded argument has no local write. Use the width read
+             * in the matching bodies, keeping the object pointer full-size. */
+            unsigned width = t->general[i];
+            if (w->x64 && w->windows && !t->assumed && i && !width) width = what->general[i];
+            bits[i] = width && width <= 32 ? 32 : 64;
             if (t->floating[i] && !what->floating[i]) return true; /* One that no known function takes. */
         }
         /* Every other position the call may pass something in is passed, too:
          * the function may be one of another program's class. */
         if (what->slots) integers = w->windows ? 4 : integers;
         unsigned passed = integers;
-        while (passed < limit && !(lost >> passed & 1)) passed++;
+        if (w->x64 && w->windows && !t->assumed) passed = windows_positions(what);
+        else while (passed < limit && !(lost >> passed & 1)) passed++;
         for (unsigned i = 0; i < (w->windows ? 4u : passed); i++) {
             const bool real = w->windows && what->floating[i];
             if (w->windows && !real && i >= passed && i >= floats) break;
@@ -1603,6 +1672,7 @@ static bool describe(walk *w, const site *t, xdc_cpp_sites *out)
         case RESULT_INTEGER:
         default: result = w->width == 4 ? XXDECOMPILER_TYPE_U4 : XXDECOMPILER_TYPE_U8; break;
     }
+    out->assumed[out->count] = t->assumed || what->open;
     out->calls[out->count++] = (xxdecompiler_source_indirect_call){t->address, n ? p : NULL, n, type_of(result), w->x86 && !w->x64 ? (uint32_t)t->pop : 0, false};
     if (t->jump && w->x86) out->flows[out->flow_count++] = (xxdecompiler_source_flow_override){t->address, XXDECOMPILER_SOURCE_CALL_RETURN, true};
     return true;

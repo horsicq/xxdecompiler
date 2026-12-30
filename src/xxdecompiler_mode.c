@@ -540,6 +540,7 @@ bool xxdecompiler_mode_c_profile(xxdecompiler_mode mode, xxdecompiler_msvc_profi
         profile->model = cc.model;
         profile->cplusplus = cc.cplusplus;
         profile->this_is_argument = cc.cplusplus && (cc.compiler == XXDECOMPILER_CC_BORLAND || cc.compiler == XXDECOMPILER_CC_WATCOM);
+        profile->x87_extended = cc.family == XXDECOMPILER_FAMILY_X86 && cc.decode_mode == XXDECOMPILER_X86_32 && cc.compiler == XXDECOMPILER_CC_GCC;
         profile->gnu_windows = cc.cplusplus && cc.compiler == XXDECOMPILER_CC_GCC && cc.system == XXDECOMPILER_SYSTEM_WINDOWS;
         profile->own_classes = profile->this_is_argument || (cc.cplusplus && cc.compiler == XXDECOMPILER_CC_DMC);
         return true;
@@ -1194,9 +1195,12 @@ static xxdecompiler_status xdm_native_to_il(const xdm_mode_entry *entry, xxdecom
         if (function.abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV) function.redzone_bytes = 128;
     }
     if (profile.family == XXDECOMPILER_FAMILY_M68K) function.abi = XXDECOMPILER_SOURCE_ABI_M68K_CC68K;
-    if (profile.family == XXDECOMPILER_FAMILY_Z80) function.abi = XXDECOMPILER_SOURCE_ABI_I8080_AZTEC;
-    if (profile.family == XXDECOMPILER_FAMILY_Z80 && xxdecompiler_mode_small8_profile(mode, &(xxdecompiler_small8_profile){0}))
-        function.abi = XXDECOMPILER_SOURCE_ABI_Z80_SDCC, function.address = 0x21000000; /* The 64 KB, as the Z80 source addresses them. */
+    if (profile.family == XXDECOMPILER_FAMILY_Z80) {
+        /* Both use the same 64 KiB window. CP/M loads a .COM at 0100h. */
+        const bool cpm = profile.decode_mode == XXDECOMPILER_Z80_I8080;
+        function.abi = cpm ? XXDECOMPILER_SOURCE_ABI_I8080_AZTEC : XXDECOMPILER_SOURCE_ABI_Z80_SDCC;
+        function.address = 0x21000000 + (cpm ? 0x100 : 0);
+    }
     if (profile.family == XXDECOMPILER_FAMILY_MOS65XX) function.abi = XXDECOMPILER_SOURCE_ABI_MOS6502_CC65, function.address = 0x21000000; /* The 64 KB, as the 6502 source addresses them. */
     if (profile.family == XXDECOMPILER_FAMILY_MCS51) function.abi = XXDECOMPILER_SOURCE_ABI_MCS51_SDCC, function.address = 0x21000000; /* The program, as the 8051 source addresses it. */
     if (profile.family == XXDECOMPILER_FAMILY_AVR) function.abi = XXDECOMPILER_SOURCE_ABI_AVR_GCC, function.address = 0x21010000; /* Program memory, as the AVR source addresses it. */

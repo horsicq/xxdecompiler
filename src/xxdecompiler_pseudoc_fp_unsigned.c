@@ -268,6 +268,20 @@ bool xdc_fp_unsigned_canonicalize(xdc_ir_graph *g, unsigned fp_variable, size_t 
     proof p = {0};
     p.g = g;
     p.work = limit ? limit : 10000000;
+    /* Both arms must convert a signed integer and one must add. Avoid
+     * constructing an AST and flow tables per branch on integer graphs. */
+    size_t conversions = 0;
+    bool addition = false;
+    for (size_t i = 0; i < g->node_count; ++i) {
+        conversions += g->nodes[i].op == XDC_IR_FP_I_TO_F;
+        addition |= g->nodes[i].op == XDC_IR_FP_ADD;
+        if (conversions >= 2 && addition) break;
+    }
+    if (conversions < 2 || !addition) {
+        if (charge(&p, g->block_count)) return true;
+        if (error) *error = p.error;
+        return false;
+    }
     p.members = calloc(g->block_count, 1);
     p.seen = calloc(g->node_count, 1);
     p.queue = malloc(g->node_count * sizeof(*p.queue));

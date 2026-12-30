@@ -53,6 +53,9 @@ typedef struct xxdecompiler_prototype_target {
 } xxdecompiler_prototype_target;
 /* By its exact name, the file format's decoration removed. */
 bool xxdecompiler_prototype_find(xxdecompiler_prototype_set set, const char *name, xxdecompiler_prototype *found);
+/* x86 PE _name@N: the suffix states a stack byte count. In the absence
+ * of types, use one unsigned word per slot and assume a word result. */
+bool xxdecompiler_prototype_stdcall(const char *decorated, xxdecompiler_prototype *found);
 /* `double name(int, const char *, ...)`, `int (*)(double)@0x401020`: one C
  * declaration at *text, which is moved past it. The names of parameters are
  * optional. For time_t passed or returned by value, specify the runtime's
@@ -66,6 +69,9 @@ const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototy
  * Return true on success. Return false at the end with *problem set to NULL,
  * or on error with the same message in *problem and parsed->problem. */
 bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem);
+/* The same for NE imports. Preserve __pascal ('P'), word handles
+ * and fixed 32-bit types on a target with 16-bit int. */
+bool xxdecompiler_prototype_next_ne(const char **text, xxdecompiler_prototype *parsed, const char **problem);
 /* The machine and the system of a function. */
 void xxdecompiler_prototype_target_of(const xxdecompiler_source_function *function, xxdecompiler_prototype_target *target);
 xxdecompiler_source_type xxdecompiler_prototype_type(char letter, const xxdecompiler_prototype_target *target);
@@ -81,12 +87,23 @@ bool xxdecompiler_prototype_describe(const xxdecompiler_prototype *prototype, co
  * vprintf family, with a format among its own parameters: its prototype, its
  * name left empty. image gives the image's code, its machine and its system;
  * lookup says which prototype the function at an address has (an import, whose
- * calls the code makes directly). x86-32 and x64 of Windows. */
+ * calls the code makes directly). Windows x86-32/x64 and Linux SysV x64. */
 typedef bool (*xxdecompiler_prototype_lookup)(void *user, uint64_t address, xxdecompiler_prototype *known);
 bool xxdecompiler_prototype_of_wrapper(const xxdecompiler_source_function *image, uint64_t address, xxdecompiler_prototype_lookup lookup, void *user, xxdecompiler_prototype *found);
+/* Canonical direct call targets for the shared RISC lifter, including
+ * instruction pairs and local entries. The collector accepts up to 64. */
+bool xxdecompiler_prototype_risc_targets(const xxdecompiler_source_function *function, uint64_t targets[64], size_t *count);
 /* Does the body at address read its own variable arguments? image as above; no
  * where it cannot be told. */
 bool xxdecompiler_prototype_body_is_variadic(const xxdecompiler_source_function *image, uint64_t address);
+/* Refine a Windows x64 prototype's register effects using the local
+ * definition. Imports and inconclusive scans retain the ABI defaults. */
+void xxdecompiler_prototype_local_effects(const xxdecompiler_source_function *image, xxdecompiler_source_callee *callee);
+/* Compare a fixed declaration to a local x86 definition (function at
+ * callee->address) or to a call made by another function. If there is a
+ * conflict, report the address and reason. Missing evidence is inconclusive. */
+bool xxdecompiler_prototype_conflict(const xxdecompiler_source_function *function, const xxdecompiler_source_callee *callee,
+                                     uint64_t *site, char *message, size_t size);
 /* The variable arguments a constant format asks for: the letters into
  * arguments. False for text that does not settle it (an unknown conversion,
  * numbered arguments, no terminator inside size bytes). unit is the size of a

@@ -71,7 +71,24 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
     uint32_t first = test->first_op, exit = ops[pc].target;
     if (first && ops[first - 1].id == OP(PUSH_NULL) && c->block_at[first - 1] == c->block_at[first]) --first;
     if (first > pc || exit <= pc + 1 || exit > end || !py_input_proof(s, c)) return 0;
-    uint32_t latch = exit - 1;
+    uint32_t latch = exit - 1, copies = 0;
+    /* At the end of a function CPython may give each false edge its
+     * own implicit return, in reverse test order. Only merge identical
+     * None returns and require one matching test for every copy. */
+    if (!c->exception_count && latch > pc + 2 && ops[latch].id == OP(RETURN_VALUE)
+        && end - exit == 2 && end == c->norm.count && ops[exit].id == OP(LOAD_CONST) && ops[exit + 1].id == OP(RETURN_VALUE))
+    {
+        xxbyte_python_object object;
+        xxbyte_python_object_desc d;
+        if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], ops[exit].arg, &object) != XXBYTE_STATUS_OK
+            || xxbyte_python_object_info(s->file, object, &d) != XXBYTE_STATUS_OK || d.kind != XXBYTE_PYTHON_OBJECT_NONE) return 0;
+        while (copies + 1 < TEST_CAP && latch > pc + 2 && ops[latch].id == OP(RETURN_VALUE)
+            && ops[latch - 1].id == OP(LOAD_CONST) && ops[latch - 1].arg == ops[exit].arg)
+        {
+            latch -= 2;
+            ++copies;
+        }
+    }
     if (ops[latch].id != OP(JUMP_BACKWARD) || ops[latch].raw.id != OP(JUMP_BACKWARD)
         || (ops[latch].flags & (PY_JUMP | PY_COND)) != PY_JUMP || ops[latch].target != first) return 0;
     if ((c->exception_count || c->view.exception_table_size) && !py_k91_generator_loop(c, first, latch) /* K91 */
@@ -98,9 +115,11 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
             if (!s->work) return -1;
             --s->work; ++next;
         }
-        if (next == body || next == latch || !false_test(ops + next) || ops[next].target != exit) break;
+        if (next == body || next == latch || !false_test(ops + next)
+            || (copies && count > copies) || ops[next].target != exit - (copies ? 2 * count : 0)) break;
         starts[count] = body; tests[count++] = next; body = next + 1;
     }
+    if (copies && count != copies + 1) return 0;
     for (uint32_t j = first; j < body; j++)
     {
         if (!s->work) return -1;
@@ -120,6 +139,10 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
         const py_op *p = ops + j;
         if (!(p->flags & PY_JUMP)) continue;
         if (j >= first && j < exit && !py314_test_input(c, j)) return 0;
+        if (copies && p->target > latch)
+        {
+            if (p->target > exit || (exit - p->target) % 2 || tests[(exit - p->target) / 2] != j) return 0;
+        }
         if (p->target > first && p->target < body)
         {
             bool known = false;
@@ -158,9 +181,19 @@ int py314_plain_while(py_source *s, py_code *c, size_t index, uint32_t pc, uint3
     if (!st) return -1;
     st->body = part->first; st->orelse = otherwise->first;
     for (uint32_t k = 0; k < count; k++) c->owners[tests[k]] = st->identity;
+    for (uint32_t j = latch + 1; j < exit; ++j)
+    {
+        c->owners[j] = st->identity;
+        c->edges[j] = (py_edge_annotation){PY_EDGE_CLONED_EXIT, exit + (j - latch - 1) % 2, st->identity};
+    }
     c->owners[latch] = st->identity;
     c->edges[latch] = (py_edge_annotation){PY_EDGE_LATCH, first, st->identity};
     if (py_f1_while_continue(s, c, part, st, latch) < 0) return -1; /* F1 */
+    if (copies)
+    {
+        c->owners[exit] = c->owners[exit + 1] = st->identity;
+        finish = end;
+    }
     *after = finish;
     return 1;
 }
