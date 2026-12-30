@@ -87,12 +87,15 @@ xxdecompiler_status xxdecompiler_cpp_classes_text(const xxdecompiler_cpp_program
         if (!use) good = false;
         else use->complete = cpp_whole(&l, use);
     }
-    if (good) cpp_measure(&l);
+    if (good) {
+        cpp_learn_members(&l);
+        cpp_measure(&l);
+    }
     for (cpp_class_use *use = l.uses; use; use = use->next) use->complete = false;
     for (size_t k = 0; good && k < program->class_count; ++k) {
         cpp_class_use *use = cpp_use_class(&l, k);
         if (!use) good = false;
-        else if (!cpp_whole(&l, use)) good = xdc_printf(&out, "/* %s has a virtual base: its layout is not written. */\n", use->stated ? use->stated : use->name);
+        else if (!cpp_whole(&l, use)) good = xdc_printf(&out, "/* %s: invalid or overly deep class hierarchy. */\n", use->stated ? use->stated : use->name);
         else {
             use->complete = true;
             cpp_class_size(&l, k);

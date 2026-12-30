@@ -555,7 +555,7 @@ int py_plain_chain_branch(py_source *s, py_code *c, size_t index, uint32_t pc, u
 {
     const py_op *ops = c->norm.ops;
     bool protected_input = c->exception_count && c->view.mode >= XXBYTE_PYTHON_MODE(3, 10)
-        && c->view.mode <= XXBYTE_PYTHON_MODE(3, 13);
+        && c->view.mode <= XXBYTE_PYTHON_MODE(3, 14);
     if ((!supported(c) && !py314_unprotected_input(s, c) && !protected_input) || depth >= 64 || *top != 2
         || pc >= end || end > c->norm.count || ops[pc].id != OP(POP_JUMP_IF_FALSE) || !stack[1]
         || stack[1]->kind != PE_COMPARE || stack[0] != stack[1]->b) return 0;
@@ -613,6 +613,13 @@ int py_plain_chain_branch(py_source *s, py_code *c, size_t index, uint32_t pc, u
     else if (!(ops[true_end - 1].flags & PY_STOP) || !(ops[end - 1].flags & PY_STOP))
         return 0;
     if (protected_input && chain_region_protected(c, pc, join)) return 0;
+    /* In 3.13+ a terminal true arm falls through a NOP left by the
+     * removed jump around the comparison cleanup. The compiler inserts
+     * it even if the body starts with a separate source pass. */
+    bool marker = !jumped_body && c->view.mode >= XXBYTE_PYTHON_MODE(3, 13)
+        && body + 1 < true_end && ops[body].id == OP(NOP);
+    if (protected_input && c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && !marker) return 0;
+    if (marker) ++body;
     /* No outside edge may enter the chain operand region, cleanup block, or
      * either suite. Internal loop/branch edges inside a suite stay local. */
     for (uint32_t j = 0; j < c->norm.count; ++j)
@@ -667,6 +674,7 @@ int py_plain_chain_branch(py_source *s, py_code *c, size_t index, uint32_t pc, u
     c->owners[pc] = c->owners[final] = st->identity;
     for (unsigned k = 0; k < count; ++k) c->owners[tests[k]] = st->identity;
     c->owners[cleanup] = st->identity;
+    if (marker) c->owners[body - 1] = st->identity;
     if (jumped_body)
     {
         c->owners[final + 1] = c->owners[cleanup + 1] = st->identity;

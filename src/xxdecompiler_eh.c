@@ -25,11 +25,13 @@ typedef struct step {
     int compared;          /* The register compared with compared_to, or -1. */
     int64_t compared_to;
     int equal;             /* A branch: 1 taken when equal, 0 when not, -1 another condition. */
-    bool state_write;      /* x86: the number at [EBP-4] is written: */
+    bool state_write;      /* x86: the state word in the registration is written. */
     unsigned state_bytes;
     bool state_known;
     int32_t state;
-    bool state_other;      /* [EBP-4] is used otherwise. */
+    bool state_other;      /* The state word is used otherwise. */
+    bool header_access;    /* One of the two registration words below the state. */
+    bool saved_access;     /* The optional saved ESP below the registration. */
 } step;
 static bool byte_there(const xxdecompiler_eh_code *c, uint64_t address, size_t size)
 {
@@ -97,7 +99,7 @@ static int register_of(const cdisasm_opcode *o, uint32_t id, unsigned *bits)
     }
     return -1;
 }
-static bool read_x86(const xxdecompiler_eh_code *c, uint64_t at, step *s)
+static bool read_x86(const xxdecompiler_eh_code *c, uint64_t at, step *s, int32_t state_slot)
 {
     const xdc_x86_image image = {.code = c->data, .valid = c->valid, .size = c->size, .address = c->address, .mode = c->mode};
     cdisasm_instruction d;
@@ -106,6 +108,13 @@ static bool read_x86(const xxdecompiler_eh_code *c, uint64_t at, step *s)
     const cdisasm_opcode *o = d.opcode;
     s->size = (unsigned)d.opcode_size;
     const uint64_t mask = c->mode == 32 ? UINT32_MAX : UINT64_MAX;
+    for (unsigned i = 0; c->x86_stub && i < d.operand_count; ++i) {
+        if (o[i].type != CDISASM_OPERAND_MEMORY || o[i].base_reg != CDISASM_X86_REG_EBP) continue;
+        const int32_t off = (int32_t)o[i].imm;
+        const int64_t end = (int64_t)off + (o[i].size ? o[i].size : 1);
+        if (off < state_slot && end > state_slot - 8) s->header_access = true;
+        if (off < state_slot - 8 && end > state_slot - 12) s->saved_access = true;
+    }
     const bool call = d.name_id == CDISASM_X86_NAME_CALL;
     if (call || (d.opcode_groups & CDISASM_GROUP_JUMP)) {
         s->flow = call ? FLOW_CALL : d.name_id == CDISASM_X86_NAME_JMP ? FLOW_JUMP : FLOW_BRANCH;
@@ -121,13 +130,15 @@ static bool read_x86(const xxdecompiler_eh_code *c, uint64_t at, step *s)
     if (c->mode == 32)
         for (unsigned i = 0; i < d.operand_count; i++) {
             unsigned width;
-            if (o[i].type != CDISASM_OPERAND_MEMORY || o[i].index_reg || register_of(NULL, o[i].base_reg, &width) != 5 || (int32_t)o[i].imm > -1 || (int32_t)o[i].imm < -4) continue;
-            if (!i && (int32_t)o[0].imm == -4 && d.operand_count == 2 && (o[0].size == 4 || o[0].size == 1) && d.name_id == CDISASM_X86_NAME_MOV) {
+            if (o[i].type != CDISASM_OPERAND_MEMORY || o[i].index_reg || register_of(NULL, o[i].base_reg, &width) != 5) continue;
+            const int32_t off = (int32_t)o[i].imm;
+            if (off >= state_slot + 4 || (int64_t)off + o[i].size <= state_slot) continue;
+            if (!i && off == state_slot && d.operand_count == 2 && (o[0].size == 4 || o[0].size == 1) && d.name_id == CDISASM_X86_NAME_MOV) {
                 s->state_write = true;
                 s->state_bytes = o[0].size;
                 s->state_known = o[1].type == CDISASM_OPERAND_IMMEDIATE;
                 s->state = (int32_t)(uint32_t)o[1].imm;
-            } else if (!i && (int32_t)o[0].imm == -4 && o[0].size == 4 && d.operand_count == 2 && o[1].type == CDISASM_OPERAND_IMMEDIATE &&
+            } else if (!i && off == state_slot && o[0].size == 4 && d.operand_count == 2 && o[1].type == CDISASM_OPERAND_IMMEDIATE &&
                        ((d.name_id == CDISASM_X86_NAME_OR && (uint32_t)o[1].imm == UINT32_MAX) || (d.name_id == CDISASM_X86_NAME_AND && !(uint32_t)o[1].imm))) {
                 s->state_write = s->state_known = true;
                 s->state_bytes = 4;
@@ -159,14 +170,20 @@ static bool read_x86(const xxdecompiler_eh_code *c, uint64_t at, step *s)
     return true;
 }
 #endif
-static bool read_step(const xxdecompiler_eh_code *c, uint64_t at, step *s)
+static bool read_state_step(const xxdecompiler_eh_code *c, uint64_t at, step *s, int32_t state_slot)
 {
     memset(s, 0, sizeof(*s));
     s->to = s->from = s->written = s->compared = s->equal = -1;
 #if XXDECOMPILER_ENABLE_X86
-    if (!c->arm) return read_x86(c, at, s) && s->size;
+    if (!c->arm) return read_x86(c, at, s, state_slot) && s->size;
+#else
+    (void)state_slot;
 #endif
     return c->arm && read_arm(c, at, s);
+}
+static bool read_step(const xxdecompiler_eh_code *c, uint64_t at, step *s)
+{
+    return read_state_step(c, at, s, -4);
 }
 /* The name of what is called or jumped to, also through a stub that only
  * jumps on: `JMP [slot]`, or ADRP/LDR/(ADD)/BR of ELF and Mach-O. */
@@ -194,7 +211,7 @@ typedef struct walker {
     size_t size;
     uint8_t *mark;       /* One byte per byte of code. */
     uint64_t *work;
-    size_t work_count, work_room, steps;
+    size_t work_count, work_room, steps, switch_count;
 } walker;
 static bool open_walker(walker *w, const xxdecompiler_eh_code *code, uint64_t address)
 {
@@ -225,6 +242,74 @@ static bool add_work(walker *w, uint64_t address, uint8_t bit, bool *memory)
     w->mark[address - w->base] |= bit;
     w->work[w->work_count++] = address;
     return true;
+}
+
+#if XXDECOMPILER_ENABLE_X86
+/* The selector and load must be reached instructions. In particular a
+ * decoding starting in the middle of the comparison is no evidence. */
+bool xdc_eh_switch(const xxdecompiler_eh_code *code, uint64_t at, uint64_t low, uint64_t end, xdc_x86_met met, const void *user, xdc_eh_dispatch *out)
+{
+    cdisasm_instruction jump;
+    if (code->arm || at < low || low < code->address || !met(user, at, &jump) || jump.name_id != CDISASM_X86_NAME_JMP) return false;
+    const uint64_t image_end = code->address + code->size;
+    if (!end || end > image_end) end = image_end;
+    /* Bound the backward walk and its search for branches entering it,
+     * even if the image states no end for this function. */
+    if (at - low > WALK_LIMIT) low = at - WALK_LIMIT;
+    if (at >= end) return false;
+    if (end - at > WALK_LIMIT) end = at + WALK_LIMIT;
+    xdc_x86_cache *cache = xxdecompiler_code_cache_create();
+    if (!cache) return false;
+    xdc_x86_cache_tables(cache, (xdc_x86_tables){code->data, code->valid, code->size, code->address, NULL, 0, 0});
+    xdc_x86_switch *const t = &out->table;
+    bool ok = xdc_x86_switch_at(cache, code->mode, &jump, low, end, met, user, t) &&
+              t->count <= sizeof(out->targets) / sizeof(*out->targets) && byte_there(code, t->table, t->count * t->width);
+    /* A table embedded in the code section must not double as an
+     * instruction. The caller repeats this check after discovering cases. */
+    if (ok) {
+        const uint64_t start = t->table - code->address > 14 ? t->table - 14 : code->address;
+        const uint64_t past = t->table + t->count * t->width;
+        for (uint64_t scan = start; ok && scan < past; ++scan) {
+            cdisasm_instruction d;
+            if (met(user, scan, &d) && scan + d.opcode_size > t->table) ok = false;
+        }
+    }
+    for (uint32_t i = 0; ok && i < t->count; ++i) {
+        uint64_t to;
+        ok = xdc_x86_switch_case(cache, t, i, &to) && byte_there(code, to, 1) &&
+             (to <= t->bounded || to > at) && (to < t->table || to - t->table >= t->width * t->count);
+        if (!ok) break;
+        out->targets[i] = to;
+        for (unsigned n = 1; n < 15 && n <= to - low; ++n) {
+            cdisasm_instruction d;
+            if (met(user, to - n, &d) && d.opcode_size > n) ok = false;
+        }
+    }
+    xxdecompiler_code_cache_free(cache);
+    return ok;
+}
+static bool walked_at(const void *user, uint64_t at, cdisasm_instruction *d)
+{
+    const walker *w = user;
+    const xxdecompiler_eh_code *c = w->code;
+    const xdc_x86_image image = {.code = c->data, .valid = c->valid, .size = c->size, .address = c->address, .mode = c->mode};
+    return at >= w->base && at - w->base < w->size && w->mark[at - w->base] && xdc_x86_decode_at(&image, at, d);
+}
+#endif
+/* Also used by the x86 editor, so it need not decode table data as code. */
+static size_t switch_targets(walker *w, uint64_t at, uint64_t low, uint64_t end, uint64_t *targets)
+{
+#if XXDECOMPILER_ENABLE_X86
+    xdc_eh_dispatch cases;
+    if (++w->switch_count <= 256 && xdc_eh_switch(w->code, at, low, end, walked_at, w, &cases)) {
+        const size_t count = cases.table.count;
+        memcpy(targets, cases.targets, count * sizeof(*targets));
+        return count;
+    }
+#else
+    (void)w; (void)at; (void)low; (void)end; (void)targets;
+#endif
+    return 0;
 }
 
 /* ---- classes ---- */
@@ -330,7 +415,10 @@ static bool funclet_resumes(xxdecompiler_eh_handler *h, const xxdecompiler_eh_co
             }
             if (s.flow == FLOW_BRANCH && s.has_target) (void)add_work(&w, s.target, 1, &memory);
             if (s.flow == FLOW_JUMP && !s.has_target) {
-                all = false;
+                uint64_t targets[1024];
+                const size_t count = switch_targets(&w, at, h->address, h->end, targets);
+                if (!count) all = false;
+                for (size_t i = 0; i < count; ++i) (void)add_work(&w, targets[i], 1, &memory);
                 break;
             }
             const uint64_t next = s.flow == FLOW_JUMP ? s.target : at + s.size;
@@ -468,6 +556,16 @@ static bool only_terminates(const xxdecompiler_eh_code *code, uint64_t pad)
 }
 
 /* ---- x86, Visual C++: states from the code ---- */
+typedef struct x86_registration {
+    uint64_t first, link;
+    int32_t state;          /* EBP displacement, or zero without a proven record. */
+    int32_t saved_esp;
+    unsigned bias;          /* The funclet adds this to the EBP supplied by the runtime. */
+    bool stores;            /* clang-cl uses frame stores instead of the three pushes. */
+} x86_registration;
+#if XXDECOMPILER_ENABLE_X86
+static x86_registration registration_of(const xxdecompiler_eh_code *code, uint64_t begin);
+#endif
 typedef struct seen {
     int32_t state;
     uint8_t is; /* 0 not met, 1 one state, 2 several. */
@@ -478,7 +576,7 @@ static int by_range(const void *a, const void *b)
     const xxdecompiler_eh_range *x = (const xxdecompiler_eh_range *)a, *y = (const xxdecompiler_eh_range *)b;
     return x->begin < y->begin ? -1 : x->begin > y->begin;
 }
-static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code *code)
+static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code *code, int32_t state_slot)
 {
     walker w;
     bool memory = true, known = true, open = false;
@@ -515,7 +613,7 @@ static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code 
         seen next = now;
         step s;
         w.mark[at - w.base] = 0;
-        if (++w.steps > WALK_LIMIT || !read_step(code, at, &s)) {
+        if (++w.steps > WALK_LIMIT || !read_state_step(code, at, &s, state_slot)) {
             known = false;
             continue;
         }
@@ -526,8 +624,15 @@ static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code 
             else if (now.is == 1) next.state = (int32_t)(((uint32_t)now.state & ~UINT32_C(0xff)) | ((uint32_t)s.state & 0xff));
         }
         at_place[at - w.base].size = (uint8_t)s.size;
+        w.mark[at - w.base] = 1; /* A reached instruction for the dispatch proof. */
         if (s.flow == FLOW_RETURN || s.flow == FLOW_STOP) continue;
-        if ((s.flow == FLOW_JUMP || s.flow == FLOW_BRANCH) && !s.has_target) known = false; /* A switch: the table is not read here. */
+        if ((s.flow == FLOW_JUMP || s.flow == FLOW_BRANCH) && !s.has_target) {
+            uint64_t targets[1024];
+            const size_t count = switch_targets(&w, at, eh->address, 0, targets);
+            w.mark[at - w.base] = 2;
+            if (!count) known = false;
+            for (size_t i = 0; i < count; ++i) ARRIVE(targets[i], next);
+        }
         if ((s.flow == FLOW_JUMP || s.flow == FLOW_BRANCH) && s.has_target) ARRIVE(s.target, next);
         if (s.flow != FLOW_JUMP) ARRIVE(at + s.size, next);
     }
@@ -539,6 +644,11 @@ static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code 
             const seen *p = at_place + i;
             const uint64_t begin = w.base + i;
             uint32_t state = XXDECOMPILER_EH_NONE;
+            if (!round && known && w.mark[i] == 2) {
+                /* A case discovered later may bypass the guard. */
+                uint64_t targets[1024];
+                if (!switch_targets(&w, begin, eh->address, 0, targets)) known = false;
+            }
             if (p->is != 1 || !p->size) continue;
             for (size_t k = 0; k < eh->state_count && p->state >= 0; k++)
                 if (eh->states[k].number == p->state) state = (uint32_t)k;
@@ -581,7 +691,25 @@ bool xxdecompiler_eh_complete(xxdecompiler_eh_function *eh, const xxdecompiler_e
     }
     for (size_t i = 0; eh->itanium && i < eh->handler_count; i++)
         if (eh->handlers[i].kind == XXDECOMPILER_EH_CATCH && !catch_body(eh->handlers + i, code)) return false;
-    if (!eh->itanium && !code->arm && code->mode == 32 && !eh->ranges && !x86_ranges(eh, code)) return false;
+    if (!eh->itanium && !code->arm && code->mode == 32 && !eh->ranges) {
+        x86_registration r = {0};
+#if XXDECOMPILER_ENABLE_X86
+        r = registration_of(code, eh->address);
+#endif
+        if (r.state) {
+            eh->x86_registration_depth = (uint32_t)(4 - (r.saved_esp ? r.saved_esp : r.state - 8));
+            /* Catch descriptors count from the runtime's frame. The code
+             * after the funclet's adjustment addresses the original EBP. */
+            for (size_t i = 0; i < eh->handler_count; ++i) {
+                xxdecompiler_eh_handler *h = eh->handlers + i;
+                if (r.bias && h->kind == XXDECOMPILER_EH_CATCH && h->has_object) {
+                    if (h->object < INT32_MIN + (int32_t)r.bias || h->object > INT32_MAX) eh->funclets_unknown = true;
+                    else h->object -= r.bias;
+                }
+            }
+        }
+        if (!x86_ranges(eh, code, r.state ? r.state : -4)) return false;
+    }
     eh->what = xxdecompiler_eh_classify(eh);
     return true;
 }
@@ -932,7 +1060,7 @@ static int32_t cookie_depth(const xxdecompiler_eh_code *code, uint64_t begin, ui
 {
     uint64_t at = begin + (same(code, begin, "8bff") ? 2 : 0);
     int32_t depth = 0;
-    if (!same(code, at, "558bec")) return NO_DEPTH;
+    if (!same(code, at, "558bec") && !same(code, at, "5589e5")) return NO_DEPTH;
     for (at += 3; at < cookie;) {
         step s;
         if (!read_step(code, at, &s) || s.flow != FLOW_ON) return NO_DEPTH;
@@ -940,6 +1068,73 @@ static int32_t cookie_depth(const xxdecompiler_eh_code *code, uint64_t begin, ui
         at += s.size;
     }
     return at == cookie ? depth : NO_DEPTH;
+}
+/* Register of MOV reg,FS:[0] or MOV FS:[0],reg. */
+static int chain_reg(const xxdecompiler_eh_code *c, uint64_t at, bool store)
+{
+    if (same(c, at, store ? "64a300000000" : "64a100000000")) return 0;
+    if (same(c, at, store ? "6489..00000000" : "648b..00000000") && (word_at(c, at) >> 16 & 0xc7) == 5)
+        return (int)(word_at(c, at) >> 19 & 7);
+    return -1;
+}
+/* Both forms have the same three words: previous link, handler, state.
+ * Insist on the very stub whose tables were read, the matching stack
+ * address installed at FS:[0], and an allocated frame containing it. */
+static x86_registration registration_of(const xxdecompiler_eh_code *c, uint64_t begin)
+{
+    const x86_registration none = {0};
+    if (!c->x86_stub || begin < c->address || begin - c->address >= c->size) return none;
+    uint64_t at = begin + (same(c, begin, "8bff") ? 2 : 0);
+    if (!same(c, at, "558bec") && !same(c, at, "5589e5")) return none;
+    at += 3;
+    x86_registration r = {0};
+    if (same(c, at, "6aff68........") && word_at(c, at + 3) == c->x86_stub &&
+        (same(c, at + 7, "64ff3500000000") || same(c, at + 7, "64a10000000050"))) {
+        r.first = at;
+        r.state = -4;
+        at += 14;
+    }
+    /* Stop at the first transfer. A later triple of constants is data. */
+    for (; at - begin < 96;) {
+        step s;
+        if (!read_step(c, at, &s) || s.flow != FLOW_ON) return none;
+        if (r.state) {
+            if (same(c, at, "8965f0")) r.saved_esp = -16;
+            if (same(c, at, "8d..f4..") && (word_at(c, at) >> 8 & 0xc7) == 0x45 &&
+                chain_reg(c, at + 3, true) == (int)(word_at(c, at) >> 11 & 7)) {
+                r.link = at + 3;
+                if (same(c, r.link + (same(c, r.link, "64a3") ? 6 : 7), "8965f0")) r.saved_esp = -16;
+                if (cookie_depth(c, begin, r.link) >= (r.saved_esp ? 16 : 12)) return r;
+                return none;
+            }
+        } else if (same(c, at, "8965..c745..ffffffff8d....c745..........")) {
+            /* clang-cl saves registers before allocating the record. It
+             * stores ESP one slot below it, then materializes &record. */
+            const uint8_t *p = c->data + (size_t)(at - c->address);
+            const int32_t state = (int8_t)p[5];
+            const int link = (p[11] >> 3) & 7, old = chain_reg(c, at + 20, false);
+            if (state > -4 || state < -116 || state % 4 || (int8_t)p[2] != state - 12 ||
+                (p[11] & 0xc7) != 0x45 || (int8_t)p[12] != state - 8 || (int8_t)p[15] != state - 4 ||
+                word_at(c, at + 16) != c->x86_stub || old < 0 || old == link || old > 2 || link > 2) return none;
+            const uint64_t save = at + (p[21] == 0xa1 ? 26 : 27);
+            if (!same(c, save, "89......") || (word_at(c, save) >> 8 & 0xff) != (unsigned)(0x45 | old << 3) ||
+                (int8_t)(word_at(c, save) >> 16) != state - 8 || chain_reg(c, save + 3, true) != link ||
+                cookie_depth(c, begin, at) < 12 - state) return none;
+            return (x86_registration){at, save + 3, state, state - 12, (unsigned)(-4 - state), true};
+        }
+        at += s.size;
+    }
+    return none;
+}
+/* An ordinary program read of the handler or link would observe the
+ * initializers. Only the matching setup and restore may touch them. */
+static bool uses_chain(const xxdecompiler_eh_code *c, const x86_registration *r, uint64_t at)
+{
+    if (at == r->link - 3 || (r->stores && (at == r->first + 10 || at == r->first + 13))) return true;
+    if (at <= r->link || !same(c, at, "8b......")) return false;
+    const uint32_t m = word_at(c, at);
+    return (m >> 8 & 0xc7) == 0x45 && (int8_t)(m >> 16) == r->state - 8 &&
+           chain_reg(c, at + 3, true) == (int)(m >> 11 & 7);
 }
 /* The epilogue's MOV FS:[0],ECX; POP ECX: the word it takes off is the cookie's.
  * Left alone, the POP would look like the caller taking an argument off after a
@@ -957,6 +1152,38 @@ static bool write_restore(editor *e, uint64_t at, bool framed, int32_t depth)
     }
     return true;
 }
+/* The flattened caller already has its original EBP. clang-cl adjusts
+ * the runtime's biased value both in a funclet and at a catch resumption.
+ * Match only the entries the table and return addresses establish. */
+static bool fix_entries(editor *e, const x86_registration *r, const uint64_t *more, size_t count)
+{
+    const xxdecompiler_eh_code *c = e->code;
+    unsigned steps = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const uint64_t at = more[i];
+        const bool pushes = same(c, at, "5550");
+        const uint64_t add = at + (pushes ? 2 : 0);
+        if (!same(c, add, "83c5..") || c->data[add + 2 - c->address] != r->bias) return false;
+        if (pushes) {
+            change(e, at, 5, (const uint8_t[]){0x8d, 0x64, 0x24, 0xf8}, 4);
+            if (same(c, add + 3, "8965..") && (int8_t)c->data[add + 5 - c->address] == r->saved_esp)
+                change(e, add + 3, 3, NULL, 0);
+            /* Pair the save with this funclet's own ADD ESP,4; POP EBP.
+             * Other exits still go through the ordinary EBP checks. */
+            for (uint64_t pc = add + 3;;) {
+                step s;
+                if (++steps > WALK_LIMIT || !read_step(c, pc, &s)) return false;
+                if (same(c, pc, "83c4045dc3")) {
+                    change(e, pc, 4, (const uint8_t[]){0x8d, 0x64, 0x24, 8}, 4);
+                    break;
+                }
+                if (s.flow != FLOW_ON && s.flow != FLOW_CALL) break;
+                pc += s.size;
+            }
+        } else change(e, at, 3, NULL, 0);
+    }
+    return true;
+}
 size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begin, uint64_t end, xxdecompiler_eh_spare *spares, size_t spare_count, xxdecompiler_eh_edit *edits, size_t room, const uint64_t *more, size_t more_count, uint32_t *depth)
 {
     editor e = {code, edits, 0, room};
@@ -971,6 +1198,10 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
     int32_t below = NO_DEPTH; /* ESP under EBP, for `depth`. */
     if (code->mode != 32 || code->arm || begin < code->address || end <= begin || end - code->address > code->size) return 0;
     if (end - begin > WINDOW) end = begin + WINDOW;
+    const x86_registration record = registration_of(code, begin);
+    if (record.state && record.link >= end) return 0;
+    if (depth && record.state) below = cookie_depth(code, begin, record.link);
+    if (depth && record.bias && !fix_entries(&e, &record, more, more_count)) return 0;
     if (!open_walker(&w, code, begin)) return SIZE_MAX;
     for (int round = 0; ok && memory && round < 2; round++) {
         memset(w.mark, 0, w.size);
@@ -992,18 +1223,31 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
             const uint64_t at = w.work[--w.work_count];
             step s;
             if (at < begin || at >= end) continue; /* A jump to another function. */
-            if (++w.steps > WALK_LIMIT || !read_step(code, at, &s) || s.size > end - at) {
+            if (++w.steps > WALK_LIMIT || !read_state_step(code, at, &s, record.state ? record.state : -4) || s.size > end - at) {
                 ok = false;
                 break;
             }
             if (!round) {
+                if ((record.state && s.header_access && !uses_chain(code, &record, at)) ||
+                    (record.saved_esp && s.saved_access && !same(code, at, "8965.."))) {
+                    ok = false;
+                    break;
+                }
                 state_other = state_other || s.state_other || (s.state_write && !s.state_known);
                 saved |= changes(code, at);
                 if (same(code, at, "508d45f464a300000000")) cookie = framed = true, cookie_at = cookie_depth(code, begin, at);
                 else if (depth && below == NO_DEPTH && same(code, at, "64a300000000")) below = cookie_depth(code, begin, at);
                 else if (same(code, at, "508d4424..64a300000000") || same(code, at, "508d8424........64a300000000")) cookie = true;
             }
-            else if (depth && same(code, at, "8965f0")) change(&e, at, 3, NULL, 0); /* For the runtime, which goes on with it. */
+            else if (record.state && !state_other && !record.stores && at == record.first) {
+                /* Reserve the same three words without publishing the
+                 * registration as three initializers of the object below. */
+                change(&e, at, 14, (const uint8_t[]){0x8d, 0x64, 0x24, 0xf4}, 4);
+            } else if (record.state && !state_other && !record.stores && at > record.first && at < record.first + 14) {
+                /* Covered by the preceding edit. */
+            } else if (record.stores && !state_other && (at == record.first || at == record.first + 13 || at == record.link - 3))
+                change(&e, at, s.size, NULL, 0);
+            else if (depth && !record.stores && (!record.state || record.saved_esp) && same(code, at, "8965f0")) change(&e, at, 3, NULL, 0); /* For the runtime, which goes on with it. */
             else if (same(code, at, "64a100000000")) change(&e, at, 6, (const uint8_t[]){0xb8, 0, 0, 0, 0}, 5);
             else if (same(code, at, "64ff3500000000")) change(&e, at, 7, (const uint8_t[]){0x6a, 0}, 2);
             else if (depth && same(code, at, "508d45f464a300000000")) change(&e, at, 4, (const uint8_t[]){0x8d, 0x64, 0x24, 0xfc}, 4); /* LEA ESP,[ESP-4]: no push, so that nobody takes it for an argument. */
@@ -1045,10 +1289,13 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
                 }
                 continue;
             }
+            uint64_t next[2 + 1024];
+            next[0] = s.flow == FLOW_JUMP || s.flow == FLOW_RETURN || s.flow == FLOW_STOP ? 0 : at + s.size;
+            next[1] = (s.flow == FLOW_JUMP || s.flow == FLOW_BRANCH) && s.has_target ? s.target : 0;
+            const size_t case_count = s.flow == FLOW_JUMP && !s.has_target ? switch_targets(&w, at, begin, end, next + 2) : 0;
             if (!round && depths && !(s.flow == FLOW_CALL && s.has_target && is_prolog3(code, s.target))) {
                 const int32_t after = depth_after(code, at, &s, depths[at - begin] == NO_DEPTH + 1 ? NO_DEPTH : depths[at - begin]);
-                const uint64_t next[2] = {s.flow == FLOW_JUMP || s.flow == FLOW_RETURN || s.flow == FLOW_STOP ? 0 : at + s.size, (s.flow == FLOW_JUMP || s.flow == FLOW_BRANCH) && s.has_target ? s.target : 0};
-                for (unsigned i = 0; i < 2; i++) {
+                for (size_t i = 0; i < 2 + case_count; i++) {
                     if (next[i] < begin || next[i] >= end) continue;
                     int32_t *const there = depths + (next[i] - begin);
                     if (i) targets[next[i] - begin] = 1;
@@ -1061,14 +1308,20 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
                 }
             }
             if (s.flow == FLOW_RETURN || s.flow == FLOW_STOP) continue;
-            if ((s.flow == FLOW_JUMP || s.flow == FLOW_BRANCH) && s.has_target) (void)add_work(&w, s.target, 1, &memory);
-            if (s.flow == FLOW_JUMP && !s.has_target) {
-                /* A switch: its cases are not known here, so all of the function is looked at in order. */
-                for (uint64_t next = begin; next < end;) {
+            for (size_t i = 1; i < 2 + case_count; ++i)
+                if (next[i]) (void)add_work(&w, next[i], 1, &memory);
+            if (s.flow == FLOW_JUMP && !s.has_target && !case_count) {
+                /* No complete successor proof. Refuse editing a handler
+                 * function instead of walking through its embedded data. */
+                if (depth) {
+                    ok = false;
+                    break;
+                }
+                for (uint64_t scan = begin; scan < end;) {
                     step t;
-                    if (!read_step(code, next, &t)) break;
-                    (void)add_work(&w, next, 1, &memory);
-                    next += t.size;
+                    if (!read_step(code, scan, &t)) break;
+                    (void)add_work(&w, scan, 1, &memory);
+                    scan += t.size;
                 }
             }
             if (s.flow != FLOW_JUMP) (void)add_work(&w, at + s.size, 1, &memory);

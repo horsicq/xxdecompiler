@@ -482,6 +482,14 @@ if(XXDECOMPILER_BUILD_TESTS)
         target_link_libraries(xxdecompiler_native_tests PRIVATE xxdecompiler::xxdecompiler)
         add_test(NAME xxdecompiler_native COMMAND xxdecompiler_native_tests)
     endif()
+    if(XXDECOMPILER_ENABLE_X86)
+        # DISPLAY register inputs are printed from the x64 variable layout; the
+        # test builds the graph directly with the private headers.
+        add_executable(xxdecompiler_register_input_tests tests/test_register_inputs.c)
+        target_include_directories(xxdecompiler_register_input_tests PRIVATE src)
+        target_link_libraries(xxdecompiler_register_input_tests PRIVATE xxdecompiler::xxdecompiler)
+        add_test(NAME xxdecompiler_register_inputs COMMAND xxdecompiler_register_input_tests)
+    endif()
     if(XXDECOMPILER_BUILD_CLI)
         add_test(NAME xxdecompiler_families COMMAND "${CMAKE_COMMAND}"
             "-DXXDECOMPILE=$<TARGET_FILE:xxdecompile>" "-DNATIVE=${XXDECOMPILER_ENABLE_X86}"

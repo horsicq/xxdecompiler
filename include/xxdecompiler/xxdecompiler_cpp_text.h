@@ -62,8 +62,9 @@ typedef struct xxdecompiler_cpp_known {
 
 typedef struct xxdecompiler_cpp_base {
     size_t type;
-    int64_t offset;
+    int64_t offset; /* Fixed part offset, or for virtual bases the Itanium vtable entry or Microsoft member displacement. */
     bool is_virtual;
+    int32_t vbptr, vbentry; /* Microsoft virtual base: byte offsets of the vbptr and vbtable entry, or zero when unknown. */
 } xxdecompiler_cpp_base;
 typedef struct xxdecompiler_cpp_table {
     uint64_t address;
@@ -76,7 +77,7 @@ typedef struct xxdecompiler_cpp_class {
     const char *key;   /* "struct" or "class" where it is stated, or NULL. */
     const char *brief; /* The name in short, or NULL. */
     uint64_t type_info; /* The address of its type_info object. */
-    const xxdecompiler_cpp_base *bases; /* The direct ones, by offset. */
+    const xxdecompiler_cpp_base *bases; /* Direct bases. Fixed ones by offset, followed by virtual ones. */
     size_t base_count;
     const xxdecompiler_cpp_table *tables; /* By offset. */
     size_t table_count;
@@ -124,6 +125,12 @@ typedef struct xxdecompiler_cpp_program {
      * one at that address (slot); Visual C++'s ThrowInfo, if the function at
      * `callee` is the one that throws. May be NULL. */
     bool (*thrown)(void *context, uint64_t callee, uint64_t info, bool slot, xxdecompiler_cpp_thrown *found);
+    /* For class declarations: address of a function described by a C++ name,
+     * zero past the last one. Optional, as is body. */
+    uint64_t (*named_address)(void *context, size_t index);
+    /* Optional original image for checking the register inputs of
+     * unnamed x86-32 constructors and destructors. */
+    const struct xxdecompiler_eh_code *x86_code;
 } xxdecompiler_cpp_program;
 
 /* The C++ text of the function at `address` whose C text is `c_text`. Not OK:

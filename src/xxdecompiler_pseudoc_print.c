@@ -101,6 +101,8 @@ typedef struct source_printer {
     bool lvalue_store;               /* The lvalue being printed is a store destination. */
     unsigned char *register_inputs;  /* 1: this undefined register value is a named presentation input. */
     bool register_inputs_ready;
+    char register_input_names[64][64]; /* DISPLAY: names already declared as register inputs. */
+    unsigned register_input_name_count;
     int facet;               /* Union facet index+1 applying to the store being printed, or 0. */
     unsigned union_bits[64]; /* Widest access this function makes to each union global. */
     bool facet_hit;          /* That facet selected its field. */
@@ -7827,6 +7829,7 @@ done:
     free(state);
     return answer;
 }
+static uint32_t soft_join(source_printer *, uint32_t, bool);
 static int structured_switch(source_printer *p, uint32_t block, uint32_t stop, unsigned level, unsigned depth)
 {
     source_switch shape;
@@ -7839,6 +7842,9 @@ static int structured_switch(source_printer *p, uint32_t block, uint32_t stop, u
         else if (!display(p) || !guarded_switch_shape(p, block, &shape) || shape.wide_formal == SIZE_MAX) return p->ast.error || p->flow.error ? -1 : 0;
     }
     uint32_t join = xdc_flow_join(p->shadowed ? &p->join_flow : &p->flow, block);
+    /* A protected call also has a path where the exception leaves the
+     * function. It cannot reach the continuation shared by the cases. */
+    if (join == XDC_IR_NONE && guarded) join = soft_join(p, block, true);
     /* A complete global selector range turns the final false edge into its
      * missing label; no default arm is then reachable. */
     bool exhaustive = exhaustive_switch(p, &shape);
@@ -8301,29 +8307,29 @@ static uint32_t effective_target(source_printer *p, uint32_t from, uint32_t to, 
  * block both arms reach such that every path from either arm reaches it or
  * ends in a goto first, without a cycle. Ghidra keeps the goto inside its
  * arm instead of refusing the region. */
-static int soft_reaches(source_printer *p, uint32_t block, uint32_t join, unsigned char *state, unsigned depth)
+static int soft_reaches(source_printer *p, uint32_t block, uint32_t join, unsigned char *state, unsigned depth, bool allow_noreturn)
 {
     if (block == join) return 1;
     if (block >= p->graph->block_count || depth > 4096) return 0;
     if (state[block] == 2) return 1;
     if (state[block] == 1) return 0;
     const xdc_ir_block *b = p->graph->blocks + block;
-    if (block >= p->real_blocks) {
+    if (block >= p->real_blocks || (allow_noreturn && b->terminator == XDC_IR_NORETURN)) {
         state[block] = 2;
         return 1;
     }
     if (b->terminator == XDC_IR_RETURN || b->terminator == XDC_IR_NORETURN) return 0;
     state[block] = 1;
     for (unsigned k = 0; k < b->successor_count; k++)
-        if (!soft_reaches(p, b->successors[k], join, state, depth + 1)) return 0;
+        if (!soft_reaches(p, b->successors[k], join, state, depth + 1, allow_noreturn)) return 0;
     state[block] = 2;
     return 1;
 }
-static uint32_t soft_join(source_printer *p, uint32_t branch)
+static uint32_t soft_join(source_printer *p, uint32_t branch, bool allow_noreturn)
 {
     const xdc_ir_graph *g = p->graph;
     const xdc_ir_block *b = g->blocks + branch;
-    if (!display(p) || !p->shadowed || b->terminator != XDC_IR_BRANCH || b->successor_count != 2) return XDC_IR_NONE;
+    if (!display(p) || (!p->shadowed && !allow_noreturn) || b->terminator != XDC_IR_BRANCH || b->successor_count != 2) return XDC_IR_NONE;
     size_t n = g->block_count;
     uint32_t *dist[2];
     unsigned char *state = malloc(n);
@@ -8364,7 +8370,7 @@ static uint32_t soft_join(source_printer *p, uint32_t branch)
             }
         if (best == XDC_IR_NONE) break;
         memset(state, 0, n);
-        if (soft_reaches(p, b->successors[0], best, state, 0) && soft_reaches(p, b->successors[1], best, state, 0)) {
+        if (soft_reaches(p, b->successors[0], best, state, 0, allow_noreturn) && soft_reaches(p, b->successors[1], best, state, 0, allow_noreturn)) {
             answer = best;
             break;
         }
@@ -8380,7 +8386,7 @@ done:
 static uint32_t branch_join(source_printer *p, uint32_t block)
 {
     uint32_t join = xdc_flow_join(p->shadowed ? &p->join_flow : &p->flow, block);
-    return join != XDC_IR_NONE ? join : soft_join(p, block);
+    return join != XDC_IR_NONE ? join : soft_join(p, block, false);
 }
 /* Short-circuit block conditions (Ghidra's collapsed BlockCondition): a
  * pure branch block entered only from the chain, sharing one target with
@@ -13143,11 +13149,23 @@ static bool function_body_once(source_printer *p)
         if (p->options->globals[i].function_scope)
             ok = xdc_append(&p->text, "    ") && graph_declaration(p, p->options->globals[i].type, p->options->globals[i].name) && xdc_append(&p->text, ";\n");
     if (ok) ok = string_runs(p) && split_plans(p);
-    /* Ghidra-style register inputs (in_REG, extraout_REG) are declared like locals. */
+    /* Ghidra-style register inputs (in_REG, extraout_REG) are declared like locals.
+     * One name is shown for every value it presents, so two register inputs with
+     * the same name (two calls that both destroy the same register) share one
+     * declaration. Every rendering pass starts the declared names afresh. */
+    p->register_input_name_count = 0;
     for (size_t i = 0; ok && display(p) && i < g->node_count; i++) {
         char input[64];
-        if (p->needed[i] && register_input(p, (xdc_ir_id)i, input, sizeof(input)))
-            ok = xdc_append(&p->text, "    ") && type(p, g->nodes[i].type) && xdc_printf(&p->text, " %s;\n", input);
+        if (!p->needed[i] || !register_input(p, (xdc_ir_id)i, input, sizeof(input))) continue;
+        bool repeated = false;
+        for (unsigned k = 0; k < p->register_input_name_count && !repeated; k++)
+            repeated = !strcmp(input, p->register_input_names[k]);
+        if (repeated) continue;
+        if (p->register_input_name_count < 64) {
+            memcpy(p->register_input_names[p->register_input_name_count], input, sizeof(input));
+            p->register_input_name_count++;
+        }
+        ok = xdc_append(&p->text, "    ") && type(p, g->nodes[i].type) && xdc_printf(&p->text, " %s;\n", input);
     }
     /* The caller's arguments stay where they are after va_end. */
     if (ok && p->options->variadic && p->options->parameter_count + p->options->stack_parameter_count) {

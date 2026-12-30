@@ -2862,8 +2862,35 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     }
                 }
                 c->edges[pc].kind = implicit ? PY_EDGE_LATCH : PY_EDGE_CONTINUE;
-                if (!implicit && !stmt(s, c, PS_CONTINUE, NULL, NULL))
-                    goto resource;
+                if (!implicit)
+                {
+                    /* A 3.13+ empty handler that jumps to the header with
+                     * an interruptible edge has its own loop latch. An
+                     * explicit continue after the try would instead be
+                     * entered by JUMP_BACKWARD_NO_INTERRUPT. */
+                    py_stmt *prior = c->last;
+                    if (!stmt(s, c, PS_CONTINUE, NULL, NULL)) goto resource;
+                    if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 13) && loop->form == 1 && pc == loop->latch
+                        && prior && prior->kind == PS_TRY && !prior->orelse && prior->body)
+                    {
+                        const py_try_region *r = py_table_statement_try(s, c, prior);
+                        const exception_handler *h = r ? r->handlers : NULL;
+                        if (!s->work) goto resource;
+                        if (h && !h->following && h->first == h->pop && r->protected_end == pc
+                            && h->tail < c->norm.count && c->norm.ops[h->tail].raw.id == OP(JUMP_BACKWARD)
+                            && c->norm.ops[h->tail].target == p->target && c->edges[h->tail].kind == PY_EDGE_LATCH)
+                        {
+                            py_stmt *last = prior->body;
+                            while (last->next) { if (!s->work) goto resource; --s->work; last = last->next; }
+                            last->next = c->last;
+                            c->owners[pc] = c->last->identity;
+                            c->edges[pc] = (py_edge_annotation){PY_EDGE_CONTINUE, p->target, c->last->identity};
+                            prior->next = NULL;
+                            c->last = prior;
+                            continue;
+                        }
+                    }
+                }
             }
             else if (p->target == loop->exit
                 || (loop->form == 1 && loop->exit < c->norm.count
@@ -3028,6 +3055,20 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
             xxbyte_python_object o;
             if (xxbyte_python_object_child(s->file, c->view.members[XXBYTE_PYTHON_CODE_CONSTS], arg, &o) != XXBYTE_STATUS_OK)
                 goto shape;
+            /* A set display can produce a frozenset constant for membership,
+             * iteration or a folded set update, never as a standalone value.
+             * Printing a bare load as {a, b} would change its type and code. */
+            if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 10))
+            {
+                xxbyte_python_object_desc d;
+                if (xxbyte_python_object_info(s->file, o, &d) != XXBYTE_STATUS_OK) goto shape;
+                if (d.kind == XXBYTE_PYTHON_OBJECT_FROZENSET && (pc + 1 >= c->norm.count
+                    || (p[1].id != OP(CONTAINS_OP) && p[1].id != OP(GET_ITER) && p[1].id != OP(SET_UPDATE))))
+                {
+                    py_reason(c->result, p, "a standalone frozenset constant has no set display spelling");
+                    return false;
+                }
+            }
             PUSH(c->view.mode == XXBYTE_PYTHON_MODE(3, 14) ? py314_fold_load(s, c, (uint32_t)pc, o)
                 : s->fold36 ? py_fold36_constant(s, index, (uint32_t)pc, o) : py_constant(s, o));
             break;
@@ -5165,6 +5206,22 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     no->region_exit = loop->header;
                 }
             }
+            /* Both the normal and suppressed paths of a 3.14 with
+             * statement can loop directly. The code between this latch
+             * and the loop's final latch belongs to the opposite arm. */
+            if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && join == target && !branch_join && !top
+                && yes->last && yes->last->kind == PS_WITH && c->exc_skip && loop && target < loop->latch && loop->latch < end
+                && target > body_start && c->edges[target - 1].kind == PY_EDGE_LATCH
+                && c->owners[target - 1] == yes->last->identity
+                && c->norm.ops[target - 1].target == loop->header && unconditional(c->norm.ops + loop->latch)
+                && c->norm.ops[loop->latch].target == loop->header)
+            {
+                join = loop->latch;
+                no->region_exit = loop->header;
+                c->exc_skip[loop->latch] = 1;
+                c->owners[loop->latch] = PY_NO_INDEX;
+                c->edges[loop->latch] = (py_edge_annotation){PY_EDGE_LATCH, loop->header, PY_NO_INDEX};
+            }
             if (join != target && !subrange(s, no, index, target, join, branch_stack, &no_top, loop, depth))
                 goto control;
             if (empty_else_jump && branch_join && join == target && !no->first && no_top == top
@@ -5349,7 +5406,10 @@ static bool recover_range(py_source *s, py_code *c, size_t index, uint32_t first
                     && !(branch_join && loop && loop->form == 3 && join == loop->latch
                         && loop->header < c->norm.count && c->norm.ops[loop->header].id == OP(NOP)))
                     goto control;
-                if (!yes->first && !top && !yes_top && !no_top && branch_join && !c->exception_count
+                /* On 3.6-3.9 the empty arm must first prove its original
+                 * scope and descendants via K57 or its protection via K96. */
+                if ((c->view.mode < XXBYTE_PYTHON_MODE(3, 6) || c->view.mode >= XXBYTE_PYTHON_MODE(3, 10))
+                    && !yes->first && !top && !yes_top && !no_top && branch_join && !c->exception_count
                     && yes_end == body_start && branch_tail == body_start && (c->norm.ops[branch_tail].flags & PY_JUMP))
                 {
                     /* Empty true arm: the taken branch jumps over the other

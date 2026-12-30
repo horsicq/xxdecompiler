@@ -71,17 +71,28 @@ size_t cpp_type_info_at(const cpp_lifter *l, uint64_t address)
         if (l->p->classes[k].type_info == address) return k;
     return CPP_NONE;
 }
-static bool virtual_base(const cpp_lifter *l, size_t type, unsigned depth)
+/* A virtual edge is a valid declaration, but not a fixed subobject offset.
+ * Still bound malformed hierarchies, including cycles through virtual edges. */
+enum { FIXED_BASES, VIRTUAL_BASES, BAD_BASES };
+static int hierarchy(const cpp_lifter *l, size_t type, unsigned depth, unsigned *left)
 {
-    if (depth > DEEP) return true;
+    if (depth > DEEP || type >= l->p->class_count || !*left) return BAD_BASES;
+    --*left;
     const xxdecompiler_cpp_class *k = l->p->classes + type;
-    for (size_t i = 0; i < k->base_count; ++i)
-        if (k->bases[i].is_virtual || virtual_base(l, k->bases[i].type, depth + 1)) return true;
-    return false;
+    int result = FIXED_BASES;
+    for (size_t i = 0; i < k->base_count; ++i) {
+        const int below = hierarchy(l, k->bases[i].type, depth + 1, left);
+        if (below == BAD_BASES) return BAD_BASES;
+        if (below == VIRTUAL_BASES || k->bases[i].is_virtual) result = VIRTUAL_BASES;
+    }
+    return result;
 }
-bool cpp_has_virtual_base(const cpp_lifter *l, size_t type) { return virtual_base(l, type, 0); }
+static int bases_of(const cpp_lifter *l, size_t type) { return hierarchy(l, type, 0, &(unsigned){4096}); }
+bool cpp_has_virtual_base(const cpp_lifter *l, size_t type) { return bases_of(l, type) != FIXED_BASES; }
+bool cpp_whole(const cpp_lifter *l, const cpp_class_use *use) { return use->index == CPP_NONE || bases_of(l, use->index) != BAD_BASES; }
 static bool base_at(const cpp_lifter *l, size_t type, size_t base, int64_t *offset, unsigned depth)
 {
+    if (type >= l->p->class_count) return false;
     if (type == base) {
         *offset = 0;
         return true;
@@ -97,6 +108,52 @@ static bool base_at(const cpp_lifter *l, size_t type, size_t base, int64_t *offs
 }
 bool cpp_base_at(const cpp_lifter *l, size_t type, size_t base, int64_t *offset) { return base_at(l, type, base, offset, 0); }
 
+/* A single secondary table and no other base to which it could belong.
+ * Its offset applies to the complete object only, never to an upcast. */
+const xxdecompiler_cpp_table *cpp_virtual_table(const cpp_lifter *l, size_t type, size_t base)
+{
+    const xxdecompiler_cpp_class *k = l->p->classes + type;
+    if (k->base_count != 1 || !k->bases[0].is_virtual || k->bases[0].type != base || cpp_has_virtual_base(l, base)) return NULL;
+    const xxdecompiler_cpp_table *only = NULL;
+    for (size_t i = 0; i < k->table_count; ++i) {
+        if (!k->tables[i].offset) continue;
+        if (only || k->tables[i].offset < (int64_t)l->pointer) return NULL;
+        only = k->tables + i;
+    }
+    return only;
+}
+
+/* A fixed base can supply the vbptr. Only follow fixed edges, as the
+ * displacement is precisely what we are still trying to identify. An
+ * entry of zero asks whether a prospective field touches a table pointer. */
+static bool search_virtual(const cpp_lifter *l, size_t type, int64_t pointer, int64_t entry, unsigned size, const xxdecompiler_cpp_base **found)
+{
+    const xxdecompiler_cpp_class *k = l->p->classes + type;
+    for (size_t i = 0; i < k->base_count; ++i) {
+        const xxdecompiler_cpp_base *b = k->bases + i;
+        if (!b->is_virtual) {
+            if (b->offset >= 0 && b->offset < pointer + (int64_t)size && !search_virtual(l, b->type, pointer - b->offset, entry, size, found)) return false;
+            continue;
+        }
+        const int64_t at = l->p->itanium ? 0 : b->vbptr;
+        if (!entry) {
+            if (pointer < at + l->pointer && pointer + size > at) return false;
+        } else if (at == pointer && entry == (l->p->itanium ? b->offset : b->vbentry)) {
+            if (*found) return false;
+            *found = b;
+        }
+    }
+    return true;
+}
+const xxdecompiler_cpp_base *cpp_virtual_base(const cpp_lifter *l, size_t type, int64_t pointer, int64_t entry)
+{
+    const xxdecompiler_cpp_base *match = NULL;
+    int64_t fixed;
+    if (pointer < 0 || pointer > 0xfffff || (l->p->itanium ? entry >= -2 * (int64_t)l->pointer : entry <= 0) || bases_of(l, type) != VIRTUAL_BASES) return NULL;
+    if (!search_virtual(l, type, pointer, entry, 1, &match) || !match || cpp_base_at(l, type, match->type, &fixed)) return NULL;
+    return match;
+}
+
 /* The table that shows how many functions a class has: its own, else the
  * shortest of a class whose object starts with one of it. */
 static const xxdecompiler_cpp_table *family_table(const cpp_lifter *l, size_t type)
@@ -105,8 +162,8 @@ static const xxdecompiler_cpp_table *family_table(const cpp_lifter *l, size_t ty
     if (t || type >= l->p->class_count) return t;
     for (size_t k = 0; k < l->p->class_count; ++k) {
         int64_t offset;
-        if (k == type || !cpp_base_at(l, k, type, &offset)) continue;
-        t = cpp_table_of(l, k, offset);
+        if (k == type) continue;
+        t = cpp_base_at(l, k, type, &offset) ? cpp_table_of(l, k, offset) : cpp_virtual_table(l, k, type);
         if (t && (!best || t->slot_count < best->slot_count)) best = t;
     }
     /* A base without virtual functions at the start of a derived class that has some. */
@@ -252,7 +309,6 @@ cpp_class_use *cpp_use_neutral(cpp_lifter *l, const char *key, const char *note)
     while (*at) at = &(*at)->next;
     return use->name && use->slots ? (*at = use) : NULL;
 }
-bool cpp_whole(const cpp_lifter *l, const cpp_class_use *use) { return use->index == CPP_NONE || !cpp_has_virtual_base(l, use->index); }
 
 /* ---- Bodies -------------------------------------------------------------- */
 bool cpp_number_of(const cpp_node *x, int64_t *value)
@@ -477,8 +533,10 @@ static bool known_slot(cpp_lifter *l, size_t type, size_t slot, xxdecompiler_cpp
 static bool second_part(const cpp_lifter *l, size_t type)
 {
     for (size_t k = 0; k < l->p->class_count; ++k)
-        for (size_t i = 0; i < l->p->classes[k].base_count; ++i)
-            if (l->p->classes[k].bases[i].type == type && l->p->classes[k].bases[i].offset) return true;
+        for (size_t i = 0; i < l->p->classes[k].base_count; ++i) {
+            const xxdecompiler_cpp_base *b = l->p->classes[k].bases + i;
+            if (b->type == type && (b->is_virtual ? cpp_table_of(l, k, 0) != NULL : b->offset != 0)) return true;
+        }
     return false;
 }
 /* Whether the order of floating and other arguments could be lost: the C text
@@ -546,7 +604,7 @@ cpp_slot *cpp_slot_of(cpp_lifter *l, cpp_class_use *use, size_t slot)
      * its own, too. Both are one function to C++. */
     const xxdecompiler_cpp_class *k = l->p->classes + use->index;
     for (size_t i = 0; i < k->base_count; ++i) {
-        cpp_class_use *b = k->bases[i].offset && !k->bases[i].is_virtual ? cpp_use_class(l, k->bases[i].type) : NULL;
+        cpp_class_use *b = k->bases[i].is_virtual || k->bases[i].offset ? cpp_use_class(l, k->bases[i].type) : NULL;
         for (size_t j = 0; b && j < b->slot_count; ++j) {
             cpp_slot *o = cpp_slot_of(l, b, j);
             if (o && o->stated && !strcmp(o->name, s->name)) return o;
@@ -611,7 +669,7 @@ bool cpp_slot_owner(cpp_lifter *l, uint64_t address, size_t *type, size_t *slot,
                 }
             }
     }
-    if (best == CPP_NONE || (away && l->p->itanium) || cpp_has_virtual_base(l, best)) return false;
+    if (best == CPP_NONE || bases_of(l, best) == BAD_BASES || (away && (l->p->itanium || cpp_has_virtual_base(l, best)))) return false;
     /* A base that no object is made of has no table; the function may be its. */
     for (size_t b = away ? cpp_part_at(l, best, away) : cpp_primary_base(l, best); b != CPP_NONE && cpp_slot_count(l, b) > place; b = cpp_primary_base(l, b))
         if (!cpp_table_of(l, b, 0)) return false;
@@ -637,7 +695,7 @@ bool cpp_slot_owner(cpp_lifter *l, uint64_t address, size_t *type, size_t *slot,
 bool cpp_slot_of_named(const cpp_lifter *l, uint64_t address, size_t type, size_t *slot)
 {
     bool found = false;
-    if (!address || type >= l->p->class_count || cpp_has_virtual_base(l, type)) return false;
+    if (!address || bases_of(l, type) == BAD_BASES) return false;
     for (size_t c = 0; c < l->p->class_count; ++c) {
         int64_t offset;
         const xxdecompiler_cpp_table *t = cpp_base_at(l, c, type, &offset) ? cpp_table_of(l, c, offset) : NULL;
@@ -654,7 +712,9 @@ uint64_t cpp_class_size(cpp_lifter *l, size_t type)
 {
     cpp_class_use *use = cpp_use_class(l, type);
     const xxdecompiler_cpp_table *t = cpp_table_of(l, type, 0);
-    if (!use || use->size || use->sizing || !t) return use ? use->size : 0;
+    /* A deleting destructor frees the complete object, not the fixed part
+     * that the layout pass can account for before the virtual bases. */
+    if (!use || use->size || use->sizing || !t || cpp_has_virtual_base(l, type)) return use ? use->size : 0;
     use->sizing = true;
     for (size_t i = 0; i < t->slot_count && i < 64; ++i) {
         const cpp_slot *s = cpp_slot_of(l, use, i);
@@ -722,11 +782,16 @@ static cpp_class_use *field_owner(cpp_lifter *l, cpp_class_use *use, int64_t *of
         if (use->index == CPP_NONE) return use->slots && *offset < (int64_t)l->pointer ? NULL : use;
         const xxdecompiler_cpp_class *k = l->p->classes + use->index;
         size_t in = CPP_NONE, after = CPP_NONE;
-        if (cpp_has_virtual_base(l, use->index)) return NULL;
-        for (size_t t = 0; t < k->table_count; ++t)
-            if (*offset < k->tables[t].offset + (int64_t)l->pointer && *offset + (int64_t)size > k->tables[t].offset) return NULL;
+        const int bases = bases_of(l, use->index);
+        if (bases == BAD_BASES || (bases == VIRTUAL_BASES && !search_virtual(l, use->index, *offset, 0, size, NULL))) return NULL;
+        for (size_t t = 0; t < k->table_count; ++t) {
+            const int64_t at = k->tables[t].offset;
+            if (*offset + size <= at) continue;
+            if (*offset < at + (int64_t)l->pointer || (bases == VIRTUAL_BASES && at && cpp_part_at(l, use->index, at) == CPP_NONE)) return NULL;
+        }
         if (cpp_slot_count(l, use->index) && *offset < (int64_t)l->pointer) return NULL;
         for (size_t i = 0; i < k->base_count; ++i) {
+            if (k->bases[i].is_virtual) continue;
             if (k->bases[i].offset <= *offset) in = i;
             else if (after == CPP_NONE) after = i;
         }

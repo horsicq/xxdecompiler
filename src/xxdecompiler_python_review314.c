@@ -214,14 +214,23 @@ bool py314_review_input(py_source *s, py_code *c)
     uint8_t *cleared = (uint8_t *)xdc_arena_alloc(&s->arena, params ? params : 1);
     if (!cleared) return fail(c, NULL, "3.14 original-input review allocation limit");
     memset(cleared, 0, params ? params : 1);
-    bool saved_locals = false;
+    bool saved_locals = false, checks_local = false, creates_function = false;
     for (uint32_t j = 0; j < c->norm.count; j++)
     {
         if (!tick(s, c)) return false;
         const py_op *p = c->norm.ops + j;
+        /* Check the original marker before loop recovery can absorb it. */
+        if (p->raw.id == OP(NOP) && p->raw_arg)
+            return fail(c, p, "3.14 NOP has a nonzero operand");
+        checks_local |= p->id == OP(LOAD_FAST_CHECK);
+        creates_function |= p->id == OP(MAKE_FUNCTION);
         saved_locals |= p->id == OP(LOAD_FAST_AND_CLEAR);
         if ((p->id == OP(DELETE_FAST) || p->id == OP(LOAD_FAST_AND_CLEAR)) && p->arg < params) cleared[p->arg] = 1;
     }
+    /* Input proof is repeated for each candidate region. Neither the
+     * second pass nor the binding graph can add a check without these
+     * instructions. Keep the work bound proportional to the actual proof. */
+    if (!checks_local && !creates_function) return true;
     for (uint32_t j = 0; j < c->norm.count; j++)
     {
         if (!tick(s, c)) return false;
@@ -239,7 +248,7 @@ bool py314_review_input(py_source *s, py_code *c)
         if (attached != (child.metadata.free_count != 0))
             return fail(c, p, "3.14 MAKE_FUNCTION closure attribute 8 does not match the child free variables");
     }
-    return checked_bindings(s, c, params, saved_locals);
+    return !checks_local || checked_bindings(s, c, params, saved_locals);
 }
 bool py314_review_annotation_constants(py_source *s, py_code *c)
 {

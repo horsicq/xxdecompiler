@@ -102,12 +102,12 @@ static bool several_parts(const cpp_lifter *l, size_t type)
     return true;
 }
 /* The object as one of a base class, where the name alone could mean two things. */
-static cpp_node *as_base(cpp_lifter *l, cpp_node *x, cpp_class_use *from, cpp_class_use *to)
+static cpp_node *as_base(cpp_lifter *l, cpp_node *x, cpp_class_use *from, cpp_class_use *to, bool qualify)
 {
     if (from == to || !x) return x;
     if (from->index == CPP_NONE || to->index == CPP_NONE || bases_below(l, from->index, to->index, 0) != 1) return NULL;
     from->complete = to->complete = true;
-    if (!several_parts(l, from->index)) return x;
+    if (!qualify && !several_parts(l, from->index)) return x;
     cpp_node *c = cpp_node_new(l->f, CPP_NAMED_CAST, pointer_type(l, to));
     if (c) c->text = "static_cast", c->a = x;
     return c;
@@ -134,17 +134,59 @@ static cpp_node *pointer_to_class(cpp_lifter *l, const cpp_node *x, cpp_class_us
 }
 static cpp_node *converted(cpp_lifter *l, cpp_node *x, const cpp_type *type) { return !x || !type || cpp_same_type(x->type, type) ? x : cpp_cast_to(l->f, type, x); }
 
+/* A virtual base is reached through a signed displacement, not a constant
+ * offset from the most derived object. On Microsoft targets it is a 32-bit
+ * vbtable entry relative to the vbptr. Itanium uses a word before the vtable.
+ * Match both the table load and its use against the same typed object. */
+static size_t virtual_part(const cpp_lifter *l, const cpp_node *x, int64_t *offset, cpp_name **receiver)
+{
+    const cpp_node *table, *from;
+    int64_t start, entry, pointer;
+    x = value_of(l, x);
+    if (x->kind != CPP_BINARY || strcmp(x->op, "+") || !x->type || x->type->kind != CPP_INTEGER || x->type->size != l->pointer) return CPP_NONE;
+    const cpp_node *base = cpp_split(l, x->a, &start), *by = x->b;
+    if (!classed(base)) base = cpp_split(l, x->b, &start), by = x->a;
+    if (!classed(base) || base->name->of->index == CPP_NONE) return CPP_NONE;
+    const unsigned width = l->p->itanium ? l->pointer : 4;
+    by = value_of(l, by);
+    if (width < l->pointer && by->kind == CPP_CAST && by->type->kind == CPP_INTEGER && by->type->size == l->pointer) by = by->a;
+    if (!by->type || by->type->kind != CPP_INTEGER || by->type->size != width || (width < l->pointer && !by->type->is_signed)) return CPP_NONE;
+    by = value_of(l, by);
+    if (!cpp_access(l, by, &table, &entry) || by->type->size != width || by->type->is_volatile || entry % width) return CPP_NONE;
+    table = value_of(l, table);
+    if (!cpp_access(l, table, &from, &pointer) || table->type->size != l->pointer || table->type->is_volatile ||
+        from->kind != CPP_NAME || from->name != base->name) return CPP_NONE;
+    const cpp_name *v = base->name;
+    const xxdecompiler_cpp_base *match = cpp_virtual_base(l, v->of->index, (int64_t)((uint64_t)pointer + (uint64_t)v->delta), entry);
+    if (!match) return CPP_NONE;
+    *offset = (int64_t)((uint64_t)*offset + (uint64_t)start - (uint64_t)pointer - (l->p->itanium ? 0 : (uint64_t)match->offset));
+    *receiver = base->name;
+    return match->type;
+}
+
 /* ---- Fields --------------------------------------------------------------- */
 static cpp_node *field(cpp_lifter *l, const cpp_node *x)
 {
     const cpp_node *base;
     int64_t offset;
     cpp_class_use *owner;
-    if (!cpp_access(l, x, &base, &offset) || !classed(base) || !cpp_whole(l, base->name->of)) return NULL;
-    cpp_name *v = base->name;
-    const cpp_field *f = cpp_field_at(l, v->of, offset + v->delta, x->type, &owner);
+    if (!cpp_access(l, x, &base, &offset)) return NULL;
+    cpp_name *v = NULL;
+    cpp_class_use *part;
+    if (classed(base)) {
+        v = base->name;
+        part = v->of;
+        offset += v->delta;
+    } else {
+        part = cpp_use_class(l, virtual_part(l, base, &offset, &v));
+        if (!part) return NULL;
+    }
+    if (!cpp_whole(l, part)) return NULL;
+    const cpp_field *f = cpp_field_at(l, part, offset, x->type, &owner);
     if (!f) return NULL;
-    cpp_node *of = as_base(l, object(l, v), v->of, owner), *y = of ? cpp_node_new(l->f, CPP_FIELD, f->type) : NULL;
+    /* A field in the derived class can have the same neutral name. */
+    cpp_node *of = as_base(l, object(l, v), v->of, owner, part != v->of);
+    cpp_node *y = of ? cpp_node_new(l->f, CPP_FIELD, f->type) : NULL;
     if (y) y->text = f->name, y->a = of;
     return y;
 }
@@ -175,7 +217,7 @@ static bool arguments(cpp_lifter *l, cpp_node *to, cpp_node *const *from, size_t
     }
     return true;
 }
-static cpp_node *virtual_call(cpp_lifter *l, const cpp_node *x)
+static cpp_node *virtual_call(cpp_lifter *l, const cpp_node *x, bool describe_only)
 {
     const cpp_node *callee = x->a, *slot_address, *table, *self, *base;
     int64_t slot, zero, offset;
@@ -191,7 +233,12 @@ static cpp_node *virtual_call(cpp_lifter *l, const cpp_node *x)
     /* The object of the table is the one that is passed. */
     int64_t passed;
     const cpp_node *first = cpp_split(l, x->items[0], &passed);
-    if (passed != zero || !(cpp_same_node(first, self) || cpp_same_node(value_of(l, first), value_of(l, self))) || cpp_has_effect(first)) return NULL;
+    if (cpp_has_effect(first)) return NULL;
+    cpp_name *receiver = NULL, *loaded = NULL;
+    const size_t via = virtual_part(l, first, &passed, &receiver);
+    if (via != CPP_NONE) {
+        if (virtual_part(l, self, &zero, &loaded) != via || receiver != loaded || passed || zero) return NULL;
+    } else if (passed != zero || !(cpp_same_node(first, self) || cpp_same_node(value_of(l, first), value_of(l, self)))) return NULL;
     const size_t skipped = l->p->x86_32 && x->count > 1 ? 2 : 1, place = (size_t)slot / l->pointer;
     if (skipped == 2 && (cpp_has_effect(x->items[1]) || x->items[1]->type == NULL)) return NULL;
     size_t count = x->count - skipped;
@@ -199,15 +246,19 @@ static cpp_node *virtual_call(cpp_lifter *l, const cpp_node *x)
     offset = passed;
     cpp_class_use *use = NULL;
     cpp_node *of = NULL;
-    if (classed(base)) {
+    if (via != CPP_NONE) {
+        use = cpp_use_class(l, via);
+        if (!use || !(of = as_base(l, object(l, receiver), receiver->of, use, receiver->of->slot_count != 0))) return NULL;
+    } else if (classed(base)) {
         cpp_name *v = base->name;
         offset += v->delta;
         if (v->of->index != CPP_NONE && cpp_whole(l, v->of)) {
             const size_t part = cpp_part_at(l, v->of->index, offset);
-            if (part != CPP_NONE && (use = cpp_use_class(l, part)) != NULL) of = as_base(l, object(l, v), v->of, use);
+            if (part != CPP_NONE && (use = cpp_use_class(l, part)) != NULL) of = as_base(l, object(l, v), v->of, use, false);
         } else if (v->of->index == CPP_NONE && v->of->slots && !offset) use = v->of, of = object(l, v);
     }
     if (!of) {
+        if (describe_only) return NULL;
         /* Nobody states the class: one with only what the call shows. */
         const cpp_type *types = first->type;
         if (!types) return NULL;
@@ -234,13 +285,24 @@ static cpp_node *virtual_call(cpp_lifter *l, const cpp_node *x)
     const cpp_type **types = cpp_new(l->arena, (count + 1) * sizeof(*types));
     if (!types) return NULL;
     memcpy((void *)types, (const void *)(t->parameters + skipped), count * sizeof(*types));
+    if (s->stated_count == CPP_NONE && !l->first_parameter && l->kept_parameters < l->f->parameter_count &&
+        (via != CPP_NONE || (classed(base) && base->name->of->index != CPP_NONE && cpp_has_virtual_base(l, base->name->of->index)))) {
+        /* An indirect call prototype may forward untouched incoming
+         * registers that the enclosing function's name rules out. */
+        while (count && skipped + count <= l->f->parameter_count && skipped + count > l->kept_parameters) {
+            const size_t i = skipped + count - 1;
+            const cpp_node *arg = x->items[i];
+            if (arg->kind != CPP_NAME || arg->name != l->f->parameters[i] || arg->name->writes || arg->name->addressed) break;
+            --count;
+        }
+    }
     if (s->stated_count != CPP_NONE) {
         if (s->stated_count > count || (l->p->x86_32 && s->stated_count != count)) return NULL;
         for (size_t i = s->stated_count; i < count; ++i)
             if (cpp_has_effect(x->items[skipped + i])) return NULL;
         count = s->stated_count;
     }
-    if (!cpp_slot_says(l, s, t->to, types, count)) return NULL;
+    if (!cpp_slot_says(l, s, t->to, types, count) || describe_only) return NULL;
     cpp_node *y = cpp_node_new(l->f, CPP_METHOD, s->result);
     if (y) y->constant = &s->is_const;
     if (!y || !arguments(l, y, x->items + skipped, count, s->parameters, false)) return NULL;
@@ -431,7 +493,7 @@ static cpp_node *lift_place(cpp_lifter *l, cpp_node *x)
 }
 static cpp_node *lift_call(cpp_lifter *l, cpp_node *x, bool value_unused)
 {
-    cpp_node *y = virtual_call(l, x);
+    cpp_node *y = virtual_call(l, x, false);
     if (y) ++l->lifted;
     if (!y && x->a->kind == CPP_NAME && x->a->name->kind == CPP_CALLEE) y = known_call(l, x, value_unused);
     if (y && !value_unused && y->type && y->type->kind == CPP_VOID && x->type && x->type->kind != CPP_VOID) y = NULL;
@@ -480,7 +542,14 @@ static cpp_node *lift(cpp_lifter *l, cpp_node *x)
 /* ---- Statements ----------------------------------------------------------- */
 static void remember(cpp_lifter *l, cpp_name *v, const cpp_node *is)
 {
-    if (v->kind != CPP_LOCAL || v->writes != 1 || v->addressed || !is->type || !v->type || v->type->size != l->pointer || cpp_has_effect(is) || !steady(is)) return;
+    if (v->kind != CPP_LOCAL || v->writes != 1 || v->addressed || !is->type || !v->type || cpp_has_effect(is) || !steady(is)) return;
+    if (v->type->size != l->pointer) {
+        /* A vbtable displacement is still 32 bits on Windows x64. */
+        const cpp_node *table;
+        int64_t entry;
+        if (l->p->itanium || v->type->size != 4 || !v->type->is_signed || !cpp_same_type(v->type, is->type) ||
+            !cpp_access(l, is, &table, &entry) || entry <= 0 || entry % 4) return;
+    }
     cpp_known_value *k = cpp_new(l->arena, sizeof(*k));
     if (!k) return;
     k->name = v;
@@ -1036,15 +1105,86 @@ static void type_parameters(cpp_lifter *l, const xxdecompiler_cpp_known *k)
     /* Where a `this` may stand first, or stands there without being written as one, the names' order says nothing. */
     const bool in_order = l->first_parameter || k->role == XXDECOMPILER_CPP_ROLE_FREE || k->role == XXDECOMPILER_CPP_ROLE_STATIC;
     if (in_order) type_library_parameters(l, k);
-    if (!k->has_parameters || k->result_in_memory || k->parameter_count != l->f->parameter_count - l->first_parameter) return;
+    if (!k->has_parameters || k->result_in_memory) return;
+    const size_t count = l->f->parameter_count - l->first_parameter;
+    const bool extra = k->parameter_count < count && !l->first_parameter && in_order && l->pointer == 8 && k->one_meaning && !l->f->type->variadic &&
+                       (l->p->itanium ? count <= 8 && !gives_first(l, k) : count <= 4 && l->p->windows && k->result_stated);
+    if (!extra && k->parameter_count != count) return;
+    for (size_t i = 0; extra && l->p->itanium && i < k->parameter_count; ++i)
+        if (k->parameters[i].letter == 'f' || k->parameters[i].letter == 'd') return;
     for (size_t i = 0; i < k->parameter_count; ++i) {
         cpp_name *v = l->f->parameters[l->first_parameter + i];
         if (!k->parameters[i].class_name || v->of || !untouched(v) || !pointer_sized(l, v->type)) continue;
         cpp_class_use *use = !in_order || gives_first(l, k) ? NULL : cpp_library_named(l, k->parameters[i].class_name, k->parameters[i].brief);
         if (!use && ((use = cpp_use_named(l, k->parameters[i].class_name)) == NULL || !use->exact)) continue;
+        if (extra) {
+            if (use->index == CPP_NONE || !cpp_has_virtual_base(l, use->index)) continue;
+            l->kept_parameters = k->parameter_count;
+        }
         v->of = use;
         v->is_reference = k->parameters[i].is_reference;
     }
+}
+/* The class list has no function of its own to supply fields. Look for
+ * accesses through parameters whose C++ names state a virtual hierarchy.
+ * Only carry a displacement across straight-line, side-effect-free stores. */
+static void member_accesses(cpp_lifter *l, cpp_node *x)
+{
+    if (!x) return;
+    if (x->kind == CPP_CALL) virtual_call(l, x, true);
+    if (x->kind == CPP_INDEX || x->kind == CPP_UNARY) field(l, x);
+    member_accesses(l, x->a);
+    member_accesses(l, x->b);
+    member_accesses(l, x->c);
+    member_accesses(l, x->d);
+    for (size_t i = 0; i < x->count; ++i) member_accesses(l, x->items[i]);
+}
+void cpp_learn_members(cpp_lifter *l)
+{
+    if (!l->p->named_address || !l->p->known || !l->p->body) return;
+    cpp_class_use *first = l->uses;
+    while (first && (!first->complete || !cpp_has_virtual_base(l, first->index))) first = first->next;
+    if (!first) return;
+    size_t read = 0, bytes = 0;
+    for (size_t i = 0; i < 4096 && read < 64 && bytes < 512 * 1024; ++i) {
+        const uint64_t address = l->p->named_address(l->p->context, i);
+        if (!address) break;
+        xxdecompiler_cpp_known k;
+        if (!cpp_known_of(l, address, NULL, &k) || !k.one_meaning || !k.has_parameters || k.result_in_memory ||
+            (k.role != XXDECOMPILER_CPP_ROLE_FREE && k.role != XXDECOMPILER_CPP_ROLE_STATIC)) continue;
+        bool relevant = false;
+        for (size_t j = 0; !relevant && j < k.parameter_count; ++j)
+            for (const cpp_class_use *u = first; k.parameters[j].class_name && u; u = u->next)
+                if (u->complete && u->exact && u->index != CPP_NONE && !strcmp(u->name, k.parameters[j].class_name) && cpp_has_virtual_base(l, u->index)) relevant = true;
+        if (!relevant) continue;
+        ++read;
+        const char *text = l->p->body(l->p->context, address);
+        cpp_function f;
+        if (!text || strlen(text) >= 65536) continue;
+        bytes += strlen(text);
+        if (!cpp_read(&f, l->arena, text, l->pointer)) continue;
+        cpp_lifter scan = *l;
+        scan.f = &f;
+        scan.kept_parameters = f.parameter_count;
+        cpp_count_uses(&f);
+        type_parameters(&scan, &k);
+        for (size_t j = 0; j < f.parameter_count; ++j) {
+            cpp_class_use *u = f.parameters[j]->of;
+            if (u && (u->index == CPP_NONE || !cpp_has_virtual_base(l, u->index))) f.parameters[j]->of = NULL;
+        }
+        for (size_t j = 0; j < f.body->count; ++j) {
+            cpp_node *statement = f.body->items[j], **rhs;
+            if (statement->kind == CPP_COMMENT || statement->kind == CPP_EMPTY || (statement->kind == CPP_DECLARE && !statement->a)) continue;
+            cpp_name *set = set_by(statement, &rhs);
+            if (!set && statement->kind != CPP_RETURN) scan.values = NULL;
+            member_accesses(&scan, statement);
+            if (set && !cpp_has_effect(*rhs) && !set->addressed) remember(&scan, set, *rhs);
+            else scan.values = NULL;
+        }
+        l->lives = scan.lives;
+        l->bodies = scan.bodies;
+    }
+    cpp_settle_fields(l);
 }
 static bool define_member(cpp_lifter *l, cpp_class_use *use, xxdecompiler_cpp_role role, const xxdecompiler_cpp_known *k, size_t slot, int64_t delta)
 {
@@ -1079,8 +1219,9 @@ static bool define_member(cpp_lifter *l, cpp_class_use *use, xxdecompiler_cpp_ro
         const bool makes = role == XXDECOMPILER_CPP_ROLE_CONSTRUCTOR;
         if (!makes && count) return false;
         const bool must = l->p->returns_this && f->type->to->kind != CPP_VOID && (makes || l->p->itanium);
-        /* A constructor of the class without virtual functions: which of its bases it made cannot be seen. */
-        if (use->index != CPP_NONE && !cpp_slot_count(l, use->index)) return false;
+        /* Taking apart construction requires fixed base offsets and an
+         * identifiable table. A virtual base needs a separate protocol. */
+        if (use->index != CPP_NONE && (!cpp_slot_count(l, use->index) || cpp_has_virtual_base(l, use->index))) return false;
         cpp_node *kept = f->body;
         if (!take_life_apart(l, makes)) return false;
         if (!strip_returns(l, kept, self, must)) return false;
@@ -1306,6 +1447,11 @@ bool cpp_lift(cpp_lifter *l)
         l->f->body = body;
         do cpp_count_uses(l->f);
         while (sweep(l, l->f->body));
+        while (!l->first_parameter && l->f->parameter_count > l->kept_parameters) {
+            const cpp_name *last = l->f->parameters[l->f->parameter_count - 1];
+            if (last->reads || !untouched(last)) break;
+            --l->f->parameter_count;
+        }
         lift_first_word(l);
         drop_remarks(l, l->f->body);
         if (l->method && l->writes_this && l->method->is_const) {

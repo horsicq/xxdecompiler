@@ -565,7 +565,7 @@ uint32_t xdc_identifier_flags(uint32_t cp)
 {
     /* Upper bits hold a range start. The low three bits distinguish
        letters, marks/digits, connectors and currency. Bits 3 and 4
-       encode Python's XID_Start and XID_Continue. */
+       encode NFKC-stable Python XID_Start and XID_Continue scalars. */
     static const uint32_t ranges[] = {
 #include "xxdecompiler_identifier_ranges.inc"
     };

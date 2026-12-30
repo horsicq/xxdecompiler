@@ -329,7 +329,9 @@ py_expr *py_tables_discarded_constant(py_source *s, py_code *c, py_expr *value)
 }
 static bool seedable(py_source *s, py_code *c, uint32_t slot)
 {
-    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)) return false;
+    /* Since 3.12 a constant condition is folded before table allocation.
+     * Spelling a missing slot with a conditional cannot retain it. */
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 10) || c->view.mode > XXBYTE_PYTHON_MODE(3, 11)) return false;
     xxbyte_python_object object;
     bool truth;
     xxbyte_python_object_desc desc;

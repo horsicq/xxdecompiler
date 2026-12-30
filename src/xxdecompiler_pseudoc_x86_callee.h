@@ -118,6 +118,7 @@ typedef struct xdc_x86_jump_edge {
  * case is base plus its word. */
 typedef struct xdc_x86_switch {
     uint64_t table, base;
+    uint64_t load, bounded; /* Instructions reading the entry and proving its index in range. */
     uint32_t count;
     unsigned width; /* Of a word, in bytes; of 4 bytes with a base they are signed. */
 } xdc_x86_switch;

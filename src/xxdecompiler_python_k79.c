@@ -220,6 +220,11 @@ bool py_k79_else_latch(py_source *s, const py_code *c, const py_try_region *r, c
          * handler exit) is threaded to the loop header. Conditional jumps
          * carry a line and keep targeting it on 3.11. */
         if (k79_jump(ops + pc) && ops[pc].target == normal_end - 1) return false;
+        /* An inline handler falling through to an explicit continue
+         * after the try would also bring the else arm to that continue.
+         * Here the else arm is known to jump directly to the header. */
+        if (pc >= r->dispatch && pc < r->after && r->after == loop->latch
+            && k79_jump(ops + pc) && ops[pc].target == r->after) return false;
         if (pc >= r->first && pc < r->after) continue;
         if (ops[pc].target > r->first && ops[pc].target < r->after) return false;
     }

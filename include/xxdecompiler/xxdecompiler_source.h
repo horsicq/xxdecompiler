@@ -583,6 +583,9 @@ typedef struct xxdecompiler_source_function {
     bool data_slot_needs_access;
     /* X86_16 only, for a DOS runtime using INT 34h..3Dh for x87 operations. */
     bool dos_fp_emulator;
+    /* A flattened Microsoft x86 function keeps its original frame layout
+     * but no handler table. See xxdecompiler_eh_function. */
+    uint32_t x86_registration_depth;
 } xxdecompiler_source_function;
 
 /* The cache belongs to the caller, who may use it for any images, but in one

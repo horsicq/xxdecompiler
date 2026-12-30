@@ -893,6 +893,8 @@ bool xdc_x86_switch_at(const xdc_x86_cache *cache, unsigned mode, const cdisasm_
         return false;
     out->count = index_values(&w, at, o->index_reg, 0);
     if (!out->count) return false;
+    out->load = at;
+    out->bounded = w.bounded;
     for (uint32_t i = 0; i < out->count; i++) {
         uint64_t to;
         if (!xdc_x86_switch_case(cache, out, i, &to) || to < low || to >= high) return false;

@@ -456,6 +456,12 @@ int py_k80_with_return_arm(py_source *s, py_code *c, py_code *yes, size_t index,
     yes->return_value = NULL;
     return -1;
 }
+static bool branch_tail(py_source *s, const py_code *c, uint32_t first, uint32_t end)
+{
+    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 10)) return terminal_tail(s, c, first, end);
+    return end <= c->norm.count && first < end && end - first == 2 && c->norm.ops[first].raw.id == OP(LOAD_CONST)
+        && c->norm.ops[first + 1].raw.id == OP(RETURN_VALUE);
+}
 /* An if statement that ends its range passes an arm's deferred terminal
  * suffix to the enclosing consumer. Both arms end there. */
 void py_k80_branch_deferred(py_source *s, py_code *c, const py_code *yes, const py_code *no, uint32_t join, uint32_t end)
@@ -464,13 +470,18 @@ void py_k80_branch_deferred(py_source *s, py_code *c, const py_code *yes, const 
     if (from->deferred_end <= from->deferred_first
         || (from == yes && no->deferred_end > no->deferred_first
             && (no->deferred_first != yes->deferred_first || no->deferred_end != yes->deferred_end))
-        || !terminal_tail(s, c, from->deferred_first, from->deferred_end)) return;
+        || !branch_tail(s, c, from->deferred_first, from->deferred_end)) return;
     uint32_t length = from->deferred_end - from->deferred_first;
+    /* In 3.10 an enclosing arm can stop just before the function's
+     * terminal suffix. Run the same byte and protection comparison
+     * against that physical continuation before claiming its clone. */
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 10) && join == end && join <= c->norm.count
+        && length == c->norm.count - join) end = (uint32_t)c->norm.count;
     if (join < end)
     {
         /* The statement's own continuation is an identical terminal copy:
          * the arm's suffix is that copy's cloned exit. */
-        if (join + length > end || join < from->deferred_end || !terminal_tail(s, c, join, join + length)) return;
+        if (join + length > end || join < from->deferred_end || !branch_tail(s, c, join, join + length)) return;
         for (uint32_t j = 0; j < length; j++)
         {
             const py_op *a = c->norm.ops + from->deferred_first + j, *b = c->norm.ops + join + j;

@@ -117,6 +117,9 @@ static bool py_exception_stacksize311(const xxbyte_python_code_view *v, const py
                 if (++work > UINT64_C(8388608)) return false;
                 const py_op *p = n->ops + i;
                 xxbyte_python_stack_info e, t;
+                /* Both halves of a normalized superinstruction refer to
+                 * the same raw stack effect. Replay that effect once. */
+                if ((p->flags & PY_RELEASE_SPLIT) && i && n->ops[i - 1].offset == p->offset) continue;
                 if (xxbyte_python_stack_effect(v->mode, &p->raw, 0, &e) != XXBYTE_STATUS_OK) return false;
                 int64_t pre = depth;
                 int64_t next = pre + e.net;

@@ -3,6 +3,15 @@
 #ifndef XDC_PYTHON_COMPOSE_H
 #define XDC_PYTHON_COMPOSE_H
 #include "xxdecompiler_python_source.h"
+/* An inlined comprehension also protects its out-of-line restore
+ * sequence. The handler needs that entry, the normal suite does not. */
+static inline bool py_compose_restore_entry(const py_code *c, const py_exception *e)
+{
+    const py_op *ops = c->norm.ops;
+    return e->first + 2 < c->norm.count && ops[e->first].id == XXBYTE_PYTHON_ID_SWAP
+        && ops[e->first].arg == 2 && ops[e->first + 1].id == XXBYTE_PYTHON_ID_POP_TOP
+        && ops[e->first + 2].id == XXBYTE_PYTHON_ID_SWAP;
+}
 struct py_loop
 {
     uint32_t header, exit, normal_exit, latch;

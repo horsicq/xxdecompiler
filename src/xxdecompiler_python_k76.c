@@ -141,6 +141,36 @@ static bool k76_suite(k76_order *o, const py_stmt *st, unsigned depth)
             const exception_handler *raw = r->handlers;
             for (const py_handler *h = st->handlers; h; h = h->next)
             {
+                if (raw && o->c->view.mode == XXBYTE_PYTHON_MODE(3, 12) && raw->tail < o->c->norm.count)
+                {
+                    const py_op *exit = o->c->norm.ops + raw->tail;
+                    if (exit->raw.id == OP(JUMP_BACKWARD) && exit->target < raw->tail
+                        && o->c->norm.ops[exit->target].id == OP(POP_TOP)
+                        && o->c->edges[exit->target + 1].kind == PY_EDGE_CLONED_EXIT)
+                    {
+                        py_reason(o->c->result, exit, "handler jumps to an iterator pop and cloned return instead of its own exit copy");
+                        return false;
+                    }
+                    /* An empty nested handler must reach the explicit
+                     * continue shared with the outer handler. A direct
+                     * jump to the loop header bypasses that statement. */
+                    if (raw->first == raw->pop && r->protected_end < r->dispatch && !st->next
+                        && exit->raw.id == OP(JUMP_BACKWARD) && o->c->edges[raw->tail].kind == PY_EDGE_LATCH
+                        && o->c->edges[r->protected_end].kind == PY_EDGE_CONTINUE
+                        && exit->target == o->c->norm.ops[r->protected_end].target)
+                        for (const py_try_region *outer = o->c->tries; outer; outer = outer->next)
+                        {
+                            if (!o->s->work) { o->failed = true; return false; }
+                            --o->s->work;
+                            const exception_handler *handler = outer->handlers;
+                            if (outer->first == r->first && outer->protected_end == r->after && handler
+                                && handler->tail < o->c->norm.count && o->c->norm.ops[handler->tail].target == r->protected_end)
+                            {
+                                py_reason(o->c->result, exit, "nested handler bypasses the shared continue after its enclosing try");
+                                return false;
+                            }
+                        }
+                }
                 /* 3.13, 3.14 (3.12 uses the interruptible jump): a handler suite that falls through leaves its
                  * block with the uninterruptible clause-end jump. An
                  * interruptible backward jump there is a source continue or
@@ -165,6 +195,30 @@ static bool k76_suite(k76_order *o, const py_stmt *st, unsigned depth)
                             || (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && o->c->edges
                                 && o->c->edges[raw->tail].kind == PY_EDGE_LATCH
                                 && o->c->edges[raw->tail].target == exit->target);
+                    }
+                    /* In a forever loop a continuation entered only from
+                     * handlers is laid out with the handlers. A backward
+                     * break to ordinary code after the latch also needs a
+                     * reachable exit from the ordinary path. */
+                    if (o->c->view.mode == XXBYTE_PYTHON_MODE(3, 13) && exit->raw.id == OP(JUMP_BACKWARD)
+                        && last && last->kind == PS_BREAK && exit->target > r->protected_end && exit->target < r->dispatch
+                        && o->c->norm.ops[exit->target - 1].raw.id == OP(JUMP_BACKWARD)
+                        && o->c->norm.ops[exit->target - 1].target < r->first)
+                    {
+                        uint32_t first = o->c->norm.ops[exit->target - 1].target;
+                        bool entered = false;
+                        for (uint32_t j = 0; j < exit->target; ++j)
+                        {
+                            if (!o->s->work) { o->failed = true; return false; }
+                            --o->s->work;
+                            const py_op *p = o->c->norm.ops + j;
+                            if ((p->flags & PY_JUMP) && p->target == exit->target) { entered = true; break; }
+                        }
+                        if (!entered && first && o->c->norm.ops[first - 1].id == OP(NOP))
+                        {
+                            py_reason(o->c->result, exit, "handler break targets an ordinary continuation that only handlers enter");
+                            return false;
+                        }
                     }
                     if (exit->raw.id == OP(JUMP_BACKWARD) && (exit->flags & (PY_JUMP | PY_COND)) == PY_JUMP
                         && !loop_latch

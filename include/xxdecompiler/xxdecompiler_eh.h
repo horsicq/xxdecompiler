@@ -152,6 +152,9 @@ typedef struct xxdecompiler_eh_function {
     const xxdecompiler_eh_try *tries;
     size_t try_count;
     bool asynchronous; /* Visual C++ /EHa: a hardware fault may enter a handler. */
+    /* [code] x86: depth from the incoming ESP of the lowest byte reserved
+     * for the registration and saved stack pointer. Zero if not proved. */
+    uint32_t x86_registration_depth;
 } xxdecompiler_eh_function;
 
 /* The code the functions are in. */
@@ -164,6 +167,7 @@ typedef struct xxdecompiler_eh_code {
     /* The name of a function or import slot, or NULL. */
     const char *(*name_at)(void *context, uint64_t address);
     void *context;
+    uint64_t x86_stub; /* x86: the stub naming this function's validated FuncInfo, or zero. */
 } xxdecompiler_eh_code;
 
 /* Fills the fields marked [code]. For x86 of Visual C++ `ranges` must be NULL;

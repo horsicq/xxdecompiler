@@ -146,6 +146,8 @@ size_t cpp_table_at(const cpp_lifter *l, uint64_t address, int64_t *offset); /* 
 const xxdecompiler_cpp_table *cpp_table_of(const cpp_lifter *l, size_t type, int64_t offset);
 size_t cpp_type_info_at(const cpp_lifter *l, uint64_t address);
 bool cpp_has_virtual_base(const cpp_lifter *l, size_t type);
+const xxdecompiler_cpp_table *cpp_virtual_table(const cpp_lifter *l, size_t type, size_t base);
+const xxdecompiler_cpp_base *cpp_virtual_base(const cpp_lifter *l, size_t type, int64_t pointer, int64_t entry);
 size_t cpp_slot_count(const cpp_lifter *l, size_t type);   /* Of its first table; 0: it has none. */
 size_t cpp_primary_base(const cpp_lifter *l, size_t type); /* Whose table its own one starts with. */
 bool cpp_base_at(const cpp_lifter *l, size_t type, size_t base, int64_t *offset); /* The class itself is at 0. */
@@ -167,6 +169,7 @@ void cpp_settle_fields(cpp_lifter *l);
 bool cpp_known_of(cpp_lifter *l, uint64_t address, const char *name, xxdecompiler_cpp_known *k);
 const cpp_type *cpp_letter_type(const cpp_function *f, char letter);
 bool cpp_whole(const cpp_lifter *l, const cpp_class_use *use); /* Its contents can be declared. */
+void cpp_learn_members(cpp_lifter *l); /* From named users of classes with virtual bases. */
 void cpp_say(cpp_lifter *l, const char *format, ...); /* A note before the definition. */
 bool cpp_give_up(cpp_lifter *l, const char *format, ...); /* Always false. */
 void cpp_mention_function(cpp_lifter *l, uint64_t address, const char *text);

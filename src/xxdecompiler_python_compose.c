@@ -228,6 +228,7 @@ static uint32_t protected_bound(py_source *s, const py_code *c, const py_try_reg
     {
         const py_exception *e = c->exceptions + i;
         if (e->target != r->dispatch || e->lasti) continue;
+        if (py_compose_restore_entry(c, e)) continue;
         if (py_k97_stub_entry(c, e)) continue; /* K97: await-throw stub coverage */
         targeted = true;
         bool island = false;
@@ -304,7 +305,13 @@ int py_compose_try_bounds(py_source *s, py_code *c, const py_try_region *r, uint
             }
             if (tail == h->end || !jump(ops + tail)) continue;
             uint32_t target = ops[tail].target;
-            if (target < r->protected_end || target >= r->dispatch || py_exception_loop_exit(c, loop, tail)) continue;
+            /* The outer table may cover an inner handler's cleanup island
+             * beyond the normal arm. Accept a target inside that physical
+             * span only when the arm ends at the logical bound and both
+             * normal and handler jumps reach its proven enclosing join. */
+            bool arm_join = bound == end && bound < c->norm.count && target > bound
+                && target == c->region_exit && jump(ops + bound) && ops[bound].target == target;
+            if ((target < r->protected_end && !arm_join) || target >= r->dispatch || py_exception_loop_exit(c, loop, tail)) continue;
             if (continuation != PY_NO_INDEX && continuation != target)
             {
                 py_reason(c->result, ops + tail, "out-of-line handlers have distinct normal continuations");

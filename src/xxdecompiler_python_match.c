@@ -888,7 +888,7 @@ int py_match_recover(py_source *s, py_code *c, size_t index, uint32_t *pc, uint3
     if (depth > 48) goto refuse;
     py_expr *subject = stack[0];
     py_stmt *match = py_add_stmt(s, c, PS_MATCH, subject, NULL), *last = NULL;
-    uint32_t at = *pc, finish = end;
+    uint32_t at = *pc, finish = end, success = PY_NO_INDEX;
     uint32_t default_end = PY_NO_INDEX;
     size_t remaining = 1;
     bool all_terminal = true;
@@ -1006,11 +1006,24 @@ int py_match_recover(py_source *s, py_code *c, size_t index, uint32_t *pc, uint3
         for (size_t i = 0; i < v->failure_count; i++)
             if (v->failures[i].pc >= v->pc && v->failures[i].pc < body_end) body_end = v->failures[i].pc;
         if (body_end <= v->pc) goto refuse;
+        /* A case success cannot skip the continue reached by the
+         * final failed pattern. The implicit continuation after the
+         * match is common to both paths. */
+        if (loop && !after && success == end && next == finish && next + 1 == end && end < c->norm.count
+            && c->norm.ops[next].raw.id == OP(JUMP_BACKWARD) && !(c->norm.ops[end].flags & PY_JUMP)) goto refuse;
         uint32_t body_join = PY_NO_INDEX;
         if ((c->norm.ops[body_end - 1].flags & (PY_JUMP | PY_COND)) == PY_JUMP
             && c->norm.ops[body_end - 1].target >= body_end)
         {
             body_join = c->norm.ops[body_end - 1].target;
+            if (loop && body_join == end && end < c->norm.count && c->norm.ops[end].raw.id == OP(JUMP_FORWARD))
+            {
+                /* A jump over the enclosing else to a loop latch is
+                 * threaded into the case exit by the compiler. */
+                uint32_t dest = c->norm.ops[end].target;
+                if (dest < c->norm.count && c->norm.ops[dest].raw.id == OP(JUMP_BACKWARD)) goto refuse;
+            }
+            success = body_join;
             c->owners[--body_end] = PY_NO_INDEX;
             if (body_join < finish) finish = body_join;
         }

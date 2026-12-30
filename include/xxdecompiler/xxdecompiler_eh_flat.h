@@ -64,6 +64,9 @@ typedef struct xxdecompiler_eh_flat {
     size_t plain_calls;  /* Calls of the function an exception passes without anything being done. */
     struct xxdecompiler_eh_place *places;
     size_t place_count;
+    /* Private jump tables in out, separate from the body and markers.
+     * Offer these as one additional read-only region of the new image. */
+    size_t table_offset, table_size;
 } xxdecompiler_eh_flat;
 
 typedef struct xxdecompiler_eh_flatten_input {
@@ -93,6 +96,8 @@ typedef struct xxdecompiler_eh_flatten_input {
     uint64_t (*replaced)(void *context, uint64_t address);
     bool test_ending;         /* A call of which only the program's end can follow gets its test, too. */
     void *context;
+    /* An indexed jump can be copied only from immutable image bytes. */
+    bool (*immutable)(void *context, uint64_t address, size_t size);
 } xxdecompiler_eh_flatten_input;
 /* False with the reason in message; free the result in either case. */
 bool xxdecompiler_eh_flatten(const xxdecompiler_eh_flatten_input *input, xxdecompiler_eh_flat *flat, char *message, size_t message_size);

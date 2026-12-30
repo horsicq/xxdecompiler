@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT
  * A function with handlers as code without exceptions: see the header. */
 #include <xxdecompiler/xxdecompiler_eh_flat.h>
+#include "xxdecompiler_eh.h"
 #if XXDECOMPILER_ENABLE_X86
 #include "xxdecompiler_pseudoc_x86_callee.h"
 #endif
@@ -41,6 +42,14 @@ typedef struct fix {
     uint32_t context, label;
     uint64_t from;
 } fix;
+#if XXDECOMPILER_ENABLE_X86
+typedef struct dispatch {
+    uint32_t context;
+    uint64_t from, low, end;
+    xdc_x86_switch table;
+    size_t offset;
+} dispatch;
+#endif
 typedef struct writer {
     const xxdecompiler_eh_flatten_input *in;
     xxdecompiler_eh_flat *flat;
@@ -49,6 +58,10 @@ typedef struct writer {
     place *places;
     work *works;
     fix *fixes;
+#if XXDECOMPILER_ENABLE_X86
+    dispatch *tables;
+    size_t table_count, table_room;
+#endif
     uint32_t *labels; /* Offsets, NONE while unknown. */
     uint32_t *waiting; /* Sites whose handlers are not written yet. */
     size_t context_count, context_room, place_count, place_room, work_count, work_room, fix_count, fix_room, label_count, label_room, waiting_count, waiting_room, site_room, clause_room, steps;
@@ -517,6 +530,31 @@ static unsigned put_replaced(writer *w, uint64_t at)
     return before + 4;
 }
 static const xxdecompiler_eh_handler *catch_of(const writer *w, uint32_t c) { return w->contexts[c].handler == NONE ? NULL : w->in->eh->handlers + w->contexts[c].handler; }
+/* An x86 catch can return through a little adapter that reloads the
+ * result and jumps to the common epilogue. Keep that reload in each
+ * copy of the handler instead of connecting otherwise separate cases. */
+static uint64_t put_return_adapter(writer *w, uint64_t at)
+{
+    const xxdecompiler_eh_code *code = w->in->code;
+    const xdc_x86_image image = {.code = code->data, .valid = code->valid, .size = code->size, .address = code->address, .mode = code->mode};
+    const uint64_t start = at;
+    for (unsigned i = 0; i < 16; ++i) {
+        cdisasm_instruction d;
+        if (find_place(w, 0, at) != NONE || !xdc_x86_decode_at(&image, at, &d) || !d.opcode_size) break;
+        const cdisasm_opcode *o = d.opcode;
+        if (d.name_id == CDISASM_X86_NAME_JMP && d.operand_count == 1 && o->type == CDISASM_OPERAND_IMMEDIATE &&
+            (o->flags & CDISASM_OPERAND_FLAG_PC_RELATIVE) && find_place(w, 0, (uint32_t)o->imm) != NONE) {
+            put(w, code->data + (size_t)(start - code->address), (size_t)(at - start));
+            return (uint32_t)o->imm;
+        }
+        if (d.name_id != CDISASM_X86_NAME_NOP &&
+            !(d.name_id == CDISASM_X86_NAME_MOV && d.operand_count == 2 && o[0].type == CDISASM_OPERAND_REGISTER &&
+              o[0].size == 4 && o[0].reg != CDISASM_X86_REG_EBP && o[0].reg != CDISASM_X86_REG_ESP &&
+              o[1].type == CDISASM_OPERAND_MEMORY && o[1].base_reg == CDISASM_X86_REG_EBP && !o[1].index_reg && !o[1].segment_reg)) break;
+        at += d.opcode_size;
+    }
+    return start;
+}
 /* The way back from a catch's funclet: the function goes on where the table or the code says. */
 static void put_resume(writer *w, uint32_t c)
 {
@@ -545,8 +583,11 @@ static void put_resume(writer *w, uint32_t c)
             PUT(w, 0x83, 0xf8, (uint8_t)i, 0x0f, 0x84); /* CMP EAX,i; JE */
             refer(w, to, h->resume[i], depth);
         } else {
+            uint64_t target = h->resume[i];
+            if (w->table_count && !to && w->in->code->mode == 32 && !w->in->eh->asynchronous)
+                target = put_return_adapter(w, target);
             PUT(w, 0xe9);
-            refer(w, to, h->resume[i], depth);
+            refer(w, to, target, depth);
         }
     }
 }
@@ -667,6 +708,126 @@ static bool protected_access(const writer *w, uint64_t at, const cdisasm_instruc
     }
     return false;
 }
+typedef struct dispatch_walk {
+    const writer *w;
+    uint32_t context;
+} dispatch_walk;
+static bool copied_at(const void *user, uint64_t address, cdisasm_instruction *d)
+{
+    const dispatch_walk *walk = user;
+    const xxdecompiler_eh_code *code = walk->w->in->code;
+    const xdc_x86_image image = {.code = code->data, .valid = code->valid, .size = code->size, .address = code->address, .mode = code->mode};
+    return own_place(walk->w, walk->context, address) != NONE && xdc_x86_decode_at(&image, address, d);
+}
+/* Redirect only the indexed memory operand. In particular leave a shared
+ * x64 image base alone. A displacement may have to grow to four bytes.
+ * Only a straight, verbatim suffix after the load can then be moved. */
+static bool move_load(writer *w, const dispatch *s, const cdisasm_instruction *jump, const uint8_t *bytes)
+{
+    const xdc_x86_switch *table = &s->table;
+    const dispatch_walk walk = {w, s->context};
+    cdisasm_instruction d;
+    if (!copied_at(&walk, table->load, &d)) return false;
+    const bool memory_jump = table->load == s->from;
+    const unsigned modrm = d.encoding.modrm_offset, sib = d.encoding.sib_offset, size = d.encoding.displacement_size;
+    if (!modrm || sib != modrm + 1 || (size != 0 && size != 1 && size != 4) || d.opcode_size != sib + 1 + size ||
+        (size && d.encoding.displacement_offset != sib + 1) || sib + 5 > 15) return false;
+    const uint64_t dest = w->in->address + s->offset;
+    const uint64_t word = dest - table->table + d.opcode[memory_jump ? 0 : 1].imm;
+    if (w->in->code->mode == 64 ? word != (uint64_t)(int64_t)(int32_t)word : dest > UINT32_MAX) return false;
+    const uint32_t where = own_place(w, s->context, table->load);
+    if (memory_jump) put(w, bytes, jump->opcode_size);
+    if (w->failed || where >= w->size || w->size - where < d.opcode_size || w->room - w->size < 4 - size ||
+        memcmp(w->in->out + where, w->in->code->data + (size_t)(table->load - w->in->code->address), d.opcode_size)) return false;
+    if (size != 4) {
+        size_t k = w->place_count;
+        while (k && w->places[k - 1].to > where) {
+            place *p = w->places + --k;
+            if (p->context != s->context || (!p->copied && p->from != s->from) || p->to - where != p->from - table->load) return false;
+            p->to += 4 - size;
+        }
+        if (!k || w->places[k - 1].from != table->load || !w->places[k - 1].copied) return false;
+        const size_t after = where + d.opcode_size;
+        memmove(w->in->out + after + 4 - size, w->in->out + after, w->size - after);
+        w->size += 4 - size;
+        w->in->out[where + modrm] = (uint8_t)((d.encoding.modrm & 0x3f) | 0x80);
+    }
+    for (size_t i = w->place_count; i--;) {
+        if (w->places[i].to != where) continue;
+        w->places[i].copied = false;
+        break;
+    }
+    for (unsigned i = 0; i < 4; ++i) w->in->out[where + sib + 1 + i] = (uint8_t)(word >> (8 * i));
+    if (!memory_jump) put(w, bytes, jump->opcode_size);
+    return !w->failed;
+}
+/* Each copy gets a private table, allocated backwards below the markers.
+ * Its entries are filled when every case has a place in this context. */
+static void put_switch(writer *w, uint32_t c, const cdisasm_instruction *jump, const uint8_t *bytes, int32_t depth)
+{
+    const xxdecompiler_eh_flatten_input *in = w->in;
+    const xxdecompiler_eh_handler *h = catch_of(w, c);
+    const dispatch_walk walk = {w, c};
+    const uint64_t low = h && h->funclet ? h->address : in->eh->address, end = h && h->funclet ? h->end : in->end;
+    xdc_eh_dispatch cases;
+    if (!xdc_eh_switch(in->code, jump->address, low, end, copied_at, &walk, &cases)) {
+        fail(w, "the destinations of an indirect jump at 0x%" PRIx64 " could not be proved", jump->address);
+        return;
+    }
+    const size_t size = cases.table.width * cases.table.count;
+    if (!in->immutable || !in->immutable(in->context, cases.table.table, size)) {
+        fail(w, "a switch table is not in read-only memory");
+        return;
+    }
+    if (w->table_count >= 128 || size > w->room - w->size) {
+        fail(w, "no room for the switch tables");
+        return;
+    }
+    w->room -= size;
+    const dispatch s = {c, jump->address, low, end, cases.table, w->room};
+    if (!move_load(w, &s, jump, bytes)) {
+        fail(w, "the indexed load of a switch table could not be moved");
+        return;
+    }
+    if (!ADD(w, w->tables, w->table_count, w->table_room, s)) return;
+    for (uint32_t i = 0; i < cases.table.count; ++i) {
+        const uint64_t to = cases.targets[i];
+        if (in->function_at && in->function_at(in->context, to)) {
+            fail(w, "a switch case leads to another function");
+            return;
+        }
+        if (!ADD(w, w->works, w->work_count, w->work_room, (work){c, depth, to})) return;
+    }
+}
+static bool finish_switch(writer *w, const dispatch *s)
+{
+    const dispatch_walk walk = {w, s->context};
+    const xdc_x86_switch *t = &s->table;
+    xdc_eh_dispatch cases;
+    /* A later case might jump in after the bound or change the address
+     * used for the load. Prove the same table with the whole graph. */
+    if (!xdc_eh_switch(w->in->code, s->from, s->low, s->end, copied_at, &walk, &cases) ||
+        cases.table.load != t->load || cases.table.table != t->table || cases.table.base != t->base ||
+        cases.table.count != t->count || cases.table.width != t->width || cases.table.bounded != t->bounded)
+        return fail(w, "the switch table changed after following its cases");
+    for (uint32_t i = 0; i < t->count; ++i) {
+        const uint64_t original = cases.targets[i];
+        const uint32_t to = find_place(w, s->context, original);
+        if (to == NONE) return fail(w, "a switch case leads nowhere");
+        for (size_t j = 0; j < w->table_count; ++j) {
+            const dispatch *other = w->tables + j;
+            if (other->context == s->context && original > other->table.bounded && original <= other->from)
+                return fail(w, "a switch case bypasses the index check");
+        }
+        const uint64_t word = w->in->address + to - t->base;
+        if (t->width == 4 && (t->base ? word != (uint64_t)(int64_t)(int32_t)word : word > UINT32_MAX))
+            return fail(w, "a relocated switch case is too far away");
+        for (unsigned k = 0; k < t->width; ++k)
+            w->in->out[s->offset + i * t->width + k] = (uint8_t)(word >> (8 * k));
+    }
+    return true;
+}
+
 /* Copies the code at `from` until it leaves or comes to code that is there.
  * As long as a selector is known the code is for that alone, and nobody else
  * is led to it. */
@@ -799,7 +960,8 @@ static void put_run(writer *w, uint32_t c, uint64_t from, int32_t depth, selecte
         if (jump) {
             const bool always = d.name_id == CDISASM_X86_NAME_JMP;
             if (!direct) {
-                fail(w, "it has a switch, whose table leads to the old code");
+                if (!always || !places) fail(w, "a handler has an unresolved indirect branch");
+                else put_switch(w, c, &d, bytes, depth);
                 return;
             }
             const bool leaves = w->in->function_at && w->in->function_at(w->in->context, target);
@@ -1109,6 +1271,12 @@ bool xxdecompiler_eh_flatten(const xxdecompiler_eh_flatten_input *in, xxdecompil
         w.works[best] = w.works[--w.work_count];
         put_run(&w, now.context, now.from, now.depth, NULL);
     }
+    for (size_t i = 0; !w.failed && i < w.table_count; ++i) (void)finish_switch(&w, w.tables + i);
+    if (w.table_count) {
+        flat->table_offset = w.room;
+        flat->table_size = in->room / 4 * 3 - w.room;
+    }
+    free(w.tables);
     for (size_t i = 0; !w.failed && i < w.fix_count; i++) {
         const fix *f = w.fixes + i;
         const uint32_t to = f->label != NONE ? w.labels[f->label] : find_place(&w, f->context, f->from);

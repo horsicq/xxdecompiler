@@ -528,6 +528,34 @@ static cpp_method *method_of(const cpp_class_use *use, xxdecompiler_cpp_role rol
         if (m->role == role) return m;
     return NULL;
 }
+static size_t next_fixed(const xxdecompiler_cpp_class *k, size_t i)
+{
+    while (++i < k->base_count && k->bases[i].is_virtual) {}
+    return i;
+}
+/* On Microsoft targets an override can live only in the virtual base's
+ * table. It needs no new primary slot at the top of the object. */
+static bool virtual_overrides(cpp_lifter *l, xdc_buffer *o, const cpp_class_use *use, const xxdecompiler_cpp_class *k)
+{
+    if (l->p->itanium || use->slot_count || k->base_count != 1 || !k->bases[0].is_virtual) return true;
+    const size_t base = k->bases[0].type;
+    const xxdecompiler_cpp_table *part = cpp_virtual_table(l, use->index, base), *original = cpp_table_of(l, base, 0);
+    if (!part || !original || part->slot_count != original->slot_count) return true;
+    cpp_class_use *b = cpp_use_class(l, base);
+    if (!b) return false;
+    for (size_t i = 0; i < part->slot_count && i < b->slot_count; ++i) {
+        if (!part->slots[i] || !original->slots[i] || part->slots[i] == original->slots[i]) continue;
+        const cpp_slot *s = cpp_slot_of(l, b, i);
+        if (!s || s->destructor || s->deleting || s->conflict || !strcmp(s->name, use->last)) continue;
+        const cpp_method *m = use->methods;
+        while (m && strcmp(m->name, s->name)) m = m->next;
+        if (m) continue;
+        if (!xdc_append(o, "    ") || !print_type(o, s->result, "") || !xdc_printf(o, " %s(", s->name) ||
+            (s->parameter_count && !print_parameters(o, s->parameters, s->parameter_count, false)) ||
+            !xdc_printf(o, ")%s override; /* inferred from %s, place %u, 0x%llx */\n", s->is_const ? " const" : "", b->name, (unsigned)i, (unsigned long long)part->slots[i])) return false;
+    }
+    return true;
+}
 static bool lay(cpp_lifter *l, cpp_class_use *use)
 {
     xdc_buffer o;
@@ -541,16 +569,22 @@ static bool lay(cpp_lifter *l, cpp_class_use *use)
     const size_t primary = k ? cpp_primary_base(l, use->index) : CPP_NONE, first = primary == CPP_NONE ? 0 : cpp_slot_count(l, primary);
     const size_t own_end = k ? use->slot_count : use->slots ? CPP_NONE : 0;
     xdc_buffer_init(&o, 1 << 20);
-    if (own_end && primary == CPP_NONE) at = align = l->pointer;
+    const bool dynamic = k && cpp_has_virtual_base(l, use->index);
+    if ((own_end || (dynamic && l->p->itanium)) && primary == CPP_NONE) at = align = l->pointer;
     for (size_t i = 0; good && k && i < k->base_count; ++i) {
         cpp_class_use *b = cpp_use_class(l, k->bases[i].type);
-        if (!b || k->bases[i].is_virtual) {
+        if (!b) {
             good = false;
             break;
         }
         b->complete = true;
-        if (i + 1 < k->base_count) {
-            const uint64_t room = (uint64_t)(k->bases[i + 1].offset - k->bases[i].offset);
+        if (k->bases[i].is_virtual) {
+            good = lay(l, b);
+            continue;
+        }
+        const size_t next = next_fixed(k, i);
+        if (next < k->base_count) {
+            const uint64_t room = (uint64_t)(k->bases[next].offset - k->bases[i].offset);
             if (!b->laid && (!b->room || b->room > room)) b->room = room;
         }
         good = lay(l, b) && up(at, b->align) == (uint64_t)k->bases[i].offset;
@@ -559,6 +593,14 @@ static bool lay(cpp_lifter *l, cpp_class_use *use)
         if (!b->end) at = (uint64_t)k->bases[i].offset;
         if (b->align > align) align = b->align;
     }
+    /* A vbptr may already be supplied by a non-virtual base. The virtual
+     * bases themselves are placed by the compiler after this fixed part. */
+    if (dynamic && !l->p->itanium)
+        for (size_t i = 0; i < k->base_count; ++i)
+            if (k->bases[i].is_virtual && k->bases[i].vbptr >= 0 && (uint64_t)k->bases[i].vbptr >= at) {
+                at = (uint64_t)k->bases[i].vbptr + l->pointer;
+                if (align < l->pointer) align = l->pointer;
+            }
     /* Constructors and destructors, then the table, then the rest. */
     for (const cpp_method *m = use->methods; good && m; m = m->next)
         if (m->role == XXDECOMPILER_CPP_ROLE_CONSTRUCTOR) good = print_method(l, &o, use, m, false);
@@ -598,6 +640,7 @@ static bool lay(cpp_lifter *l, cpp_class_use *use)
         if (good && !s->used && !unknown_said) good = xdc_append(&o, "; what it takes and gives back is not known"), unknown_said = true;
         good = good && xdc_append(&o, " */\n");
     }
+    if (good && dynamic) good = virtual_overrides(l, &o, use, k);
     if (good && destroys && !destructor_said) good = print_method(l, &o, use, destroys, false);
     for (const cpp_method *m = use->methods; good && m; m = m->next) {
         if (m->role != XXDECOMPILER_CPP_ROLE_MEMBER || (m->slot != CPP_NONE && m->slot >= first && m->slot < last && (!k || cpp_slot_of(l, use, m->slot)->name == m->name || !strcmp(cpp_slot_of(l, use, m->slot)->name, m->name))))
@@ -642,7 +685,7 @@ static bool lay(cpp_lifter *l, cpp_class_use *use)
     }
     if (good && use->room && up(at, align) < use->room && !use->size) good = pad(&o, at, use->room), at = use->room;
     /* On x86-32 a part may start later than the one before it ends: a double aligns it to 8. */
-    if (good && !use->size && use->room && l->pointer == 8) use->size = up(at, align), use->why = "the next part of a derived object starts there";
+    if (good && !dynamic && !use->size && use->room && l->pointer == 8) use->size = up(at, align), use->why = "the next part of a derived object starts there";
     use->end = at;
     use->align = align;
     use->text = good ? cpp_text(l->arena, "%s", o.data ? o.data : "") : NULL;
@@ -701,7 +744,7 @@ static bool print_class(cpp_lifter *l, xdc_buffer *o, cpp_class_use *use)
     if (use->packed && !xdc_append(o, "#pragma pack(push, 4)\n")) return false;
     if ((use->scope && !xdc_printf(o, "namespace%s%s {\n", *use->scope ? " " : "", use->scope)) || !xdc_printf(o, "%s %s", key, use->last)) return false;
     for (size_t i = 0; k && i < k->base_count; ++i)
-        if (!xdc_printf(o, "%s public %s", i ? "," : " :", cpp_use_class(l, k->bases[i].type)->name)) return false;
+        if (!xdc_printf(o, "%s public %s%s", i ? "," : " :", k->bases[i].is_virtual ? "virtual " : "", cpp_use_class(l, k->bases[i].type)->name)) return false;
     if (!xdc_append(o, " {\n") || (!strcmp(key, "class") && !xdc_append(o, "public:\n")) || !xdc_append(o, use->text) || !xdc_append(o, use->scope ? "};\n}\n" : "};\n")) return false;
     if (use->packed && !xdc_append(o, "#pragma pack(pop)\n")) return false;
     if (use->size && !xdc_printf(o, "static_assert(sizeof(%s) == %llu, \"the size of %s\");\n", use->name, (unsigned long long)use->size, use->name)) return false;
@@ -720,11 +763,13 @@ void cpp_measure(cpp_lifter *l)
             const xxdecompiler_cpp_class *k = use->index == CPP_NONE ? NULL : l->p->classes + use->index;
             if (!k || !use->complete || use->laid || !k->base_count) continue;
             for (size_t i = 0; i < k->base_count; ++i) {
-                cpp_class_use *b = k->bases[i].is_virtual ? NULL : cpp_use_class(l, k->bases[i].type);
+                cpp_class_use *b = cpp_use_class(l, k->bases[i].type);
                 if (!b) continue;
                 if (!b->complete) b->complete = changed = true;
-                uint64_t to = i + 1 < k->base_count ? (uint64_t)k->bases[i + 1].offset : use->limit ? use->limit : UINT64_MAX;
-                if (i + 1 < k->base_count) {
+                if (k->bases[i].is_virtual) continue;
+                const size_t next = next_fixed(k, i);
+                uint64_t to = next < k->base_count ? (uint64_t)k->bases[next].offset : use->limit ? use->limit : UINT64_MAX;
+                if (next < k->base_count) {
                     const uint64_t room = to - (uint64_t)k->bases[i].offset;
                     if (!b->room || b->room > room) b->room = room;
                     continue;

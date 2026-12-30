@@ -281,8 +281,12 @@ bool py_shape_pool(py_source *s, py_code *c, size_t index, bool class_body, bool
     }
     if (holes || suffix < c->view.metadata.name_count)
     {
-        if ((c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
-            || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)) && c->view.mode != XXBYTE_PYTHON_MODE(3, 8))
+        /* A later used slot anchors a gap in co_names. A trailing name
+         * has no such witness. Do not invent expressions after a return
+         * (or an unreachable suite) to justify arbitrary metadata. */
+        if (suffix < c->view.metadata.name_count
+            || ((c->view.mode < XXBYTE_PYTHON_MODE(3, 10)
+                || c->view.mode > XXBYTE_PYTHON_MODE(3, 13)) && c->view.mode != XXBYTE_PYTHON_MODE(3, 8)))
         {
             py_reason(c->result, NULL, "unused name slot requires optimizer-history recovery");
             return false;

@@ -39,12 +39,13 @@ static py_expr *negated(py_source *s, py_expr *test, unsigned depth, bool *wrapp
     *wrapped = true;
     return inverse(s, test);
 }
-/* 3.8 emits a line-table entry at the beginning of a separate raise
+/* 3.7 and 3.8 emit a line-table entry at the beginning of a separate raise
  * statement, even with zero line delta in a one-line suite. Preserve that
  * statement under -O. A compiler-generated assertion shares the test line. */
 bool py_legacy_explicit_raise(py_source *s, const py_code *c, const py_op *load)
 {
-    if (c->view.mode != XXBYTE_PYTHON_MODE(3, 8) || !(c->view.metadata.flags & 1u)) return false;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 7) || c->view.mode > XXBYTE_PYTHON_MODE(3, 8)
+        || !(c->view.metadata.flags & 1u)) return false;
     size_t address = 0;
     for (size_t i = 0; i + 1 < c->view.line_table_size; i += 2)
     {
@@ -63,7 +64,9 @@ static bool statements(py_source *s, py_code *c, py_stmt *first, unsigned depth)
             || !statements(s, c, st->finalbody, depth + 1)) return false;
         for (py_handler *h = st->handlers; h; h = h->next)
             if (!tick(s) || !statements(s, c, h->body, depth + 1)) return false;
-        if (st->kind != PS_IF || st->orelse || !st->body || st->body->next) continue;
+        if (st->kind != PS_IF || !st->body || st->body->next) continue;
+        if (st->orelse && (c->view.mode < XXBYTE_PYTHON_MODE(3, 7)
+                || st->orelse->kind != PS_PASS || st->orelse->next)) continue;
         py_stmt *body = st->body;
         if (body->kind == PS_RAISE && !body->b)
         {
@@ -85,6 +88,13 @@ static bool statements(py_source *s, py_code *c, py_stmt *first, unsigned depth)
             }
             if (raise == SIZE_MAX || (!message && error->first_op + 1 != raise)
                 || (message && (!raise || c->norm.ops[raise - 1].raw.id != OP(CALL_FUNCTION) || c->norm.ops[raise - 1].raw_arg != 1))) continue;
+            /* A separate raise has its own line entry, checked above.
+             * An assertion has no else suite to own a trailing dead jump. */
+            if (st->orelse)
+            {
+                py_reason(c->result, c->norm.ops + raise, "legacy assertion cannot own an empty else jump");
+                return false;
+            }
             bool wrapped = false;
             py_expr *test = negated(s, st->a, 0, &wrapped);
             if (!test) return false;

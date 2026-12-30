@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 hors<horsicq@gmail.com>
  * SPDX-License-Identifier: MIT */
 #include <xxdecompiler/xxdecompiler_source.h>
+#include <xxdecompiler/xxdecompiler_eh.h>
 #if XXDECOMPILER_ENABLE_X86
 #include "xxdecompiler_x86_decode.h"
 #endif
@@ -1602,6 +1603,11 @@ static const char *source_frame_arrays(const xxdecompiler_source_function *f, so
     const uint64_t mask = xdc_pc_width_mask(width), sign = UINT64_C(1) << (width - 1);
     /* The lowest bytes of the frame belong to the calls made here: Microsoft's home area, or PowerPC's back chain and LR slot. */
     const uint64_t reserved = f->family == XXDECOMPILER_FAMILY_PPC ? (width == 64 ? 32 : 8) : home;
+    /* The record is no longer written in the normalized code. A pointer
+     * passed to a constructor below it still cannot designate its bytes. */
+    const uint32_t registration = f->eh ? f->eh->x86_registration_depth : f->x86_registration_depth;
+    if (f->family == XXDECOMPILER_FAMILY_X86 && width == 32 && registration && registration <= stack->frame.size)
+        barriers[barrier_count++] = registration;
 #define SOURCE_OWN(at) (((at) & sign) || (origin && (at) >= width / 8 && (at) < origin))
     xdc_memory probe = {0};
     memset(saved_at, 0, sizeof(saved_at));

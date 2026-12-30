@@ -18,6 +18,8 @@
  * never printed. */
 #include "xxdecompiler_python_releases.h"
 #include "xxdecompiler_python_lines314.h"
+#include "xxdecompiler_python_compose.h"
+#include "xxdecompiler_python_table_proof.h"
 #include "xxdecompiler_python_flow314.h"
 #include "xxdecompiler_python_k91.h"
 #include "xxdecompiler_python_k94.h"
@@ -498,7 +500,7 @@ static bool collect_tries(py_source *s, py_stmt *st, try_site *sites, size_t *co
 /* An empty handler before an else suite and a following return or raise:
  * the compiler may have cloned that exit into the handler while the true
  * source exited there; the line-number NOPs of both spellings differ. */
-static bool empty_handler_tail(py_source *s, const py_stmt *st, unsigned depth)
+static bool empty_handler_tail(py_source *s, const py_code *c, const py_stmt *st, unsigned depth)
 {
     if (depth > MAX_TREE_DEPTH) return true;
     for (; st; st = st->next)
@@ -506,12 +508,25 @@ static bool empty_handler_tail(py_source *s, const py_stmt *st, unsigned depth)
         if (!s->work) return true;
         --s->work;
         if (st->kind == PS_TRY && st->orelse && st->next && (st->next->kind == PS_RETURN || st->next->kind == PS_RAISE))
+        {
+            const py_try_region *r = py_table_statement_try(s, c, st);
+            const exception_handler *raw = r ? r->handlers : NULL;
             for (const py_handler *h = st->handlers; h; h = h->next)
-                if (!h->body || (h->body->kind == PS_PASS && !h->body->next)) return true;
-        if (empty_handler_tail(s, st->body, depth + 1) || empty_handler_tail(s, st->orelse, depth + 1)
-            || empty_handler_tail(s, st->finalbody, depth + 1)) return true;
+            {
+                /* A direct forward edge from POP_EXCEPT to the
+                 * continuation proves there was no cloned exit. */
+                if ((!h->body || (h->body->kind == PS_PASS && !h->body->next))
+                    && !(raw && raw->first == raw->pop && raw->tail == raw->pop + 1
+                        && raw->tail < c->norm.count && c->norm.ops[raw->tail].raw.id == OP(JUMP_FORWARD)
+                        && c->norm.ops[raw->tail].target == r->after))
+                    return true;
+                if (raw) raw = raw->following;
+            }
+        }
+        if (empty_handler_tail(s, c, st->body, depth + 1) || empty_handler_tail(s, c, st->orelse, depth + 1)
+            || empty_handler_tail(s, c, st->finalbody, depth + 1)) return true;
         for (const py_handler *h = st->handlers; h; h = h->next)
-            if (empty_handler_tail(s, h->body, depth + 1)) return true;
+            if (empty_handler_tail(s, c, h->body, depth + 1)) return true;
     }
     return false;
 }
@@ -694,7 +709,7 @@ bool py314_borrow_check(py_source *s, py_code *c, bool single_line)
 {
     if (c->view.mode != XXBYTE_PYTHON_MODE(3, 14)) return true;
     mark_inline_joins(c, c->first, 0);
-    if (!single_line && empty_handler_tail(s, c->first, 0))
+    if (!single_line && empty_handler_tail(s, c, c->first, 0))
         return refuse(c, "3.14 empty handler before else and continuation has unproven cloned-exit line layout", NONE);
     if (single_line && c->genexpr) py_k94_gen_lines(s, c); /* K94 */
     if (!py_k94_loop_exit_ranges(s, c)) /* K94 */

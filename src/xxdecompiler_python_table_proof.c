@@ -316,6 +316,13 @@ static bool input_table(py_source *s, py_code *c, table_proof *out, xdc_arena *t
     for (size_t i = 0; i < t.count; i++)
     {
         const py_exception *e = t.entries + i;
+        /* 3.14 normalizes NOT_TAKEN to its successor. A marker on
+         * entry to a try cannot already belong to the try whose setup
+         * NOP follows it, even when that entry normalizes to zero ops. */
+        if (c->view.mode == XXBYTE_PYTHON_MODE(3, 14) && e->first == e->end && e->first < n->count
+            && n->ops[e->first].id == OP(NOP) && i + 1 < t.count && t.entries[i + 1].first == e->first + 1
+            && !e->lasti && same(e, t.entries + i + 1))
+            return reject(&t, e->first, "exception table protects the branch marker before try setup");
         if (i && e->first < t.entries[i - 1].end)
             return reject(&t, e->first, "exception table entries overlap or are unordered");
         if (i && t.raw_first[i] == t.raw_end[i - 1] && same(e, t.entries + i - 1))
@@ -429,12 +436,21 @@ static bool input_table(py_source *s, py_code *c, table_proof *out, xdc_arena *t
             if (n->ops[pc].id != OP(NOP) || (n->ops[pc].flags & PY_GEN_SKIP) || t.owner[pc] == PY_NO_INDEX) continue;
             bool loop = c->block_at && c->loops && c->block_at[pc] < c->block_count
                 && c->loops[(size_t)c->block_at[pc] * c->block_count + c->block_at[pc]];
+            /* A try/finally marker precedes its protected suite. Moving
+             * the start onto this NOP would force the emitter to add a
+             * pass in the body and duplicate the marker on recompilation. */
+            for (const struct py_cleanup_region *r = c->cleanups; r; r = r->next)
+            {
+                if (!spend(&t)) goto limit;
+                if (!r->with && r->first == pc && r->body_first == pc && t.entries[t.owner[pc]].target == r->dispatch)
+                    return reject(&t, pc, "exception table covers the setup marker of a recovered finally");
+            }
             if (loop) continue;
             for (const py_try_region *r = c->tries; r; r = r->next)
             {
                 if (!spend(&t)) goto limit;
                 if ((r->first == pc || r->first == pc + 1)
-                    && !(r->first == pc && t.owner[pc - 1] == PY_NO_INDEX && py_k97_forever_marker(s, c, pc))) /* K97 */
+                    && !(r->first == pc && pc && t.owner[pc - 1] == PY_NO_INDEX && py_k97_forever_marker(s, c, pc))) /* K97 */
                     return reject(&t, pc, "exception table covers the setup marker of a recovered try");
             }
         }
@@ -1298,8 +1314,27 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
          * POP_TOP / RETURN_CONST or POP_TOP / jump terminal block. */
         if (actual == PY_NO_INDEX && c->view.mode >= XXBYTE_PYTHON_MODE(3, 12)
             && c->norm.ops[pc].id == OP(POP_TOP) && pc + 1 < c->norm.count
+            && (!e || !e->set || e->statement_kind != PS_EXPR + 1u)
             && (c->norm.ops[pc + 1].raw.id == OP(RETURN_CONST) || raw_jump(c->norm.ops + pc + 1)))
             expected = PY_NO_INDEX;
+        /* A break drops an iterator after leaving a try inside the
+         * loop. A try enclosing the for still protects the pop. */
+        if (actual != PY_NO_INDEX && c->edges && pc + 1 < c->norm.count && c->norm.ops[pc].raw.id == OP(POP_TOP)
+            && c->edges[pc + 1].kind == PY_EDGE_BREAK && c->norm.ops[pc + 1].raw.id == OP(JUMP_FORWARD))
+        {
+            const py_exception *entry = t.table.entries + actual;
+            for (uint32_t j = 0; j < entry->first; j++)
+            {
+                if (!spend(&t.table)) goto limit;
+                const py_op *head = c->norm.ops + j;
+                /* A branch may split the enclosing handler into several
+                 * spans. Compare the owner at FOR_ITER, not just the start
+                 * of the particular span containing this POP_TOP. */
+                if (head->id == OP(FOR_ITER) && head->target > pc + 1 && head->target <= c->norm.ops[pc + 1].target
+                    && !equal_owner(&t.table, t.table.owner[j], actual))
+                    return reject(&t.table, pc, "exception table of an inner try covers the iterator pop of a break");
+            }
+        }
         if (c->norm.ops[pc].raw.id == OP(COPY_FREE_VARS) || c->norm.ops[pc].raw.id == OP(MAKE_CELL)) expected = PY_NO_INDEX;
         /* Restoration instructions are compared to their complete COPY /
          * POP_EXCEPT / RERAISE epilogues by the input kernel. The source walk
@@ -1411,6 +1446,8 @@ static bool table_tree_proof(py_source *s, py_code *c, xdc_arena *temporary)
                 if (!r || r->with || r->dispatch >= c->norm.count
                     || c->norm.ops[r->dispatch].id != OP(PUSH_EXC_INFO)
                     || pc < r->body_first || pc >= r->body_end) continue;
+                if (record->try_region && pc == record->try_region->protected_end && record->statement->body
+                    && !record->statement->orelse) continue;
                 expected = PY_NO_INDEX;
             }
         if (c->norm.ops[pc].id == OP(POP_TOP) && pc && (c->norm.ops[pc - 1].id == OP(POP_EXCEPT)

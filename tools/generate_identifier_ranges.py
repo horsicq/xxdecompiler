@@ -28,7 +28,11 @@ def main():
     for cp in range(128, 0x110000):
         c = chr(cp)
         # Keep the managed language category in the low three bits.
-        category = group(cp) | (8 if c.isidentifier() else 0) | (16 if ("a" + c).isidentifier() else 0)
+        # Python normalizes identifiers before storing them in co_names.
+        # An XID scalar that changes under NFKC cannot survive verbatim.
+        category = group(cp)
+        if unicodedata.normalize("NFKC", c) == c:
+            category |= (8 if c.isidentifier() else 0) | (16 if ("a" + c).isidentifier() else 0)
         if previous != category:
             words.append(f"0x{(cp << 5) | category:x}u,")
             previous = category

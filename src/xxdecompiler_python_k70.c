@@ -56,13 +56,15 @@ bool py_k70_async_plan(py_source *s, py_code *c)
          * on the stack, then an inline normal copy of the exit await runs
          * between POP_BLOCK and the shared final suite:
          * POP_BLOCK, ROT_TWO, BEGIN_FINALLY, WITH_CLEANUP_START, GET_AWAITABLE,
-         * LOAD None, YIELD_FROM, WITH_CLEANUP_FINISH, POP_FINALLY, RETURN. */
+         * LOAD None, YIELD_FROM, WITH_CLEANUP_FINISH, POP_FINALLY, RETURN.
+         * Neither return form preserves a value above the cleanup state:
+         * ROT_TWO moved it below, or the constant is loaded afterwards. */
         bool return_copy = c->view.mode == PY(8) && !normal && h >= pc + 11
             && p[h - 10].raw.id == OP(POP_BLOCK) && p[h - 9].raw.id == OP(ROT_TWO)
             && p[h - 8].raw.id == OP(BEGIN_FINALLY) && p[h - 7].raw.id == OP(WITH_CLEANUP_START)
             && p[h - 6].raw.id == OP(GET_AWAITABLE) && (p[h - 6].flags & PY_GEN_EXPR)
             && none(s, c, h - 5) && p[h - 4].raw.id == OP(YIELD_FROM)
-            && p[h - 3].raw.id == OP(WITH_CLEANUP_FINISH) && p[h - 2].raw.id == OP(POP_FINALLY)
+            && p[h - 3].raw.id == OP(WITH_CLEANUP_FINISH) && p[h - 2].raw.id == OP(POP_FINALLY) && !p[h - 2].raw_arg
             && p[h - 1].raw.id == OP(RETURN_VALUE);
         /* A constant return in a 3.8 async with loads the constant after the
          * inline normal exit cleanup and then returns it. */
@@ -71,7 +73,7 @@ bool py_k70_async_plan(py_source *s, py_code *c)
             && p[h - 8].raw.id == OP(WITH_CLEANUP_START) && p[h - 7].raw.id == OP(GET_AWAITABLE)
             && (p[h - 7].flags & PY_GEN_EXPR) && none(s, c, h - 6)
             && p[h - 5].raw.id == OP(YIELD_FROM) && p[h - 4].raw.id == OP(WITH_CLEANUP_FINISH)
-            && p[h - 3].raw.id == OP(POP_FINALLY) && p[h - 2].raw.id == OP(LOAD_CONST)
+            && p[h - 3].raw.id == OP(POP_FINALLY) && !p[h - 3].raw_arg && p[h - 2].raw.id == OP(LOAD_CONST)
             && p[h - 1].raw.id == OP(RETURN_VALUE);
         if (!normal && !return_copy && !return_const
             && (c->view.mode >= PY(8) || p[h - 1].raw.id != OP(RETURN_VALUE))) goto refuse;

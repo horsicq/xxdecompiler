@@ -842,8 +842,11 @@ static bool stack_reuse(stack_analysis *a, bool calls)
             }
             for (uint64_t d = p->exit_bytes[b]; d < p->entry_bytes[b]; d++) now[d] = 1;
             /* A call may write anything below the SP it is made with. */
-            if (calls && called[b])
-                for (uint64_t d = p->entry_bytes[b]; d < peak; d++) now[d] = 1;
+            if (calls && called[b]) {
+                /* A Win64 callee also owns its argument home area. */
+                const uint64_t sp = p->entry_bytes[b], home = a->contract.home_bytes;
+                for (uint64_t d = sp > home ? sp - home : 0; d < peak; d++) now[d] = 1;
+            }
             unsigned char *out = stale + b * (peak + 1);
             for (size_t d = 0; d < peak; d++)
                 if (now[d] && !out[d]) out[d] = 1, changed = true;
@@ -995,16 +998,31 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
      * the function's own too when it is always written after such a call. The
      * same goes for PUSH 8; POP ECX below every call, and where a call is made
      * with nothing on the stack at all. */
-    if (ok && a.contract.reuse_storage && p->call_count && !a.contract.home_bytes) {
+    /* A Win64 funclet can save an untouched incoming register below
+     * the ordinary frame. Only extend for such a save. Do not absorb
+     * the caller's incoming home slots into the new frame. */
+    if (ok && a.contract.reuse_storage && p->call_count &&
+        (!a.contract.home_bytes || (a.contract.return_address && a.contract.address_bits == 64 &&
+                                    p->has_frame && p->frame.offset + p->frame.size == 0))) {
+        bool extend = !a.contract.home_bytes;
         uint64_t deepest = 0;
         for (size_t i = 0; i < g->node_count; i++)
             if (g->nodes[i].op == XDC_IR_CALL && !g->nodes[i].intrinsic && g->nodes[i].block != XDC_IR_NONE && g->blocks[g->nodes[i].block].reachable && p->entry_bytes[g->nodes[i].block] > deepest)
                 deepest = p->entry_bytes[g->nodes[i].block];
         /* One object of all the frame's bytes has those pushed below every call too. */
         const uint64_t mask = xdc_pc_width_mask(a.contract.address_bits), sign = UINT64_C(1) << (a.contract.address_bits - 1);
-        for (size_t i = 0; i < g->node_count; i++)
-            if (p->accesses[i].allocated && (p->accesses[i].offset & sign) && ((0 - p->accesses[i].offset) & mask) > deepest) deepest = (0 - p->accesses[i].offset) & mask;
-        if (deepest > (p->has_frame ? p->frame.size : 0) && stack_reuse(&a, true)) {
+        for (size_t i = 0; i < g->node_count; i++) {
+            const xdc_stack_access *slot = p->accesses + i;
+            if (!slot->allocated || !(slot->offset & sign)) continue;
+            const uint64_t depth = (0 - slot->offset) & mask;
+            if (depth > deepest) deepest = depth;
+            if (!extend && depth > p->frame.size && slot->bytes == 8 && g->nodes[i].op == XDC_IR_STORE) {
+                const xdc_ir_id value = xdc_ir_resolve(g, g->nodes[i].inputs[2]);
+                for (size_t r = 0; r < 16 && r < g->variable_count; ++r)
+                    if (value < g->node_count && value == g->initial[r] && g->nodes[value].op == XDC_IR_UNDEFINED) extend = true;
+            }
+        }
+        if (extend && deepest > (p->has_frame ? p->frame.size : 0) && stack_reuse(&a, true)) {
             p->frame = (xdc_memory_frame){p->root, (0 - deepest) & xdc_pc_width_mask(a.contract.address_bits), deepest};
             p->has_frame = true;
         }

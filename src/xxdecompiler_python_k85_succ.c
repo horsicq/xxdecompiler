@@ -109,6 +109,16 @@ int py_k85_successors(py_source *s, py_code *c)
             const py_op *p = ops + j;
             if (p->raw.id != OP(JUMP_FORWARD) || p->target <= j || p->target >= c->norm.count) continue;
             uint32_t t = p->target, id = ops[t].raw.id;
+            /* 3.12 copies a bare return block on both exits. A jump
+             * immediately behind the test in place of its true suite
+             * cannot stand for a pass followed by the shared return. */
+            if (c->view.mode == PY(12) && j && t == j + 3 && id == OP(RETURN_CONST)
+                && ops[j + 1].raw.id == OP(RETURN_CONST) && (ops[j - 1].flags & PY_COND)
+                && ops[j - 1].target == j + 1 && c->owners[j] == c->owners[j - 1])
+            {
+                py_reason(c->result, p, "empty branch jumps to the second of two constant returns");
+                return 1;
+            }
             bool exit = false;
             if (t + 1 < c->norm.count && ops[t + 1].raw.id == OP(RETURN_VALUE)
                 && (id == OP(LOAD_FAST) || id == OP(LOAD_FAST_BORROW) || id == OP(LOAD_CONST) || id == OP(LOAD_SMALL_INT)
@@ -164,6 +174,22 @@ int py_k85_successors(py_source *s, py_code *c)
         if (!own || own == PY_NO_INDEX) continue;
         for (unsigned k = 0; k < n; ++k)
         {
+            /* An inner if ending the first arm in a continue leaves a
+             * separate forward jump around the outer else for its false
+             * edge. It cannot reach a later continue directly. */
+            if (c->view.mode == PY(13) && (p->flags & PY_COND) && entries[k] < p->target && j < entries[k]
+                && arms[k].st->next && arms[k].st->next->kind == PS_CONTINUE
+                && c->owners[p->target] == arms[k].st->next->identity && ops[entries[k] - 1].raw.id == OP(JUMP_BACKWARD)
+                && k85_arm(arms + k, own) == 1)
+            {
+                const py_stmt *inner = k85_stmt_in(s, arms[k].st->body, own, 0);
+                if (!s->work) return -1;
+                if (inner && inner->kind == PS_IF && !inner->next && !inner->orelse)
+                {
+                    py_reason(c->result, p, "inner test skips the jump over its enclosing else arm");
+                    return 1;
+                }
+            }
             if (p->target != entries[k] || own == arms[k].st->identity) continue;
             if (!s->work) return -1;
             --s->work;

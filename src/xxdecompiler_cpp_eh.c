@@ -8,6 +8,9 @@
  * A test in any other form is refused. */
 #include "xxdecompiler_cpp_lift.h"
 #include <xxdecompiler/xxdecompiler_eh_flat.h>
+#if XXDECOMPILER_ENABLE_X86
+#include "xxdecompiler_pseudoc_x86_callee.h"
+#endif
 #include <stdio.h>
 #include <string.h>
 
@@ -18,6 +21,11 @@ typedef struct list {
     size_t count, room;
 } list;
 enum { MOST_COPIES = 64, MOST_VARIABLES = 256, MOST_OBJECTS = 64 };
+typedef struct spill {
+    const cpp_name *saved;
+    size_t first, second;
+    struct spill *next;
+} spill;
 typedef struct eh {
     cpp_lifter *l;
     cpp_function *f;
@@ -25,6 +33,7 @@ typedef struct eh {
     unsigned variables, labels;
     size_t made;
     bool shared_return;
+    spill *spills;
     struct {
         const cpp_name *at;
         int64_t offset, end;
@@ -804,6 +813,108 @@ static cpp_name *set_by(const cpp_node *s, const cpp_node **value)
     if (s->kind == CPP_EXPRESSION && s->a->kind == CPP_ASSIGN && !s->a->op[1] && s->a->a->kind == CPP_NAME) return *value = s->a->b, s->a->a->name;
     if (s->kind == CPP_DECLARE && s->a) return *value = s->a, s->name;
     return NULL;
+}
+/* Clang -O0 can route two landing pads through a shared outer catch.
+ * The initial selector takes a constant branch. A jump back into its
+ * other arm tests a fresh selector after the inner catch has ended. */
+static const cpp_node *spill_begin(const cpp_node *s, const cpp_name *saved)
+{
+    const cpp_node *value = NULL;
+    if (!set_by(s, &value) && s->kind == CPP_EXPRESSION) value = s->a;
+    const cpp_node *call = called(value);
+    if (!is_callee(call, "__eh_begin_catch") || call->count != 1) return NULL;
+    const cpp_node *arg = call->items[0];
+    while (arg->kind == CPP_CAST) {
+        if (!arg->type || arg->type->size != 8 || (arg->type->kind != CPP_INTEGER && arg->type->kind != CPP_POINTER)) return NULL;
+        arg = arg->a;
+    }
+    return arg->kind == CPP_NAME && arg->name == saved ? call : NULL;
+}
+static bool spill_local(const cpp_name *n, unsigned size)
+{
+    return n && n->kind == CPP_LOCAL && n->type && n->type->kind == CPP_INTEGER &&
+           n->type->size == size && !n->type->is_volatile && !n->addressed;
+}
+static bool spill_marker(const eh *e, const cpp_node *value, size_t *site, unsigned expected)
+{
+    unsigned place;
+    return marker(e, value, site, &place) && place == expected && value->type && !value->type->is_volatile &&
+           value->type->kind == CPP_INTEGER && value->type->size == (expected == XXDECOMPILER_EH_SITE_EXCEPTION ? 8u : 4u);
+}
+static bool selector_number(const cpp_node *x, int64_t *value)
+{
+    return constant(x, value) && *value >= 0 && *value <= INT32_MAX;
+}
+static bool split_spill(eh *e, cpp_node *b)
+{
+    const cpp_node *root = e->f->body, *value;
+    size_t first, second, site;
+    int64_t direct, initial, match, k;
+    if (b->count < 2) return true;
+    cpp_node *store = b->items[b->count - 2], *branch = b->items[b->count - 1];
+    if (branch->kind != CPP_IF || !branch->c || !constant(branch->a, &direct)) return true;
+    const cpp_name *saved = set_by(store, &value);
+    if (!spill_local(saved, 8) || store->kind != CPP_EXPRESSION ||
+        !spill_marker(e, value, &first, XXDECOMPILER_EH_SITE_EXCEPTION)) return true;
+    cpp_node *outer = branch->b, *body = branch->c;
+    if (outer->count < 4 || body->count < 3 || refers(branch, saved) != 4) return true;
+    const cpp_name *tag = set_by(outer->items[0], &value);
+    if (!spill_local(tag, 4) || !selector_number(value, &initial) || refers(root, tag) != 4) return true;
+    cpp_node *label = outer->items[1], *guard = outer->items[2], *jump = body->items[body->count - 1];
+    if (label->kind != CPP_LABEL || jump->kind != CPP_GOTO || strcmp(label->text, jump->text) ||
+        uses_of(root->items, root->count, label->text) != 1 || labels_wanted(branch, root, body)) return true;
+    if (guard->kind != CPP_IF || guard->c || guard->a->kind != CPP_BINARY || strcmp(guard->a->op, "!=") ||
+        guard->a->a->kind != CPP_NAME || guard->a->a->name != tag || !selector_number(guard->a->b, &match) ||
+        (direct && match != initial)) return true;
+    if (!guard->b->count || !is_runtime(guard->b->items[0], "__eh_leave") || called(guard->b->items[0]->a)->count) return true;
+    const cpp_node *enter = spill_begin(body->items[0], saved), *resume = spill_begin(outer->items[3], saved);
+    cpp_node *test = body->items[body->count - 2];
+    if (!enter || !resume || test->kind != CPP_IF || !test->c || test->a->kind != CPP_BINARY ||
+        strcmp(test->a->op, "==") || !spill_marker(e, test->a->a, &second, XXDECOMPILER_EH_SITE_CLAUSE) ||
+        first == second || !selector_number(test->a->b, &k)) return true;
+    for (unsigned i = 0; i < 2; ++i) {
+        cpp_node *arm = i ? test->c : test->b;
+        if (arm->count != 3 || arm->items[0]->kind != CPP_EXPRESSION || set_by(arm->items[0], &value) != saved ||
+            !spill_marker(e, value, &site, XXDECOMPILER_EH_SITE_EXCEPTION) || site != second ||
+            !is_runtime(arm->items[1], "__eh_end_catch") || called(arm->items[1]->a)->count ||
+            set_by(arm->items[2], &value) != tag ||
+            !selector_number(value, &k) || (k == match) != (i == 0)) return true;
+    }
+
+    list out = {0};
+    spill *pair = cpp_new(e->l->arena, sizeof(*pair));
+    if (!pair || !add_all(e, &out, b->items, b->count - 2)) return false;
+    *pair = (spill){saved, first, direct ? first : second, e->spills};
+    e->spills = pair;
+    if (direct) resume->items[0] = store->a->b;
+    else {
+        /* Restore the selector test before the outer catch. Both paths
+         * close the inner catch, including propagation to the caller. */
+        enter->items[0] = store->a->b;
+        resume->items[0] = test->b->items[0]->a->b;
+        test->a->op[0] = '!';
+        guard->a = test->a;
+        if (!add_all(e, &out, body->items, body->count - 2) || !add(e, &out, test->b->items[1]) || !add(e, &out, guard)) return false;
+    }
+    if (!add_all(e, &out, outer->items + 3, outer->count - 3)) return false;
+    b->items = out.items;
+    b->count = out.count;
+    return true;
+}
+static bool split_spills(eh *e, cpp_node *b)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *in[INNER];
+        for (size_t n = inner(b->items[i], in, INNER); n--;)
+            if (!split_spills(e, in[n])) return false;
+    }
+    return split_spill(e, b);
+}
+static bool shared_spill(const eh *e, size_t first, size_t second)
+{
+    for (const spill *s = e->spills; s; s = s->next)
+        if (s->first == first && s->second == second) return true;
+    return false;
 }
 static bool take_names(eh *e, exception *x, size_t which, cpp_node *b, const cpp_node *root)
 {
@@ -1658,7 +1769,7 @@ static bool private_result(const cpp_node *root, const cpp_node *body, const cpp
 }
 static bool same_catch(eh *e, const cpp_node *a, const cpp_node *b, const cpp_node *body)
 {
-    if (!a->text || !b->text || strcmp(a->text, b->text) || a->value != b->value ||
+    if ((a->text == NULL) != (b->text == NULL) || (a->text && strcmp(a->text, b->text)) || a->value != b->value ||
         (a->name == NULL) != (b->name == NULL) || a->b->count != body->count) return false;
     for (size_t i = 0; i < body->count; ++i) {
         const cpp_node_kind kind = body->items[i]->kind;
@@ -1724,7 +1835,12 @@ static void nest_handlers(eh *e, cpp_node *block)
         } else {
             if (direct[1].kind != XXDECOMPILER_EH_CATCH || direct[1].cleans) continue;
             const xxdecompiler_eh_handler *from = e->flat->eh->handlers + direct[1].handler, *to = e->flat->eh->handlers + again->handler;
-            if (from != to && (!e->flat->eh->itanium || !from->body || from->body != to->body)) continue;
+            /* A shared selector can hide the direct handler address.
+             * Require the same pair of landing pads and identical code. */
+            if (from != to) {
+                if (!e->flat->eh->itanium || !to->body) continue;
+                if (from->body ? from->body != to->body : !shared_spill(e, s->value - 1, next->value - 1)) continue;
+            }
             if (!same_catch(e, s->items[1], outer, &body)) continue;
             next->items[0] = s->items[1];
         }
@@ -1734,6 +1850,129 @@ static void nest_handlers(eh *e, cpp_node *block)
         block->items[i] = next;
     }
 }
+/* A switch can have a copy of the same try around each of its calls. The
+ * selector and everything between those calls would also enter the try.
+ * Admit only scalar computations on local values, with no memory access,
+ * lifetime change or potentially throwing operation. */
+static bool switch_value(const cpp_node *x)
+{
+    int64_t n;
+    switch (x->kind) {
+        case CPP_NUMBER: return x->type && x->type->kind == CPP_INTEGER;
+        case CPP_NAME:
+            return x->name->kind != CPP_CALLEE && !x->name->addressed && x->type && !x->type->is_volatile &&
+                   (x->type->kind == CPP_INTEGER || x->type->kind == CPP_BOOL);
+        case CPP_CAST:
+            return (x->type->kind == CPP_INTEGER || x->type->kind == CPP_BOOL) && switch_value(x->a);
+        case CPP_UNARY:
+            return !x->op[1] && strchr("+-!~", x->op[0]) && switch_value(x->a);
+        case CPP_BINARY:
+            if ((x->op[0] == '/' || x->op[0] == '%') && (!cpp_number_of(x->b, &n) || !n || n == -1)) return false;
+            return switch_value(x->a) && switch_value(x->b);
+        case CPP_TERNARY: return switch_value(x->a) && switch_value(x->b) && switch_value(x->c);
+        default: return false;
+    }
+}
+static bool switch_step(const cpp_node *s)
+{
+    const cpp_node *v;
+    if (s->kind == CPP_RETURN) return !s->a || switch_value(s->a);
+    if (s->kind == CPP_EXPRESSION) return set_by(s, &v) && switch_value(s->a->a) && switch_value(v);
+    return s->kind == CPP_COMMENT || s->kind == CPP_EMPTY || s->kind == CPP_BREAK || s->kind == CPP_GOTO;
+}
+/* A break in an inner catch leaves the switch. Outside it, the same
+ * continuation is implicit. The printer can also have copied the shared
+ * return into only some of the handlers. */
+static bool switch_exit(const cpp_node *s, const cpp_node *after)
+{
+    if (!s || s->kind == CPP_BREAK) return true;
+    if (s->kind == CPP_GOTO && after && after->kind == CPP_LABEL) return !strcmp(s->text, after->text);
+    return s->kind == CPP_RETURN && switch_step(s) && cpp_same_node(s, after);
+}
+static bool switch_catch_body(cpp_node *body, const cpp_node *next, const cpp_node *after)
+{
+    cpp_node *end = body->count ? body->items[body->count - 1] : NULL;
+    if (!end || goes_on(end)) {
+        if (!switch_exit(next, after)) return false;
+    } else if (switch_exit(end, after)) --body->count;
+    for (size_t i = 0; i < body->count; ++i) {
+        const cpp_node *s = body->items[i];
+        if (s->kind != CPP_EXPRESSION && s->kind != CPP_RETURN && s->kind != CPP_GOTO) return false;
+        if (cpp_has_call(s)) return false;
+    }
+    return true;
+}
+static bool same_switch_try(eh *e, const cpp_node *first, const cpp_node *next, const cpp_node *s,
+                            const cpp_node *following, const cpp_node *after)
+{
+    if (!s->value || s->value > e->flat->site_count || !s->count || s->count != first->count) return false;
+    const xxdecompiler_eh_site *a = e->flat->sites + first->value - 1, *b = e->flat->sites + s->value - 1;
+    if (b->before || b->in_handler || a->clause_count != b->clause_count || b->clause_count < s->count ||
+        !s->a->count || s->a->items[0]->kind != CPP_EXPRESSION || !call_of(e, s->a->items[0], b)) return false;
+    for (size_t i = 1; i < s->a->count; ++i)
+        if (!switch_step(s->a->items[i])) return false;
+    for (size_t i = 0; i < b->clause_count; ++i) {
+        const xxdecompiler_eh_clause *left = e->flat->clauses + a->first_clause + i;
+        const xxdecompiler_eh_clause *right = e->flat->clauses + b->first_clause + i;
+        if (left->handler != right->handler || left->kind != right->kind || right->cleans || right->copy) return false;
+        if (i >= s->count) {
+            /* The trailing unmatched exception propagates to the caller. */
+            if (i + 1 != b->clause_count || right->kind != XXDECOMPILER_EH_CLEANUP || right->handler != XXDECOMPILER_EH_NONE) return false;
+            continue;
+        }
+        const cpp_node *c = s->items[i];
+        if (right->kind != XXDECOMPILER_EH_CATCH || c->value == KIND_CLEANS || (c->text && c->value != KIND_PLAIN)) return false;
+        cpp_node body = *c->b;
+        if (!switch_catch_body(&body, following, after)) return false;
+        if (s != first) {
+            cpp_node h = *first->items[i], reference = *h.b;
+            h.b = &reference;
+            if (!switch_catch_body(&reference, next, after) || !same_catch(e, &h, c, &body)) return false;
+        }
+    }
+    return true;
+}
+static bool switch_handlers(eh *e, cpp_node *block)
+{
+    for (size_t at = 0; at < block->count; ++at) {
+        cpp_node *sw = block->items[at], *in[INNER];
+        for (size_t n = inner(sw, in, INNER); n--;)
+            if (!switch_handlers(e, in[n])) return false;
+        if (sw->kind != CPP_SWITCH || !switch_value(sw->a)) continue;
+        const cpp_node *after = at + 1 < block->count ? block->items[at + 1] : NULL, *next = NULL;
+        cpp_node *first = NULL, *b = sw->b;
+        size_t arms = 0;
+        bool label = false, ok = true;
+        for (size_t i = 0; ok && i < b->count; ++i) {
+            cpp_node *s = b->items[i];
+            int64_t value;
+            if (s->kind == CPP_DEFAULT || (s->kind == CPP_CASE && cpp_number_of(s->a, &value))) label = true;
+            else if (s->kind == CPP_TRY) {
+                const cpp_node *following = i + 1 < b->count ? b->items[i + 1] : NULL;
+                if (!first) first = s, next = following;
+                ok = label && same_switch_try(e, first, next, s, following, after);
+                label = false;
+                ++arms;
+            } else ok = switch_step(s);
+        }
+        if (!ok || arms < 2) continue;
+        list body = {0}, one = {0};
+        for (size_t i = 0; i < b->count; ++i) {
+            cpp_node *s = b->items[i];
+            if (s->kind == CPP_TRY) {
+                if (!add_all(e, &body, s->a->items, s->a->count)) return false;
+            } else if (!add(e, &body, s)) return false;
+        }
+        if (!add(e, &one, sw) || !(first->a = block_of(e, &one))) return false;
+        for (size_t i = 0; i < first->count; ++i)
+            if (!switch_catch_body(first->items[i]->b, next, after)) return false;
+        b->items = body.items;
+        b->count = body.count;
+        block->items[at] = first;
+    }
+    return !e->l->failed;
+}
+
 static bool combine_calls(eh *e, cpp_node *root)
 {
     list out = {0};
@@ -2599,6 +2838,29 @@ static bool starts_with_value(const cpp_node *b, const cpp_name *room)
         if (b->items[i]->kind == CPP_DECLARE && b->items[i]->name == room && b->items[i]->a) return true;
     return false;
 }
+/* C spells a Microsoft thiscall as fastcall with an unused EDX position.
+ * A zero at one call site is not proof: require every path of the actual
+ * callee to leave the incoming EDX unread and to pop its stack arguments. */
+static bool x86_member_inputs(const xxdecompiler_eh_code *code, uint64_t address, size_t words)
+{
+#if XXDECOMPILER_ENABLE_X86
+    if (!code || !code->data || code->mode != 32 || code->arm || !address || words > 16) return false;
+    const xdc_x86_image image = {.code = code->data, .valid = code->valid, .size = code->size,
+                                 .address = code->address, .mode = 32, .fastcall = true};
+    xdc_x86_callee_contract inputs = {0};
+    if (!xdc_x86_callee_scan(&image, address, &inputs) || !inputs.complete || inputs.path_lost || inputs.calls_away ||
+        inputs.frame_address || inputs.stack_open || (inputs.open_gpr & 7) || inputs.gpr_bits[0] || inputs.gpr_bits[2] ||
+        inputs.gpr_bits[1] != 32 || !inputs.stack_pop_known || inputs.stack_pop != words * 4 || inputs.stack_slots != words) return false;
+    for (size_t i = 0; i < words; ++i)
+        if (!inputs.stack_bits[i]) return false;
+    return true;
+#else
+    (void)code;
+    (void)address;
+    (void)words;
+    return false;
+#endif
+}
 /* 1: it is an object now; 0: the text is as it was; -1: no memory. */
 static int make_object(eh *e, object_room *o)
 {
@@ -2643,9 +2905,11 @@ static int make_object(eh *e, object_room *o)
         if (l->p->x86_32 && make->count > 1 && !t->convention) return 0;
         if (use->index != CPP_NONE && ((int64_t)cpp_class_size(l, use->index) < o->need || (int64_t)cpp_class_size(l, use->index) > size)) return 0;
     } else {
-        /* Functions with names of their own are not said to be something else,
-         * and on x86-32 nothing says that EDX is no argument. */
-        if (cpp_known_of(l, o->destructor->address, o->destructor->text, &gone) || cpp_known_of(l, make->a->name->address, make->a->name->text, &made) || skipped == 2) return 0;
+        /* Functions with names of their own are not said to be something else. */
+        if (cpp_known_of(l, o->destructor->address, o->destructor->text, &gone) || cpp_known_of(l, make->a->name->address, make->a->name->text, &made)) return 0;
+        if (skipped == 2 && (!t->convention || strcmp(t->convention, "__fastcall") || cpp_has_effect(make->items[1]) ||
+            !x86_member_inputs(l->p->x86_code, make->a->name->address, make->count - skipped) ||
+            !x86_member_inputs(l->p->x86_code, o->destructor->address, 0))) return 0;
         if ((use = cpp_use_neutral(l, cpp_text(l->arena, "the room the function gives an object that 0x%llx destroys", (unsigned long long)o->destructor->address), "a class whose name nothing states")) == NULL) return -1;
         use->slots = NULL;
         use->slot_count = 0;
@@ -2760,7 +3024,13 @@ bool cpp_put_tries(cpp_lifter *l)
     l->note_count = 0;
     if (!e.flat) return l->plain || say_throws(&e, l->f->body, l->f->body);
     cpp_count_uses(l->f);
-    if (!wrap(&e, l->f->body) || !move_ends(&e, l->f->body)) return cpp_give_up(l, "no memory");
+    if (!wrap(&e, l->f->body)) return cpp_give_up(l, "no memory");
+    if (e.flat->eh->itanium && l->p->windows && l->pointer == 8) {
+        if (!split_spills(&e, l->f->body)) return cpp_give_up(l, "no memory");
+        for (const spill *s = e.spills; s; s = s->next)
+            if (refers(l->f->body, s->saved) || sets(l->f->body, s->saved)) return give_up(&e, "the exception is kept in an unknown way");
+    }
+    if (!move_ends(&e, l->f->body)) return cpp_give_up(l, "no memory");
     if (e.flat->eh->itanium && !write_leaves(&e, l->f->body, l->f->body)) return cpp_give_up(l, "no memory");
     if (e.flat->eh->itanium)
         for (unsigned i = 0; i < 1000 && gather(&e, l->f->body, l->f->body) && tidy(&e, l->f->body); ++i) {
@@ -2794,6 +3064,7 @@ bool cpp_put_tries(cpp_lifter *l)
     if (!say_throws(&e, l->f->body, l->f->body)) return false;
     if (e.flat->eh->itanium && !say_runtime(&e, l->f->body)) return false;
     if (!put_objects(&e)) return false;
+    if (!e.flat->eh->itanium && !switch_handlers(&e, l->f->body)) return cpp_give_up(l, "switch handlers could not be written");
     l->is_noexcept = e.flat->ends_program;
     if (e.flat->idle_handlers)
         cpp_say(l, "Not in the text: %zu handler%s or clean-up%s of the program that only calls which throw nothing lead to.", e.flat->idle_handlers, e.flat->idle_handlers == 1 ? "" : "s", e.flat->idle_handlers == 1 ? "" : "s");

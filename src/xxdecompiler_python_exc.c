@@ -1197,9 +1197,7 @@ bool py_exception_prepare(py_source *s, py_code *c)
             for (size_t i = 0; i < c->exception_count; i++)
             {
                 const py_exception *e = c->exceptions + i;
-                bool restoration = e->first + 2 < c->norm.count && c->norm.ops[e->first].id == OP(SWAP)
-                    && c->norm.ops[e->first].arg == 2 && c->norm.ops[e->first + 1].id == OP(POP_TOP)
-                    && c->norm.ops[e->first + 2].id == OP(SWAP);
+                bool restoration = py_compose_restore_entry(c, e);
                 /* Out-of-line suspension cleanup has the same handler as its
                  * SEND region, but does not extend the source try suite over
                  * an intervening unprotected else/continuation. Its entry is
@@ -2019,6 +2017,7 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     }
     if (!body.deferred_end && !legacy_tail_end) (void)py_k80_else_tail(s, c, &otherwise, protected_end, normal_end, join, &common, &tail_first, &tail_end); /* K80 */
     if ((c->view.mode == XXBYTE_PYTHON_MODE(3, 11) || c->view.mode == XXBYTE_PYTHON_MODE(3, 12)) && protected_end < normal_end
+        && leading_else_marker == PY_NO_INDEX
         && otherwise.first && otherwise.first->kind == PS_PASS && ops[protected_end].id == OP(NOP)
         && body.last && body.last->kind == PS_FOR
         && ((c->view.mode == XXBYTE_PYTHON_MODE(3, 12) && protected_end && ops[protected_end - 1].id == OP(END_FOR))
@@ -2029,7 +2028,8 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     {
         /* The compiler emits this unprotected loop-exit marker even when the
          * source has no else/pass. Printing it as a pass emits a second NOP.
-         * Further explicit pass statements remain in the recovered suite. */
+         * If the join already consumed the marker, the first pass in the
+         * remaining suite belongs to the source. */
         otherwise.first = otherwise.first->next;
         if (!otherwise.first) otherwise.last = NULL;
         c->owners[protected_end] = PY_NO_INDEX;
@@ -2332,6 +2332,13 @@ int py_exception_region(py_source *s, py_code *c, size_t index, uint32_t first, 
     if (literal_tail) st->flags |= 8;
     if (c->view.mode >= XXBYTE_PYTHON_MODE(3, 11) && first == region->first)
         st->flags |= ops[first].id != OP(NOP) ? 1u : 0x10u;
+    /* A forever loop keeps its own line on the latch. A try with
+     * a single NOP directly before it needs an inline pass. A for
+     * loop instead gives the pass line to the latch itself. */
+    if (c->view.mode == XXBYTE_PYTHON_MODE(3, 13) && loop && loop->form == 3 && first + 1 == loop->latch
+        && first == region->first && region->protected_end == first + 1 && ops[first].id == OP(NOP)
+        && st->body && st->body->kind == PS_PASS && !st->body->next
+        && c->owners[first] == st->body->identity) st->flags |= 1u;
     if (leading_else_marker != PY_NO_INDEX)
     {
         c->owners[leading_else_marker] = st->identity;
