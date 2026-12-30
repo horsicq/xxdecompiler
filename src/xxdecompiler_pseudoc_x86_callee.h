@@ -90,6 +90,7 @@ typedef struct xdc_x86_callee_contract {
     bool result_unsure;     /* No return shows a result, but some hands on what the call of unsure_call left, which lies too deep to be read. */
     bool tail_unknown;      /* That call is a stated tail call. */
     uint64_t unsure_call;   /* UINT64_MAX: more than one. */
+    bool restored_dx;       /* Real mode: DX is popped from its saved slot on return. */
     uint32_t saved;         /* x86-32 Watcom: registers every path hands back as it got them. */
     bool passes_variable;   /* It ends in a function of variable arguments, which may take more of the caller's than shows. */
     unsigned stack_written; /* Bit i: the body writes its incoming stack slot i (a parameter it changes in place). */

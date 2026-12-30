@@ -2852,8 +2852,13 @@ static bool step(scan *s, size_t at)
         if ((pair || reload) && s->out) s->out->high_popped = true;
         if (reload) s->popped_high = !s->popped_high || s->popped_high == state.depth ? state.depth : -1;
         else if (pair) leave(&state, 0, LEFT_VALUE, 32), leave(&state, 1, LEFT_VALUE, 32);
-        else if ((word == 32 || (word == 16 && s->saved_dx && state.depth == s->saved_dx)) && d.opcode[0].type == CDISASM_OPERAND_REGISTER && gpr_index(d.opcode[0].reg, &bits) == 2)
+        else if ((word == 32 || (word == 16 && s->saved_dx && state.depth == s->saved_dx)) && d.opcode[0].type == CDISASM_OPERAND_REGISTER && gpr_index(d.opcode[0].reg, &bits) == 2) {
+            /* restored_real checked the exits at the original PUSH. A
+             * matching word POP from that depth returns the caller's DX,
+             * even if a nested helper exhausted the body scan. */
+            if (word == 16 && bits == 16 && s->out) s->out->restored_dx = true;
             leave(&state, 1, LEFT_JUNK, word);
+        }
         if (state.depth != DEPTH_UNKNOWN) state.depth -= (int32_t)pushed;
         enqueue(s, next, &state);
         return true;

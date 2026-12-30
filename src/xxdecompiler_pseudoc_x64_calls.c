@@ -711,6 +711,12 @@ static bool x86_infer_call_prototype(unsigned mode, uint64_t segment, const uint
                 if (!giving) own += p->opcode[1].imm;
                 break;
             }
+            /* Watcom can save the word result before releasing the
+             * arguments. Count the following adjustment on this path. */
+            if (mode == 16 && after == off + d->opcode_size && p->name_id == CDISASM_X86_NAME_MOV && p->operand_count == 2 &&
+                p->opcode[0].type == CDISASM_OPERAND_REGISTER && p->opcode[0].reg == CDISASM_X86_REG_DX &&
+                p->opcode[1].type == CDISASM_OPERAND_REGISTER && p->opcode[1].reg == CDISASM_X86_REG_AX &&
+                !s.target[after] && after + p->opcode_size < code_size && !s.target[after + p->opcode_size]) continue;
             if (p->name_id == CDISASM_X86_NAME_NOP) continue;
             if (p->name_id != CDISASM_X86_NAME_POP) break;
             giving = giving || p->operand_count != 1 || p->opcode[0].type != CDISASM_OPERAND_REGISTER || gpr(p->opcode[0].reg, &bits, &shift) > 2;

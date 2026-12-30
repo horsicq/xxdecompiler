@@ -61,7 +61,7 @@ static bool internal_gap(py_source *s, const py_code *c, const py_exception *fro
             return e->target == from->target && e->depth == from->depth
                 && e->lasti == from->lasti && e->handler_items == from->handler_items;
     }
-    if (c->exc_skip && c->exc_skip[pc]) return false;
+    if (c->norm.generator || (c->exc_skip && c->exc_skip[pc])) return false;
     const py_op *op = c->norm.ops + pc;
     path[depth] = pc;
     if (op->id == OP(NOP)) return internal_gap(s, c, from, pc + 1, path, depth + 1, steps);
@@ -88,15 +88,63 @@ bool py_protected_flow_internal(py_source *s, const py_code *c, const py_excepti
     uint32_t path[32];
     unsigned steps = 64;
     if (c->view.mode < XXBYTE_PYTHON_MODE(3, 11) || c->view.mode > XXBYTE_PYTHON_MODE(3, 14)
-        || c->norm.generator || !from || !c->exception_count) return false;
+        || !from || !c->exception_count) return false;
+    /* Normalizing a 3.14 NOT_TAKEN marker can leave adjacent table
+     * ranges at a conditional fallthrough. For generators internal_gap
+     * must match the next transfer directly, without crossing a gap. */
+    if (c->norm.generator && (c->view.mode != XXBYTE_PYTHON_MODE(3, 14) || !pc || pc >= c->norm.count
+        || pc != from->end || !(c->norm.ops[pc - 1].flags & PY_COND))) return false;
     return internal_gap(s, c, from, pc, path, 0, &steps);
 }
 
+
+/* An inlined comprehension restores its saved locals before reraising
+ * into the enclosing with. Its filter branches may be outside the table,
+ * but both outcomes must re-enter the same restoration region. The
+ * comprehension pass still verifies the saved locals and both restores. */
+static bool manager_filter(py_source *s, const py_code *c,
+    const struct py_cleanup_region *r, uint32_t pc)
+{
+    const py_op *ops = c->norm.ops;
+    uint32_t back = ops[pc].id == OP(JUMP_BACKWARD) ? pc : pc + 1;
+    if (c->view.mode < XXBYTE_PYTHON_MODE(3, 12) || back <= r->body_first || back + 1 >= r->body_end
+        || ops[back].id != OP(JUMP_BACKWARD) || ops[back].target < r->body_first || ops[back].target >= back - 1
+        || ops[ops[back].target].id != OP(FOR_ITER)
+        || (ops[back - 1].id != OP(POP_JUMP_IF_TRUE) && ops[back - 1].id != OP(POP_JUMP_IF_FALSE))
+        || ops[back - 1].target != back + 1) return false;
+    for (size_t i = 0; i < c->exception_count; i++)
+    {
+        if (!s->work) return false;
+        --s->work;
+        const py_exception *inner = c->exceptions + i;
+        if (inner->first > ops[back].target || inner->end <= ops[back].target) continue;
+        uint32_t handler = inner->target;
+        if (inner->lasti || inner->depth <= r->depth + 1 || handler <= back + 1
+            || handler >= r->dispatch || r->dispatch - handler < 5
+            || ops[handler].id != OP(SWAP) || ops[handler].arg != 2 || ops[handler + 1].id != OP(POP_TOP)
+            || ops[handler + 2].id != OP(SWAP) || ops[handler + 2].arg != inner->depth - r->depth) return false;
+        for (size_t j = 0; j < c->exception_count; j++)
+        {
+            if (!s->work) return false;
+            --s->work;
+            const py_exception *outer = c->exceptions + j;
+            if (outer->target == r->dispatch && outer->depth == r->depth && outer->lasti
+                && outer->first <= handler && handler < outer->end
+                && outer->end - handler >= inner->depth - r->depth + 3)
+                return py_protected_flow_internal(s, c, inner, back - 1)
+                    && py_protected_flow_internal(s, c, inner, back)
+                    && py_protected_flow_internal(s, c, inner, back + 1);
+        }
+        return false;
+    }
+    return false;
+}
 
 bool py_protected_flow_manager(py_source *s, const py_code *c,
     const struct py_cleanup_region *r, uint32_t pc)
 {
     if (!r->with || r->asynchronous || pc < r->body_first || pc >= r->body_end) return false;
+    if (manager_filter(s, c, r, pc)) return true;
     /* A lasti gap is compiler machinery only at a rotated while latch.
      * An arbitrary uncovered forward edge changes the emitted table. */
     const py_op *ops = c->norm.ops;

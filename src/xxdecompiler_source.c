@@ -6641,6 +6641,9 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                     problem = "callee takes an argument in a register no C calling convention uses";
                     break;
                 }
+                if (real && callee_abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && contract.returns && !contract.path_lost &&
+                    contract.result_bits <= 16 && !contract.gpr_bits[2] && contract.restored_dx)
+                    callees[i].clobbered_registers &= ~(UINT64_C(1) << 2);
                 if (callee_abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && contract.complete) {
                     /* What Watcom's callee takes no argument in it preserves:
                      * the registers its prologue saves come back. */
@@ -9576,21 +9579,24 @@ static bool source_list_base(const xdc_ir_graph *g, const xdc_stack_proof *stack
     return list->op == XDC_IR_SEGMENT_BASE && list->immediate == XDC_VARIADIC_AREA;
 }
 /* Clang guards a vector loop by checking whether the incoming argument
- * range overlaps the local va_list cursor. On i386 that range starts
- * above the return address. Only compare its proven start with a point
- * inside this instruction's live stack frame, never a computed end. */
-static bool source_x86_list_order(xdc_ir_graph *g, const xdc_stack_proof *stack)
+ * range overlaps the local va_list cursor. On i386 and Win64 the range
+ * starts above the return address. Compare only its proven start with
+ * the live stack frame, never a computed end. The Win64 cursor can end
+ * exactly at the incoming stack pointer. */
+static bool source_x86_list_order(xdc_ir_graph *g, const xdc_stack_proof *stack, bool win64)
 {
+    const unsigned bits = win64 ? 64 : 32;
     bool changed = false;
     for (size_t i = 0; i < g->node_count; i++) {
         xdc_ir_node *n = g->nodes + i;
         if ((n->op != XDC_IR_SUB_BORROW && n->op != XDC_IR_ULT && n->op != XDC_IR_ULE) || n->input_count != 2 ||
-            n->block == XDC_IR_NONE || !g->blocks[n->block].reachable || g->nodes[n->inputs[0]].type.bits != 32) continue;
+            n->block == XDC_IR_NONE || !g->blocks[n->block].reachable || g->nodes[n->inputs[0]].type.bits != bits) continue;
         for (unsigned side = 0; side < 2; side++) {
             uint64_t offset = 0;
-            if (source_offset_width(g, n->inputs[side], &offset, 0, 32) != stack->root) continue;
-            const uint32_t depth = 0u - (uint32_t)offset;
-            if (!depth || depth > stack->entry_bytes[n->block] || !source_list_base(g, stack, source_conversion_input(g, n, side ^ 1))) continue;
+            if (source_offset_width(g, n->inputs[side], &offset, 0, bits) != stack->root) continue;
+            const uint64_t depth = (0 - offset) & xdc_pc_width_mask(bits);
+            if ((!depth && !win64) || depth > stack->entry_bytes[n->block] ||
+                !source_list_base(g, stack, source_conversion_input(g, n, side ^ 1))) continue;
             free(n->inputs);
             n->inputs = NULL;
             n->input_count = 0;
@@ -11013,7 +11019,7 @@ static xxdecompiler_status source_decompile(const xxdecompiler_source_function *
         }
     }
 #if XXDECOMPILER_ENABLE_X86
-    if (ok && x86_32 && !x86_16 && !f->machine && variadic_area > 0 && !source_x86_list_order(&graph, &stack)) {
+    if (ok && (x86_32 || windows) && !x86_16 && !f->machine && variadic_area > 0 && !source_x86_list_order(&graph, &stack, windows)) {
         source_error(r, XXDECOMPILER_UNSUPPORTED, "dataflow", "graph-analysis", graph.error);
         ok = false;
     }
