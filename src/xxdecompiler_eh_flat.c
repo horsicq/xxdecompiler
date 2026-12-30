@@ -452,6 +452,13 @@ static void put_rsp(writer *w, int32_t by) /* ADD or SUB RSP: only where no flag
     PUT(w, 0x48, 0x81, by < 0 ? 0xec : 0xc4);
     put32(w, by < 0 ? 0u - (uint32_t)by : (uint32_t)by);
 }
+/* The debugger's copy of the frame's address at entry to a Win64 funclet. */
+static bool frame_copy(const cdisasm_instruction *d)
+{
+    const cdisasm_opcode *o = d->opcode;
+    return d->name_id == CDISASM_X86_NAME_MOV && d->operand_count == 2 && is_register(o + 1, CDISASM_X86_REG_RDX) &&
+           o[0].type == CDISASM_OPERAND_MEMORY && o[0].base_reg == CDISASM_X86_REG_RSP && !o[0].index_reg && o[0].imm == 16;
+}
 /* A funclet has the function's frame in RBP, which it saves and sets. Where
  * RBP is the function's own frame register it has that value already; else the
  * frame is as far from RSP as `away`, and is reached from there. So RBP needs
@@ -482,8 +489,7 @@ static bool put_in_funclet(writer *w, const cdisasm_instruction *d, const uint8_
         return false;
     }
     if (d->operand_count == 2 && is_register(o, CDISASM_X86_REG_RSP) && d->name_id != CDISASM_X86_NAME_CMP && d->name_id != CDISASM_X86_NAME_TEST) return fail(w, "a handler moves the stack in a way not known"), true;
-    /* The debugger's copy of the frame's address. */
-    if (d->name_id == CDISASM_X86_NAME_MOV && is_register(o + 1, CDISASM_X86_REG_RDX) && o[0].type == CDISASM_OPERAND_MEMORY && o[0].base_reg == CDISASM_X86_REG_RSP && !o[0].index_reg && o[0].imm == 16 && !*depth) return true;
+    if (!*depth && frame_copy(d)) return true;
     if (d->operand_count == 2 && is_register(o, CDISASM_X86_REG_RBP)) {
         const int64_t offset = kept ? w->in->frame_offset : 0;
         if (d->name_id == CDISASM_X86_NAME_MOV && is_register(o + 1, CDISASM_X86_REG_RDX) && !offset) return true;
@@ -530,6 +536,29 @@ static unsigned put_replaced(writer *w, uint64_t at)
     return before + 4;
 }
 static const xxdecompiler_eh_handler *catch_of(const writer *w, uint32_t c) { return w->contexts[c].handler == NONE ? NULL : w->in->eh->handlers + w->contexts[c].handler; }
+/* A Win64 catch returns a continuation address or index in RAX. If the
+ * function only unwinds its stack from there to RET, this path supplies no
+ * integer result. Stop at any other instruction, including a result reload. */
+static bool x64_catch_epilogue(const writer *w, uint64_t at)
+{
+    const xxdecompiler_eh_code *code = w->in->code;
+    const xdc_x86_image image = {.code = code->data, .valid = code->valid, .size = code->size, .address = code->address, .mode = code->mode};
+    if (at < w->in->eh->address) return false;
+    for (unsigned i = 0; i < 16 && at < w->in->end; i++) {
+        cdisasm_instruction d;
+        if (!xdc_x86_decode_at(&image, at, &d) || !d.opcode_size || d.opcode_size > w->in->end - at) return false;
+        const cdisasm_opcode *o = d.opcode;
+        if (d.name_id == CDISASM_X86_NAME_RET) return true;
+        if (d.name_id == CDISASM_X86_NAME_POP && o->type == CDISASM_OPERAND_REGISTER && o->size == 8) {
+            const unsigned r = o->reg - CDISASM_X86_REG_RAX;
+            if (r >= 16 || !(0xf0e8u & (1u << r))) return false;
+        } else if (d.name_id != CDISASM_X86_NAME_NOP &&
+                   !(d.name_id == CDISASM_X86_NAME_ADD && d.operand_count == 2 && is_register(o, CDISASM_X86_REG_RSP) &&
+                     o[1].type == CDISASM_OPERAND_IMMEDIATE)) return false;
+        at += d.opcode_size;
+    }
+    return false;
+}
 /* An x86 catch can return through a little adapter that reloads the
  * result and jumps to the common epilogue. Keep that reload in each
  * copy of the handler instead of connecting otherwise separate cases. */
@@ -555,6 +584,36 @@ static uint64_t put_return_adapter(writer *w, uint64_t at)
     }
     return start;
 }
+/* A catch may throw into another catch which returns straight to the
+ * function. The skipped funclet's epilogue is then the unwinder's job.
+ * Reload nonvolatile registers pushed in its prologue, from the slots
+ * left above the throwing call's home area. RBP is handled separately
+ * by put_in_funclet. */
+static void put_unwind_pushes(writer *w, uint32_t c, uint32_t site, int32_t away)
+{
+    const xxdecompiler_eh_code *code = w->in->code;
+    const xdc_x86_image image = {.code = code->data, .valid = code->valid, .size = code->size, .address = code->address, .mode = code->mode};
+    const uint64_t start = catch_of(w, c)->address;
+    int64_t slot = w->contexts[c].away;
+    unsigned remaining = 0xf0e8u; /* RBX, RBP, RSI, RDI, R12-R15. */
+    for (uint64_t at = start; at < w->flat->sites[site].call;) {
+        cdisasm_instruction d;
+        if (!xdc_x86_decode_at(&image, at, &d) || !d.opcode_size) break;
+        const bool copy = at == start && frame_copy(&d);
+        at += d.opcode_size;
+        if (copy) continue;
+        const cdisasm_opcode *o = d.opcode;
+        if (d.name_id != CDISASM_X86_NAME_PUSH || o->type != CDISASM_OPERAND_REGISTER || o->size != 8) break;
+        const unsigned r = o->reg - CDISASM_X86_REG_RAX;
+        if (r >= 16 || !(remaining & (1u << r))) break;
+        remaining &= ~(1u << r);
+        slot += 8;
+        if (slot + 32 > w->site_away[site]) break;
+        if (r == 5) continue;
+        PUT(w, r < 8 ? 0x48 : 0x4c, 0x8b, (uint8_t)(0x84 | (r & 7) << 3), 0x24); /* MOV r,[RSP+n] */
+        put32(w, (uint32_t)(away - slot));
+    }
+}
 /* The way back from a catch's funclet: the function goes on where the table or the code says. */
 static void put_resume(writer *w, uint32_t c)
 {
@@ -574,6 +633,7 @@ static void put_resume(writer *w, uint32_t c)
         to = w->contexts[to].parent;
         const xxdecompiler_eh_handler *const outer = catch_of(w, to);
         inside = outer && h->resume[0] >= outer->address && h->resume[0] < outer->end;
+        if (outer && !inside && w->in->code->mode == 64) put_unwind_pushes(w, to, site, w->contexts[c].away);
     }
     if (w->in->code->mode == 32) put_esp(w, level_of(w, to));
     else put_rsp(w, w->contexts[c].away - w->site_away[site]);
@@ -584,6 +644,8 @@ static void put_resume(writer *w, uint32_t c)
             refer(w, to, h->resume[i], depth);
         } else {
             uint64_t target = h->resume[i];
+            if (!to && w->in->windows && w->in->code->mode == 64 && !w->in->eh->itanium &&
+                h->resume_count == 1 && x64_catch_epilogue(w, target)) w->flat->x64_catch_epilogue = true;
             if (w->table_count && !to && w->in->code->mode == 32 && !w->in->eh->asynchronous)
                 target = put_return_adapter(w, target);
             PUT(w, 0xe9);

@@ -60,6 +60,7 @@ typedef struct xxdecompiler_eh_flat {
     size_t clause_count;
     size_t ending_calls; /* Calls whose exceptions only end the program. */
     bool ends_program;   /* So does every one that would leave the function: it is noexcept. */
+    bool x64_catch_epilogue; /* A Visual C++ catch resumes directly at a return without setting RAX. */
     size_t idle_handlers; /* Handlers and clean-ups that only calls have which provably throw nothing: they are not in the code. */
     size_t plain_calls;  /* Calls of the function an exception passes without anything being done. */
     struct xxdecompiler_eh_place *places;

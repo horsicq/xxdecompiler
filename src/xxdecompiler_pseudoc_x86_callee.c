@@ -537,7 +537,10 @@ static void returned(scan *s, const scan_state *state)
     if (!state->argument_copy) s->copyless = true;
     if (state->unsure && state->left[2] != LEFT_VALUE) unsure_result(s, state->unsure);
     else if (state->left[0] <= LEFT_JUNK && state->left[2] != LEFT_VALUE && state->x87 != 1) s->nothing = true;
-    if (state->left[0] == LEFT_VALUE && (state->fresh & 1)) s->computed = true;
+    if (state->left[0] == LEFT_VALUE && (state->fresh & 1)) {
+        s->computed = true;
+        if (s->out && s->image->mode == 32 && state->width[0] * 4u == 32) s->out->computed_eax = true;
+    }
     if (!state->paired) s->unpaired = true;
     if (state->high_half) s->high_half = true;
     if (state->weak_high && state->left[1] == LEFT_VALUE) s->weak_high = true;

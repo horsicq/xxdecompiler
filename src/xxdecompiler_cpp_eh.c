@@ -2528,13 +2528,58 @@ static void read_reference(eh *e, const cpp_node *c)
     first->kind = CPP_EMPTY;
     first->a = NULL;
 }
+/* These statements stay at their original positions in the inner catch.
+ * A store can be observable, but a call could acquire a new handler. */
+static bool rethrow_step(const cpp_node *s)
+{
+    return quiet(s) || (s->kind == CPP_EXPRESSION && s->a->kind == CPP_ASSIGN && !cpp_has_call(s->a));
+}
+/* A call that supplies the condition may have its own copy of this
+ * very same outer handler. Only unwrap the call if both the site and
+ * the complete continuation agree. */
+static bool condition_call(eh *e, const cpp_node *call, const cpp_node *outer, uint32_t handler,
+                           const cpp_node *join, cpp_node *end)
+{
+    if (!call->value || call->value > e->flat->site_count || call->count != 1 || call->a->count != 1) return false;
+    const cpp_node *value;
+    if (!set_by(call->a->items[0], &value) || !called(value)) return false;
+    const xxdecompiler_eh_site *site = e->flat->sites + call->value - 1;
+    if (site->before || !site->in_handler || !site->clause_count) return false;
+    const xxdecompiler_eh_clause *clause = e->flat->clauses + site->first_clause;
+    if (clause->cleans || clause->kind != XXDECOMPILER_EH_CATCH || clause->handler != handler) return false;
+    cpp_node *caught = call->items[0], body = *caught->b;
+    if (join) {
+        if (!body.count || body.items[body.count - 1]->kind != CPP_GOTO ||
+            strcmp(body.items[body.count - 1]->text, join->text) ||
+            uses_of(e->f->body->items, e->f->body->count, join->text) != 1) return false;
+        list full = {0};
+        if (!add_all(e, &full, body.items, body.count - 1) || !add(e, &full, end)) return false;
+        body.items = full.items;
+    }
+    return same_catch(e, outer, caught, &body);
+}
+/* The condition tree can jump to one shared destination. No call or
+ * other transfer may acquire a new handler, and no label can be entered. */
+static bool rethrow_paths(const cpp_node *block, size_t count, const char *label, size_t *edges)
+{
+    for (size_t i = 0; i < count; ++i) {
+        const cpp_node *s = block->items[i];
+        if (s->kind == CPP_IF) {
+            if (cpp_has_effect(s->a) || !rethrow_paths(s->b, s->b->count, label, edges) ||
+                (s->c && !rethrow_paths(s->c, s->c->count, label, edges))) return false;
+        } else if (s->kind == CPP_GOTO && !strcmp(s->text, label)) {
+            ++*edges;
+        } else if (!rethrow_step(s)) return false;
+    }
+    return true;
+}
 /* MSVC can put one copy of the outer handler around a conditional
  * rethrow and another beside the inner handler. Only after say_throws
  * can we distinguish a rethrow from a call that might return. */
-static void conditional_rethrow(eh *e, cpp_node **slot)
+static void conditional_rethrow(eh *e, cpp_node *block, size_t index)
 {
-    cpp_node *s = *slot;
-    if (!e->flat || !e->l->p->windows || !s->value || s->value > e->flat->site_count || s->count != 2) return;
+    cpp_node *s = block->items[index];
+    if (!e->flat || !s->value || s->value > e->flat->site_count || s->count != 2) return;
     cpp_node *first = s->items[0], *outer = s->items[1], *h = first->b;
     if (first->value != KIND_PLAIN || outer->value != KIND_PLAIN || !first->text || !outer->text ||
         strcmp(first->text, outer->text) || !h->count) return;
@@ -2544,20 +2589,54 @@ static void conditional_rethrow(eh *e, cpp_node **slot)
         if (!at || !only_locals(end->a) || cpp_has_effect(end->a)) return;
         --at;
     }
+    cpp_node *join = NULL;
+    if (end && at && h->items[at]->kind == CPP_LABEL) join = h->items[at--];
     cpp_node *test = h->items[at];
-    if (test->kind != CPP_IF || !test->c || !only_locals(test->a) || cpp_has_effect(test->a)) return;
-    /* No other call may come under the outer catch. */
-    for (size_t i = 0; i < at; ++i)
-        if (!quiet(h->items[i]) && !pure_set(h->items[i])) return;
-    cpp_node *arm = test->b, *other = test->c;
-    if (arm->count != 1 || arm->items[0]->kind != CPP_TRY) arm = test->c, other = test->b;
-    if (arm->count != 1 || arm->items[0]->kind != CPP_TRY) return;
-    for (size_t i = 0; i < other->count; ++i) {
-        cpp_node *x = other->items[i];
-        if (x->kind == CPP_RETURN && i + 1 == other->count && only_locals(x->a) && !cpp_has_effect(x->a)) continue;
-        if (!quiet(x) && !pure_set(x)) return;
+    cpp_node *call = NULL, *second = NULL, *other = NULL, *next, **site;
+    size_t label = 0;
+    if (e->l->p->x86_32 && join && at && test->kind == CPP_TRY) {
+        /* Nonthrowing paths jump over the rethrow to the return shared
+         * by both arms. Leave the jump and label together in this catch. */
+        size_t edges = 0;
+        if (!rethrow_paths(h, at, join->text, &edges) || !edges ||
+            uses_of(e->f->body->items, e->f->body->count, join->text) != edges) return;
+        site = &h->items[at];
+        next = *site;
+    } else {
+        if (test->kind != CPP_IF || !test->c || cpp_has_effect(test->a)) return;
+        if (at && h->items[at - 1]->kind == CPP_TRY) call = h->items[at - 1];
+        if (join && !call) return;
+        /* No other call may come under the outer catch. */
+        for (size_t i = 0; i < at; ++i)
+            if (h->items[i] != call && !rethrow_step(h->items[i])) return;
+        cpp_node *arm = test->b;
+        other = test->c;
+        if (!e->l->p->x86_32 && !end && arm->count == 1 && arm->items[0]->kind == CPP_GOTO) {
+            /* x64 can place one rethrow after the normal return. Both tests
+             * must branch to it, and there must be no other way to reach it. */
+            const char *target = arm->items[0]->text;
+            if (other->count != 1 || (second = other->items[0])->kind != CPP_IF ||
+                !second->c || cpp_has_effect(second->a) || second->b->count != 1 ||
+                second->b->items[0]->kind != CPP_GOTO || strcmp(second->b->items[0]->text, target)) return;
+            cpp_node *where;
+            if (!find_label(block, target, &where, &label) || where != block || label <= index ||
+                label + 1 >= block->count || goes_on(block->items[label - 1]) ||
+                uses_of(e->f->body->items, e->f->body->count, target) != 2) return;
+            next = block->items[label + 1];
+            other = second->c;
+            if (next->kind != CPP_TRY || !other->count || other->items[other->count - 1]->kind != CPP_RETURN) return;
+        } else {
+            if (arm->count != 1 || arm->items[0]->kind != CPP_TRY) arm = test->c, other = test->b;
+            if (arm->count != 1 || arm->items[0]->kind != CPP_TRY) return;
+            next = arm->items[0];
+        }
+        for (size_t i = 0; i < other->count; ++i) {
+            cpp_node *x = other->items[i];
+            if (x->kind == CPP_RETURN && i + 1 == other->count && !cpp_has_effect(x->a)) continue;
+            if (!rethrow_step(x)) return;
+        }
+        site = arm->items;
     }
-    cpp_node *next = arm->items[0];
     if (!next->value || next->value > e->flat->site_count || next->count != 1 || next->a->count != 1) return;
     cpp_node *raise = next->a->items[0], *caught = next->items[0];
     if (raise->kind != CPP_THROW || raise->a) return;
@@ -2567,21 +2646,45 @@ static void conditional_rethrow(eh *e, cpp_node **slot)
     if (direct[0].cleans || direct[1].cleans || again->cleans || direct[0].kind != XXDECOMPILER_EH_CATCH ||
         direct[1].kind != XXDECOMPILER_EH_CATCH || again->kind != XXDECOMPILER_EH_CATCH ||
         direct[0].handler == direct[1].handler || direct[1].handler != again->handler) return;
-    /* x86 can share the return after the if. Compare that continuation
-     * too, without moving it off the non-throwing path. */
+    /* The handler may share its return with the if on x86 or with
+     * the out-of-line try on x64. Compare the entire continuation. */
     cpp_node body = *caught->b;
-    if (end && falls(body.items, body.count)) {
+    const size_t tail = second ? block->count - label - 2 : 0;
+    if (tail && !falls(body.items, body.count)) return;
+    if (tail || (end && falls(body.items, body.count))) {
         list full = {0};
-        if (!add_all(e, &full, body.items, body.count) || !add(e, &full, end)) return;
+        if (!add_all(e, &full, body.items, body.count)) return;
+        if (tail && !add_all(e, &full, block->items + label + 2, tail)) return;
+        if (end && !add(e, &full, end)) return;
         body.items = full.items;
         body.count = full.count;
     }
-    if (!body.count || body.items[body.count - 1]->kind != CPP_RETURN || !same_catch(e, outer, caught, &body)) return;
-    arm->items[0] = raise;
+    if (!body.count || !same_catch(e, outer, caught, &body)) return;
+    cpp_node *last = body.items[body.count - 1];
+    if (last->kind != CPP_RETURN && !(call && !join && last->kind == CPP_GOTO)) return;
+    if (call) {
+        if (second || !condition_call(e, call, outer, direct[1].handler, join, end)) return;
+        h->items[at - 1] = call->a->items[0];
+        if (join) {
+            h->items[at + 1] = end;
+            --h->count;
+        }
+    }
+    if (second) {
+        cpp_node *either = cpp_node_new(e->f, CPP_BINARY, test->a->type);
+        if (!either) return;
+        strcpy(either->op, "||");
+        either->a = test->a;
+        either->b = second->a;
+        test->a = either;
+        test->c = other;
+        block->count = label;
+    }
+    *site = raise;
     s->count = 1;
     next->a->items[0] = s;
     next->items[0] = outer;
-    *slot = next;
+    block->items[index] = next;
 }
 static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
 {
@@ -2622,9 +2725,12 @@ static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
             if (!say_throws(e, in[n], root)) return false;
         if (s->kind == CPP_TRY && !e->l->p->itanium) {
             for (size_t k = 0; k < s->count; ++k) read_reference(e, s->items[k]);
-            conditional_rethrow(e, &b->items[i]);
         }
     }
+    /* A shared rethrow can follow the try that branches to it. */
+    if (!e->l->p->itanium && e->l->p->windows)
+        for (size_t i = 0; i < b->count; ++i)
+            if (b->items[i]->kind == CPP_TRY) conditional_rethrow(e, b, i);
     return true;
 }
 static bool say_runtime(eh *e, cpp_node *x)

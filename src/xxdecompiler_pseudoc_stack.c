@@ -1008,11 +1008,10 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
      * same goes for PUSH 8; POP ECX below every call, and where a call is made
      * with nothing on the stack at all. */
     /* A Win64 funclet can save an untouched incoming register below
-     * the ordinary frame. Only extend for such a save. Do not absorb
-     * the caller's incoming home slots into the new frame. */
+     * the ordinary frame. Only extend for such a save. Preserve the
+     * upper bound, including any home slots already used by the function. */
     if (ok && a.contract.reuse_storage && p->call_count &&
-        (!a.contract.home_bytes || (a.contract.return_address && a.contract.address_bits == 64 &&
-                                    p->has_frame && p->frame.offset + p->frame.size == 0))) {
+        (!a.contract.home_bytes || (a.contract.return_address && a.contract.address_bits == 64 && p->has_frame))) {
         bool extend = !a.contract.home_bytes;
         uint64_t deepest = 0;
         for (size_t i = 0; i < g->node_count; i++)
@@ -1020,19 +1019,21 @@ bool xdc_stack_analyze(const xdc_ir_graph *g, xdc_stack_contract contract, xdc_s
                 deepest = p->entry_bytes[g->nodes[i].block];
         /* One object of all the frame's bytes has those pushed below every call too. */
         const uint64_t mask = xdc_pc_width_mask(a.contract.address_bits), sign = UINT64_C(1) << (a.contract.address_bits - 1);
+        const uint64_t frame_depth = a.contract.home_bytes ? (0 - p->frame.offset) & mask : (p->has_frame ? p->frame.size : 0);
         for (size_t i = 0; i < g->node_count; i++) {
             const xdc_stack_access *slot = p->accesses + i;
             if (!slot->allocated || !(slot->offset & sign)) continue;
             const uint64_t depth = (0 - slot->offset) & mask;
             if (depth > deepest) deepest = depth;
-            if (!extend && depth > p->frame.size && slot->bytes == 8 && g->nodes[i].op == XDC_IR_STORE) {
+            if (!extend && depth > frame_depth && slot->bytes == 8 && g->nodes[i].op == XDC_IR_STORE) {
                 const xdc_ir_id value = xdc_ir_resolve(g, g->nodes[i].inputs[2]);
                 for (size_t r = 0; r < 16 && r < g->variable_count; ++r)
                     if (value < g->node_count && value == g->initial[r] && g->nodes[value].op == XDC_IR_UNDEFINED) extend = true;
             }
         }
-        if (extend && deepest > (p->has_frame ? p->frame.size : 0) && stack_reuse(&a, true)) {
-            p->frame = (xdc_memory_frame){p->root, (0 - deepest) & xdc_pc_width_mask(a.contract.address_bits), deepest};
+        if (extend && deepest > frame_depth && (!a.contract.home_bytes || p->frame.size >= frame_depth) && stack_reuse(&a, true)) {
+            const uint64_t above = a.contract.home_bytes ? p->frame.size - frame_depth : 0;
+            p->frame = (xdc_memory_frame){p->root, (0 - deepest) & mask, deepest + above};
             p->has_frame = true;
         }
         a.error = NULL;

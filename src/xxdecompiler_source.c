@@ -6133,6 +6133,7 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
 #if XXDECOMPILER_ENABLE_X86
     /* What each call of a function with "..." passes. */
     source_variable_sites *variable = NULL;
+    bool checked_eax = false, handler_result = false;
 #endif
     uint64_t refused = 0; /* The callee `problem` is about, */
     uint32_t odd = 0;     /* and the registers it takes. */
@@ -6548,12 +6549,30 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
         if (body && f->msvc_c) source_register_effects(callees + i, &contract);
         if (x86) {
             xdc_x86_call_prototype proto;
-            /* If AX reaches a return untouched, keep the possible word
-             * result of a real-mode callee whose scan was inconclusive. */
-            const unsigned forwarded = real && body && f->infer_signature && xdc_x86_ax_unknown(&contract) ? 16 : return_bits;
+            /* The call-site scan only forwards an uncertain result when
+             * AX (or EAX) reaches a return untouched. */
+            unsigned forwarded = return_bits;
+            if (body && f->infer_signature && xdc_x86_ax_unknown(&contract)) {
+                if (real) forwarded = 16;
+                else if (f->cplusplus && f->x86_registration_depth && !return_bits && contract.returns) {
+                    /* A flattened MSVC catch may compute a result while the
+                     * normal path returns a call directly. Only ask for EAX
+                     * if another return actually supplies it. */
+                    if (!checked_eax) {
+                        xdc_x86_callee_contract caller = {0};
+                        if (!xdc_x86_callee_scan(&image, f->address, &caller)) {
+                            problem = "caller body scan allocation";
+                            break;
+                        }
+                        handler_result = caller.computed_eax;
+                        checked_eax = true;
+                    }
+                    if (handler_result) forwarded = 32;
+                }
+            }
             if (!(real ? xdc_x86_real_infer_call_prototype(f->segment_base, f->dos_fp_emulator, f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address,
                                                            forwarded, &proto, &problem, f->code_cache)
-                       : xdc_x86_infer_call_prototype(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address, return_bits, &proto,
+                       : xdc_x86_infer_call_prototype(f->code, f->code_valid, f->code_size, f->address, call_returns, call_return_count, callees[i].address, forwarded, &proto,
                                                       &problem, f->code_cache)))
                 break;
             /* The result is AX, or DX:AX where the callee's body leaves both. */
@@ -11654,7 +11673,8 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
         static const xdc_ir_type no_result = {0};
         contract.neutral_arguments = f->msvc_c && width == 64;
         if (a64_indirect || (own.copy_result_ambiguous && f->infer_signature)) contract.settled = &no_result;
-        if ((variadic_scratch || comparison_scratch) && !contract.settled) contract.settled = &no_result;
+        const bool catch_epilogue = windows && f->cplusplus && f->infer_signature && f->x64_catch_epilogue;
+        if ((variadic_scratch || comparison_scratch || catch_epilogue) && !contract.settled) contract.settled = &no_result;
         if (x86_16 && f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM && f->infer_signature && !contract.settled &&
             !contract.return_high && own.gpr_bits[0] && source_watcom_conditional_status(&graph, f))
             contract.settled = &no_result;
@@ -11808,7 +11828,7 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
                     fp.failed_register = UINT32_MAX;
                     xdc_signature_contract fp_contract = contract;
                     fp_contract.return_register = float_register;
-                    if (variadic_scratch) fp_contract.settled = NULL;
+                    if (variadic_scratch || catch_epilogue) fp_contract.settled = NULL;
                     fp_contract.keep_result = own.float_bits != 0;
                     fp_contract.transfer_temporaries = x64 && f->msvc_c && !f->machine && !f->cplusplus && f->infer_signature && !(own.result_fresh & 2);
                     if (xdc_signature_infer_fp_chosen(&graph, &fp_contract, inferred_fp, &fp)) signature = fp;

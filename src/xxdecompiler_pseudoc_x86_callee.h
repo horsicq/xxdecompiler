@@ -70,6 +70,7 @@ typedef struct xdc_x86_callee_contract {
      * does not. */
     unsigned result_bits;   /* RAX: 32 or 64 (on x86-32, 64 is EDX:EAX); 0 for none. */
     unsigned char result_fresh; /* Returned register last written after its other uses. Bits 0-2 are AX, XMM0, DX. */
+    bool computed_eax;      /* Some x86-32 return leaves a fresh full-width value in EAX. */
     bool result_made;       /* x86-32: every return leaves in EAX what the body put there; none leaves it as it came. */
     bool second_float; /* AArch64: some return leaves in V1 what the body computed and nothing has read: a class of two or more floating members. */
     bool open_left;   /* 32-bit RISC: some return hands back what a call through a pointer left: perhaps two registers. */
@@ -103,7 +104,7 @@ typedef struct xdc_x86_callee_contract {
     uint32_t patched;       /* AH..BH of these registers is written over the incoming value, whose other bytes stay. */
 } xdc_x86_callee_contract;
 
-/* Real mode: an incomplete scan can leave the integer result undecided. */
+/* An incomplete scan can leave the integer result undecided. */
 static inline bool xdc_x86_ax_unknown(const xdc_x86_callee_contract *c)
 {
     return !c->complete && !c->no_result && !c->result_bits && !c->x87_result;

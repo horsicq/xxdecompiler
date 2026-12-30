@@ -590,6 +590,9 @@ typedef struct xxdecompiler_source_function {
     /* A complete x64 function, unlike a display snippet, must honor the
      * ABI even when no path reloads a particular callee-saved register. */
     bool require_preserved_registers;
+    /* Flattened Win64 catch returning through an epilogue alone. The RAX
+     * used for the continuation is not an integer result of the function. */
+    bool x64_catch_epilogue;
     /* A flattened Microsoft x86 function keeps its original frame layout
      * but no handler table. See xxdecompiler_eh_function. */
     uint32_t x86_registration_depth;
