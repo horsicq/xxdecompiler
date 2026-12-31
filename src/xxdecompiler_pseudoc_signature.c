@@ -733,20 +733,78 @@ static bool preserved_store(signature_context *p, xdc_ir_id id, bool *preserved)
 }
 /* A value only carried by COPY/PHI nodes and register outputs, or saved again:
  * no operation, effect, condition or result reads it. */
-static bool unobserved_restore(signature_context *p, xdc_ir_id value)
+typedef struct sig_use_map {
+    size_t *off;
+    xdc_ir_id *users;
+    unsigned char *block_used;
+} sig_use_map;
+static void sig_use_map_free(sig_use_map *m)
+{
+    if (!m) return;
+    free(m->off);
+    free(m->users);
+    free(m->block_used);
+}
+static bool sig_use_map_build(const xdc_ir_graph *g, sig_use_map *m)
+{
+    memset(m, 0, sizeof(*m));
+    m->off = calloc(g->node_count + 1, sizeof(*m->off));
+    m->block_used = calloc(g->node_count, 1);
+    if (!m->off || !m->block_used) {
+        sig_use_map_free(m);
+        return false;
+    }
+    for (size_t q = 0; q < g->node_count; q++) {
+        const xdc_ir_node *u = g->nodes + q;
+        if (u->block == XDC_IR_NONE || !g->blocks[u->block].reachable) continue;
+        for (size_t a = 0; a < u->input_count; a++)
+            if (u->inputs[a] < g->node_count) m->off[u->inputs[a] + 1]++;
+    }
+    for (size_t i = 1; i <= g->node_count; i++) m->off[i] += m->off[i - 1];
+    size_t total = m->off[g->node_count];
+    m->users = malloc((total ? total : 1) * sizeof(*m->users));
+    size_t *cur = malloc((g->node_count ? g->node_count : 1) * sizeof(*cur));
+    if (!m->users || !cur) {
+        free(cur);
+        sig_use_map_free(m);
+        return false;
+    }
+    memcpy(cur, m->off, g->node_count * sizeof(*cur));
+    for (size_t q = 0; q < g->node_count; q++) {
+        const xdc_ir_node *u = g->nodes + q;
+        if (u->block == XDC_IR_NONE || !g->blocks[u->block].reachable) continue;
+        for (size_t a = 0; a < u->input_count; a++)
+            if (u->inputs[a] < g->node_count) m->users[cur[u->inputs[a]]++] = (xdc_ir_id)q;
+    }
+    free(cur);
+    for (size_t b = 0; b < g->block_count; b++) {
+        if (!g->blocks[b].reachable) continue;
+        if (g->blocks[b].condition != XDC_IR_NONE) {
+            xdc_ir_id r = xdc_ir_resolve(g, g->blocks[b].condition);
+            if (r < g->node_count) m->block_used[r] = 1;
+        }
+        if (g->blocks[b].result != XDC_IR_NONE) {
+            xdc_ir_id r = xdc_ir_resolve(g, g->blocks[b].result);
+            if (r < g->node_count) m->block_used[r] = 1;
+        }
+    }
+    return true;
+}
+static bool unobserved_restore(signature_context *p, const sig_use_map *uses, xdc_ir_id value)
 {
     const xdc_ir_graph *g = p->g;
     xdc_ir_id carried[64];
     size_t count = 0;
     carried[count++] = value;
     for (size_t c = 0; c < count; c++) {
-        for (size_t q = 0; q < g->node_count; q++) {
+        if (uses->block_used[carried[c]]) return false;
+        size_t begin = uses->off[carried[c]], end = uses->off[carried[c] + 1];
+        xdc_ir_id prev_u = XDC_IR_NONE;
+        for (size_t idx = begin; idx < end; idx++) {
+            xdc_ir_id q = uses->users[idx];
+            if (q == prev_u) continue;
+            prev_u = q;
             const xdc_ir_node *u = g->nodes + q;
-            if (u->block == XDC_IR_NONE || !g->blocks[u->block].reachable) continue;
-            bool reads = false;
-            for (size_t a = 0; a < u->input_count; a++)
-                if (u->inputs[a] == carried[c]) reads = true;
-            if (!reads) continue;
             if (u->op == XDC_IR_STORE && u->inputs[1] != carried[c] && spilled_register(p, u->inputs[2]) >= 0) continue; /* Its slot is one more to check. */
             if (u->op != XDC_IR_COPY && u->op != XDC_IR_PHI) return false;
             bool known = false;
@@ -754,24 +812,45 @@ static bool unobserved_restore(signature_context *p, xdc_ir_id value)
                 if (carried[k] == q) known = true;
             if (!known) {
                 if (count == 64) return false;
-                carried[count++] = (xdc_ir_id)q;
+                carried[count++] = q;
             }
         }
-        for (size_t b = 0; b < g->block_count; b++)
-            if (g->blocks[b].reachable && ((g->blocks[b].condition != XDC_IR_NONE && xdc_ir_resolve(g, g->blocks[b].condition) == carried[c]) ||
-                                           (g->blocks[b].result != XDC_IR_NONE && xdc_ir_resolve(g, g->blocks[b].result) == carried[c])))
-                return false;
     }
     return true;
 }
 static bool preservation_observers(signature_context *p)
 {
     if (!p->contract->frame_count) return true;
+    typedef struct {
+        xdc_ir_id base;
+        uint64_t offset;
+        unsigned spill;
+        bool valid_stack;
+    } spill_store;
+    spill_store *spills = NULL;
+    size_t spill_count = 0, spill_cap = 0;
+    bool spills_collected = false;
+    sig_use_map uses = {0};
+    bool uses_built = false;
     for (size_t i = 0; i < p->g->node_count; i++) {
         const xdc_ir_node *n = p->g->nodes + i;
         if (n->op != XDC_IR_LOAD || n->block == XDC_IR_NONE || !p->g->blocks[n->block].reachable) continue;
+        if (p->preservation_observed) break;
+        if (p->g->external_objects) {
+            xdc_memory_address addr;
+            if (!xdc_memory_resolve_address(&p->memory, n->inputs[1], &addr)) {
+                free(spills);
+                sig_use_map_free(&uses);
+                return fail(p, (xdc_ir_id)i, p->memory.error);
+            }
+            if (addr.kind != XDC_MEMORY_STACK_RELATIVE) continue;
+        }
         xdc_memory_proof proof;
-        if (!xdc_memory_load(&p->memory, (xdc_ir_id)i, &proof)) return fail(p, (xdc_ir_id)i, p->memory.error);
+        if (!xdc_memory_load(&p->memory, (xdc_ir_id)i, &proof)) {
+            free(spills);
+            sig_use_map_free(&uses);
+            return fail(p, (xdc_ir_id)i, p->memory.error);
+        }
         /* Exact forwarded data is demanded again by need(), and a fully known
          * load cannot observe undefined preserved bits. Other loads need a
          * proof that their complete range lies outside every private frame. */
@@ -785,22 +864,54 @@ static bool preservation_observers(signature_context *p)
         if (p->g->external_objects && disjoint) {
             /* C object model: a frame read observes a preserved register only
              * by overlapping one of its spills. */
-            for (size_t j = 0; disjoint && j < p->g->node_count; j++) {
-                const xdc_ir_node *s = p->g->nodes + j;
-                if (s->op != XDC_IR_STORE || s->block == XDC_IR_NONE || !p->g->blocks[s->block].reachable) continue;
-                if (spilled_register(p, s->inputs[2]) < 0) continue;
-                xdc_memory_address at;
-                if (!xdc_memory_resolve_address(&p->memory, s->inputs[1], &at)) return fail(p, (xdc_ir_id)j, p->memory.error);
-                if (at.kind != XDC_MEMORY_STACK_RELATIVE || xdc_ir_resolve(p->g, at.base) != xdc_ir_resolve(p->g, proof.address.base)) {
+            if (!spills_collected) {
+                spills_collected = true;
+                for (size_t j = 0; j < p->g->node_count; j++) {
+                    const xdc_ir_node *s = p->g->nodes + j;
+                    if (s->op != XDC_IR_STORE || s->block == XDC_IR_NONE || !p->g->blocks[s->block].reachable) continue;
+                    if (spilled_register(p, s->inputs[2]) < 0) continue;
+                    xdc_memory_address at;
+                    if (!xdc_memory_resolve_address(&p->memory, s->inputs[1], &at)) {
+                        free(spills);
+                        return fail(p, (xdc_ir_id)j, p->memory.error);
+                    }
+                    if (spill_count == spill_cap) {
+                        size_t next_cap = spill_cap ? spill_cap * 2 : 16;
+                        spill_store *grown = realloc(spills, next_cap * sizeof(*spills));
+                        if (!grown) {
+                            free(spills);
+                            return fail(p, (xdc_ir_id)j, "out of memory");
+                        }
+                        spills = grown;
+                        spill_cap = next_cap;
+                    }
+                    if (at.kind != XDC_MEMORY_STACK_RELATIVE) {
+                        spills[spill_count++] = (spill_store){XDC_IR_NONE, 0, 0, false};
+                        break;
+                    }
+                    spills[spill_count++] = (spill_store){xdc_ir_resolve(p->g, at.base), at.offset, p->g->nodes[s->inputs[2]].type.bits / 8, true};
+                }
+            }
+            xdc_ir_id proof_base = xdc_ir_resolve(p->g, proof.address.base);
+            for (size_t k = 0; disjoint && k < spill_count; k++) {
+                if (!spills[k].valid_stack || spills[k].base != proof_base) {
                     disjoint = false;
                     break;
                 }
-                unsigned spill = p->g->nodes[s->inputs[2]].type.bits / 8;
                 /* Reloading exactly the save slot into a value nothing else
                  * reads (the epilogue restore) observes nothing. */
-                if (at.offset == proof.address.offset && spill * 8 == n->type.bits && unobserved_restore(p, (xdc_ir_id)i)) continue;
+                if (spills[k].offset == proof.address.offset && spills[k].spill * 8 == n->type.bits) {
+                    if (!uses_built) {
+                        if (!sig_use_map_build(p->g, &uses)) {
+                            free(spills);
+                            return fail(p, (xdc_ir_id)i, "out of memory");
+                        }
+                        uses_built = true;
+                    }
+                    if (unobserved_restore(p, &uses, (xdc_ir_id)i)) continue;
+                }
                 for (unsigned b = 0; b < n->type.bits / 8; b++)
-                    if (((proof.address.offset + b - at.offset) & mask) < spill) {
+                    if (((proof.address.offset + b - spills[k].offset) & mask) < spills[k].spill) {
                         disjoint = false;
                         break;
                     }
@@ -822,6 +933,8 @@ static bool preservation_observers(signature_context *p)
         }
         if (!disjoint) p->preservation_observed = true;
     }
+    free(spills);
+    sig_use_map_free(&uses);
     return true;
 }
 /* Follow the low part of a return register or a store operand through

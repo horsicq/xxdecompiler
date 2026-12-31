@@ -1910,6 +1910,21 @@ static bool same_catch(eh *e, const cpp_node *a, const cpp_node *b, const cpp_no
  *   try { try { f(); } catch (T) { ... throw ...; } } catch (U) { H }
  * When T == U the second arm of f is unreachable. The LSDA can repeat
  * the first selector there (GCC), or omit the second arm (Clang). */
+static bool nest_has_throwing_call(const cpp_node *x)
+{
+    if (!x) return false;
+    if (x->kind == CPP_CALL) {
+        const cpp_node *c = x->a;
+        if (c && c->kind == CPP_NAME && c->name && !c->name->throws) return false;
+        return true;
+    }
+    if (nest_has_throwing_call(x->a) || nest_has_throwing_call(x->b) ||
+        nest_has_throwing_call(x->c) || nest_has_throwing_call(x->d))
+        return true;
+    for (size_t i = 0; i < x->count; ++i)
+        if (nest_has_throwing_call(x->items[i])) return true;
+    return false;
+}
 static bool nest_safe_prefix(const cpp_node *b, size_t count)
 {
     for (size_t k = 0; k < count; ++k) {
@@ -1918,12 +1933,35 @@ static bool nest_safe_prefix(const cpp_node *b, size_t count)
         if (item->kind != CPP_EXPRESSION) return false;
         if (cpp_has_call(item)) {
             const cpp_node *alloc = set_by(item, &value) ? called(value) : NULL;
-            if (!is_callee(alloc, "__eh_allocate") || alloc->count != 1 || cpp_has_call(alloc->items[0])) return false;
+            if (is_callee(alloc, "__eh_allocate") && alloc->count == 1 && !cpp_has_call(alloc->items[0])) continue;
+            if (nest_has_throwing_call(item)) return false;
         }
     }
     return true;
 }
-static bool nest_match_try(eh *e, cpp_node *s, cpp_node *next, const cpp_node *tail, bool update)
+static const cpp_node *nest_label_return(const cpp_node *b, const char *label)
+{
+    if (!b || !label) return NULL;
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *s = b->items[i];
+        if (s->kind == CPP_LABEL && s->text && !strcmp(s->text, label)) {
+            for (size_t j = i + 1; j < b->count; ++j) {
+                if (quiet(b->items[j])) continue;
+                if (b->items[j]->kind == CPP_RETURN && !nest_has_throwing_call(b->items[j]->a)) return b->items[j];
+                return NULL;
+            }
+            return NULL;
+        }
+        if (s->kind == CPP_IF) {
+            const cpp_node *r = nest_label_return(s->b, label);
+            if (r) return r;
+            r = nest_label_return(s->c, label);
+            if (r) return r;
+        }
+    }
+    return NULL;
+}
+static bool nest_match_try(eh *e, cpp_node *s, cpp_node *next, const cpp_node *tail, const cpp_node *h_root, bool update)
 {
     if (next->kind != CPP_TRY || !next->value || !next->count || next->a->count != 1) return false;
     if (s->count == 1 ? next->count != 1 : s->count != 1 + next->count) return false;
@@ -1964,6 +2002,14 @@ static bool nest_match_try(eh *e, cpp_node *s, cpp_node *next, const cpp_node *t
             if (!add_all(e, &full, body.items, body.count) || !add(e, &full, (cpp_node *)tail)) return false;
             body.items = full.items;
             body.count = full.count;
+        } else if (body.count && body.items[body.count - 1]->kind == CPP_GOTO && h_root) {
+            const cpp_node *ret = nest_label_return(h_root, body.items[body.count - 1]->text);
+            if (ret) {
+                list full = {0};
+                if (!add_all(e, &full, body.items, body.count - 1) || !add(e, &full, (cpp_node *)ret)) return false;
+                body.items = full.items;
+                body.count = full.count;
+            }
         }
         const xxdecompiler_eh_handler *from = e->flat->eh->handlers + direct[1 + k].handler;
         const xxdecompiler_eh_handler *to = e->flat->eh->handlers + again[k].handler;
@@ -1981,6 +2027,92 @@ static bool nest_match_try(eh *e, cpp_node *s, cpp_node *next, const cpp_node *t
         for (size_t k = 0; k < next->count; ++k) next->items[k] = s->items[1 + k];
     return true;
 }
+static bool nest_has_label(const cpp_node *b, const char *label)
+{
+    if (!b || !label) return false;
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *s = b->items[i];
+        if (s->kind == CPP_LABEL && s->text && !strcmp(s->text, label)) return true;
+        if (s->kind == CPP_IF && (nest_has_label(s->b, label) || nest_has_label(s->c, label))) return true;
+    }
+    return false;
+}
+static bool nest_label_is_try(const cpp_node *b, const char *label)
+{
+    if (!b || !label) return false;
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *s = b->items[i];
+        if (s->kind == CPP_LABEL && s->text && !strcmp(s->text, label)) {
+            for (size_t j = i + 1; j < b->count; ++j) {
+                if (quiet(b->items[j])) continue;
+                return b->items[j]->kind == CPP_TRY;
+            }
+            return false;
+        }
+        if (s->kind == CPP_TRY) {
+            if (nest_label_is_try(s->a, label)) return true;
+            for (size_t k = 0; k < s->count; ++k)
+                if (nest_label_is_try(s->items[k]->b, label)) return true;
+        } else if (s->kind == CPP_IF) {
+            if (nest_label_is_try(s->b, label) || nest_label_is_try(s->c, label)) return true;
+        }
+    }
+    return false;
+}
+static bool nest_collect_tries(eh *e, cpp_node *s, cpp_node *block, const cpp_node *h_root, const cpp_node *tail,
+                               cpp_node **first_match, size_t *match_count)
+{
+    for (size_t i = 0; i < block->count; ++i) {
+        cpp_node *item = block->items[i];
+        if (quiet(item) || item->kind == CPP_LABEL) continue;
+        if (item->kind == CPP_GOTO) {
+            if (!nest_has_label(h_root, item->text) && nest_label_is_try(e->f->body, item->text)) return false;
+            continue;
+        }
+        if (item->kind == CPP_RETURN) {
+            if (nest_has_throwing_call(item->a)) return false;
+            continue;
+        }
+        if (item->kind == CPP_EXPRESSION) {
+            const cpp_node *value;
+            if (cpp_has_call(item)) {
+                const cpp_node *alloc = set_by(item, &value) ? called(value) : NULL;
+                if (!(is_callee(alloc, "__eh_allocate") && alloc->count == 1 && !cpp_has_call(alloc->items[0])) &&
+                    nest_has_throwing_call(item))
+                    return false;
+            }
+            continue;
+        }
+        if (item->kind == CPP_IF) {
+            if (nest_has_throwing_call(item->a)) return false;
+            if (!nest_collect_tries(e, s, item->b, h_root, tail, first_match, match_count)) return false;
+            if (item->c && !nest_collect_tries(e, s, item->c, h_root, tail, first_match, match_count)) return false;
+            continue;
+        }
+        if (item->kind == CPP_TRY) {
+            if (!nest_match_try(e, s, item, tail, h_root, false)) return false;
+            if (!*first_match) *first_match = item;
+            ++*match_count;
+            continue;
+        }
+        return false;
+    }
+    return true;
+}
+static void nest_apply_tries(eh *e, cpp_node *s, cpp_node *block, const cpp_node *h_root, const cpp_node *tail,
+                             cpp_node *outer)
+{
+    for (size_t i = 0; i < block->count; ++i) {
+        cpp_node *item = block->items[i];
+        if (item->kind == CPP_IF) {
+            nest_apply_tries(e, s, item->b, h_root, tail, outer);
+            if (item->c) nest_apply_tries(e, s, item->c, h_root, tail, outer);
+        } else if (item->kind == CPP_TRY) {
+            if (item == outer) (void)nest_match_try(e, s, item, tail, h_root, true);
+            block->items[i] = item->a->items[0];
+        }
+    }
+}
 static void nest_handlers(eh *e, cpp_node *block)
 {
     for (size_t i = 0; i < block->count; ++i) {
@@ -1996,58 +2128,62 @@ static void nest_handlers(eh *e, cpp_node *block)
             if (!at || !only_locals(tail->a) || cpp_has_effect(tail->a)) continue;
             --at;
         }
-        if (!nest_safe_prefix(h, at)) continue;
-        cpp_node *last = h->items[at];
-        if (!tail && last->kind == CPP_TRY) {
-            if (!nest_match_try(e, s, last, NULL, true)) continue;
-            h->items[at] = last->a->items[0];
-            s->count = 1;
-            last->a->items[0] = s;
-            block->items[i] = last;
-        } else if (!tail && e->flat->eh->itanium && last->kind == CPP_IF && last->c && !cpp_has_call(last->a)) {
-            cpp_node *arm = last->b, *other = last->c;
-            if (arm->count != 1 || arm->items[0]->kind != CPP_TRY) arm = last->c, other = last->b;
-            if (arm->count == 1 && arm->items[0]->kind == CPP_TRY) {
-                bool other_safe = true;
-                for (size_t j = 0; j < other->count; ++j)
-                    if (cpp_has_call(other->items[j]) && !is_runtime(other->items[j], "__eh_end_catch")) other_safe = false;
-                cpp_node *next = arm->items[0];
-                cpp_node *call = next->a->count == 1 ? next->a->items[0] : NULL;
-                const xxdecompiler_eh_site *a_site = e->flat->sites + s->value - 1;
-                const xxdecompiler_eh_clause *d0 = e->flat->clauses + a_site->first_clause;
-                if (other_safe && next->count == 1 && call && is_runtime(call, "__eh_rethrow") &&
-                    (s->count != 2 || d0[0].handler == d0[1].handler) && nest_match_try(e, s, next, NULL, true)) {
-                    arm->items[0] = call;
-                    s->count = 1;
-                    next->a->items[0] = s;
-                    block->items[i] = next;
-                    continue;
+        if (nest_safe_prefix(h, at)) {
+            cpp_node *last = h->items[at];
+            if (!tail && last->kind == CPP_TRY) {
+                if (!nest_match_try(e, s, last, NULL, h, true)) continue;
+                h->items[at] = last->a->items[0];
+                s->count = 1;
+                last->a->items[0] = s;
+                block->items[i] = last;
+                continue;
+            }
+            if (!tail && e->flat->eh->itanium && last->kind == CPP_IF && last->c && !cpp_has_call(last->a)) {
+                cpp_node *arm = last->b, *other = last->c;
+                if (arm->count != 1 || arm->items[0]->kind != CPP_TRY) arm = last->c, other = last->b;
+                if (arm->count == 1 && arm->items[0]->kind == CPP_TRY) {
+                    bool other_safe = true;
+                    for (size_t j = 0; j < other->count; ++j)
+                        if (cpp_has_call(other->items[j]) && !is_runtime(other->items[j], "__eh_end_catch")) other_safe = false;
+                    cpp_node *next = arm->items[0];
+                    cpp_node *call = next->a->count == 1 ? next->a->items[0] : NULL;
+                    const xxdecompiler_eh_site *a_site = e->flat->sites + s->value - 1;
+                    const xxdecompiler_eh_clause *d0 = e->flat->clauses + a_site->first_clause;
+                    if (other_safe && next->count == 1 && call && is_runtime(call, "__eh_rethrow") &&
+                        (s->count != 2 || d0[0].handler == d0[1].handler) && nest_match_try(e, s, next, NULL, h, true)) {
+                        arm->items[0] = call;
+                        s->count = 1;
+                        next->a->items[0] = s;
+                        block->items[i] = next;
+                        continue;
+                    }
                 }
             }
-            if (s->count > 1 && last->b->count && last->c->count &&
-                nest_safe_prefix(last->b, last->b->count - 1) && nest_safe_prefix(last->c, last->c->count - 1)) {
+            if (s->count > 1 && last->kind == CPP_IF && last->c && last->b->count && last->c->count &&
+                !cpp_has_call(last->a) && nest_safe_prefix(last->b, last->b->count - 1) &&
+                nest_safe_prefix(last->c, last->c->count - 1)) {
                 cpp_node *nb = last->b->items[last->b->count - 1], *nc = last->c->items[last->c->count - 1];
-                if (nest_match_try(e, s, nb, NULL, false) && nest_match_try(e, s, nc, NULL, false)) {
-                    (void)nest_match_try(e, s, nb, NULL, true);
+                if (nest_match_try(e, s, nb, tail, h, false) && nest_match_try(e, s, nc, tail, h, false)) {
+                    (void)nest_match_try(e, s, nb, tail, h, true);
                     last->b->items[last->b->count - 1] = nb->a->items[0];
                     last->c->items[last->c->count - 1] = nc->a->items[0];
+                    if (tail) --h->count;
                     s->count = 1;
                     nb->a->items[0] = s;
                     block->items[i] = nb;
+                    continue;
                 }
             }
-        } else if (s->count > 1 && last->kind == CPP_IF && last->c && last->b->count && last->c->count &&
-                   !cpp_has_call(last->a) && nest_safe_prefix(last->b, last->b->count - 1) &&
-                   nest_safe_prefix(last->c, last->c->count - 1)) {
-            cpp_node *nb = last->b->items[last->b->count - 1], *nc = last->c->items[last->c->count - 1];
-            if (!nest_match_try(e, s, nb, tail, false) || !nest_match_try(e, s, nc, tail, false)) continue;
-            (void)nest_match_try(e, s, nb, tail, true);
-            last->b->items[last->b->count - 1] = nb->a->items[0];
-            last->c->items[last->c->count - 1] = nc->a->items[0];
-            if (tail) --h->count;
-            s->count = 1;
-            nb->a->items[0] = s;
-            block->items[i] = nb;
+        }
+        if (s->count > 1) {
+            cpp_node *outer = NULL;
+            size_t match_count = 0;
+            if (nest_collect_tries(e, s, h, h, tail, &outer, &match_count) && match_count > 0 && outer) {
+                nest_apply_tries(e, s, h, h, tail, outer);
+                s->count = 1;
+                outer->a->items[0] = s;
+                block->items[i] = outer;
+            }
         }
     }
 }
@@ -3661,9 +3797,9 @@ bool cpp_put_tries(cpp_lifter *l)
     }
     while (drop_jumps(&e, l->f->body, NULL) && tidy(&e, l->f->body)) {
     }
-    /* x86 funclet copies can have distinct private labels at the
-     * common return. Compare their handlers once those jumps are gone. */
-    if (l->p->x86_32 && !l->p->itanium) nest_handlers(&e, l->f->body);
+    /* Funclet copies can have distinct private labels at the common return.
+     * Compare their handlers once those jumps are gone. */
+    if (!e.flat->eh->itanium) nest_handlers(&e, l->f->body);
     if (e.shared_return && !combine_calls(&e, l->f->body)) return cpp_give_up(l, "no memory");
     for (unsigned i = 0; i < 100 && inline_ends(&e, l->f->body) && tidy(&e, l->f->body); ++i) {
     }

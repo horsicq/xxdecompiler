@@ -17,6 +17,8 @@ typedef struct private_read {
     unsigned bytes;
     bool anchored; /* C object model: derived from a frame object or not made here, never a spill. */
     xdc_ir_id load; /* Of exactly these bytes, or none. */
+    bool writer_done;
+    xdc_ir_id writer;
 } private_read;
 void xdc_private_lowering_free(xdc_private_lowering *p)
 {
@@ -168,23 +170,35 @@ static bool entry_register_value(const xdc_ir_graph *g, xdc_ir_id value, bool re
         if (g->variable_bits[v] && xdc_ir_resolve(g, g->initial[v]) == value && !(reachable && v < 128 && g->argument_variables[v / 64] >> (v % 64) & 1)) return true;
     return false;
 }
-static xdc_ir_id object_model_writer(xdc_memory *memory, xdc_ir_id token, const xdc_memory_address *slot, unsigned bytes, unsigned char *active, size_t *work,
-                                     unsigned depth)
+typedef struct omw_cache {
+    unsigned char *active;
+    uint32_t *stamp;
+    xdc_ir_id *val;
+    uint32_t cur;
+} omw_cache;
+static xdc_ir_id object_model_writer_walk(xdc_memory *memory, xdc_ir_id token, const xdc_memory_address *slot, unsigned bytes, omw_cache *c, size_t *work,
+                                          unsigned depth, bool *hit_cycle)
 {
     const xdc_ir_graph *g = memory->graph;
-    if (depth > 256 || !*work || token >= g->node_count || active[token] || g->nodes[token].type.kind != XDC_IR_MEMORY) return XDC_IR_NONE;
+    if (depth > 256 || !*work || token >= g->node_count || g->nodes[token].type.kind != XDC_IR_MEMORY) return XDC_IR_NONE;
+    if (c->active[token]) {
+        if (hit_cycle) *hit_cycle = true;
+        return XDC_IR_NONE;
+    }
+    if (c->stamp && c->stamp[token] == c->cur) return c->val[token];
     --*work;
     const xdc_ir_node *n = g->nodes + token;
     xdc_ir_id writer = XDC_IR_NONE;
-    active[token] = 1;
-    if (n->op == XDC_IR_COPY) writer = object_model_writer(memory, n->inputs[0], slot, bytes, active, work, depth + 1);
+    bool local_cycle = false;
+    c->active[token] = 1;
+    if (n->op == XDC_IR_COPY) writer = object_model_writer_walk(memory, n->inputs[0], slot, bytes, c, work, depth + 1, &local_cycle);
     else if (n->op == XDC_IR_PHI && n->block < g->block_count && n->block) {
         const xdc_ir_block *block = g->blocks + n->block;
         bool found = false;
         if (n->input_count == block->predecessor_count)
             for (size_t i = 0; i < n->input_count; i++)
                 if (g->blocks[block->predecessors[i]].reachable) {
-                    xdc_ir_id incoming = object_model_writer(memory, n->inputs[i], slot, bytes, active, work, depth + 1);
+                    xdc_ir_id incoming = object_model_writer_walk(memory, n->inputs[i], slot, bytes, c, work, depth + 1, &local_cycle);
                     if (incoming == XDC_IR_NONE || (found && incoming != writer)) {
                         writer = XDC_IR_NONE;
                         found = false;
@@ -202,25 +216,40 @@ static xdc_ir_id object_model_writer(xdc_memory *memory, xdc_ir_id token, const 
             uint64_t mask = xdc_pc_width_mask(at.bits ? at.bits : 64);
             if (at.offset == slot->offset && written == bytes) writer = token;
             else if (((at.offset - slot->offset) & mask) >= bytes && ((slot->offset - at.offset) & mask) >= written)
-                writer = object_model_writer(memory, n->inputs[0], slot, bytes, active, work, depth + 1);
+                writer = object_model_writer_walk(memory, n->inputs[0], slot, bytes, c, work, depth + 1, &local_cycle);
         } else if (xdc_memory_may_be_stack(memory, n->inputs[1], &stack_value) && !stack_value)
-            writer = object_model_writer(memory, n->inputs[0], slot, bytes, active, work, depth + 1);
-    } else if (n->op == XDC_IR_MEMORY_CLOBBER || n->op == XDC_IR_CALL) writer = object_model_writer(memory, n->inputs[0], slot, bytes, active, work, depth + 1);
-    active[token] = 0;
+            writer = object_model_writer_walk(memory, n->inputs[0], slot, bytes, c, work, depth + 1, &local_cycle);
+    } else if (n->op == XDC_IR_MEMORY_CLOBBER || n->op == XDC_IR_CALL) writer = object_model_writer_walk(memory, n->inputs[0], slot, bytes, c, work, depth + 1, &local_cycle);
+    c->active[token] = 0;
+    if (local_cycle && hit_cycle) *hit_cycle = true;
+    if (!local_cycle && c->stamp && *work) {
+        c->stamp[token] = c->cur;
+        c->val[token] = writer;
+    }
     return writer;
+}
+static xdc_ir_id object_model_writer(xdc_memory *memory, xdc_ir_id token, const xdc_memory_address *slot, unsigned bytes, omw_cache *c)
+{
+    if (!c || !c->active) return XDC_IR_NONE;
+    c->cur++;
+    if (!c->cur && c->stamp) {
+        memset(c->stamp, 0, memory->graph->node_count * sizeof(*c->stamp));
+        c->cur = 1;
+    }
+    size_t walk = 100000;
+    return object_model_writer_walk(memory, token, slot, bytes, c, &walk, 0, NULL);
 }
 /* A slot is used again once the register saved in it is back: where the last
  * write of all its bytes, on every path to the read, is another store, the
  * read does not see this one. */
-static bool reads_another(xdc_memory *memory, const private_read *read, xdc_ir_id store)
+static bool reads_another(xdc_memory *memory, private_read *read, xdc_ir_id store, omw_cache *c)
 {
     if (read->load == XDC_IR_NONE || !memory->graph->external_objects || read->address.kind != XDC_MEMORY_STACK_RELATIVE) return false;
-    unsigned char *active = calloc(memory->graph->node_count, 1);
-    if (!active) return false;
-    size_t walk = 100000;
-    const xdc_ir_id writer = object_model_writer(memory, memory->graph->nodes[read->load].inputs[0], &read->address, read->bytes, active, &walk, 0);
-    free(active);
-    return writer != XDC_IR_NONE && writer != store;
+    if (!read->writer_done) {
+        read->writer_done = true;
+        read->writer = object_model_writer(memory, memory->graph->nodes[read->load].inputs[0], &read->address, read->bytes, c);
+    }
+    return read->writer != XDC_IR_NONE && read->writer != store;
 }
 /* Ghidra's adjacent-load concatenation: a frame slot written from two 8-byte
  * reads of contiguous memory (low part first in address order) and read back
@@ -446,6 +475,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
     private_read *reads = calloc(g->node_count, sizeof(*reads));
     size_t read_count = 0;
     unsigned char *hideable = calloc(g->node_count, 1);
+    omw_cache omw = {calloc(g->node_count, 1), calloc(g->node_count, sizeof(uint32_t)), malloc(g->node_count * sizeof(xdc_ir_id)), 0};
     unsigned char *live = g->external_objects ? private_live_values(g) : NULL;
     const char *error = NULL;
     bool ok = out->private_store && rewrites && reads && hideable, suppress = true;
@@ -474,7 +504,14 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
         if (!reachable(g, n)) continue;
         if (n->op == XDC_IR_LOAD) {
             xdc_memory_proof proof;
-            if (!xdc_memory_load(&memory, (xdc_ir_id)i, &proof)) {
+            if (!retained && !stack->accesses[i].allocated) {
+                memset(&proof, 0, sizeof(proof));
+                if (!xdc_memory_resolve_address(&memory, n->inputs[1], &proof.address)) {
+                    ok = false;
+                    error = memory.error;
+                    break;
+                }
+            } else if (!xdc_memory_load(&memory, (xdc_ir_id)i, &proof)) {
                 ok = false;
                 error = memory.error;
                 break;
@@ -573,10 +610,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
              * epilogue restore) is that register's incoming value. */
             if (!rewrites[i].active && !retained && g->external_objects && stack->accesses[i].allocated && proof.address.kind == XDC_MEMORY_STACK_RELATIVE &&
                 n->type.kind == XDC_IR_INTEGER && pure_effect) {
-                unsigned char *active = calloc(g->node_count, 1);
-                size_t walk = 100000;
-                xdc_ir_id store = active ? object_model_writer(&memory, n->inputs[0], &proof.address, n->type.bits / 8, active, &walk, 0) : XDC_IR_NONE;
-                free(active);
+                xdc_ir_id store = object_model_writer(&memory, n->inputs[0], &proof.address, n->type.bits / 8, &omw);
                 xdc_ir_id value = store != XDC_IR_NONE ? xdc_ir_resolve(g, g->nodes[store].inputs[2]) : XDC_IR_NONE;
                 const bool saved = entry_register_value(g, value, (g->placed_by_bytes && memory.stack_escaped) || xdc_memory_exposed(&memory, proof.address, n->type.bits / 8));
                 if (saved && g->nodes[value].type.bits == n->type.bits) {
@@ -677,7 +711,7 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
                         break;
                     }
                     if (spill && reads[j].anchored) continue;
-                    if (!reads[j].bytes || (!disjoint_from_frame(&memory, &range, &reads[j].address, reads[j].bytes) && !reads_another(&memory, reads + j, (xdc_ir_id)i))) {
+                    if (!reads[j].bytes || (!disjoint_from_frame(&memory, &range, &reads[j].address, reads[j].bytes) && !reads_another(&memory, reads + j, (xdc_ir_id)i, &omw))) {
                         out->private_store[i] = 0;
                         break;
                     }
@@ -714,6 +748,9 @@ bool xdc_private_lower_retaining(xdc_ir_graph *g, const xdc_stack_proof *stack, 
     free(reads);
     free(rewrites);
     free(hideable);
+    free(omw.active);
+    free(omw.stamp);
+    free(omw.val);
     free(live);
     return ok ? true : private_error(out, error ? error : "private memory proof failed");
 }

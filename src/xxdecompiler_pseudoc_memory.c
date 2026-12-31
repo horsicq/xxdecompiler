@@ -478,7 +478,7 @@ static xdc_pc_bitvector mem_scalar(mem_query *q, xdc_ir_id id)
     q->scalar_state[id] = 1;
     if (!w || !mem_reachable(g, n)) goto done;
     if (n->op == XDC_IR_LOAD) {
-        xdc_memory_proof *const *const known = g->window16 && w <= 64 && q->owner->cache->loads ? q->owner->cache->loads + id : NULL;
+        xdc_memory_proof *const *const known = w <= 64 && q->owner->cache->loads ? q->owner->cache->loads + id : NULL;
         /* A frame of single bytes has many loads: one proved on its own answers every later question. */
         if (known && *known) out = (*known)->facts;
         else if (!q->load_active[id]) {
@@ -629,11 +629,12 @@ static void mem_store(mem_query *q, mem_state *prior, const xdc_ir_node *n, cons
         mem_empty_state(prior, true, bytes);
         return;
     }
+    uint64_t mask = xdc_pc_width_mask(target.bits);
+    if (((target.offset - dest.offset) & mask) >= bits / 8 && ((dest.offset - target.offset) & mask) >= bytes) return;
     xdc_pc_bitvector facts = mem_scalar(q, n->inputs[2]);
     xdc_ir_id source = n->inputs[2];
     unsigned source_offset = 0;
     mem_source(q->owner->graph, &source, &source_offset);
-    uint64_t mask = xdc_pc_width_mask(target.bits);
     for (unsigned i = 0; i < bytes; i++) {
         uint64_t delta = (target.offset + i - dest.offset) & mask;
         if (delta < bits / 8) {
@@ -720,11 +721,28 @@ static bool mem_store_leaves(mem_query *q, uint32_t version, const xdc_ir_node *
     }
     return mem_disjoint_contract(q->owner, *target, bytes, f->address, bits / 8);
 }
+/* True when mem_store() overwrites every byte of the query. */
+static bool mem_store_kills(mem_query *q, const xdc_ir_node *n, const xdc_memory_address *target, unsigned bytes)
+{
+    const xdc_ir_graph *g = q->owner->graph;
+    const unsigned bits = g->nodes[n->inputs[2]].type.bits;
+    if (bits % 8 || !bits || bits > 128 || (n->effects & ~XDC_IR_EFFECT_WRITE) || n->inputs[1] >= g->node_count) return false;
+    const mem_fixed *f = mem_fixed_address(q->owner, xdc_ir_resolve(g, n->inputs[1]), 0);
+    if (!f || q->depth + f->height > 256 || !mem_same_base(*target, f->address)) return false;
+    const uint64_t mask = xdc_pc_width_mask(target->bits);
+    const uint64_t delta = (target->offset - f->address.offset) & mask;
+    return delta <= bits / 8 && bytes <= bits / 8 - delta;
+}
 /* What mem_store() asks for on the way to leaving the state as it was. */
 static bool mem_store_value(mem_query *q, const xdc_ir_node *n, const xdc_memory_address *target, unsigned bytes)
 {
     const xdc_memory_address dest = mem_address(q, n->inputs[1]);
-    if (!mem_disjoint_contract(q->owner, *target, bytes, dest, q->owner->graph->nodes[n->inputs[2]].type.bits / 8)) mem_scalar(q, n->inputs[2]);
+    const unsigned written = q->owner->graph->nodes[n->inputs[2]].type.bits / 8;
+    if (mem_same_base(*target, dest)) {
+        const uint64_t mask = xdc_pc_width_mask(target->bits);
+        if (((target->offset - dest.offset) & mask) >= written && ((dest.offset - target->offset) & mask) >= bytes) return !q->owner->error;
+    }
+    if (!mem_disjoint_contract(q->owner, *target, bytes, dest, written)) mem_scalar(q, n->inputs[2]);
     return !q->owner->error;
 }
 static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigned bytes, xdc_memory_proof *out)
@@ -775,10 +793,13 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
     size_t pending_count = 1;
     uint32_t first = index[memory], last = first;
     pending[0] = first;
+    frame->changed[0] = first;
+    size_t collected = 1;
     needed[first] = 1;
     while (pending_count) {
         const xdc_ir_node *n = g->nodes + c->versions[pending[--pending_count]];
         if (!mem_step(q)) break;
+        if (n->op == XDC_IR_STORE && mem_store_kills(q, n, &target, bytes)) continue;
         for (size_t p = 0; p < n->input_count; p++) {
             const uint32_t input = index[n->inputs[p]];
             if (input == UINT32_MAX || needed[input] || (n->op == XDC_IR_PHI && !mem_phi_input(g, n, p))) continue;
@@ -786,19 +807,59 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
             if (input < first) first = input;
             if (input > last) last = input;
             pending[pending_count++] = input;
+            frame->changed[collected++] = input;
         }
     }
     /* In the order of their identifiers; the marks are clear again. */
-    for (uint32_t i = first; i <= last; i++)
-        if (needed[i]) {
+    if (collected <= 256) {
+        for (size_t a = 1; a < collected; a++) {
+            uint32_t v = frame->changed[a];
+            size_t b = a;
+            while (b > 0 && frame->changed[b - 1] > v) {
+                frame->changed[b] = frame->changed[b - 1];
+                b--;
+            }
+            frame->changed[b] = v;
+        }
+        memcpy(pending, frame->changed, collected * sizeof(*pending));
+        needed_count = collected;
+        for (size_t k = 0; k < needed_count; k++) {
+            const uint32_t i = pending[k];
             needed[i] = 0;
             mem_empty_state(states + i, false, bytes);
             at[i] = states + i;
             frame->changed[i] = 0;
             frame->cost[i] = MEM_REPEAT;
-            pending[needed_count++] = i;
         }
+    } else {
+        for (uint32_t i = first; i <= last; i++)
+            if (needed[i]) {
+                needed[i] = 0;
+                mem_empty_state(states + i, false, bytes);
+                at[i] = states + i;
+                frame->changed[i] = 0;
+                frame->cost[i] = MEM_REPEAT;
+                pending[needed_count++] = i;
+            }
+    }
     if (q->owner->error) goto done;
+    bool has_back_edge = false;
+    for (size_t k = 0; k < needed_count && !has_back_edge; k++) {
+        const uint32_t i = pending[k];
+        const xdc_ir_node *n = g->nodes + c->versions[i];
+        if (!mem_reachable(g, n)) continue;
+        if (n->op == XDC_IR_PHI) {
+            for (size_t p = 0; p < n->input_count; p++)
+                if (mem_phi_input(g, n, p) && index[n->inputs[p]] >= i) {
+                    has_back_edge = true;
+                    break;
+                }
+        } else if (n->op == XDC_IR_STORE || n->op == XDC_IR_COPY || n->op == XDC_IR_CALL || n->op == XDC_IR_MEMORY_CLOBBER) {
+            if (n->input_count && index[n->inputs[0]] != UINT32_MAX && index[n->inputs[0]] >= i &&
+                !(n->op == XDC_IR_STORE && mem_store_kills(q, n, &target, bytes)))
+                has_back_edge = true;
+        }
+    }
     bool changed = true;
     uint32_t clock = 0;
     while (changed) {
@@ -819,6 +880,16 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
             const size_t budget = q->remaining, debt = q->debt, once = q->once;
             const uint32_t stack_queries = q->stack_queries;
             const uint32_t evaluated = at[i] == states + i ? 0 : frame->evaluated[i];
+            if (evaluated && n->op == XDC_IR_COPY && frame->changed[index[n->inputs[0]]] < evaluated) continue;
+            if (evaluated && n->op == XDC_IR_PHI) {
+                bool any_changed = false;
+                for (size_t p = 0; p < n->input_count; p++)
+                    if (mem_phi_input(g, n, p) && frame->changed[index[n->inputs[p]]] >= evaluated) {
+                        any_changed = true;
+                        break;
+                    }
+                if (!any_changed) continue;
+            }
             frame->evaluated[i] = ++clock;
             if (n->op == XDC_IR_STORE && !q->exact && mem_store_leaves(q, i, n, &target, bytes)) {
                 /* No byte of the query is written: one state for both. */
@@ -851,7 +922,8 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
                         if (mem_phi_input(g, n, p)) mem_meet(&next, at[index[n->inputs[p]]], bytes);
                     break;
                 case XDC_IR_STORE:
-                    mem_copy_state(&next, at[index[n->inputs[0]]], bytes);
+                    if (mem_store_kills(q, n, &target, bytes)) mem_empty_state(&next, true, bytes);
+                    else mem_copy_state(&next, at[index[n->inputs[0]]], bytes);
                     mem_store(q, &next, n, target, bytes);
                     break;
                 case XDC_IR_COPY: mem_copy_state(&next, at[index[n->inputs[0]]], bytes); break;
@@ -883,6 +955,7 @@ static bool mem_range(mem_query *q, xdc_ir_id memory, xdc_ir_id address, unsigne
                 changed = true;
             }
         }
+        if (!has_back_edge) break;
     }
     out->address = target;
     out->entry_bound = mem_in_binding(q->owner, target, bytes);

@@ -2327,6 +2327,21 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
     if (!error && f->c_object_model && stack->has_frame && types) {
         xdc_memory probe = {0};
         if (!xdc_memory_init_with_frames(&probe, g, objects->memory, objects->memory_count, &stack->frame, 1, 0)) error = probe.error;
+        uint64_t *alloc_offsets = NULL, *call_offsets = NULL;
+        size_t alloc_count = 0, alloc_cap = 0, call_count = 0, call_cap = 0;
+        typedef struct {
+            uint64_t offset, stride;
+        } strided_access;
+        strided_access *strided_list = NULL;
+        size_t strided_count = 0, strided_cap = 0;
+        bool stride_lists_built = false;
+        typedef struct {
+            uint64_t offset, bytes;
+        } char_store;
+        char_store *char_stores = NULL;
+        size_t char_store_count = 0, char_store_cap = 0;
+        bool char_stores_built = false;
+        const xdc_ir_id resolved_root = xdc_ir_resolve(g, stack->root);
         for (size_t i = 0; !error && i < g->node_count; i++) {
             const xdc_ir_node *call = g->nodes + i;
             if (call->op != XDC_IR_CALL || call->block == XDC_IR_NONE || !g->blocks[call->block].reachable) continue;
@@ -2381,37 +2396,81 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
                     /* Index arithmetic striding whole records from this object:
                      * Ghidra types it as an array of the record, up to the next
                      * frame access above it. */
-                    uint64_t upper = (stack->frame.offset + stack->frame.size - address.offset) & mask;
-                    for (size_t s2 = 0; s2 < g->node_count; s2++)
-                        if (stack->accesses[s2].allocated) {
-                            uint64_t at = (stack->accesses[s2].offset - address.offset) & mask;
-                            if (at >= record->size && at < upper) upper = at;
-                        }
-                    /* Another frame address handed to a call starts another object. */
-                    for (size_t c2 = 0; c2 < g->node_count; c2++)
-                        if (g->nodes[c2].op == XDC_IR_CALL && g->nodes[c2].block != XDC_IR_NONE && g->blocks[g->nodes[c2].block].reachable)
-                            for (size_t a2 = 1; a2 < g->nodes[c2].input_count; a2++) {
-                                xdc_memory_address other;
-                                if (!xdc_memory_resolve_address(&probe, g->nodes[c2].inputs[a2], &other) || other.kind != XDC_MEMORY_STACK_RELATIVE ||
-                                    other.base != stack->root)
-                                    continue;
-                                uint64_t at = (other.offset - address.offset) & mask;
-                                if (at && at < upper) upper = at;
+                    if (!stride_lists_built) {
+                        stride_lists_built = true;
+                        for (size_t s2 = 0; s2 < g->node_count; s2++) {
+                            if (stack->accesses[s2].allocated) {
+                                if (alloc_count == alloc_cap) {
+                                    size_t next_cap = alloc_cap ? alloc_cap * 2 : 64;
+                                    uint64_t *grown = realloc(alloc_offsets, next_cap * sizeof(*alloc_offsets));
+                                    if (!grown) {
+                                        error = "out of memory";
+                                        break;
+                                    }
+                                    alloc_offsets = grown;
+                                    alloc_cap = next_cap;
+                                }
+                                alloc_offsets[alloc_count++] = stack->accesses[s2].offset;
                             }
+                            const xdc_ir_node *m = g->nodes + s2;
+                            if (m->op == XDC_IR_CALL && m->block != XDC_IR_NONE && g->blocks[m->block].reachable) {
+                                for (size_t a2 = 1; a2 < m->input_count; a2++) {
+                                    xdc_memory_address other;
+                                    if (!xdc_memory_resolve_address(&probe, m->inputs[a2], &other) || other.kind != XDC_MEMORY_STACK_RELATIVE ||
+                                        other.base != stack->root)
+                                        continue;
+                                    if (call_count == call_cap) {
+                                        size_t next_cap = call_cap ? call_cap * 2 : 64;
+                                        uint64_t *grown = realloc(call_offsets, next_cap * sizeof(*call_offsets));
+                                        if (!grown) {
+                                            error = "out of memory";
+                                            break;
+                                        }
+                                        call_offsets = grown;
+                                        call_cap = next_cap;
+                                    }
+                                    call_offsets[call_count++] = other.offset;
+                                }
+                                if (error) break;
+                            }
+                            if ((m->op == XDC_IR_LOAD || m->op == XDC_IR_STORE) && m->block != XDC_IR_NONE && g->blocks[m->block].reachable && !stack->accesses[s2].allocated) {
+                                xdc_memory_address anchor;
+                                uint64_t stride;
+                                if (xdc_memory_address_stride(&probe, m->inputs[1], &anchor, &stride) &&
+                                    xdc_ir_resolve(g, anchor.base) == resolved_root && stride) {
+                                    if (strided_count == strided_cap) {
+                                        size_t next_cap = strided_cap ? strided_cap * 2 : 32;
+                                        strided_access *grown = realloc(strided_list, next_cap * sizeof(*strided_list));
+                                        if (!grown) {
+                                            error = "out of memory";
+                                            break;
+                                        }
+                                        strided_list = grown;
+                                        strided_cap = next_cap;
+                                    }
+                                    strided_list[strided_count++] = (strided_access){anchor.offset, stride};
+                                }
+                            }
+                        }
+                        if (error) break;
+                    }
+                    uint64_t upper = (stack->frame.offset + stack->frame.size - address.offset) & mask;
+                    for (size_t s2 = 0; s2 < alloc_count; s2++) {
+                        uint64_t at = (alloc_offsets[s2] - address.offset) & mask;
+                        if (at >= record->size && at < upper) upper = at;
+                    }
+                    /* Another frame address handed to a call starts another object. */
+                    for (size_t c2 = 0; c2 < call_count; c2++) {
+                        uint64_t at = (call_offsets[c2] - address.offset) & mask;
+                        if (at && at < upper) upper = at;
+                    }
                     bool strided = false;
-                    for (size_t s2 = 0; s2 < g->node_count && !strided; s2++) {
-                        const xdc_ir_node *m = g->nodes + s2;
-                        if ((m->op != XDC_IR_LOAD && m->op != XDC_IR_STORE) || m->block == XDC_IR_NONE || !g->blocks[m->block].reachable || stack->accesses[s2].allocated)
-                            continue;
-                        xdc_memory_address anchor;
-                        uint64_t stride;
-                        if (!xdc_memory_address_stride(&probe, m->inputs[1], &anchor, &stride) || xdc_ir_resolve(g, anchor.base) != xdc_ir_resolve(g, stack->root))
-                            continue;
-                        uint64_t from = (anchor.offset - address.offset) & mask;
+                    for (size_t s2 = 0; s2 < strided_count && !strided; s2++) {
+                        uint64_t from = (strided_list[s2].offset - address.offset) & mask;
                         /* A scalar array's index may carry a constant element
                          * adjustment: its anchor may sit up to one extent away. */
-                        bool near = from < upper || (scalar && (from == upper || ((address.offset - anchor.offset) & mask) <= upper));
-                        if (near && stride && stride % record->size == 0) strided = true;
+                        bool near = from < upper || (scalar && (from == upper || ((address.offset - strided_list[s2].offset) & mask) <= upper));
+                        if (near && strided_list[s2].stride % record->size == 0) strided = true;
                     }
                     if (strided && upper / record->size >= 2) {
                         count = upper / record->size;
@@ -2422,10 +2481,8 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
                 if (scalar && !count && !incoming) continue;
                 if (character) {
                     /* Contiguous stored extent starting at the argument. */
-                    uint64_t extent = 0;
-                    bool grew = true;
-                    while (grew && extent < 4096) {
-                        grew = false;
+                    if (!char_stores_built) {
+                        char_stores_built = true;
                         for (size_t s = 0; s < g->node_count; s++) {
                             const xdc_ir_node *st = g->nodes + s;
                             if (st->op != XDC_IR_STORE || st->block == XDC_IR_NONE || !g->blocks[st->block].reachable) continue;
@@ -2441,15 +2498,32 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
                                 break;
                             }
                             if (at.kind != XDC_MEMORY_STACK_RELATIVE || at.base != stack->root) continue;
-                            uint64_t from = (at.offset - address.offset) & mask, bytes = g->nodes[st->inputs[2]].type.bits / 8;
+                            if (char_store_count == char_store_cap) {
+                                size_t next_cap = char_store_cap ? char_store_cap * 2 : 64;
+                                char_store *grown = realloc(char_stores, next_cap * sizeof(*char_stores));
+                                if (!grown) {
+                                    error = "out of memory";
+                                    break;
+                                }
+                                char_stores = grown;
+                                char_store_cap = next_cap;
+                            }
+                            char_stores[char_store_count++] = (char_store){at.offset, g->nodes[st->inputs[2]].type.bits / 8};
+                        }
+                        if (error) break;
+                    }
+                    uint64_t extent = 0;
+                    bool grew = true;
+                    while (grew && extent < 4096) {
+                        grew = false;
+                        for (size_t s = 0; s < char_store_count; s++) {
+                            uint64_t from = (char_stores[s].offset - address.offset) & mask, bytes = char_stores[s].bytes;
                             if (from <= extent && from + bytes > extent) {
                                 extent = from + bytes;
                                 grew = true;
                             }
                         }
-                        if (error) break;
                     }
-                    if (error) break;
                     count = extent / character;
                     object_size = count * character;
                     if (!count) continue;
@@ -2489,6 +2563,10 @@ static bool source_local_objects(source_objects *objects, xdc_ir_graph *g, const
                 objects->exposable[objects->exposable_count++] = (xdc_ir_object){stack->root, address.offset, object_size};
             }
         }
+        free(alloc_offsets);
+        free(call_offsets);
+        free(strided_list);
+        free(char_stores);
         xdc_memory_free(&probe);
     }
     if (!error && f->msvc_c && f->c_object_model && stack->has_frame && types) {
@@ -9562,7 +9640,8 @@ static xxdecompiler_status source_decompile_tails(const xxdecompiler_source_func
     const xxdecompiler_status status = source_decompile_walk(f, options, r);
 #if XXDECOMPILER_ENABLE_X86
     if (status != XXDECOMPILER_UNSUPPORTED || !f || !f->msvc_c || !f->infer_signature || !f->infer_unknown_callees || f->machine || (f->flow_override_count && !f->cplusplus) || f->flow_override_count > 48 || f->family != XXDECOMPILER_FAMILY_X86 ||
-        (f->mode != XXDECOMPILER_X86_32 && f->mode != XXDECOMPILER_X86_64) || !f->image_code || !f->code || !f->code_size || f->address < f->image_address)
+        (f->mode != XXDECOMPILER_X86_32 && f->mode != XXDECOMPILER_X86_64) || !f->image_code || !f->code || !f->code_size || f->address < f->image_address ||
+        strstr(r->diagnostic, "work limit exceeded"))
         return status;
     xxdecompiler_source_flow_override flows[64];
     xxdecompiler_source_function calls = *f;
