@@ -2791,8 +2791,10 @@ static void conditional_rethrow(eh *e, cpp_node *block, size_t index)
     cpp_node *s = block->items[index];
     if (!e->flat || !s->value || s->value > e->flat->site_count || s->count < 2) return;
     cpp_node *first = s->items[0], *outer = s->items[1], *h = first->b;
-    if (first->value != KIND_PLAIN || outer->value != KIND_PLAIN || !first->text || !outer->text ||
-        (s->count == 2 && strcmp(first->text, outer->text)) || !h->count) return;
+    const bool catch_all = !outer->text && !outer->name && outer->value == KIND_OBJECT;
+    if (first->value != KIND_PLAIN || !first->text ||
+        (!catch_all && (outer->value != KIND_PLAIN || !outer->text)) ||
+        (s->count == 2 && !catch_all && strcmp(first->text, outer->text)) || !h->count) return;
     size_t at = h->count - 1;
     cpp_node *end = h->items[at]->kind == CPP_RETURN ? h->items[at] : NULL;
     if (end) {
@@ -2824,8 +2826,8 @@ static void conditional_rethrow(eh *e, cpp_node *block, size_t index)
             if (h->items[i] != call && !rethrow_step(h->items[i])) return;
         cpp_node *arm = test->b;
         other = test->c;
-        if (!e->l->p->x86_32 && !end && arm->count == 1 && arm->items[0]->kind == CPP_GOTO) {
-            /* x64 shares either the rethrow or the normal return. Prove
+        if (!end && arm->count == 1 && arm->items[0]->kind == CPP_GOTO) {
+            /* MSVC shares either the rethrow or the normal return. Prove
              * every edge of the short-circuit chain before moving a site. */
             const char *target = arm->items[0]->text;
             size_t edges = 1;
