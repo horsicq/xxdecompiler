@@ -1643,7 +1643,21 @@ static bool nested(scan *s, scan_state *state, uint64_t target, bool tail, bool 
     if (!recursive && !inner.complete && !variadic_float && s->image->mode == 32 && state->x87 != DEPTH_UNKNOWN) {
         for (size_t i = 0; i < s->image->callee_count; i++) {
             const xxdecompiler_source_callee *c = s->image->callees + i;
-            if (c->address != target || !c->imported || c->infer_prototype || c->return_type.type_ref) continue;
+            if (c->address != target || c->infer_prototype || c->return_type.type_ref) continue;
+            if (!c->imported) {
+                /* An incomplete scan of a throwing callee need not lose the
+                 * x87 depth when its caller already proved an EAX result. */
+                if (s->image->handler_results && !s->depth && !tail && !c->does_not_return &&
+                    (c->return_type.kind == XXDECOMPILER_TYPE_I4 || c->return_type.kind == XXDECOMPILER_TYPE_U4) &&
+                    !inner.x87_result && !inner.x87_input && !inner.x87_unknown) {
+                    /* Keep the resolved low word for a subsequent CDQ.
+                     * The other returns must still prove EDX:EAX. */
+                    if (!inner.result_bits && !inner.no_result && !inner.float_bits)
+                        leave(state, 0, LEFT_VALUE, 32);
+                    return true;
+                }
+                continue;
+            }
             const bool real = c->return_type.kind == XXDECOMPILER_TYPE_F4 || c->return_type.kind == XXDECOMPILER_TYPE_F8;
             state->x87 += real && !c->xmm_result && !c->return_type.is_pointer;
             return true;
@@ -3280,6 +3294,11 @@ static bool step(scan *s, size_t at)
             }
             if (!nested(s, &state, target, false, word == 16 && !xdc_x86_far(&d), &over)) return false;
             if (over) return true;
+            /* A synthetic unwind call has no successor. Falling through
+             * would add a spurious input to the next handler's return. */
+            if (s->image->handler_results && !s->depth)
+                for (size_t i = 0; i < s->image->callee_count; ++i)
+                    if (s->image->callees[i].address == target && s->image->callees[i].does_not_return) return true;
         } else {
             const int32_t depth = state.depth, x87 = state.x87;
             if (d.opcode[0].type == CDISASM_OPERAND_REGISTER) read_gpr(s, &state, gpr_index(d.opcode[0].reg, &bits), word, false);
@@ -3917,7 +3936,8 @@ static uint64_t question(const xdc_x86_image *image)
     }
     for (size_t i = 0; i < image->callee_count; i++) {
         const xxdecompiler_source_callee *c = image->callees + i;
-        if (c->imported && !c->infer_prototype && !c->return_type.type_ref) {
+        if (image->handler_results) h = mix(mix(h, c->address), (uint64_t)c->imported << 1 | c->does_not_return);
+        if ((c->imported || image->handler_results) && !c->infer_prototype && !c->return_type.type_ref) {
             h = mix(mix(h, c->address), (uint64_t)c->return_type.kind << 2 | (uint64_t)c->xmm_result << 1 | c->return_type.is_pointer);
             if (image->mode == 16) h = mix(h, c->stack_pop);
         }

@@ -884,7 +884,7 @@ static bool ir_shape(xdc_ir_graph *g, const xdc_ir_node *n)
         case XDC_IR_FP_U_TO_F:
             return count == 2 && n->type.kind == XDC_IR_FLOAT && (w == 32 || w == 64 || (w == 80 && n->op == XDC_IR_FP_I_TO_F)) && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY &&
                    g->nodes[n->inputs[1]].type.kind == XDC_IR_INTEGER && (y == 32 || y == 64) &&
-                   (n->op == XDC_IR_FP_U_TO_F ? y == 64 && !g->nodes[n->inputs[1]].type.is_signed : g->nodes[n->inputs[1]].type.is_signed);
+                   (n->op == XDC_IR_FP_U_TO_F ? !g->nodes[n->inputs[1]].type.is_signed : g->nodes[n->inputs[1]].type.is_signed);
         case XDC_IR_FP_F_TO_F:
             return count == 2 && n->type.kind == XDC_IR_FLOAT && (w == 32 || w == 64 || w == 80) && g->nodes[n->inputs[0]].type.kind == XDC_IR_MEMORY &&
                    g->nodes[n->inputs[1]].type.kind == XDC_IR_FLOAT && (y == 32 || y == 64 || y == 80) && y != w;

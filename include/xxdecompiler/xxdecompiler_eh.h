@@ -152,6 +152,7 @@ typedef struct xxdecompiler_eh_function {
     const xxdecompiler_eh_try *tries;
     size_t try_count;
     bool asynchronous; /* Visual C++ /EHa: a hardware fault may enter a handler. */
+    bool synchronous;  /* Explicit Visual C++ flag. Older tables have neither flag. */
     /* [code] x86: depth from the incoming ESP of the lowest byte reserved
      * for the registration and saved stack pointer. Zero if not proved. */
     uint32_t x86_registration_depth;

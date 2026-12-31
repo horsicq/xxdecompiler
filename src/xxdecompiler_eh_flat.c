@@ -75,6 +75,7 @@ typedef struct writer {
     bool loud[MOST_QUIET];      /* or known to. */
     size_t quiet_count;
     unsigned char *met; /* By handler. 1: of a call that throws nothing, 2: of one that may throw. */
+    bool synchronous_leaf; /* No reachable call or transfer outside the function. */
     bool failed;
     char *message;
     size_t message_size;
@@ -949,6 +950,10 @@ static void put_run(writer *w, uint32_t c, uint64_t from, int32_t depth, selecte
         const bool call = d.name_id == CDISASM_X86_NAME_CALL, jump = !call && (d.opcode_groups & CDISASM_GROUP_JUMP);
         const bool direct = (call || jump) && d.operand_count == 1 && o[0].type == CDISASM_OPERAND_IMMEDIATE && (o[0].flags & CDISASM_OPERAND_FLAG_PC_RELATIVE);
         const uint64_t target = direct ? o[0].imm & mask : 0;
+        if (call || (jump && !direct) || from < w->in->eh->address || next > w->in->end ||
+            (d.opcode_groups & (CDISASM_GROUP_CALL | CDISASM_GROUP_INTERRUPT | CDISASM_GROUP_INTERRUPT_RETURN | CDISASM_GROUP_PRIVILEGED)) ||
+            d.name_id == CDISASM_X86_NAME_SYSCALL || d.name_id == CDISASM_X86_NAME_UD2)
+            w->synchronous_leaf = false;
         if (!call && protected_access(w, from, &d)) {
             fail(w, "Visual C++ /EHa can catch hardware faults at the memory access at 0x%" PRIx64 ". Its handler coverage cannot be preserved", from);
             return;
@@ -1027,6 +1032,7 @@ static void put_run(writer *w, uint32_t c, uint64_t from, int32_t depth, selecte
                 return;
             }
             const bool leaves = w->in->function_at && w->in->function_at(w->in->context, target);
+            if (leaves) w->synchronous_leaf = false;
             const uint64_t instead = itanium && always && leaves && back == NONE ? stands_for(w, name_at(w, target)) : 0;
             if (instead) { /* A last call stays one: the frame is gone. */
                 PUT(w, 0xe9);
@@ -1316,6 +1322,11 @@ bool xxdecompiler_eh_flatten(const xxdecompiler_eh_flatten_input *in, xxdecompil
 #if XXDECOMPILER_ENABLE_X86
     if (in->code->arm || (in->code->mode != 64 && (in->code->mode != 32 || (!in->eh->itanium && in->frame_register != 5)))) return fail(&w, "handlers of this processor are not read yet");
     if ((w.met = calloc(in->eh->handler_count + 1, 1)) == NULL) return fail(&w, "out of memory");
+    /* MSVC can keep a catch funclet even when the optimized /EHsc body
+     * contains no calls. Require an explicit flag and a complete walk. */
+    w.synchronous_leaf = in->code->mode == 64 && !in->eh->itanium && in->eh->synchronous && !in->eh->asynchronous &&
+                         in->eh->try_count && in->eh->range_count && in->eh->ranges_known && !in->eh->calls_unknown &&
+                         !in->eh->funclets_unknown && in->end > in->eh->address;
     if (new_context(&w, NONE, NONE, NONE, false, NONE, 0) == 0 && !w.failed) (void)ADD(&w, w.works, w.work_count, w.work_room, (work){0, 0, in->eh->address});
     while (!w.failed && (w.work_count || w.waiting_count)) {
         if (!w.work_count) {
@@ -1355,7 +1366,7 @@ bool xxdecompiler_eh_flatten(const xxdecompiler_eh_flatten_input *in, xxdecompil
     for (size_t i = 0; w.met && i < in->eh->handler_count; i++) flat->idle_handlers += w.met[i] == 1;
     /* The tables have it, no call found leads to it: then something was read wrong, or stands where nothing was read.
      * Itanium's tables list every call (put_test asks for that), and one of theirs can be out of reach. */
-    for (size_t i = 0; !w.failed && !in->eh->itanium && i < in->eh->handler_count; i++)
+    for (size_t i = 0; !w.failed && !in->eh->itanium && !w.synchronous_leaf && i < in->eh->handler_count; i++)
         if (!w.met[i] && in->eh->handlers[i].kind == XXDECOMPILER_EH_CATCH) fail(&w, "no call leads to one of its handlers");
     flat->size = w.size;
     bool leaves = flat->plain_calls != 0;

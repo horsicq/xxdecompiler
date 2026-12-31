@@ -8166,14 +8166,121 @@ static const xdc_ir_node *source_conversion_half(const xdc_ir_graph *g, const xd
     }
     return wide->type.bits == 64 && wide->type.kind == XDC_IR_INTEGER && !wide->type.is_signed ? wide : NULL;
 }
-static bool source_unsigned_double(xdc_ir_graph *g, const xdc_stack_proof *stack, unsigned *unsigned_pairs)
+static const xdc_ir_node *source_unwrap_copy(const xdc_ir_graph *g, const xdc_ir_node *n)
+{
+    for (unsigned step = 0; step < 8 && (n->op == XDC_IR_COPY || n->op == XDC_IR_BITCAST); step++) n = source_conversion_input(g, n, 0);
+    return n;
+}
+static const xdc_ir_node *source_unwrap_u32(const xdc_ir_graph *g, const xdc_ir_node *n)
+{
+    for (unsigned step = 0; step < 8; step++) {
+        n = source_unwrap_copy(g, n);
+        if (n->op == XDC_IR_TRUNC && n->type.bits == 32) {
+            const xdc_ir_node *inner = source_unwrap_copy(g, source_conversion_input(g, n, 0));
+            if (inner->op == XDC_IR_ZEXT && source_conversion_input(g, inner, 0)->type.bits == 32) {
+                n = source_conversion_input(g, inner, 0);
+                continue;
+            }
+            if (inner->op == XDC_IR_INSERT && inner->immediate == 0 && inner->input_count >= 2 &&
+                source_conversion_input(g, inner, 1)->type.bits == 32) {
+                n = source_conversion_input(g, inner, 1);
+                continue;
+            }
+        }
+        break;
+    }
+    return n;
+}
+static bool source_readonly_u64(const xxdecompiler_source_function *f, uint64_t address, uint64_t *value)
+{
+    for (size_t i = 0; f && i < f->readonly_count; i++) {
+        const xxdecompiler_pseudoc_readonly *region = f->readonly_regions + i;
+        if (address >= region->address && address - region->address < region->size && 8 <= region->size - (address - region->address) && region->data) {
+            const uint8_t *bytes = region->data + (address - region->address);
+            uint64_t v = 0;
+            for (unsigned j = 0; j < 8; j++) v |= (uint64_t)bytes[j] << (8 * j);
+            *value = v;
+            return true;
+        }
+    }
+    return false;
+}
+static bool source_same_u32_source(const xdc_ir_graph *g, const xdc_ir_node *a, const xdc_ir_node *b)
+{
+    a = source_unwrap_u32(g, a);
+    b = source_unwrap_u32(g, b);
+    if (a == b) return true;
+    return a->op == XDC_IR_TRUNC && b->op == XDC_IR_TRUNC && a->type.bits == 32 && b->type.bits == 32 &&
+           source_unwrap_copy(g, source_conversion_input(g, a, 0)) == source_unwrap_copy(g, source_conversion_input(g, b, 0));
+}
+/* MSVC x86 converts uint32_t to double via signed cvtdq2pd plus a lookup
+ * in a two-double readonly table {0.0, 2^32} indexed by (x >> 31). */
+static const xdc_ir_node *source_u32_table_double(const xdc_ir_graph *g, const xxdecompiler_source_function *f, const xdc_ir_node *add)
+{
+    for (unsigned side = 0; side < 2; side++) {
+        const xdc_ir_node *conv = source_unwrap_copy(g, source_conversion_input(g, add, 1 + side));
+        const xdc_ir_node *load = source_unwrap_copy(g, source_conversion_input(g, add, 1 + (1 - side)));
+        if (conv->op != XDC_IR_FP_I_TO_F || conv->type.bits != 64) continue;
+        const xdc_ir_node *src = source_unwrap_u32(g, source_conversion_input(g, conv, 1));
+        if (src->type.kind != XDC_IR_INTEGER || src->type.bits != 32 || src->type.is_signed) continue;
+        if (load->op != XDC_IR_LOAD || load->type.bits != 64 || (load->effects & XDC_IR_EFFECT_VOLATILE)) continue;
+        const xdc_ir_node *addr = source_unwrap_copy(g, source_conversion_input(g, load, 1));
+        if (addr->op == XDC_IR_ZEXT) addr = source_unwrap_copy(g, source_conversion_input(g, addr, 0));
+        if (addr->op != XDC_IR_ADD || addr->input_count != 2) continue;
+        for (unsigned c_side = 0; c_side < 2; c_side++) {
+            const xdc_ir_node *c = source_unwrap_copy(g, source_conversion_input(g, addr, c_side));
+            const xdc_ir_node *scaled = source_unwrap_copy(g, source_conversion_input(g, addr, 1 - c_side));
+            if (!xdc_pc_bits_constant(c->facts)) continue;
+            uint64_t low = 0, high = 0;
+            if (!source_readonly_u64(f, c->facts.value, &low) || low != 0 ||
+                !source_readonly_u64(f, c->facts.value + 8, &high) || high != UINT64_C(0x41f0000000000000))
+                continue;
+            const xdc_ir_node *idx = NULL;
+            if (scaled->op == XDC_IR_MUL && scaled->input_count == 2) {
+                for (unsigned m = 0; m < 2; m++) {
+                    const xdc_ir_node *k = source_unwrap_copy(g, source_conversion_input(g, scaled, m));
+                    if (xdc_pc_bits_constant(k->facts) && k->facts.value == 8) {
+                        idx = source_unwrap_copy(g, source_conversion_input(g, scaled, 1 - m));
+                        break;
+                    }
+                }
+            } else if (scaled->op == XDC_IR_SHL && scaled->input_count == 2) {
+                const xdc_ir_node *k = source_unwrap_copy(g, source_conversion_input(g, scaled, 1));
+                if (xdc_pc_bits_constant(k->facts) && k->facts.value == 3) idx = source_unwrap_copy(g, source_conversion_input(g, scaled, 0));
+            }
+            if (!idx) continue;
+            for (unsigned step = 0; step < 8; step++) {
+                idx = source_unwrap_copy(g, idx);
+                if (idx->op == XDC_IR_ZEXT || (idx->op == XDC_IR_SEXT && source_conversion_input(g, idx, 0)->type.bits >= 32)) {
+                    idx = source_conversion_input(g, idx, 0);
+                    continue;
+                }
+                if (idx->op == XDC_IR_AND && idx->input_count == 2) {
+                    const xdc_ir_node *k = source_unwrap_copy(g, source_conversion_input(g, idx, 1));
+                    if (xdc_pc_bits_constant(k->facts) && k->facts.value == 1) {
+                        idx = source_conversion_input(g, idx, 0);
+                        continue;
+                    }
+                }
+                break;
+            }
+            if (idx->op != XDC_IR_LSHR || idx->type.bits != 32 || idx->input_count != 2) continue;
+            const xdc_ir_node *shift = source_unwrap_copy(g, source_conversion_input(g, idx, 1));
+            if (!xdc_pc_bits_constant(shift->facts) || shift->facts.value != 31) continue;
+            if (source_same_u32_source(g, source_conversion_input(g, idx, 0), src)) return src;
+        }
+    }
+    return NULL;
+}
+static bool source_unsigned_double(xdc_ir_graph *g, const xxdecompiler_source_function *f, const xdc_stack_proof *stack, unsigned *unsigned_pairs)
 {
     bool changed = false;
     for (size_t i = 0; i < g->node_count; i++) {
         xdc_ir_node *n = g->nodes + i;
         if (n->op != XDC_IR_FP_ADD || n->type.bits != 64 || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
         const xdc_ir_node *wide = source_conversion_half(g, source_conversion_input(g, n, 1), true);
-        if (!wide || wide != source_conversion_half(g, source_conversion_input(g, n, 2), false)) continue;
+        if (!wide || wide != source_conversion_half(g, source_conversion_input(g, n, 2), false)) wide = source_u32_table_double(g, f, n);
+        if (!wide) continue;
         const xdc_ir_id id = (xdc_ir_id)(wide - g->nodes);
         n->op = XDC_IR_FP_U_TO_F;
         n->inputs[1] = id;
@@ -10344,7 +10451,8 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
                 break;
             }
         const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86_32 && source_takes_ecx(f), .dos_fp_emulator = f->dos_fp_emulator, .cache = f->code_cache, .sites = f->indirect_calls, .plain_cookie = f->cplusplus, .site_pairs = f->cplusplus, .site_count = f->indirect_calls ? f->indirect_call_count : 0, .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0, .dests = f->dest_overrides, .dest_count = f->dest_overrides ? f->dest_override_count : 0,
-                                     .callees = f->callees, .callee_count = x86_32 ? f->callee_count : 0, .cookie_import = cookie_import, .cookie_target = cookie_target};
+                                     .callees = f->callees, .callee_count = x86_32 ? f->callee_count : 0, .cookie_import = cookie_import, .cookie_target = cookie_target,
+                                     .handler_results = f->cplusplus && f->x86_registration_depth};
         if (x86_32 && xdc_x86_installs_handler(&image, f->address)) return source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "unsupported-semantics", XDC_X86_HANDLES_EXCEPTIONS);
         if (!xdc_x86_callee_scan(&image, f->address, &own) || !xdc_x86_cookie(&image, f->address, &cookie_address, &cookie_check))
             return source_error(r, XXDECOMPILER_OUT_OF_MEMORY, "signature-recovery", "resource-limit", "body scan allocation");
@@ -10924,7 +11032,8 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
              * what it says of its registers and result is stated again, and
              * the graph built again from that. */
             const xdc_x86_image image = {f->image_code, f->image_valid, f->image_size, f->image_address, x86_16 ? 16u : x86_32 ? 32u : 64u, f->abi == XXDECOMPILER_SOURCE_ABI_X86_WATCOM, source_eax_free(f) || f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->abi == XXDECOMPILER_SOURCE_ABI_X64_SYSV, f->segment_base, x86_32 && source_takes_ecx(f), .dos_fp_emulator = f->dos_fp_emulator, .cache = f->code_cache, .edges = edges, .edge_count = edge_count, .sites = f->indirect_calls, .plain_cookie = f->cplusplus, .site_pairs = f->cplusplus, .site_count = f->indirect_calls ? f->indirect_call_count : 0, .tails = f->flow_overrides, .tail_count = f->flow_overrides ? f->flow_override_count : 0, .dests = f->dest_overrides, .dest_count = f->dest_overrides ? f->dest_override_count : 0,
-                                         .callees = f->callees, .callee_count = x86_32 ? f->callee_count : 0};
+                                         .callees = f->callees, .callee_count = x86_32 ? f->callee_count : 0,
+                                         .handler_results = f->cplusplus && f->x86_registration_depth};
             input.jump_edges = NULL;
             memset(&own, 0, sizeof(own));
             const bool scanned = xdc_x86_callee_scan(&image, f->address, &own);
@@ -11423,7 +11532,7 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
             break;
         }
     if (ok && x64 && f->msvc_c && !f->machine && f->dialect == XXDECOMPILER_SOURCE_DISPLAY) {
-        if (!source_unsigned_double(&graph, &stack, x86_32 && f->infer_signature ? &unsigned_pairs : NULL)) {
+        if (!source_unsigned_double(&graph, f, &stack, x86_32 && f->infer_signature ? &unsigned_pairs : NULL)) {
             source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", graph.error);
             ok = false;
         }

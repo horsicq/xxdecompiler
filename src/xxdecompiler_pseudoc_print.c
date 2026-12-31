@@ -465,7 +465,7 @@ static bool fp_operation(xdc_ir_op op)
 static bool fp_helper(const source_printer *p, const xdc_ir_node *n, char *name, size_t capacity)
 {
     if (n->op == XDC_IR_FP_I_TO_F) snprintf(name, capacity, "xdc_x86_cvtsi%u_f%u", p->graph->nodes[n->inputs[1]].type.bits, n->type.bits);
-    else if (n->op == XDC_IR_FP_U_TO_F) snprintf(name, capacity, "xdc_x86_cvtui64_f%u", n->type.bits);
+    else if (n->op == XDC_IR_FP_U_TO_F) snprintf(name, capacity, "xdc_x86_cvtui%u_f%u", p->graph->nodes[n->inputs[1]].type.bits, n->type.bits);
     else if (n->op == XDC_IR_FP_F_TO_F) snprintf(name, capacity, "xdc_x86_convert_f%u_f%u", p->graph->nodes[n->inputs[1]].type.bits, n->type.bits);
     else if (n->op == XDC_IR_FP_F_TO_I) snprintf(name, capacity, "xdc_x86_cvtt_f%u_i%u", p->graph->nodes[n->inputs[1]].type.bits, n->type.bits);
     else if (n->op == XDC_IR_FP_COMPARE) snprintf(name, capacity, "xdc_x86_compare_f%u", p->graph->nodes[n->inputs[1]].type.bits);
@@ -11445,7 +11445,7 @@ static bool allocation_function(const char *name, size_t arguments)
 static bool declarations(source_printer *p)
 {
     bool string_header = false, stdlib_header = false;
-    bool loads[65] = {false}, stores[65] = {false}, fp_conversions[2][2] = {{false}}, fp_products[2] = {false}, fp_sums[2] = {false}, fp_unsigned[2] = {false};
+    bool loads[65] = {false}, stores[65] = {false}, fp_conversions[2][2] = {{false}}, fp_products[2] = {false}, fp_sums[2] = {false}, fp_unsigned[2][2] = {{false}};
     const bool *shifts = p->shift_helpers, *divides = p->divide_helpers;
     bool fp_to_integer[2][2] = {{false}};
     bool fp_divisions[2] = {false}, fp_subtractions[2] = {false}, fp_formats[2] = {false}, fp_compares[2] = {false};
@@ -11473,7 +11473,7 @@ static bool declarations(source_printer *p)
         if (n->op == XDC_IR_FP_SUB) fp_subtractions[n->type.bits == 64] = true;
         if (n->op == XDC_IR_FP_F_TO_F) fp_formats[n->type.bits == 64] = true;
         if (n->op == XDC_IR_FP_COMPARE) fp_compares[g->nodes[n->inputs[1]].type.bits == 64] = true;
-        if (n->op == XDC_IR_FP_U_TO_F) fp_unsigned[n->type.bits == 64] = true;
+        if (n->op == XDC_IR_FP_U_TO_F) fp_unsigned[g->nodes[n->inputs[1]].type.bits == 64][n->type.bits == 64] = true;
         if (n->op == XDC_IR_CALL && n->indirect_call) {
             if (!display(p)) return fail(p, "indirect call has no executable source form", (xdc_ir_id)i);
         } else if (n->op == XDC_IR_CALL) {
@@ -11579,7 +11579,10 @@ static bool declarations(source_printer *p)
             if (fp_formats[output] && !xdc_printf(&p->text, "extern uint%u_t xdc_x86_convert_f%u_f%u(uint%u_t);\n", bits, output ? 32 : 64, bits, output ? 32 : 64))
                 return false;
             if (fp_compares[output] && !xdc_printf(&p->text, "extern uint8_t xdc_x86_compare_f%u(uint%u_t, uint%u_t, unsigned);\n", bits, bits, bits)) return false;
-            if (fp_unsigned[output] && !xdc_printf(&p->text, "extern uint%u_t xdc_x86_cvtui64_f%u(uint64_t);\n", bits, bits)) return false;
+            for (unsigned input = 0; input < 2; input++)
+                if (fp_unsigned[input][output] &&
+                    !xdc_printf(&p->text, "extern uint%u_t xdc_x86_cvtui%u_f%u(uint%u_t);\n", bits, input ? 64 : 32, bits, input ? 64 : 32))
+                    return false;
         }
     if (!display(p))
         for (unsigned bits = 1; bits <= 64; bits++) {

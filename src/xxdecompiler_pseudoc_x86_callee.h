@@ -169,6 +169,7 @@ typedef struct xdc_x86_image {
     const struct xxdecompiler_source_callee *callees;
     size_t callee_count;
     bool dos_fp_emulator;
+    bool handler_results; /* Resolved direct calls in a flattened x86 C++ function. */
 } xdc_x86_image;
 
 /* The 64-bit shift helpers of the 32-bit Microsoft C runtime (EDX:EAX shifted
