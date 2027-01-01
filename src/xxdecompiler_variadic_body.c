@@ -892,6 +892,21 @@ bool xdc_variadic_apply(xdc_ir_graph *g, xdc_variadic *v, const char **problem)
             const xdc_ir_node *n = g->nodes + i;
             const place p = b.at[n->inputs[k]];
             if (p.state != AT_KNOWN) continue;
+            /* Clang tests the local va_list cursor against the variable
+             * argument range before vectorizing. On i386, Win64 and AAPCS32
+             * va_start supplies a single contiguous area at a known
+             * displacement from the incoming SP. Express the frame side
+             * of the unsigned comparison in that coordinate system. Keep
+             * the actual comparison, including wrap of the computed end.
+             * This is integer arithmetic only, never a memory access. */
+            if (!split && (v->width == 32 || v->shared_home) && p.offset >= -0x100000 && p.offset < 0 && p.offset < v->area && v->area < 0x100000 &&
+                (n->op == XDC_IR_SUB_BORROW || n->op == XDC_IR_ULT || n->op == XDC_IR_ULE) &&
+                n->input_count == 2 && g->nodes[n->inputs[k]].type.bits == v->width) {
+                const xdc_ir_id now = entry_address(g, area, p.offset - v->area);
+                if (now == XDC_IR_NONE) ok = refuse(&b, "variable argument node limit");
+                else g->nodes[i].inputs[k] = now;
+                continue;
+            }
             const saved_area *in = split ? area_of(areas, p.offset) : NULL;
             /* Decided before the operands change: list_member reads the originals. */
             if (split && !in && k == 2 && (tops[i] == 1 || tops[i] == 2)) in = areas + tops[i] - 1;

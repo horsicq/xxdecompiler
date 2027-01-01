@@ -8288,12 +8288,27 @@ static bool source_same_u32_source(const xdc_ir_graph *g, const xdc_ir_node *a, 
     a = source_unwrap_u32(g, a);
     b = source_unwrap_u32(g, b);
     if (a == b) return true;
+    /* /Od spills the argument, then reads that slot once for CVTSI2SD
+     * and again for the sign index. Require the same reaching store,
+     * not just equal addresses, before replacing the pair of loads. */
+    if (a->op == XDC_IR_LOAD && b->op == XDC_IR_LOAD && a->type.bits == 32 && b->type.bits == 32 &&
+        !((a->effects | b->effects) & XDC_IR_EFFECT_VOLATILE)) {
+        xdc_memory memory = {0};
+        xdc_memory_proof left, right;
+        const bool same = xdc_memory_init(&memory, g, NULL, 0, 0) &&
+                          xdc_memory_load(&memory, (xdc_ir_id)(a - g->nodes), &left) &&
+                          xdc_memory_load(&memory, (xdc_ir_id)(b - g->nodes), &right) &&
+                          left.forwarded_value != XDC_IR_NONE && left.forwarded_value == right.forwarded_value &&
+                          left.forwarded_bit_offset == right.forwarded_bit_offset;
+        xdc_memory_free(&memory);
+        return same;
+    }
     return a->op == XDC_IR_TRUNC && b->op == XDC_IR_TRUNC && a->type.bits == 32 && b->type.bits == 32 &&
            source_unwrap_copy(g, source_conversion_input(g, a, 0)) == source_unwrap_copy(g, source_conversion_input(g, b, 0));
 }
 /* MSVC x86 converts uint32_t to double via signed cvtdq2pd plus a lookup
  * in a two-double readonly table {0.0, 2^32} indexed by (x >> 31). */
-static const xdc_ir_node *source_u32_table_double(const xdc_ir_graph *g, const xxdecompiler_source_function *f, const xdc_ir_node *add)
+static const xdc_ir_node *source_u32_table_double(const xdc_ir_graph *g, const xxdecompiler_source_function *f, const xdc_ir_node *add, bool *unresolved)
 {
     for (unsigned side = 0; side < 2; side++) {
         const xdc_ir_node *conv = source_unwrap_copy(g, source_conversion_input(g, add, 1 + side));
@@ -8309,10 +8324,6 @@ static const xdc_ir_node *source_u32_table_double(const xdc_ir_graph *g, const x
             const xdc_ir_node *c = source_unwrap_copy(g, source_conversion_input(g, addr, c_side));
             const xdc_ir_node *scaled = source_unwrap_copy(g, source_conversion_input(g, addr, 1 - c_side));
             if (!xdc_pc_bits_constant(c->facts)) continue;
-            uint64_t low = 0, high = 0;
-            if (!source_readonly_u64(f, c->facts.value, &low) || low != 0 ||
-                !source_readonly_u64(f, c->facts.value + 8, &high) || high != UINT64_C(0x41f0000000000000))
-                continue;
             const xdc_ir_node *idx = NULL;
             if (scaled->op == XDC_IR_MUL && scaled->input_count == 2) {
                 for (unsigned m = 0; m < 2; m++) {
@@ -8345,19 +8356,26 @@ static const xdc_ir_node *source_u32_table_double(const xdc_ir_graph *g, const x
             if (idx->op != XDC_IR_LSHR || idx->type.bits != 32 || idx->input_count != 2) continue;
             const xdc_ir_node *shift = source_unwrap_copy(g, source_conversion_input(g, idx, 1));
             if (!xdc_pc_bits_constant(shift->facts) || shift->facts.value != 31) continue;
-            if (source_same_u32_source(g, source_conversion_input(g, idx, 0), src)) return src;
+            if (!source_same_u32_source(g, source_conversion_input(g, idx, 0), src)) continue;
+            uint64_t low, high;
+            if (c->facts.value <= UINT64_MAX - 15 && source_readonly_u64(f, c->facts.value, &low) && low == 0 &&
+                source_readonly_u64(f, c->facts.value + 8, &high) && high == UINT64_C(0x41f0000000000000)) return src;
+            /* The indexed load would otherwise print a numeric address
+             * into the old image, even for an incomplete table. */
+            *unresolved = true;
         }
     }
     return NULL;
 }
-static bool source_unsigned_double(xdc_ir_graph *g, const xxdecompiler_source_function *f, const xdc_stack_proof *stack, unsigned *unsigned_pairs)
+static bool source_unsigned_double(xdc_ir_graph *g, const xxdecompiler_source_function *f, const xdc_stack_proof *stack, unsigned *unsigned_pairs, bool *unresolved)
 {
     bool changed = false;
     for (size_t i = 0; i < g->node_count; i++) {
         xdc_ir_node *n = g->nodes + i;
         if (n->op != XDC_IR_FP_ADD || n->type.bits != 64 || n->block == XDC_IR_NONE || !g->blocks[n->block].reachable) continue;
         const xdc_ir_node *wide = source_conversion_half(g, source_conversion_input(g, n, 1), true);
-        if (!wide || wide != source_conversion_half(g, source_conversion_input(g, n, 2), false)) wide = source_u32_table_double(g, f, n);
+        if (!wide || wide != source_conversion_half(g, source_conversion_input(g, n, 2), false)) wide = source_u32_table_double(g, f, n, unresolved);
+        if (*unresolved) return false;
         if (!wide) continue;
         const xdc_ir_id id = (xdc_ir_id)(wide - g->nodes);
         n->op = XDC_IR_FP_U_TO_F;
@@ -11611,8 +11629,9 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
             break;
         }
     if (ok && x64 && f->msvc_c && !f->machine && f->dialect == XXDECOMPILER_SOURCE_DISPLAY) {
-        if (!source_unsigned_double(&graph, f, &stack, x86_32 && f->infer_signature ? &unsigned_pairs : NULL)) {
-            source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", graph.error);
+        bool unresolved = false;
+        if (!source_unsigned_double(&graph, f, &stack, x86_32 && f->infer_signature ? &unsigned_pairs : NULL, &unresolved)) {
+            source_error(r, XXDECOMPILER_UNSUPPORTED, "signature-recovery", "signature", unresolved ? "cannot recover the indexed floating conversion table" : graph.error);
             ok = false;
         }
         if (x86_32) {
@@ -13121,14 +13140,15 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
                 /* A partial register write over undefined bits that nothing reads
                  * (MOV BL / SETcc DL in a loop, a 32-bit argument in a 64-bit
                  * register): only after the plain graph was refused for it, so
-                 * that whatever printed before prints the same. Not for a body
-                 * with no result: there this refusal also kept away one whose
+                 * that whatever printed before prints the same. Include void
+                 * Win64 loops updating the low dword of an argument. For
+                 * other ABIs the no-result refusal also kept away one whose
                  * floating result the signature had dropped (ARM64, a loop that
                  * hands its argument back on one path: r_d6). */
                 const xxdecompiler_result unprinted = *r;
                 xdc_ir_id *narrowed = NULL;
                 size_t narrowed_count = 0;
-                if (xdc_source_print(&graph, &print, r) != XXDECOMPILER_OK && print.return_type.bits &&
+                if (xdc_source_print(&graph, &print, r) != XXDECOMPILER_OK && (print.return_type.bits || (windows && f->msvc_c)) &&
                     (strstr(r->diagnostic, "observable undefined source value") || strstr(r->diagnostic, "a printed value has no variable")) &&
                     (narrowed_count = xdc_demand_narrow_inserts(&graph, &narrowed)) != 0) {
                     *r = unprinted;

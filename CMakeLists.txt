@@ -480,6 +480,9 @@ if(XXDECOMPILER_BUILD_TESTS)
     endif()
     if(XXDECOMPILER_ENABLE_DOTNET)
         add_executable(xxdecompiler_property_tests tests/test_properties.c)
+        if(MINGW)
+            target_link_options(xxdecompiler_property_tests PRIVATE -municode)
+        endif()
         target_link_libraries(xxdecompiler_property_tests PRIVATE xxdecompiler::xxdecompiler xxfclib::xxfclib)
         add_test(NAME xxdecompiler_properties COMMAND xxdecompiler_property_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/Properties.dll"

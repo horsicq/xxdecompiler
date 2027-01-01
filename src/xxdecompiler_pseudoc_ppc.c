@@ -734,6 +734,13 @@ static bool ppc_one(const xdc_risc_image *image, xdc_risc_instruction *d, uint32
     const int64_t offset = (int16_t)w;
     const uint64_t address = d->address;
     xdc_rop *p;
+    /* ELF32 PIC reads the PC with bl .+4 or bcl 20,BI,.+4 followed
+     * by mflr. Both unconditional forms set LR and fall through without
+     * clobbering the argument registers. */
+    if (whole == 32 && (w == 0x48000005u || (op == 16 && t == 20 && (w & 0xffffu) == 5))) {
+        ppc_immediate(d, XDC_ROP_SET, 0, whole, PPC_LR, XDC_ROP_ZERO, (uint32_t)(address + 4));
+        return true;
+    }
     switch (op) {
         case 4: { /* vspltisw and the xvcvsxwdp of it: a small whole number as a double. The vector register keeps what is not described. */
             unsigned number;
@@ -768,12 +775,6 @@ static bool ppc_one(const xdc_risc_image *image, xdc_risc_instruction *d, uint32
             return true;
         }
         case 16:
-            /* ELF32 PIC uses unconditional bcl 20,BI,.+4 to read the PC.
-             * No call or register clobber intervenes before mflr. */
-            if (whole == 32 && t == 20 && (w & 0xffffu) == 5) {
-                ppc_immediate(d, XDC_ROP_SET, 0, whole, PPC_LR, XDC_ROP_ZERO, (uint32_t)(address + 4));
-                return true;
-            }
             if (w & 3) return false; /* Absolute, or a call. */
             d->target = address + (uint64_t)(int64_t)(int16_t)(w & 0xfffc);
             return ppc_conditional(d, t, a, whole);

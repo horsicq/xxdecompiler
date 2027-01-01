@@ -33,6 +33,7 @@ typedef struct eh {
     unsigned variables, labels;
     size_t made;
     bool shared_return;
+    bool removed_handlers;
     spill *spills;
     const cpp_name *reused[MOST_COPIES];
     size_t reused_count;
@@ -1893,7 +1894,7 @@ static bool same_catch(eh *e, const cpp_node *a, const cpp_node *b, const cpp_no
      * locals whose first use is their assignment. Compare every statement,
      * including the callee and its arguments, in the original order. */
     for (size_t i = 0; i < body->count; ++i) {
-        const cpp_node *x, *y;
+        const cpp_node *x = NULL, *y = NULL;
         cpp_name *left = set_by(a->b->items[i], &x), *right = set_by(body->items[i], &y);
         if (left == right || !left || !right) continue;
         if (!private_result(e->f->body, a->b, left) || !private_result(e->f->body, body, right) ||
@@ -2615,7 +2616,8 @@ static bool throws_value(eh *e, cpp_node *b, size_t at, cpp_node *root)
     }
     if (made == at || !store_count || refs != 2 + store_count) return true;
     if (t.scalar == 'c' && !t.size) {
-        t.size = (uint64_t)size;
+        if (size > UINT32_MAX) return true;
+        t.size = (uint32_t)size;
         for (size_t k = 0; k < store_count; ++k)
             if ((uint64_t)store_offsets[k] + store_types[k]->size > t.size) return true;
     }
@@ -2875,7 +2877,7 @@ static bool same_rethrow_handlers(eh *e, const cpp_node *s, const cpp_node *next
 /* A flat list has the handlers of each MSVC try in table order, from
  * innermost to outermost. Preserve siblings, but put a new try around each
  * complete intermediate group. Reuse the rethrow site for the last group. */
-static cpp_node *rethrow_body(eh *e, cpp_node *s, const xxdecompiler_eh_clause *direct, size_t *outer_at)
+static cpp_node *rethrow_body(eh *e, cpp_node *s, const xxdecompiler_eh_clause *direct, size_t first_count, size_t *outer_at)
 {
     const xxdecompiler_eh_function *f = e->flat->eh;
     const xxdecompiler_eh_try *inner = NULL;
@@ -2886,7 +2888,7 @@ static cpp_node *rethrow_body(eh *e, cpp_node *s, const xxdecompiler_eh_clause *
         if (group >= f->try_count) return NULL;
         const xxdecompiler_eh_try *scope = f->tries + group;
         const size_t count = scope->handler_count;
-        if (!count || count > s->count - i || (!inner && count != 1)) return NULL;
+        if (!count || count > s->count - i || (!inner && count != first_count)) return NULL;
         for (size_t j = 0; j < count; ++j) {
             const uint32_t id = direct[i + j].handler;
             if (id != scope->first_handler + j || f->handlers[id].group != group) return NULL;
@@ -3034,7 +3036,7 @@ static void conditional_rethrow(eh *e, cpp_node *block, size_t index)
     if (next->count > 1) {
         if (!shared_raise || tail || a->clause_count != s->count + 1 || b->clause_count != next->count + 1 ||
             !same_rethrow_handlers(e, s, next, direct, again)) return;
-        nested = rethrow_body(e, s, direct, &outer_at);
+        nested = rethrow_body(e, s, direct, 1, &outer_at);
         if (!nested) return;
     }
     if (tail && !falls(body.items, body.count)) return;
@@ -3102,6 +3104,166 @@ static void conditional_rethrow(eh *e, cpp_node *block, size_t index)
     s->count = 1;
     block->items[index] = next;
 }
+/* A shared branch of a handler can have several predecessors and even
+ * another join before the rethrow. Keep those edges intact. The tail
+ * belongs to this catch only if all entries are from it or the tail
+ * itself, and the rethrow is protected by the same enclosing scope. */
+static bool handler_edges(const eh *e, const cpp_node *b, const cpp_node *h, const cpp_node *tail,
+                          uint32_t outer, bool *entered, bool *raised)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        const cpp_node *s = b->items[i];
+        if (s->kind == CPP_LABEL) {
+            const size_t from = uses_of(h->items, h->count, s->text);
+            if (from + uses_of(tail->items, tail->count, s->text) !=
+                uses_of(e->f->body->items, e->f->body->count, s->text)) return false;
+            if (from) *entered = true;
+        } else if (s->kind == CPP_IF) {
+            if (!handler_edges(e, s->b, h, tail, outer, entered, raised) ||
+                (s->c && !handler_edges(e, s->c, h, tail, outer, entered, raised))) return false;
+        } else if (s->kind == CPP_THROW && !s->a && outer == XXDECOMPILER_EH_NONE) {
+            *raised = true;
+        } else if (s->kind == CPP_TRY) {
+            if (!s->value || s->value > e->flat->site_count || s->a->count != 1) return false;
+            const xxdecompiler_eh_site *site = e->flat->sites + s->value - 1;
+            if (!site->in_handler || !site->clause_count) return false;
+            /* A non-returning helper can rethrow the active exception
+             * too. Keep the call itself inside its original catch. */
+            const cpp_node *step = s->a->items[0];
+            if (!(site->before && step->kind == CPP_THROW && !step->a) && !call_of(e, step, site)) return false;
+            const xxdecompiler_eh_clause *clause = e->flat->clauses + site->first_clause;
+            if (clause->kind != XXDECOMPILER_EH_CATCH || clause->handler != outer || clause->cleans) return false;
+            *raised = true;
+        } else if (s->kind != CPP_GOTO && s->kind != CPP_RETURN && !rethrow_step(s) &&
+                   !(s->kind == CPP_EXPRESSION && !goes_on(b->items[i]))) return false;
+    }
+    return true;
+}
+
+/* A loop continuation can stand between two fragments of a catch.
+ * Move only the fragments entered by that catch. Explicitly branch
+ * back to any shared continuation that used to follow by fallthrough. */
+static void gather_rethrow(eh *e, cpp_node *block, size_t index, cpp_node *s)
+{
+    if (!e->flat || !s->value || s->value > e->flat->site_count || !s->count) return;
+    const xxdecompiler_eh_site *site = e->flat->sites + s->value - 1;
+    if (site->clause_count < s->count) return;
+    const xxdecompiler_eh_clause *direct = e->flat->clauses + site->first_clause;
+    const xxdecompiler_eh_function *f = e->flat->eh;
+    for (size_t j = 0; j < s->count; ++j) {
+        cpp_node *h = s->items[j]->b;
+        if (s->items[j]->value != KIND_PLAIN || falls(h->items, h->count) ||
+            direct[j].kind != XXDECOMPILER_EH_CATCH || direct[j].cleans || direct[j].handler >= f->handler_count) continue;
+        const uint32_t group = f->handlers[direct[j].handler].group;
+        if (group >= f->try_count) continue;
+        const xxdecompiler_eh_try *scope = f->tries + group;
+        const size_t offset = direct[j].handler - scope->first_handler;
+        if (offset >= scope->handler_count || offset > j) continue;
+        const size_t next = j - offset + scope->handler_count;
+        if (next > s->count || (next < s->count && direct[next].kind != XXDECOMPILER_EH_CATCH)) continue;
+        const uint32_t outer = next == s->count ? XXDECOMPILER_EH_NONE : direct[next].handler;
+        list kept = {0}, moved = {0};
+        size_t start = 0;
+        bool moving = false;
+        for (size_t at = index + 1; at < block->count; ++at) {
+            cpp_node *label = block->items[at];
+            if (label->kind != CPP_LABEL) continue;
+            bool take = (moving || !goes_on(block->items[at - 1])) && uses_of(h->items, h->count, label->text);
+            for (size_t k = 0; take && k < s->count; ++k) {
+                cpp_node *other = s->items[k]->b;
+                if (other != h && uses_of(other->items, other->count, label->text)) take = false;
+            }
+            if (take == moving) continue;
+            if (!add_all(e, moving ? &moved : &kept, block->items + start, at - start)) return;
+            if (moving && goes_on(block->items[at - 1]) && !add(e, &moved, go(e, label->text))) return;
+            start = at;
+            moving = take;
+        }
+        if (!start) continue;
+        if (!add_all(e, moving ? &moved : &kept, block->items + start, block->count - start)) return;
+        cpp_node tail = {.kind = CPP_BLOCK, .items = moved.items, .count = moved.count};
+        bool entered = false, raised = false;
+        if (falls(tail.items, tail.count) ||
+            !handler_edges(e, &tail, h, &tail, outer, &entered, &raised) || !entered || !raised) continue;
+        list full = {0};
+        if (!add_all(e, &full, h->items, h->count) || !add_all(e, &full, tail.items, tail.count)) return;
+        h->items = full.items;
+        h->count = full.count;
+        block->items = kept.items;
+        block->count = kept.count;
+    }
+}
+
+/* A rethrow in each of several nested catches produces a copy of every
+ * remaining handler at each site. Follow the site IDs, since private
+ * labels and result temporaries differ between those copies. No other
+ * throwing operation may acquire a new handler in the process. */
+static bool rethrow_chain(eh *e, cpp_node *b, const xxdecompiler_eh_clause *suffix, size_t count,
+                          size_t *raises, bool update)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i];
+        if (s->kind == CPP_IF) {
+            if (cpp_has_call(s->a) || !rethrow_chain(e, s->b, suffix, count, raises, update) ||
+                (s->c && !rethrow_chain(e, s->c, suffix, count, raises, update))) return false;
+        } else if (s->kind == CPP_TRY) {
+            if (!s->value || s->value > e->flat->site_count || s->count != count || s->a->count != 1 ||
+                s->a->items[0]->kind != CPP_THROW || s->a->items[0]->a) return false;
+            const xxdecompiler_eh_site *site = e->flat->sites + s->value - 1;
+            if (!site->before || !site->in_handler || site->clause_count < count) return false;
+            const xxdecompiler_eh_clause *again = e->flat->clauses + site->first_clause;
+            for (size_t j = 0; j < count; ++j)
+                if (again[j].kind != XXDECOMPILER_EH_CATCH || again[j].cleans || again[j].handler != suffix[j].handler) return false;
+            ++*raises;
+            if (update) b->items[i] = s->a->items[0];
+        } else if (s->kind != CPP_GOTO && s->kind != CPP_LABEL &&
+                   !(s->kind == CPP_RETURN && !cpp_has_call(s->a)) && !rethrow_step(s)) return false;
+    }
+    return true;
+}
+
+static void nested_rethrows(eh *e, cpp_node *block, size_t index)
+{
+    cpp_node *s = block->items[index];
+    if (!e->flat || !s->value || s->value > e->flat->site_count || s->count < 2 || s->count >= INNER) return;
+    const xxdecompiler_eh_site *site = e->flat->sites + s->value - 1;
+    if (site->clause_count < s->count) return;
+    const xxdecompiler_eh_clause *direct = e->flat->clauses + site->first_clause;
+    for (size_t i = 0; i < s->count; ++i)
+        if (direct[i].kind != XXDECOMPILER_EH_CATCH || direct[i].cleans || direct[i].handler >= e->flat->eh->handler_count) return;
+    const xxdecompiler_eh_function *f = e->flat->eh;
+    const uint32_t group = f->handlers[direct->handler].group;
+    if (group >= f->try_count) return;
+    const size_t first = f->tries[group].handler_count;
+    if (!first || first >= s->count || (first + 1 == s->count && !s->items[first]->text)) return;
+    size_t outer = 0;
+    cpp_node *nested = rethrow_body(e, s, direct, first, &outer);
+    if (!nested) return;
+    /* Each intermediate scope must have its own rethrow to the
+     * following scope. Keep siblings of the outermost handler together. */
+    for (size_t i = 0; i < outer;) {
+        const size_t next = i + f->tries[f->handlers[direct[i].handler].group].handler_count;
+        size_t raises = 0;
+        for (; i < next; ++i)
+            if (s->items[i]->value != KIND_PLAIN ||
+                !rethrow_chain(e, s->items[i]->b, direct + next, s->count - next, &raises, false)) return;
+        if (!raises) return;
+    }
+    cpp_node *last = node(e, CPP_TRY);
+    list body = {0};
+    if (!last || !add(e, &body, nested) || !(last->a = block_of(e, &body))) return;
+    for (size_t i = 0; i < outer;) {
+        const size_t next = i + f->tries[f->handlers[direct[i].handler].group].handler_count;
+        size_t raises = 0;
+        for (; i < next; ++i) (void)rethrow_chain(e, s->items[i]->b, direct + next, s->count - next, &raises, true);
+    }
+    last->items = s->items + outer;
+    last->count = s->count - outer;
+    s->count = first;
+    block->items[index] = last;
+    e->removed_handlers = true;
+}
+
 static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
 {
     for (size_t i = 0; i < b->count; ++i) {
@@ -3143,9 +3305,18 @@ static bool say_throws(eh *e, cpp_node *b, cpp_node *root)
         }
     }
     /* A shared rethrow can follow the try that branches to it. */
-    if (!e->l->p->itanium && e->l->p->windows)
+    if (!e->l->p->itanium && e->l->p->windows) {
         for (size_t i = 0; i < b->count; ++i)
-            if (b->items[i]->kind == CPP_TRY) conditional_rethrow(e, b, i);
+            if (b->items[i]->kind == CPP_TRY) {
+                conditional_rethrow(e, b, i);
+                gather_rethrow(e, b, i, b->items[i]);
+                nested_rethrows(e, b, i);
+            } else if (b->items[i]->kind == CPP_WHILE) {
+                cpp_node *loop = b->items[i]->b;
+                for (size_t j = 0; j < loop->count; ++j)
+                    if (loop->items[j]->kind == CPP_TRY) gather_rethrow(e, b, i, loop->items[j]);
+            }
+    }
     return true;
 }
 static bool say_runtime(eh *e, cpp_node *x)
@@ -3759,13 +3930,97 @@ static bool put_objects(eh *e)
     return true;
 }
 
+/* x86 can leave the result register untouched all the way through a
+ * shared epilogue. A call cannot supply a value when it threw. */
+static bool returns_only(cpp_node *b, const cpp_name *result, size_t *returns)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (s->kind == CPP_RETURN) {
+            const cpp_node *x = s->a ? bare(s->a) : NULL;
+            if (!x || x->kind != CPP_NAME || x->name != result) return false;
+            ++*returns;
+        }
+        if (s->kind == CPP_DECLARE && s->name == result && s->a) return false;
+        for (size_t n = inner(s, in, INNER); n--;)
+            if (!returns_only(in[n], result, returns)) return false;
+    }
+    return true;
+}
+
+static void clear_result(cpp_node *b, const cpp_name *result)
+{
+    for (size_t i = 0; i < b->count; ++i) {
+        cpp_node *s = b->items[i], *in[INNER];
+        if (s->kind == CPP_RETURN) s->a = NULL;
+        if (s->kind == CPP_DECLARE && s->name == result) s->kind = CPP_EMPTY;
+        for (size_t n = inner(s, in, INNER); n--;) clear_result(in[n], result);
+    }
+}
+
+static bool discard_missing_result(eh *e)
+{
+    cpp_node *b = e->f->body;
+    if (!e->l->p->x86_32 || e->flat->eh->itanium || e->f->type->to->kind != CPP_INTEGER) return true;
+    size_t i = 0;
+    while (i < b->count && b->items[i]->kind == CPP_DECLARE) ++i;
+    if (i + 2 != b->count || b->items[i]->kind != CPP_TRY || b->items[i + 1]->kind != CPP_RETURN) return true;
+    cpp_node *s = b->items[i];
+    if (s->a->count != 1 || s->a->items[0]->kind != CPP_EXPRESSION) return true;
+    cpp_node *statement = s->a->items[0];
+    const cpp_node *value;
+    cpp_name *result = set_by(statement, &value);
+    if (!result || result->kind != CPP_LOCAL || result->addressed || !result->type || result->type->is_volatile || !called(value)) return true;
+    size_t returns = 0;
+    if (!returns_only(b, result, &returns) || returns < 2 || refers(b, result) != returns + 1) return true;
+    xxdecompiler_cpp_known known = {0};
+    if (cpp_known_of(e->l, e->l->address, e->f->name, &known) && known.result_stated)
+        return give_up(e, "a handler returns the missing result of a throwing call");
+    cpp_type *function = cpp_new(e->l->arena, sizeof(*function));
+    if (!function) return false;
+    *function = *e->f->type;
+    function->to = cpp_scalar(e->f, "void");
+    if (!function->to) return false;
+    e->f->type = function;
+    statement->a = statement->a->b;
+    clear_result(b, result);
+    return true;
+}
+
+/* Check the final lexical scopes, after folding duplicated handler copies.
+ * The protected body inherits its enclosing context. Only a catch starts
+ * a new context in which the current exception can be rethrown. */
+static bool check_handlers(cpp_lifter *l, const cpp_node *block, bool caught)
+{
+    for (size_t i = 0; i < block->count; ++i) {
+        cpp_node *s = block->items[i], *in[INNER];
+        if (!caught && rethrows(s)) return cpp_give_up(l, "a rethrow is outside its handler");
+        if (s->kind == CPP_TRY) {
+            if (!check_handlers(l, s->a, caught)) return false;
+            for (size_t j = 0; j < s->count; ++j) {
+                const cpp_node *h = s->items[j];
+                for (size_t k = 0; k < j; ++k) {
+                    const char *type = s->items[k]->text;
+                    if (!type || (h->text && !strcmp(type, h->text)))
+                        return cpp_give_up(l, "the same try has overlapping handlers");
+                }
+                if (!check_handlers(l, h->b, true)) return false;
+            }
+        } else {
+            for (size_t n = inner(s, in, INNER); n--;)
+                if (!check_handlers(l, in[n], caught)) return false;
+        }
+    }
+    return true;
+}
+
 bool cpp_put_tries(cpp_lifter *l)
 {
     eh e = {.l = l, .f = l->f, .flat = l->p->flat};
     cpp_node *where;
     size_t index, site;
     l->note_count = 0;
-    if (!e.flat) return l->plain || say_throws(&e, l->f->body, l->f->body);
+    if (!e.flat) return l->plain || (say_throws(&e, l->f->body, l->f->body) && check_handlers(l, l->f->body, false));
     cpp_count_uses(l->f);
     if (!wrap(&e, l->f->body)) return cpp_give_up(l, "no memory");
     if (e.flat->eh->itanium && l->p->windows && l->pointer == 8) {
@@ -3808,11 +4063,15 @@ bool cpp_put_tries(cpp_lifter *l)
     if (e.copy_count && uses_copy(&e, l->f->body)) return cpp_give_up(l, "the place of a caught object in the frame is used for more");
     if (!jumps_arrive(l->f->body, l->f->body) || jumps_enter(l->f->body, l->f->body)) return cpp_give_up(l, "a handler goes to a place inside another");
     if (!say_throws(&e, l->f->body, l->f->body)) return false;
+    if (e.removed_handlers && (!tidy(&e, l->f->body) || !jumps_arrive(l->f->body, l->f->body) || jumps_enter(l->f->body, l->f->body)))
+        return cpp_give_up(l, "a rethrow has an unresolved continuation");
+    if (!discard_missing_result(&e)) return false;
     if (e.flat->eh->itanium && !say_runtime(&e, l->f->body)) return false;
     for (size_t i = 0; i < e.reused_count; ++i)
         if (!result_uses(l->f->body, e.reused[i], false)) return give_up(&e, "the exception is used in an unknown way");
     if (!put_objects(&e)) return false;
     if (!e.flat->eh->itanium && !switch_handlers(&e, l->f->body)) return cpp_give_up(l, "switch handlers could not be written");
+    if (!check_handlers(l, l->f->body, false)) return false;
     l->is_noexcept = e.flat->ends_program;
     if (e.flat->idle_handlers)
         cpp_say(l, "Not in the text: %zu handler%s or clean-up%s of the program that only calls which throw nothing lead to.", e.flat->idle_handlers, e.flat->idle_handlers == 1 ? "" : "s", e.flat->idle_handlers == 1 ? "" : "s");

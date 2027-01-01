@@ -203,6 +203,12 @@ static bool is(const char *name, const char *wanted)
     while (*name == '_') name++;
     return !strcmp(name, wanted);
 }
+static bool x86_throws(const xxdecompiler_eh_code *code, const step *s)
+{
+    if (!code->x86_stub || s->flow != FLOW_CALL) return false;
+    const char *name = name_of(code, s);
+    return is(name, "CxxThrowException") || is(name, "CxxThrowException@8");
+}
 
 /* ---- a walk over code ---- */
 typedef struct walker {
@@ -418,7 +424,7 @@ static bool funclet_resumes(xxdecompiler_eh_handler *h, const xxdecompiler_eh_co
                 else all = false;
                 break;
             }
-            if (s.flow == FLOW_STOP) break;
+            if (s.flow == FLOW_STOP || x86_throws(code, &s)) break;
             if (code->arm && !s.written && s.has_value) page = value = s.value, known = true;
             else if (code->arm && byte_there(code, at, 4) && (word_at(code, at) & 0xffc003ff) == 0x91000000 && known) value = page + (word_at(code, at) >> 10 & 0xfff); /* ADD X0,X0,# */
             else if (!s.written && s.has_value) value = s.value, known = true;
@@ -639,7 +645,7 @@ static bool x86_ranges(xxdecompiler_eh_function *eh, const xxdecompiler_eh_code 
         }
         at_place[at - w.base].size = (uint8_t)s.size;
         w.mark[at - w.base] = 1; /* A reached instruction for the dispatch proof. */
-        if (s.flow == FLOW_RETURN || s.flow == FLOW_STOP) continue;
+        if (s.flow == FLOW_RETURN || s.flow == FLOW_STOP || x86_throws(code, &s)) continue;
         if ((s.flow == FLOW_JUMP || s.flow == FLOW_BRANCH) && !s.has_target) {
             uint64_t targets[1024];
             const size_t count = switch_targets(&w, at, eh->address, 0, targets);
@@ -1351,6 +1357,7 @@ size_t xxdecompiler_eh_plain_x86(const xxdecompiler_eh_code *code, uint64_t begi
                 continue;
             }
             uint64_t next[2 + 1024];
+            if (x86_throws(code, &s)) continue;
             next[0] = s.flow == FLOW_JUMP || s.flow == FLOW_RETURN || s.flow == FLOW_STOP ? 0 : at + s.size;
             next[1] = (s.flow == FLOW_JUMP || s.flow == FLOW_BRANCH) && s.has_target ? s.target : 0;
             const size_t case_count = s.flow == FLOW_JUMP && !s.has_target ? switch_targets(&w, at, begin, end, next + 2) : 0;

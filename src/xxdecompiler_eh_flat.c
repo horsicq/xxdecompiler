@@ -148,6 +148,10 @@ static uint32_t find_place(const writer *w, uint32_t c, uint64_t from)
     for (; c != NONE; c = w->contexts[c].parent) {
         const uint32_t to = own_place(w, c, from);
         if (to != NONE) return to;
+        /* A shared x86 catch tail runs on a different stack at each
+         * nesting depth. Only the explicit funclet return changes back
+         * to the parent context. */
+        if (c && w->in->eh->calls_unknown && w->contexts[c].back != NONE) break;
     }
     return NONE;
 }
@@ -350,6 +354,30 @@ static bool put_test(writer *w, uint32_t c, uint64_t call, uint64_t next, uint64
     /* x64 of Microsoft: a catch without a record throws to the function around it, which order_at knows. */
     bool listed = !w->in->eh->range_count || !(w->in->eh->itanium || w->in->eh->calls_unknown);
     for (size_t i = 0; i < w->in->eh->range_count && !listed; i++) listed = call >= w->in->eh->ranges[i].begin && call < w->in->eh->ranges[i].end;
+    /* A throw from the body and a rethrow from a catch may share just
+     * the call instruction. On the body path, a preceding PUSH of the
+     * exception object cannot change the proven unprotected state. */
+    if (!listed && !c && before && !w->in->eh->itanium && w->in->code->mode == 32 && w->place_count >= 2) {
+        const place *prev = w->places + w->place_count - 2;
+        if (!prev->context && prev->copied && prev->from + 1 == call && prev->to + 1 == w->size &&
+            (w->in->out[prev->to] & 0xf8) == 0x50) {
+            for (size_t i = 0; i < w->in->eh->range_count; ++i) {
+                const xxdecompiler_eh_range *range = w->in->eh->ranges + i;
+                if (range->end == call && range->state == NONE) listed = true;
+            }
+        }
+    }
+    /* Two x86 catches can share the same non-returning call. The merged
+     * instruction has no unique state, but each copy has its own catch
+     * context. Without any nested states order_at can use its parent. */
+    if (!listed && c && before && !w->in->eh->itanium && w->in->code->mode == 32 && !w->contexts[c].cleans) {
+        const xxdecompiler_eh_function *eh = w->in->eh;
+        const uint32_t handler = w->contexts[c].handler;
+        if (handler < eh->handler_count && eh->handlers[handler].group < eh->try_count) {
+            const xxdecompiler_eh_try *own = eh->tries + eh->handlers[handler].group;
+            listed = own->catch_high > own->high && own->catch_high - own->high == 1;
+        }
+    }
     if (!listed) {
         unsigned steps = 0;
         if (target && in_code(w, target) && !(w->in->never_returns && w->in->never_returns(w->in->context, target)) && throws_nothing(w, target, 0, &steps)) return false;
@@ -616,7 +644,7 @@ static void put_unwind_pushes(writer *w, uint32_t c, uint32_t site, int32_t away
     }
 }
 /* The way back from a catch's funclet: the function goes on where the table or the code says. */
-static void put_resume(writer *w, uint32_t c)
+static void put_resume(writer *w, uint32_t c, unsigned selected_resume)
 {
     const xxdecompiler_eh_handler *h = catch_of(w, c);
     uint32_t to = c, site = NONE;
@@ -633,14 +661,15 @@ static void put_resume(writer *w, uint32_t c)
         site = w->contexts[to].site;
         to = w->contexts[to].parent;
         const xxdecompiler_eh_handler *const outer = catch_of(w, to);
-        inside = outer && h->resume[0] >= outer->address && h->resume[0] < outer->end;
+        const uint64_t address = h->resume[selected_resume == NONE ? 0 : selected_resume];
+        inside = outer && address >= outer->address && address < outer->end;
         if (outer && !inside && w->in->code->mode == 64) put_unwind_pushes(w, to, site, w->contexts[c].away);
     }
     if (w->in->code->mode == 32) put_esp(w, level_of(w, to));
     else put_rsp(w, w->contexts[c].away - w->site_away[site]);
     const int32_t depth = w->site_away[site] - w->contexts[to].away;
-    for (unsigned i = 0; i < h->resume_count; i++) {
-        if (i + 1 < h->resume_count) {
+    for (unsigned i = selected_resume == NONE ? 0 : selected_resume; i < h->resume_count; i++) {
+        if (selected_resume == NONE && i + 1 < h->resume_count) {
             PUT(w, 0x83, 0xf8, (uint8_t)i, 0x0f, 0x84); /* CMP EAX,i; JE */
             refer(w, to, h->resume[i], depth);
         } else {
@@ -651,6 +680,7 @@ static void put_resume(writer *w, uint32_t c)
                 target = put_return_adapter(w, target);
             PUT(w, 0xe9);
             refer(w, to, target, depth);
+            return;
         }
     }
 }
@@ -1083,7 +1113,7 @@ static void put_run(writer *w, uint32_t c, uint64_t from, int32_t depth, selecte
                 return;
             }
             if (back == NONE) put(w, bytes, d.opcode_size);
-            else if (caught) put_resume(w, c);
+            else if (caught) put_resume(w, c, NONE);
             else {
                 PUT(w, 0xe9);
                 refer_label(w, back);
@@ -1100,6 +1130,15 @@ static void put_run(writer *w, uint32_t c, uint64_t from, int32_t depth, selecte
             unsigned i = 0;
             while (i < caught->resume_count && caught->resume[i] != ((lea ? o[1].address : o[1].imm) & mask)) i++;
             if (i < caught->resume_count) {
+                /* An immediate continuation followed by RET has one
+                 * successor. Dispatching all alternatives here would
+                 * read result slots written only by other switch arms. */
+                if (code->mode == 32 && caught->resume_count > 1 && in_code(w, next) &&
+                    (!code->valid || code->valid[next - code->address]) &&
+                    code->data[next - code->address] == 0xc3) {
+                    put_resume(w, c, i);
+                    return;
+                }
                 if (caught->resume_count > 1) {
                     PUT(w, 0xb8);
                     put32(w, i);
