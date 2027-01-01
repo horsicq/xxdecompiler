@@ -839,6 +839,9 @@ static bool c32_helper(c32 *l, xdc_a32_helper helper)
     const bool sign = helper == XDC_A32_HELPER_SDIV || helper == XDC_A32_HELPER_SDIV_SWAPPED || helper == XDC_A32_HELPER_SDIV64 || helper == XDC_A32_HELPER_SDIV64_SWAPPED;
     const xdc_ir_op divide = sign ? XDC_IR_SDIV : XDC_IR_UDIV;
     switch (helper) {
+        case XDC_A32_HELPER_READ_TP:
+            /* Same opaque base as TPIDRURO. Only TLS relocations can bind it. */
+            return c32_forget(l, 0x5000) && c32_set(l, 0, c32_make(l, XDC_IR_UNDEFINED, c32_type(32), NULL, 0, 1));
         case XDC_A32_HELPER_COOKIE_PUSH: /* What it keeps in its slot only the other one reads. */
             return c32_forget(l, 0x5000) && c32_set(l, 13, c32_by(l, XDC_IR_ADD, 32, sp, UINT64_C(0xfffffffc)));
         case XDC_A32_HELPER_COOKIE_POP: return c32_forget(l, 0x5008) && c32_set(l, 13, c32_by(l, XDC_IR_ADD, 32, sp, 4));

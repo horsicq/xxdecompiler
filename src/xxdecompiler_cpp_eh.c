@@ -184,6 +184,14 @@ static bool always_true(const cpp_node *x)
     int64_t v;
     return !x || (cpp_number_of(x, &v) && v) || (x->kind == CPP_VERBATIM && !strcmp(x->text, "true"));
 }
+static bool unreachable_call(const cpp_node *x)
+{
+    if (x && x->a->kind == CPP_VERBATIM && !strcmp(x->a->text, "__builtin_unreachable")) return true;
+    int64_t assumed;
+    return x && x->count == 1 && (is_callee(x, "__assume") ||
+           (x->a->kind == CPP_VERBATIM && !strcmp(x->a->text, "__assume"))) &&
+           cpp_number_of(x->items[0], &assumed) && !assumed;
+}
 static bool falls(cpp_node *const *items, size_t count);
 static bool goes_on(cpp_node *s) /* Whether control can come out behind the statement. */
 {
@@ -195,11 +203,8 @@ static bool goes_on(cpp_node *s) /* Whether control can come out behind the stat
         case CPP_THROW: return false;
         case CPP_EXPRESSION: {
             const cpp_node *x = called(s->a);
-            int64_t assumed;
-            if (x && x->count == 1 && (is_callee(x, "__assume") ||
-                (x->a->kind == CPP_VERBATIM && !strcmp(x->a->text, "__assume"))) &&
-                cpp_number_of(x->items[0], &assumed) && !assumed) return false;
-            return !x || !((x->a->kind == CPP_NAME && x->a->name->no_return) || (x->a->kind == CPP_VERBATIM && (!strcmp(x->a->text, "__builtin_unreachable") || !strcmp(x->a->text, "__builtin_trap") || !strcmp(x->a->text, "std::terminate") || !strcmp(x->a->text, "__cxxabiv1::__cxa_throw"))));
+            if (unreachable_call(x)) return false;
+            return !x || !((x->a->kind == CPP_NAME && x->a->name->no_return) || (x->a->kind == CPP_VERBATIM && (!strcmp(x->a->text, "__builtin_trap") || !strcmp(x->a->text, "std::terminate") || !strcmp(x->a->text, "__cxxabiv1::__cxa_throw"))));
         }
         case CPP_BLOCK: return falls(s->items, s->count);
         case CPP_IF: return !s->c || falls(s->b->items, s->b->count) || falls(s->c->items, s->c->count);
@@ -2270,10 +2275,59 @@ static bool same_switch_try(eh *e, const cpp_node *first, const cpp_node *next, 
     }
     return true;
 }
+/* A shared return block can leave a jump table as nested equality
+ * tests. Recover dense zero-based arms before comparing their catches.
+ * The empty final else falls through to the original continuation. */
+static bool protected_dispatch(eh *e, cpp_node *head)
+{
+    cpp_node *selector = NULL, *arm = head;
+    size_t count = 0;
+    for (;;) {
+        cpp_node *test = arm->a, *body = arm->b;
+        int64_t key;
+        if (test->kind != CPP_BINARY || strcmp(test->op, "==") || test->a->kind != CPP_NAME ||
+            !switch_value(test->a) || test->a->type->kind != CPP_INTEGER || test->a->type->size < 4 ||
+            (selector && selector->name != test->a->name) || test->b->kind != CPP_NUMBER ||
+            !cpp_number_of(test->b, &key) || key != (int64_t)count || !body->count) return true;
+        selector = test->a;
+        cpp_node *end = body->items[body->count - 1];
+        if (end->kind != CPP_RETURN && end->kind != CPP_GOTO) return true;
+        bool guarded = false;
+        for (size_t j = 0; j < body->count; ++j) {
+            cpp_node *s = body->items[j];
+            if (s->kind == CPP_TRY) guarded = true;
+            else if (!switch_step(s) || s->kind == CPP_BREAK) return true;
+        }
+        if (!guarded || has_break(body)) return true;
+        ++count;
+        if (!arm->c || !arm->c->count) break;
+        if (arm->c->count != 1 || arm->c->items[0]->kind != CPP_IF) return true;
+        arm = arm->c->items[0];
+    }
+    if (count < 3) return true;
+    list cases = {0};
+    arm = head;
+    for (size_t i = 0; i < count; ++i) {
+        cpp_node *label = cpp_node_new(e->f, CPP_CASE, NULL);
+        if (!label) return false;
+        label->a = arm->a->b;
+        if (!add(e, &cases, label) || !add_all(e, &cases, arm->b->items, arm->b->count)) return false;
+        if (i + 1 < count) arm = arm->c->items[0];
+    }
+    cpp_node *dispatch = block_of(e, &cases);
+    if (!dispatch) return false;
+    head->kind = CPP_SWITCH;
+    head->a = selector;
+    head->b = dispatch;
+    head->c = NULL;
+    return true;
+}
+
 static bool switch_handlers(eh *e, cpp_node *block)
 {
     for (size_t at = 0; at < block->count; ++at) {
         cpp_node *sw = block->items[at], *in[INNER];
+        if (sw->kind == CPP_IF && !protected_dispatch(e, sw)) return false;
         for (size_t n = inner(sw, in, INNER); n--;)
             if (!switch_handlers(e, in[n])) return false;
         if (sw->kind != CPP_SWITCH || !switch_value(sw->a)) continue;
@@ -3207,17 +3261,22 @@ static bool rethrow_chain(eh *e, cpp_node *b, const xxdecompiler_eh_clause *suff
             if (cpp_has_call(s->a) || !rethrow_chain(e, s->b, suffix, count, raises, update) ||
                 (s->c && !rethrow_chain(e, s->c, suffix, count, raises, update))) return false;
         } else if (s->kind == CPP_TRY) {
-            if (!s->value || s->value > e->flat->site_count || s->count != count || s->a->count != 1 ||
-                s->a->items[0]->kind != CPP_THROW || s->a->items[0]->a) return false;
+            if (!s->value || s->value > e->flat->site_count || s->count != count || s->a->count != 1) return false;
             const xxdecompiler_eh_site *site = e->flat->sites + s->value - 1;
-            if (!site->before || !site->in_handler || site->clause_count < count) return false;
+            if (!site->in_handler || site->clause_count < count) return false;
+            /* A helper can rethrow the current exception. Keep its call
+             * inside the catch, including its normal continuation. */
+            const cpp_node *step = s->a->items[0];
+            if (!(site->before && step->kind == CPP_THROW && !step->a) &&
+                !(step->kind == CPP_EXPRESSION && call_of(e, step, site))) return false;
             const xxdecompiler_eh_clause *again = e->flat->clauses + site->first_clause;
             for (size_t j = 0; j < count; ++j)
                 if (again[j].kind != XXDECOMPILER_EH_CATCH || again[j].cleans || again[j].handler != suffix[j].handler) return false;
             ++*raises;
             if (update) b->items[i] = s->a->items[0];
         } else if (s->kind != CPP_GOTO && s->kind != CPP_LABEL &&
-                   !(s->kind == CPP_RETURN && !cpp_has_call(s->a)) && !rethrow_step(s)) return false;
+                   !(s->kind == CPP_RETURN && !cpp_has_call(s->a)) &&
+                   !(s->kind == CPP_EXPRESSION && unreachable_call(called(s->a))) && !rethrow_step(s)) return false;
     }
     return true;
 }
@@ -3235,7 +3294,10 @@ static void nested_rethrows(eh *e, cpp_node *block, size_t index)
     const uint32_t group = f->handlers[direct->handler].group;
     if (group >= f->try_count) return;
     const size_t first = f->tries[group].handler_count;
-    if (!first || first >= s->count || (first + 1 == s->count && !s->items[first]->text)) return;
+    if (!first || first >= s->count) return;
+    /* A copy inside a handler can be the suffix of a longer chain.
+     * Leave its catch-all attached until the parent examines that chain. */
+    if (site->in_handler && first + 1 == s->count && !s->items[first]->text) return;
     size_t outer = 0;
     cpp_node *nested = rethrow_body(e, s, direct, first, &outer);
     if (!nested) return;
@@ -3966,6 +4028,8 @@ static bool discard_missing_result(eh *e)
     while (i < b->count && b->items[i]->kind == CPP_DECLARE) ++i;
     if (i + 2 != b->count || b->items[i]->kind != CPP_TRY || b->items[i + 1]->kind != CPP_RETURN) return true;
     cpp_node *s = b->items[i];
+    /* The same call can now be protected by multiple nested scopes. */
+    while (s->a->count == 1 && s->a->items[0]->kind == CPP_TRY) s = s->a->items[0];
     if (s->a->count != 1 || s->a->items[0]->kind != CPP_EXPRESSION) return true;
     cpp_node *statement = s->a->items[0];
     const cpp_node *value;

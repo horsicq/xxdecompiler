@@ -6932,15 +6932,17 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
                     const bool stated = p->untyped_argument && p->options->cplusplus && p->options->terminate_labels && !local && n->indirect_call && p->graph->nodes[n->inputs[arg]].type.kind != XDC_IR_POINTER &&
                                         local_address(p, call_argument_ast(p, (xdc_ir_id)i, arg), &within) != SIZE_MAX;
                     if (stated) p->untyped_argument = false;
+                    /* A callee without a stated prototype has no types to compare with. */
+                    const bool typed = binding && arg - 1 < binding->parameter_count && binding->parameter_types;
                     xdc_ast_id leaf;
                     int64_t count;
                     xdc_type_id array_type;
                     xdc_ast_id argument = local ? XDC_IR_NONE : call_argument_ast(p, (xdc_ir_id)i, arg);
-                    int object = display(p) && !local && !stated && !p->untyped_argument ? array_object_address(p, argument, binding->parameter_types[arg - 1]) : 0;
+                    int object = typed && display(p) && !local && !stated && !p->untyped_argument ? array_object_address(p, argument, binding->parameter_types[arg - 1]) : 0;
                     if (object) {
                         ok = object > 0;
                         p->untyped_argument = false;
-                    } else if (display(p) && !local && !stated && !p->untyped_argument && array_pointer_term(p, argument, &leaf, &count, &array_type) &&
+                    } else if (typed && display(p) && !local && !stated && !p->untyped_argument && array_pointer_term(p, argument, &leaf, &count, &array_type) &&
                                array_pointer_decays(p, array_type, binding->parameter_types[arg - 1])) {
                         /* The element array decays to the parameter's pointer: p[k], *p. */
                         p->untyped_argument = false;

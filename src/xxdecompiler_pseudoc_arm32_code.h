@@ -192,7 +192,8 @@ typedef enum xdc_a32_helper {
     XDC_A32_HELPER_ASR64, /* r1:r0 shifted right by r2. */
     XDC_A32_HELPER_LSR64,
     XDC_A32_HELPER_LSL64,
-    XDC_A32_HELPER_D2ULZ /* Base PCS conversion: two input and two output words. */
+    XDC_A32_HELPER_D2ULZ, /* Base PCS conversion: two input and two output words. */
+    XDC_A32_HELPER_READ_TP /* r0 = thread pointer, preserving r1-r3. */
 } xdc_a32_helper;
 xdc_a32_helper xdc_a32_find_helper(const xdc_arm32_code *, uint32_t address);
 

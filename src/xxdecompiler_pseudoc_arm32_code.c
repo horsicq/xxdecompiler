@@ -1161,7 +1161,9 @@ static bool a32_helper_effect(const xdc_arm32_code *c, uint32_t target, xdc_risc
         }
         return false;
     }
-    if (helper == XDC_A32_HELPER_COOKIE_PUSH || helper == XDC_A32_HELPER_COOKIE_POP) {
+    if (helper == XDC_A32_HELPER_READ_TP) {
+        a32_writes(e, 0, 32);
+    } else if (helper == XDC_A32_HELPER_COOKIE_PUSH || helper == XDC_A32_HELPER_COOKIE_POP) {
         a32_writes(e, 13, 32);
         e->moves = true, e->to = e->from = 13, e->by = helper == XDC_A32_HELPER_COOKIE_PUSH ? -4 : 4;
         if (helper == XDC_A32_HELPER_COOKIE_POP) a32_writes(e, 3, 0);

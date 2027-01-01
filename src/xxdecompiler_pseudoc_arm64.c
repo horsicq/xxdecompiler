@@ -739,10 +739,15 @@ static int a64_lanes(a64_lifter *l, uint32_t w)
         }
         return a64_set_lanes(l, rd, counts, total / 8, 8) ? 1 : -1;
     }
-    if ((w & 0xbffffc00u) == 0x0e31b800u) { /* ADDV B: reduce modulo 256. */
-        xdc_ir_id sum = a64_lane(l, rn, 0, 8);
-        for (unsigned i = 1; i < total / 8; ++i) sum = a64_binary(l, XDC_IR_ADD, 8, sum, a64_lane(l, rn, i, 8));
-        return a64_set_vector(l, rd, sum, 8, XDC_IR_NONE) ? 1 : -1;
+    if ((w & 0xbffffc00u) == 0x0e31b800u || (w & 0xbffffc00u) == 0x2e303800u) {
+        /* ADDV B wraps at 8 bits. UADDLV H widens each byte before adding. */
+        const unsigned width = u ? 16 : 8;
+        xdc_ir_id sum = a64_resize(l, a64_lane(l, rn, 0, 8), 8, width, false, 0);
+        for (unsigned i = 1; i < total / 8; ++i) {
+            xdc_ir_id lane = a64_resize(l, a64_lane(l, rn, i, 8), 8, width, false, i);
+            sum = a64_binary(l, XDC_IR_ADD, width, sum, lane);
+        }
+        return a64_set_vector(l, rd, sum, width, XDC_IR_NONE) ? 1 : -1;
     }
     if ((w & 0x9f200400u) == 0x0e200400u && op == 3) { /* Bitwise: whole halves. */
         const unsigned which = (unsigned)u << 2 | (w >> 22 & 3);
@@ -877,6 +882,16 @@ static int a64_lanes(a64_lifter *l, uint32_t w)
         if (!width || (width == 64) != (total == 128)) return -1;
         return a64_set_general(l, rd, a64_lane(l, rn, width == 32 ? rm >> 3 : rm >> 4, width), width) ? 1 : -1;
     }
+    if ((w & 0xbffffc00u) == 0x0ea00800u) { /* REV64: swap words within each doubleword. */
+        for (unsigned i = 0; i < total / 32; ++i) out[i] = a64_lane(l, rn, i ^ 1, 32);
+        return a64_set_lanes(l, rd, out, total / 32, 32) ? 1 : -1;
+    }
+    if ((w & 0xbfe0bc00u) == 0x0e802800u) { /* TRN1/TRN2 of 32-bit elements. */
+        const unsigned parity = w >> 14 & 1;
+        for (unsigned i = 0; i < total / 32; ++i)
+            out[i] = a64_lane(l, i & 1 ? rm : rn, (i & ~1u) + parity, 32);
+        return a64_set_lanes(l, rd, out, total / 32, 32) ? 1 : -1;
+    }
     if ((w & 0xffe08400u) == 0x6e000000u) { /* EXT */
         const unsigned at = w >> 11 & 15;
         if (at & 3) return -1;
@@ -891,10 +906,17 @@ static int a64_floating(a64_lifter *l, uint32_t w)
     const unsigned rd = w & 31, rn = w >> 5 & 31, rm = w >> 16 & 31, ra = w >> 10 & 31, whole = w >> 31 ? 64 : 32;
     unsigned bits = w >> 22 & 1 ? 64 : 32;
     xdc_ir_id a, b, value;
-    if ((w & 0x9ff80c00u) == 0x0f000400u) { /* MOVI and MVNI: a constant pattern. */
+    if ((w & 0x9ff80c00u) == 0x0f000400u) { /* Modified immediate. */
         const unsigned mode = w >> 12 & 15, op = w >> 29 & 1;
         const uint64_t byte = (w >> 16 & 7) << 5 | (w >> 5 & 31);
         uint64_t pattern;
+        if (!op && (mode & 9) == 1) { /* ORR immediate: read the old destination. */
+            const unsigned count = w >> 30 & 1 ? 4 : 2;
+            xdc_ir_id lanes[4];
+            value = xdc_ir_constant(l->graph, 32, byte << (8 * (mode >> 1)));
+            for (unsigned i = 0; i < count; ++i) lanes[i] = a64_binary(l, XDC_IR_OR, 32, a64_lane(l, rd, i, 32), value);
+            return a64_set_lanes(l, rd, lanes, count, 32) ? 1 : -1;
+        }
         if ((mode & 9) == 0 || (mode & 13) == 8 || mode == 10) {
             pattern = byte << 8 * (mode >> 1 & 3);
             if (mode & 8) pattern = (pattern & 0xffff) | (pattern & 0xffff) << 16;

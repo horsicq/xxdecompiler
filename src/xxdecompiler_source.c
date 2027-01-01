@@ -5579,7 +5579,8 @@ static xdc_arm32_code source_a32_code(const xxdecompiler_source_function *f)
     code.tls_count = f->tls_literals && f->tls_literal_count <= 64 ? f->tls_literal_count : 0;
     code.windows = code.thumb; /* Its helpers are known by all their bytes. */
     for (size_t i = 0; f->callees && i < f->callee_count; i++) {
-        static const uint8_t kinds[] = {XDC_A32_HELPER_SDIV, XDC_A32_HELPER_UDIV, XDC_A32_HELPER_SDIV64, XDC_A32_HELPER_UDIV64, XDC_A32_HELPER_ASR64, XDC_A32_HELPER_LSR64, XDC_A32_HELPER_LSL64, XDC_A32_HELPER_D2ULZ};
+        static const uint8_t kinds[] = {XDC_A32_HELPER_SDIV, XDC_A32_HELPER_UDIV, XDC_A32_HELPER_SDIV64, XDC_A32_HELPER_UDIV64, XDC_A32_HELPER_ASR64, XDC_A32_HELPER_LSR64,
+                                        XDC_A32_HELPER_LSL64, XDC_A32_HELPER_D2ULZ, XDC_A32_HELPER_READ_TP};
         const uint32_t kind = f->callees[i].runtime_helper;
         if (!kind || kind > sizeof(kinds) || code.helper_count == sizeof(code.helpers) / sizeof(*code.helpers)) continue;
         code.helpers[code.helper_count].address = (uint32_t)f->callees[i].address;

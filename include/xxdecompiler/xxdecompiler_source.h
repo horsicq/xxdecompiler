@@ -146,7 +146,7 @@ typedef struct xxdecompiler_source_callee {
                                    * 5 __security_check_cookie, which leaves only the flags.
                                    * 32-bit ARM: 1 __aeabi_idiv(mod), 2 __aeabi_uidiv(mod),
                                    * 3 __aeabi_ldivmod, 4 __aeabi_uldivmod, 5 __aeabi_lasr,
-                                   * 6 __aeabi_llsr, 7 __aeabi_llsl, 8 __aeabi_d2ulz. */
+                                   * 6 __aeabi_llsr, 7 __aeabi_llsl, 8 __aeabi_d2ulz, 9 __aeabi_read_tp. */
     uint32_t preserved_xmm;       /* X64/x86: bit n promises that the callee leaves XMMn untouched. */
     uint32_t format;              /* With variadic, a xxdecompiler_format_kind: the parameter format_parameter
                                    * (counted from 1) is a text that says which arguments follow. A call
