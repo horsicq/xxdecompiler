@@ -278,6 +278,24 @@ typedef enum xxdecompiler_native_abi {
  * Return a stable, unique source-safe identifier (borrowed through decompilation)
  * or NULL to fall back to the import table. Parallel callers share user. */
 typedef const char *(*xxdecompiler_function_name_fn)(void *user, uint64_t address, bool import_prefixes);
+/* Variable names are optional, source-safe identifiers. Use *size to
+ * return the object size in bytes (0 if unknown). Results are borrowed
+ * until the job ends. A null result keeps the original name. */
+typedef const char *(*xxdecompiler_global_name_fn)(void *user, uint64_t address, size_t *size);
+/* Lowercase target register with a signed byte displacement, or "entry_sp"
+ * relative to the incoming stack pointer. For a formal argument the base
+ * is "parameter" and offset is the zero-based parameter index.
+ * An instruction VA of zero means
+ * no specific access is known; only return an unambiguous name then. */
+typedef const char *(*xxdecompiler_local_name_fn)(void *user, uint64_t function_address, uint64_t instruction_address,
+                                                 const char *base, int64_t offset, size_t *size);
+struct xxdecompiler_prototype;
+/* Borrowed immutable result, valid for the duration of decompilation.
+ * The address is the entry VA or, for imports, the IAT slot VA. Library
+ * and symbol are the original import strings when available, else NULL.
+ * Returning NULL leaves built-in signature lookup enabled. */
+typedef const struct xxdecompiler_prototype *(*xxdecompiler_function_prototype_fn)(
+    void *user, uint64_t address, bool is_import, const char *library, const char *symbol);
 
 typedef struct xxdecompiler_options {
     size_t max_instructions;        /* Zero selects 100000. */
@@ -326,6 +344,16 @@ typedef struct xxdecompiler_options {
     bool import_prefixes;
     xxdecompiler_function_name_fn function_name;
     void *function_name_user;
+    xxdecompiler_function_prototype_fn function_prototype;
+    void *function_prototype_user;
+    /* Optional specialization for IAT operands, sharing function_name_user.
+     * Without it function_name handles both code and imports as before. */
+    xxdecompiler_function_name_fn import_name;
+    xxdecompiler_global_name_fn global_name;
+    xxdecompiler_local_name_fn local_name;
+    void *variable_user;
+    /* Optional entry VA for a sparse listing whose lowest VA isn't its entry. */
+    uint64_t function_address;
 } xxdecompiler_options;
 /* Additive, best-effort diagnostics for source pseudo-C and signature recovery.
  * Empty strings/false presence flags mean unavailable, never a guessed cause.

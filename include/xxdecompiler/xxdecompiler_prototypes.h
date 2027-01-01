@@ -42,6 +42,13 @@ typedef struct xxdecompiler_prototype {
     bool has_address;               /* Parsed text: `@ADDRESS` followed. */
     char problem[160];              /* Parsed text: room for its message. */
     uint64_t address;
+    /* Extra information for pointer parameters ('p'). Zero means opaque,
+     * 'a' const char *, 'w' const wchar_t *, 'h' a nullable window handle. */
+    char pointer_kinds[XXDECOMPILER_PROTOTYPE_PARAMETERS];
+    char result_pointer_kind; /* Same codes for a pointer return type. */
+    /* Optional references in a borrowed, target-specific type graph. */
+    const struct xxdecompiler_type_graph *types;
+    uint32_t result_ref, parameter_refs[XXDECOMPILER_PROTOTYPE_PARAMETERS];
 } xxdecompiler_prototype;
 /* The machine and the system a prototype is placed for. */
 typedef struct xxdecompiler_prototype_target {
@@ -69,6 +76,12 @@ const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototy
  * Return true on success. Return false at the end with *problem set to NULL,
  * or on error with the same message in *problem and parsed->problem. */
 bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem);
+/* Resolve a named typedef in the client's target catalog. Return a prototype
+ * letter and fill the borrowed graph reference, or zero to use built-ins.
+ * Additional pointer/array declarators do not inherit the base type's ID. */
+typedef char (*xxdecompiler_typedef_fn)(const void *user, const char *name, char *pointer_kind, uint32_t *ref);
+bool xxdecompiler_prototype_next_typed(const char **text, xxdecompiler_prototype *parsed, const char **problem,
+                                        xxdecompiler_typedef_fn lookup, const void *user);
 /* The same for NE imports. Preserve __pascal ('P'), word handles
  * and fixed 32-bit types on a target with 16-bit int. */
 bool xxdecompiler_prototype_next_ne(const char **text, xxdecompiler_prototype *parsed, const char **problem);
@@ -83,6 +96,10 @@ bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const
 /* The descriptor of a call of it. parameters must outlive callee. */
 bool xxdecompiler_prototype_describe(const xxdecompiler_prototype *prototype, const xxdecompiler_prototype_target *target, uint64_t address,
                                      xxdecompiler_source_parameter *parameters, size_t capacity, xxdecompiler_source_callee *callee);
+/* Attach catalog identities after calculating register and stack placement.
+ * The caller supplies the graph of the function receiving the descriptor. */
+void xxdecompiler_prototype_attach_types(const xxdecompiler_prototype *prototype, const struct xxdecompiler_type_graph *graph,
+                                         xxdecompiler_source_parameter *parameters, xxdecompiler_source_callee *callee);
 /* A function of the image that only hands its variable arguments to one of the
  * vprintf family, with a format among its own parameters: its prototype, its
  * name left empty. image gives the image's code, its machine and its system;

@@ -101,8 +101,7 @@ typedef struct source_printer {
     bool lvalue_store;               /* The lvalue being printed is a store destination. */
     unsigned char *register_inputs;  /* 1: this undefined register value is a named presentation input. */
     bool register_inputs_ready;
-    char register_input_names[64][64]; /* DISPLAY: names already declared as register inputs. */
-    unsigned register_input_name_count;
+    unsigned *register_input_order; /* Of the values that calls destroyed in one register: 0, 1, 2... */
     int facet;               /* Union facet index+1 applying to the store being printed, or 0. */
     unsigned union_bits[64]; /* Widest access this function makes to each union global. */
     bool facet_hit;          /* That facet selected its field. */
@@ -172,6 +171,8 @@ typedef struct source_printer {
     xdc_ir_id failed_value;
     uint64_t used_globals, used_callees, used_values, used_locals;
     const char *data_names[64];
+    uint64_t data_addresses[64], direct_data;
+    size_t data_sizes[64];
     bool mixed_access;
     bool uses_ds16;
     unsigned raw_types;
@@ -377,7 +378,9 @@ static bool register_input(const source_printer *p, xdc_ir_id id, char *name, si
     if (reg >= p->options->register_name_count || !p->options->register_names[reg] || g->variable_bits[reg] != g->nodes[id].type.bits) return false;
     for (size_t i = 0; i < g->node_count; i++)
         if (g->nodes[i].op == XDC_IR_CALL && g->nodes[i].origin.address == g->nodes[id].origin.address) {
-            snprintf(name, size, "extraout_%s", p->options->register_names[reg]);
+            const unsigned order = p->register_input_order ? p->register_input_order[id] : 0;
+            if (order) snprintf(name, size, "extraout_%s_%02u", p->options->register_names[reg], order - 1);
+            else snprintf(name, size, "extraout_%s", p->options->register_names[reg]);
             return true;
         }
     return false;
@@ -2859,6 +2862,7 @@ static bool access_type(source_printer *p, xdc_ir_type t)
     return xdc_printf(&p->text, "xdc_mem_%s", raw_types[i]);
 }
 static const char *data_object(source_printer *, xdc_ast_id, unsigned, bool);
+static const char *direct_global(source_printer *, uint64_t, unsigned);
 static bool lvalue(source_printer *p, xdc_ast_id address, xdc_ir_type t, unsigned depth)
 {
     if (display(p) && p->options->data_slot_needs_access && address < p->ast.count) {
@@ -2997,6 +3001,10 @@ static bool lvalue(source_printer *p, xdc_ast_id address, xdc_ir_type t, unsigne
         if (!object_offset) return ok && xdc_append(&p->text, "&") && source_identity(p, p->options->globals[global].name);
         return ok && xdc_append(&p->text, p->options->terminate_labels ? "((uint8_t *)&" : "((uint1 *)&") && source_identity(p, p->options->globals[global].name) &&
                xdc_printf(&p->text, " + %" PRIu64 ")", object_offset);
+    }
+    if (display(p) && address < p->ast.count && p->ast.expressions[address].op == XDC_IR_CONSTANT) {
+        const char *name = direct_global(p, p->ast.expressions[address].immediate, t.bits);
+        if (name) return xdc_append(&p->text, "*(") && access_type(p, t) && pointer_declarator(p) && xdc_printf(&p->text, ")%s", name);
     }
     xdc_ast_id base;
     int64_t offset;
@@ -4345,6 +4353,57 @@ static bool string_literal(source_printer *p, uint64_t address)
     }
     return false;
 }
+/* Only typed, immutable strings may replace an address. Validate the entire
+ * literal in one region before emitting it. UTF-16LE belongs to the target,
+ * independently of the size and encoding of the host's wchar_t. */
+static int typed_literal(source_printer *p, xdc_ast_id id, char kind)
+{
+    if (!kind || id >= p->ast.count || p->ast.expressions[id].op != XDC_IR_CONSTANT) return 0;
+    const uint64_t address = p->ast.expressions[id].immediate;
+    if (!address) return xdc_append(&p->text, "NULL") ? 1 : -1;
+    const bool wide = kind == 'w';
+    if (!wide && kind != 'a') return 0;
+    if (wide && (address & 1)) return 0;
+    for (size_t r = 0; r < p->options->image_counts[1]; ++r) {
+        const xxdecompiler_pseudoc_readonly *region = p->options->image_regions[1] + r;
+        if (address < region->address || address - region->address >= region->size) continue;
+        const size_t offset = (size_t)(address - region->address);
+        const uint8_t *bytes = region->data + offset;
+        const size_t available = region->size - offset, step = wide ? 2 : 1;
+        char buffer[512 * 10 + 1]; /* Longest escape is \U followed by eight digits. */
+        size_t used = 0;
+        for (size_t i = 0; i < 512 * step && i + step <= available && i + step - 1 <= UINT64_MAX - address; i += step) {
+            unsigned c = bytes[i];
+            if (wide) c |= (unsigned)bytes[i + 1] << 8;
+            if (!c)
+                return xdc_append(&p->text, wide ? "L\"" : "\"") && (!used || xdc_append_n(&p->text, buffer, used)) && xdc_append(&p->text, "\"") ? 1 : -1;
+            if (c >= 0xd800 && c <= 0xdfff) {
+                if (c >= 0xdc00 || i + 4 > available || i + 3 > UINT64_MAX - address) return 0;
+                i += 2;
+                const unsigned low = bytes[i] | (unsigned)bytes[i + 1] << 8;
+                if (low < 0xdc00 || low > 0xdfff) return 0;
+                c = 0x10000 + ((c - 0xd800) << 10) + low - 0xdc00;
+            }
+            if (c == '"' || c == '\\' || c == '?' || c == '\n' || c == '\t' || c == '\r') {
+                buffer[used++] = '\\';
+                buffer[used++] = c == '\n' ? 'n' : c == '\t' ? 't' : c == '\r' ? 'r' : (char)c;
+            } else if (c >= 32 && c < 127) buffer[used++] = (char)c;
+            else {
+                /* Fixed-width octal escapes do not swallow the next hex digit. */
+                const char *format = !wide || c < 0xa0 ? "\\%03o" : c <= 0xffff ? "\\u%04x" : "\\U%08x";
+                int n = snprintf(buffer + used, sizeof(buffer) - used, format, c);
+                if (n < 0 || (size_t)n >= sizeof(buffer) - used) return 0;
+                used += (size_t)n;
+            }
+        }
+        return 0;
+    }
+    return 0;
+}
+static const char *string_pointer_type(char kind)
+{
+    return kind == 'a' ? "const char *" : kind == 'w' ? "const wchar_t *" : NULL;
+}
 static int bitfield_expression(source_printer *, xdc_ast_id, unsigned, unsigned, bool);
 /* The record field a relative pointer points at (offset K in its parent). */
 static const xdc_type_field *relative_target(source_printer *p, const xdc_type_node *pointer)
@@ -4814,8 +4873,44 @@ static const char *data_object(source_printer *p, xdc_ast_id address, unsigned b
             if (!valid || taken_name(p, name, XDC_IR_NONE)) return NULL;
             p->data_names[i] = name;
         } else if (strcmp(p->data_names[i], name)) continue;
+        else if (p->direct_data & (UINT64_C(1) << i)) return NULL;
         p->used_data |= UINT64_C(1) << i;
         if (is_pointer) p->pointer_data |= UINT64_C(1) << i;
+        return p->data_names[i];
+    }
+    return NULL;
+}
+static bool variable_identifier(const source_printer *p, const char *name, xdc_ir_id except)
+{
+    if (!name || !*name || !strncmp(name, "xdc_", 4) || strlen(name) >= 256) return false;
+    char *safe = xdc_identifier(name, XXDECOMPILER_C);
+    bool valid = safe && !strcmp(safe, name);
+    free(safe);
+    if (!valid || taken_name(p, name, except)) return false;
+    for (size_t i = 0; i < p->options->value_binding_count; ++i)
+        if (!strcmp(name, p->options->value_bindings[i].name)) return false;
+    return true;
+}
+/* A direct memory operand names storage, unlike data_slot which supplies
+ * the address held inside an import/GOT slot. Never name plain integers. */
+static const char *direct_global(source_printer *p, uint64_t address, unsigned bits)
+{
+    const xxdecompiler_options *v = p->options->variable_options;
+    if (!v || !v->global_name) return NULL;
+    size_t size = 0;
+    const char *name = v->global_name(v->variable_user, address, &size);
+    if (!name || !*name || (size && (size < (bits + 7) / 8 || size - 1 > UINT64_MAX - address))) return NULL;
+    for (unsigned i = 0; i < 64; ++i) {
+        const uint64_t bit = UINT64_C(1) << i;
+        if (!p->data_names[i]) {
+            if (!variable_identifier(p, name, XDC_IR_NONE)) return NULL;
+            p->data_names[i] = name;
+            p->data_addresses[i] = address;
+            p->data_sizes[i] = size;
+            p->direct_data |= bit;
+        } else if (strcmp(name, p->data_names[i])) continue;
+        else if (!(p->direct_data & bit) || p->data_addresses[i] != address) return NULL;
+        p->used_data |= bit;
         return p->data_names[i];
     }
     return NULL;
@@ -6918,11 +7013,28 @@ static bool statements(source_printer *p, uint32_t block, unsigned level)
                     continue;
                 }
                 const aggregate_argument *local = argument_local(p, (xdc_ir_id)i, arg);
+                if (ok && display(p) && binding && !binding->indirect_result && arg <= binding->parameter_count && arg <= sizeof(binding->pointer_kinds) && !local && binding->pointer_kinds[arg - 1]) {
+                    int rendered = typed_literal(p, call_argument_ast(p, (xdc_ir_id)i, arg), binding->pointer_kinds[arg - 1]);
+                    if (rendered < 0) return false;
+                    if (rendered) continue;
+                }
                 int global = !ok || local || !binding || arg - 1 >= binding->parameter_count || !binding->parameter_types
                                  ? 0
                                  : global_address_argument(p, call_argument_ast(p, (xdc_ir_id)i, arg), binding->parameter_types[arg - 1]);
                 if (global < 0) ok = false;
                 else if (!global && ok) {
+                    /* A typed string in writable memory stays an address.
+                     * Use the declared pointer type to preserve qualifiers. */
+                    if (display(p) && binding && !local && !binding->indirect_result && arg <= binding->parameter_count &&
+                        arg <= sizeof(binding->pointer_kinds) && binding->parameter_types && binding->parameter_types[arg - 1] != XDC_TYPE_NONE &&
+                        string_pointer_type(binding->pointer_kinds[arg - 1])) {
+                        xdc_ast_id value = call_argument_ast(p, (xdc_ir_id)i, arg);
+                        if (value < p->ast.count && p->ast.expressions[value].op == XDC_IR_CONSTANT) {
+                            ok = xdc_append(&p->text, "(") && graph_type(p, binding->parameter_types[arg - 1], false, 0) &&
+                                 xdc_printf(&p->text, ")(uintptr_t)0x%" PRIx64, p->ast.expressions[value].immediate);
+                            continue;
+                        }
+                    }
                     /* An untyped (undefined) parameter takes an object address as written in C. */
                     p->untyped_argument = display(p) && (!binding || arg - 1 >= binding->parameter_count || !binding->parameter_types ||
                                                          binding->parameter_types[arg - 1] == XDC_TYPE_NONE);
@@ -10666,6 +10778,18 @@ static size_t storage_key(const source_printer *p, size_t id)
                 if (g->blocks[b].reachable && xdc_ir_resolve(g, g->blocks[b].output[v]) == id) return v;
     return SIZE_MAX;
 }
+static int64_t stack_displacement(uint64_t offset, unsigned width)
+{
+    const uint64_t mask = xdc_pc_width_mask(width);
+    return offset >> (width - 1) ? -1 - (int64_t)(mask - offset) : (int64_t)offset;
+}
+static const char *resolved_local(source_printer *p, uint64_t site, const char *base, int64_t offset, uint64_t bytes, xdc_ir_id except)
+{
+    const xxdecompiler_options *v = p->options->variable_options;
+    size_t size = 0;
+    const char *name = v->local_name(v->variable_user, p->options->function_address, site, base, offset, &size);
+    return (!size || size == bytes) && variable_identifier(p, name, except) ? name : NULL;
+}
 static void storage_order(source_printer *p, size_t *order)
 {
     size_t count = p->graph->node_count;
@@ -10818,7 +10942,18 @@ static bool source_names(source_printer *p)
     }
     for (size_t i = 0; i < p->graph->node_count; i++)
         if (p->graph->nodes[i].op == XDC_IR_PARAMETER) {
-            char *name = unique_name(p, p->names[i], (xdc_ir_id)i);
+            const char *base = p->names[i];
+            if (display(p) && p->options->variable_options && p->options->variable_options->local_name &&
+                base && !strncmp(base, "param_", 6) && !named_value(p, (xdc_ir_id)i, NULL)) {
+                for (size_t j = 0; j < p->options->parameter_count; ++j) {
+                    if (p->options->parameters[j] != i) continue;
+                    const char *resolved = resolved_local(p, 0, "parameter", (int64_t)j,
+                                                          (p->graph->nodes[i].type.bits + 7) / 8, (xdc_ir_id)i);
+                    if (resolved) base = resolved;
+                    break;
+                }
+            }
+            char *name = unique_name(p, base, (xdc_ir_id)i);
             if (!name) return false;
             free(p->names[i]);
             p->names[i] = name;
@@ -10972,7 +11107,30 @@ static bool source_names(source_printer *p)
             uint64_t magnitude = negative ? (UINT64_C(0) - slot->offset) & xdc_pc_width_mask(width) : slot->offset;
             snprintf(base, sizeof(base), "%sStack_%s%" PRIx64, stack_prefix, negative ? "" : "p", magnitude);
         } else snprintf(base, sizeof(base), "%s%u", prefix, display(p) ? ++counters[0] : ++counters[category]);
-        char *name = unique_name(p, base, (xdc_ir_id)i);
+        const char *resolved = NULL;
+        if (p->options->variable_options && p->options->variable_options->local_name) {
+            if (slot) {
+                unsigned width = p->graph->nodes[slot->root].type.bits;
+                uint64_t site = 0;
+                for (size_t j = 0; j < slot->incoming_count; ++j) {
+                    if (slot->stores[j] >= p->graph->node_count) continue;
+                    uint64_t at = p->graph->nodes[slot->stores[j]].origin.address;
+                    if (!site || at < site) site = at;
+                }
+                resolved = resolved_local(p, site, "entry_sp", stack_displacement(slot->offset, width), slot->bits / 8, (xdc_ir_id)i);
+            } else if (p->options->register_names) {
+                const size_t reg = storage_key(p, i);
+                if (reg < p->options->register_name_count && p->options->register_names[reg]) {
+                    const char *input = p->options->register_names[reg];
+                    char lower[32];
+                    if (strlen(input) < sizeof(lower)) {
+                        for (size_t k = 0; k <= strlen(input); ++k) lower[k] = input[k] >= 'A' && input[k] <= 'Z' ? input[k] + 'a' - 'A' : input[k];
+                        resolved = resolved_local(p, n->origin.address, lower, 0, (t.bits + 7) / 8, (xdc_ir_id)i);
+                    }
+                }
+            }
+        }
+        char *name = unique_name(p, resolved ? resolved : base, (xdc_ir_id)i);
         if (!name) return false;
         free(p->names[i]);
         p->names[i] = name;
@@ -11545,7 +11703,14 @@ static bool declarations(source_printer *p)
                 if (ok && binding && arg <= 8 && binding->structure16_bytes[arg - 1]) ok = xdc_printf(&p->text, "xdc_arg_%u", binding->structure16_bytes[arg - 1]);
                 else if (ok && display(p) && binding && hidden && arg == 1) ok = graph_type(p, binding->result_type, true, 0);
                 else if (ok && display(p) && binding && arg - 1 - hidden < binding->parameter_count && binding->parameter_types[arg - 1 - hidden] != XDC_TYPE_NONE)
-                    ok = graph_type(p, binding->parameter_types[arg - 1 - hidden], false, 0);
+                {
+                    xdc_type_id id = binding->parameter_types[arg - 1 - hidden];
+                    const xdc_type_node *node = xdc_type_get(p->options->types, id);
+                    ok = node && node->name && arg - 1 - hidden < sizeof(binding->pointer_kinds) && binding->pointer_kinds[arg - 1 - hidden] == 'h' && node->kind == XDC_TYPE_POINTER
+                             ? source_identity(p, node->name) : graph_type(p, id, false, 0);
+                }
+                else if (ok && display(p) && binding && !hidden && arg <= binding->parameter_count && arg <= sizeof(binding->pointer_kinds) && string_pointer_type(binding->pointer_kinds[arg - 1]))
+                    ok = xdc_append(&p->text, string_pointer_type(binding->pointer_kinds[arg - 1]));
                 else if (ok && !hidden && (!binding || !binding->variadic) && local_pointer_parameter(p, i, (unsigned)arg))
                     ok = xdc_append(&p->text, "void *");
                 else if (ok) ok = value_type(p, n->inputs[arg], g->nodes[n->inputs[arg]].type);
@@ -13110,7 +13275,7 @@ static size_t deepest_indent(const char *text, size_t size)
 
 static bool function_body(source_printer *p)
 {
-    p->used_data = p->pointer_data = 0;
+    p->used_data = p->pointer_data = p->direct_data = 0;
     memset(p->data_names, 0, sizeof(p->data_names));
     size_t start = p->text.size;
     /* Bans hold within one render request; a later render (after inline
@@ -13193,20 +13358,33 @@ static bool function_body_once(source_printer *p)
             ok = xdc_append(&p->text, "    ") && graph_declaration(p, p->options->globals[i].type, p->options->globals[i].name) && xdc_append(&p->text, ";\n");
     if (ok) ok = string_runs(p) && split_plans(p);
     /* Ghidra-style register inputs (in_REG, extraout_REG) are declared like locals.
-     * One name is shown for every value it presents, so two register inputs with
-     * the same name (two calls that both destroy the same register) share one
-     * declaration. Every rendering pass starts the declared names afresh. */
-    p->register_input_name_count = 0;
+     * Two calls that destroy the same register leave two different values, so
+     * each has a name of its own, numbered as Ghidra does: extraout_R8,
+     * extraout_R8_00, extraout_R8_01. Every rendering pass numbers them afresh. */
+    if (ok && display(p) && p->register_inputs) {
+        if (!p->register_input_order) p->register_input_order = malloc((g->node_count ? g->node_count : 1) * sizeof(*p->register_input_order));
+        if (!p->register_input_order) return fail(p, "register input allocation failed", XDC_IR_NONE);
+        memset(p->register_input_order, 0, g->node_count * sizeof(*p->register_input_order));
+    }
     for (size_t i = 0; ok && display(p) && i < g->node_count; i++) {
         char input[64];
         if (!p->needed[i] || !register_input(p, (xdc_ir_id)i, input, sizeof(input))) continue;
         bool repeated = false;
-        for (unsigned k = 0; k < p->register_input_name_count && !repeated; k++)
-            repeated = !strcmp(input, p->register_input_names[k]);
+        unsigned order = 0;
+        for (size_t k = 0; k < i && !repeated; k++) {
+            char earlier[64];
+            if (!p->needed[k] || g->nodes[k].op != XDC_IR_UNDEFINED || g->nodes[k].origin.operand != g->nodes[i].origin.operand || !register_input(p, (xdc_ir_id)k, earlier, sizeof(earlier)) ||
+                strncmp(earlier, "extraout_", 9))
+                continue;
+            if (g->nodes[k].origin.address == g->nodes[i].origin.address) {
+                p->register_input_order[i] = p->register_input_order[k];
+                repeated = true;
+            } else if (p->register_input_order[k] >= order) order = p->register_input_order[k] + 1;
+        }
         if (repeated) continue;
-        if (p->register_input_name_count < 64) {
-            memcpy(p->register_input_names[p->register_input_name_count], input, sizeof(input));
-            p->register_input_name_count++;
+        if (!strncmp(input, "extraout_", 9)) {
+            p->register_input_order[i] = order;
+            if (!register_input(p, (xdc_ir_id)i, input, sizeof(input))) return false;
         }
         ok = xdc_append(&p->text, "    ") && type(p, g->nodes[i].type) && xdc_printf(&p->text, " %s;\n", input);
     }
@@ -13771,7 +13949,9 @@ static bool data_declarations(source_printer *p, size_t start)
     bool ok = true;
     for (unsigned i = 0; ok && i < 64 && p->data_names[i]; ++i) {
         const uint64_t bit = UINT64_C(1) << i;
-        if (p->used_data & bit) ok = xdc_printf(&header, p->pointer_data & bit ? "extern void *%s;\n" : "extern unsigned char %s[];\n", p->data_names[i]);
+        if (!(p->used_data & bit)) continue;
+        if ((p->direct_data & bit) && p->data_sizes[i]) ok = xdc_printf(&header, "extern unsigned char %s[%zu];\n", p->data_names[i], p->data_sizes[i]);
+        else ok = xdc_printf(&header, p->pointer_data & bit ? "extern void *%s;\n" : "extern unsigned char %s[];\n", p->data_names[i]);
     }
     if (!ok) p->text.status = header.status;
     else if (header.size) ok = insert_header(&p->text, start, &header);
@@ -14150,6 +14330,25 @@ return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "local source object e
                 if (p.coalesced[i] != XDC_IR_NONE) p.locals[i] = g->nodes[p.coalesced[i]].type;
     }
     if (ok) default_byte_variables(&p);
+    /* A render may be retried. Keep recovered names private to this round. */
+    xdc_source_local_object renamed[64];
+    xdc_source_print_options variable_view;
+    if (ok && display(&p) && options->local_count && options->variable_options && options->variable_options->local_name) {
+        variable_view = *options;
+        memcpy(renamed, options->local_objects, options->local_count * sizeof(*renamed));
+        variable_view.local_objects = renamed;
+        p.options = options = &variable_view;
+        for (size_t k = 0; k < options->local_count; ++k) {
+            if (p.slot_parameter[k] || (options->explicit_locals & (UINT64_C(1) << k))) continue;
+            xdc_source_local_object *object = renamed + k;
+            const unsigned width = g->nodes[object->base].type.bits;
+            const char *resolved = resolved_local(&p, options->first_access[k], "entry_sp", stack_displacement(object->offset, width), object->size, XDC_IR_NONE);
+            if (resolved && strlen(resolved) < sizeof(object->name)) {
+                memcpy(object->name, resolved, strlen(resolved) + 1);
+                p.implicit_names[k][0] = 0;
+            }
+        }
+    }
     if (ok) ok = source_names(&p);
     char *name = xdc_identifier(options->name, XXDECOMPILER_C);
     bool math = false, extended_load = false, memory_write = false;
@@ -14179,6 +14378,11 @@ return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "local source object e
         }
     }
     p.mixed_access = memory_write && (views & (views - 1));
+    bool needs_stddef = memchr(options->pointer_kinds, 'w', sizeof(options->pointer_kinds)) != NULL;
+    for (size_t i = 0; !needs_stddef && i < options->callee_count; ++i)
+        for (size_t j = 0; j < options->callees[i].parameter_count && j < sizeof(options->callees[i].pointer_kinds); ++j)
+            if (options->callees[i].pointer_kinds[j]) needs_stddef = true;
+    if (ok && display(&p) && needs_stddef) ok = xdc_append(&p.text, "#include <stddef.h>\n");
     if (ok) ok = name && xdc_append(&p.text, math ? "#include <math.h>\n" : "") && xdc_append(&p.text, options->variadic ? "#include <stdarg.h>\n" : "") && xdc_append(&p.text, "#include <stdint.h>\n#include <stdbool.h>\n") &&
                  intrinsic_headers(&p) && xdc_append(&p.text, "\n");
     if (ok && g->address16) {
@@ -14277,17 +14481,18 @@ return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "local source object e
             break;
         }
         size_t start = p.text.size;
+        const char *string_type = display(&p) && i < sizeof(options->pointer_kinds) ? string_pointer_type(options->pointer_kinds[i]) : NULL;
         if (i < options->parameter_count) {
             xdc_ir_id id = options->parameters[i];
             if (id >= g->node_count || g->nodes[id].op != XDC_IR_PARAMETER) {
                 ok = fail(&p, "invalid source parameter identity", id);
                 break;
             }
-            ok = value_declaration(&p, id, g->nodes[id].type, p.names[id]);
+            ok = string_type ? xdc_printf(&p.text, "%s%s", string_type, p.names[id]) : value_declaration(&p, id, g->nodes[id].type, p.names[id]);
         } else {
             size_t index = options->stack_parameters[i - options->parameter_count];
             const xdc_source_local_object *object = options->local_objects + index;
-            ok = graph_declaration(&p, object->type, object->name);
+            ok = string_type ? xdc_printf(&p.text, "%s%s", string_type, object->name) : graph_declaration(&p, object->type, object->name);
         }
         if (ok && display(&p) && i && p.text.data) {
             size_t line = mark;
@@ -14438,6 +14643,7 @@ return xdc_fail(result, XXDECOMPILER_INVALID_ARGUMENT, 0, "local source object e
         for (size_t i = 0; i < g->node_count; i++) free(p.edge_names[i]);
     for (size_t i = 0; i < p.aggregate_argument_count; i++) free(p.aggregate_arguments[i].name);
     free(p.register_inputs);
+    free(p.register_input_order);
     free(p.load_types);
     free(p.merged);
     free(p.splits);

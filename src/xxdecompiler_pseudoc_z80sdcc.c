@@ -2272,13 +2272,13 @@ static bool store(zs_lifter *l, xdc_ir_id address, xdc_ir_id value)
 }
 /* Memory and the I/O bus are distinct. SDCC's immediate __sfr operands
  * name the low port byte, while its (C) form uses the entire BC pair. */
-static xdc_ir_id io_read(zs_lifter *l, xdc_ir_id address)
+static xdc_ir_id zs_io_read(zs_lifter *l, xdc_ir_id address)
 {
     const xdc_ir_id id = load(l, address, 8);
     if (id != XDC_IR_NONE) l->g->nodes[id].effects |= XDC_IR_EFFECT_VOLATILE;
     return id;
 }
-static bool io_write(zs_lifter *l, xdc_ir_id address, xdc_ir_id value)
+static bool zs_io_write(zs_lifter *l, xdc_ir_id address, xdc_ir_id value)
 {
     if (!store(l, address, value)) return false;
     l->g->nodes[vread(l, XDC_X64_MEMORY)].effects |= XDC_IR_EFFECT_VOLATILE;
@@ -2554,13 +2554,13 @@ static bool lift(zs_lifter *l, const zs_state *after)
         case Z_OUT:
             a = x->n ? bin(l, XDC_IR_ADD, 32, cst(l, 32, XDC_ZS_PORT), resize(l, pair_read(l, P_BC), 16, 32))
                      : cst(l, 32, XDC_ZS_PORT + x->imm);
-            if (x->op == Z_OUT) return io_write(l, a, rd8(l, x->d));
-            r = io_read(l, a);
+            if (x->op == Z_OUT) return zs_io_write(l, a, rd8(l, x->d));
+            r = zs_io_read(l, a);
             return wr8(l, x->d, r) && (!x->n || (flags_zs(l, r, 8) && parity(l)));
-        case Z_IFF: return io_write(l, cst(l, 32, XDC_ZS_IFF), cst(l, 8, x->n));
+        case Z_IFF: return zs_io_write(l, cst(l, 32, XDC_ZS_IFF), cst(l, 8, x->n));
         case Z_LDAI:
-            a = io_read(l, cst(l, 32, XDC_ZS_I));
-            b = io_read(l, cst(l, 32, XDC_ZS_IFF));
+            a = zs_io_read(l, cst(l, 32, XDC_ZS_I));
+            b = zs_io_read(l, cst(l, 32, XDC_ZS_IFF));
             return wr8(l, R_A, a) && flags_zs(l, a, 8) && vwrite(l, XDC_X64_OF, bit(l, b, 0));
         case Z_LD8:
             if (reg8(x->d)) {
@@ -2779,7 +2779,7 @@ static bool lift(zs_lifter *l, const zs_state *after)
         case Z_CALL:
         case Z_TAIL: return lift_call(l, x);
         case Z_RET:
-            if (x->n && !io_write(l, cst(l, 32, XDC_ZS_RETI), cst(l, 8, 1))) return false;
+            if (x->n && !zs_io_write(l, cst(l, 32, XDC_ZS_RETI), cst(l, 8, 1))) return false;
             return lift_return(l);
         case Z_JPR: return lift_return(l);
         default: return false;

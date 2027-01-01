@@ -25,6 +25,9 @@ char *xdc_identifier(const char *name, xxdecompiler_language language);
 char *xdc_type_name(xxdecompiler_type type, xxdecompiler_language language);
 char *xdc_string_literal(const char *text, size_t size, xxdecompiler_language language);
 char *xdc_parameter_name(const xxdecompiler_method *method, size_t index);
+bool xdc_variable_annotation(xdc_buffer *out, const xxdecompiler_options *o, uint64_t entry, uint64_t pc,
+                             const char *base, int64_t offset, uint64_t address);
+bool xdc_call_annotation(xdc_buffer *out, const xxdecompiler_options *options, uint64_t address, bool slot);
 bool xdc_method_declaration(xdc_buffer *buffer, const xxdecompiler_method *method);
 xxdecompiler_status xdc_fail(xxdecompiler_result *result, xxdecompiler_status status, uint32_t offset, const char *format, ...);
 const char *xdc_source_only_processor(xxdecompiler_family family);

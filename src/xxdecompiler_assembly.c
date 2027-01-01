@@ -234,7 +234,38 @@ static bool asm_string_operation(const cdisasm_x86_instruction *x, const char *t
     return true;
 }
 /* The instruction as the assembler reads it. False: write the bytes. */
-static bool asm_spell(const asm_function *a, const cdisasm_x86_instruction *x, bool microsoft, char *out, size_t size, asm_names *calls, asm_names *data, asm_names *stubs)
+typedef struct asm_data {
+    asm_names addresses;
+    const xxdecompiler_options *options;
+    const char *names[64];
+    size_t sizes[64];
+} asm_data;
+
+/* Keep the spelling used by the RIP operand and its declaration identical. */
+static const char *asm_data_name(const xxdecompiler_source_function *f, asm_data *data, uint64_t address)
+{
+    size_t i = 0;
+    while (i < data->addresses.count && data->addresses.values[i] != address) ++i;
+    if (i >= 64) return NULL;
+    if (i < data->addresses.count) return data->names[i];
+    const char *name = NULL;
+    for (size_t j = 0; j < f->global_count; ++j)
+        if (f->globals[j].address == address) name = f->globals[j].name;
+    if (!name && data->options->global_name)
+        name = data->options->global_name(data->options->variable_user, address, data->sizes + i);
+    if (!asm_symbol(name) || !strncmp(name, "DAT_", 4) || !strncmp(name, "FUN_", 4) || (f->name && !strcmp(f->name, name))) return NULL;
+    for (size_t j = 0; j < f->callee_count; ++j)
+        if (f->callees[j].name && !strcmp(f->callees[j].name, name)) return NULL;
+    for (size_t j = 0; j < f->global_count; ++j)
+        if (f->globals[j].address != address && f->globals[j].name && !strcmp(f->globals[j].name, name)) return NULL;
+    for (size_t j = 0; j < i; ++j)
+        if (data->names[j] && !strcmp(data->names[j], name)) return NULL;
+    char *safe = xdc_identifier(name, XXDECOMPILER_C);
+    if (safe && !strcmp(safe, name)) data->names[i] = name;
+    free(safe);
+    return data->names[i];
+}
+static bool asm_spell(const asm_function *a, const cdisasm_x86_instruction *x, bool microsoft, char *out, size_t size, asm_names *calls, asm_data *data, asm_names *stubs)
 {
     char text[ASM_TEXT], name[256];
     char *at;
@@ -295,10 +326,13 @@ static bool asm_spell(const asm_function *a, const cdisasm_x86_instruction *x, b
         if (!open || !(close = strchr(open, ']'))) return false;
         if (o->base_reg == CDISASM_X86_REG_RIP) {
             char tail[ASM_TEXT];
-            if (!(o->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS) || !asm_note(data, o->address)) return false;
+            if (!(o->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS)) return false;
+            const char *symbol = asm_data_name(a->f, data, o->address);
+            if (!asm_note(&data->addresses, o->address)) return false;
             snprintf(tail, sizeof(tail), "%s", close + 1);
             *open = 0;
-            const int length = snprintf(out, size, "%sDAT_%llx[rip]%s", text, (unsigned long long)o->address, tail);
+            const int length = symbol ? snprintf(out, size, "%s%s[rip]%s", text, symbol, tail)
+                                      : snprintf(out, size, "%sDAT_%llx[rip]%s", text, (unsigned long long)o->address, tail);
             return length >= 0 && (size_t)length < size;
         }
         if (o->base_reg == CDISASM_X86_REG_NONE && o->index_reg == CDISASM_X86_REG_NONE) {
@@ -342,7 +376,8 @@ static bool asm_build(const xxdecompiler_source_function *f, const xxdecompiler_
     const bool x64 = f->mode == XXDECOMPILER_X86_64;
     const bool microsoft = !x64 && f->abi != XXDECOMPILER_SOURCE_ABI_X86_CDECL;
     asm_function a = {0};
-    asm_names calls = {0}, data = {0}, stubs = {0};
+    asm_names calls = {0}, stubs = {0};
+    asm_data data = {.options = &limits};
     asm_text body = {0};
     char name[256];
     size_t at, i;
@@ -411,8 +446,12 @@ static bool asm_build(const xxdecompiler_source_function *f, const xxdecompiler_
         asm_name(f, calls.values[i], callee, sizeof(callee));
         asm_put(out, "extern void %s(void);\n", callee);
     }
-    if (data.count) asm_put(out, "/* Data at the address each name states: */\n");
-    for (i = 0; i < data.count; ++i) asm_put(out, "extern unsigned char DAT_%llx[];\n", (unsigned long long)data.values[i]);
+    if (data.addresses.count) asm_put(out, "/* Data referenced by RIP-relative operands: */\n");
+    for (i = 0; i < data.addresses.count; ++i) {
+        if (i >= 64 || !data.names[i]) asm_put(out, "extern unsigned char DAT_%llx[];\n", (unsigned long long)data.addresses.values[i]);
+        else if (data.sizes[i]) asm_put(out, "extern unsigned char %s[%zu];\n", data.names[i], data.sizes[i]);
+        else asm_put(out, "extern unsigned char %s[];\n", data.names[i]);
+    }
     if (microsoft) asm_put(out, "__declspec(naked) void %s(void)\n{\n    __asm {\n", name);
     else asm_put(out, "__attribute__((naked)) void %s(void)\n{\n    __asm__(\n        \".intel_syntax noprefix\\n\"\n", name);
     if (body.failed) goto done;
@@ -422,7 +461,7 @@ static bool asm_build(const xxdecompiler_source_function *f, const xxdecompiler_
 done:
     free(body.data);
     free(calls.values);
-    free(data.values);
+    free(data.addresses.values);
     free(stubs.values);
     free(a.marks);
     free(a.work);

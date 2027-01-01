@@ -85,6 +85,7 @@ typedef struct xxdecompiler_source_parameter {
     uint16_t structure16_bytes; /* Real-mode callees only. A stack parameter may stand for
                                    this many bytes passed by value by SPUSH@. Later stack indices
                                    count the copy as one parameter. Zero for ordinary words. */
+    char pointer_kind; /* DISPLAY: 'a' const char *, 'w' const UTF-16 wchar_t *, 'h' HWND. Zero for ordinary pointers. */
 } xxdecompiler_source_parameter;
 enum {
     XXDECOMPILER_SOURCE_MEMORY_READ = 1u,

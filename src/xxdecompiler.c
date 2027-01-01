@@ -8,6 +8,31 @@
 #include <stdlib.h>
 #include <string.h>
 
+bool xdc_variable_annotation(xdc_buffer *out, const xxdecompiler_options *o, uint64_t entry, uint64_t pc,
+                             const char *base, int64_t offset, uint64_t address)
+{
+    size_t size = 0;
+    const char *name = NULL;
+    if (base && o->local_name)
+        name = o->local_name(o->variable_user, o->function_address ? o->function_address : entry, pc, base, offset, &size);
+    else if (!base && o->global_name)
+        name = o->global_name(o->variable_user, address, &size);
+    if (!name || !*name || name[strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")]) return true;
+    if (size) return xdc_printf(out, "    /* %s (%zu bytes) */\n", name, size);
+    return xdc_printf(out, "    /* %s */\n", name);
+}
+
+bool xdc_call_annotation(xdc_buffer *out, const xxdecompiler_options *options, uint64_t address, bool slot)
+{
+    xxdecompiler_function_name_fn resolve = slot && options->import_name ? options->import_name : options->function_name;
+    if (!resolve) return true;
+    const char *name = resolve(options->function_name_user, address, options->import_prefixes);
+    if (!name || !*name) return true;
+    /* Never splice punctuation from a client into a generated comment. */
+    if (name[strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")]) return true;
+    return xdc_printf(out, "    /* %s */\n", name);
+}
+
 const char *xxdecompiler_version(void)
 {
     return "0.3.0";
@@ -155,6 +180,16 @@ xxdecompiler_options xdc_options(const xxdecompiler_options *options)
         result.native_abi = options->native_abi;
         result.assembly_fallback = options->assembly_fallback;
         result.prototypes = options->prototypes;
+        result.import_prefixes = options->import_prefixes;
+        result.function_name = options->function_name;
+        result.import_name = options->import_name;
+        result.global_name = options->global_name;
+        result.local_name = options->local_name;
+        result.variable_user = options->variable_user;
+        result.function_address = options->function_address;
+        result.function_name_user = options->function_name_user;
+        result.function_prototype = options->function_prototype;
+        result.function_prototype_user = options->function_prototype_user;
     }
     return result;
 }

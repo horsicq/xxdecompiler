@@ -6,6 +6,7 @@
 #include "xxdecompiler_x86_decode.h"
 #endif
 #include "xxdecompiler_internal.h"
+#include <xxdecompiler/xxdecompiler_prototypes.h>
 #include "xxdecompiler_assembly.h"
 #include <inttypes.h>
 #include <limits.h>
@@ -6236,7 +6237,29 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                                      : f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? UINT64_C(0xf07)
                                                                                      : UINT64_C(0xfc7);
             c->memory_effects = XXDECOMPILER_SOURCE_MEMORY_READ | XXDECOMPILER_SOURCE_MEMORY_WRITE | XXDECOMPILER_SOURCE_MEMORY_UNKNOWN;
-            snprintf(records[record_count].name, sizeof(records[record_count].name), "func_0x%08" PRIx64, c->address);
+            const char *resolved = options && options->function_name ?
+                options->function_name(options->function_name_user, c->address, options->import_prefixes) : NULL;
+            if (resolved && strlen(resolved) >= sizeof(records[record_count].name)) {
+                problem = "function name from callback exceeds 127 bytes";
+                break;
+            }
+            if (resolved && *resolved) snprintf(records[record_count].name, sizeof(records[record_count].name), "%s", resolved);
+            else snprintf(records[record_count].name, sizeof(records[record_count].name), "func_0x%08" PRIx64, c->address);
+            if (options && options->function_prototype) {
+                const xxdecompiler_prototype *p = options->function_prototype(options->function_prototype_user, c->address, false, NULL, NULL);
+                if (p && !p->variadic) {
+                    xxdecompiler_prototype_target target;
+                    xxdecompiler_prototype_target_of(f, &target);
+                    if (xxdecompiler_prototype_describe(p, &target, c->address, parameters[i], 16, c)) {
+                        xxdecompiler_prototype_attach_types(p, f->types, parameters[i], c);
+                        c->name = resolved && *resolved ? resolved : p->name;
+                        xxdecompiler_prototype_local_effects(f, c);
+                        continue;
+                    }
+                    problem = "unsupported prototype from callback";
+                    break;
+                }
+            }
         } else {
             callees[i] = f->callees[i];
             if (!f->callees[i].infer_prototype) continue;
@@ -11683,6 +11706,8 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
         graph.object_count = objects.exposable_count;
     }
     /* Every deferred dynamic frame access must lie within one local object. */
+    /* Private-memory lowering can append nodes without extending the stack proof. */
+    const size_t stack_access_count = stack.accesses ? graph.node_count : 0;
     for (size_t i = 0; ok && stack.accesses && i < graph.node_count; i++)
         if (stack.accesses[i].indexed && !stack.accesses[i].object_size) {
             bool found = false;
@@ -12989,6 +13014,8 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
                                                                x86_32 && !x86_16 ? source_x86_leading(callee->parameters, callee->parameter_count) : NULL,
                                                                !callee->imported && callee->variadic && callee->format == XXDECOMPILER_FORMAT_PRINTF && !callee->format_wide
                                                                    ? callee->format_parameter : 0};
+                for (size_t j = 0; j < callee->parameter_count && j < sizeof(typed_callees[i].pointer_kinds); ++j)
+                    if (callee->parameters[j].type.is_pointer || callee->parameters[j].type.type_ref) typed_callees[i].pointer_kinds[j] = callee->parameters[j].pointer_kind;
                 if (x86_16)
                     for (size_t j = 0; j < callee->parameter_count && j < 8; j++)
                         typed_callees[i].structure16_bytes[j] = callee->parameters[j].structure16_bytes;
@@ -13125,6 +13152,32 @@ static xxdecompiler_status source_decompile_once(const xxdecompiler_source_funct
             print.structure16_bytes = stack_formals ? stack_formals->structure16_bytes : 0;
             print.stack_parameters = formal_objects;
             print.stack_parameter_count = stack_formal_count;
+            if (options && f->dialect == XXDECOMPILER_SOURCE_DISPLAY && (options->global_name || options->local_name)) {
+                print.variable_options = options;
+                print.function_address = f->address;
+                const uint64_t mask = xdc_pc_width_mask(width);
+                for (size_t j = 0; options->local_name && j < objects.local_count; ++j) {
+                    const xdc_source_local_object *o = objects.locals + j;
+                    for (size_t k = 0; k < f->local_count; ++k)
+                        if (((uint64_t)f->locals[k].stack_offset & mask) == o->offset) print.explicit_locals |= UINT64_C(1) << j;
+                    for (size_t k = 0; k < stack_formal_count; ++k)
+                        if (formal_objects[k] == j) print.explicit_locals |= UINT64_C(1) << j;
+                    for (size_t k = 0; k < stack_access_count && k < graph.node_count; ++k) {
+                        const xdc_stack_access *access = stack.accesses + k;
+                        if (!access->allocated && !access->indexed) continue;
+                        const uint64_t offset = access->indexed ? access->object_offset : access->offset;
+                        const uint64_t at = graph.nodes[k].origin.address;
+                        if (((offset - o->offset) & mask) < o->size && (!print.first_access[j] || at < print.first_access[j]))
+                            print.first_access[j] = at;
+                    }
+                }
+            }
+            if (f->parameters && f->parameter_count == count)
+                for (size_t j = 0; j < count && j < sizeof(print.pointer_kinds); ++j)
+                    if (f->parameters[j].type.is_pointer) print.pointer_kinds[j] = f->parameters[j].pointer_kind;
+            if (stack_formals && stack_formals->count == stack_formal_count)
+                for (size_t j = 0; j < stack_formal_count && count + j < sizeof(print.pointer_kinds); ++j)
+                    if (stack_formals->items[j]->type.is_pointer) print.pointer_kinds[count + j] = stack_formals->items[j]->pointer_kind;
             /* SLEIGH x86-64 register offsets: RAX..RDI at 8-byte steps, R8.. from
              * 0x80, XMM registers after every general register. */
             uint64_t keys[31];

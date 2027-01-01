@@ -218,6 +218,7 @@ static bool xn_transfer(xn_context *c, const cdisasm_instruction *d, bool call)
     unsigned width = xn_stack_bits(c, d);
     if (xn_direct(d)) {
         uint64_t target = xn_target(c, d);
+        if (call && c->listing && !xdc_call_annotation(&c->out, c->o, target, false)) return false;
         if (call)
             return xdc_printf(&c->out, "    x86_call(cpu, UINT64_C(0x%" PRIx64 "), UINT64_C(0x%" PRIx64 "), %u, %u);\n", target, d->address + d->opcode_size, c->mode,
                               width);
@@ -226,10 +227,38 @@ static bool xn_transfer(xn_context *c, const cdisasm_instruction *d, bool call)
     }
     if (d->operand_count != 1 || (d->opcode[0].type != CDISASM_OPERAND_REGISTER && d->opcode[0].type != CDISASM_OPERAND_MEMORY))
         return xn_error(c, XXDECOMPILER_UNSUPPORTED, "unsupported x86 control transfer");
+    const cdisasm_opcode *p = d->opcode;
+    if (c->listing && p->type == CDISASM_OPERAND_MEMORY && !p->segment_reg && !p->index_reg &&
+        (!p->base_reg || p->base_reg == CDISASM_X86_REG_RIP || p->base_reg == CDISASM_X86_REG_EIP)) {
+        uint64_t slot = p->imm + (p->base_reg ? d->address + d->opcode_size : 0);
+        unsigned bits = xn_address_bits(c, d);
+        if (bits < 64) slot &= (UINT64_C(1) << bits) - 1;
+        if (!xdc_call_annotation(&c->out, c->o, slot, true)) return false;
+    }
     if (!xdc_append(&c->out, "    t = ") || !xn_read(c, d, d->opcode) || !xdc_append(&c->out, ";\n")) return false;
     return call ? xdc_printf(&c->out, "    x86_call(cpu, t, UINT64_C(0x%" PRIx64 "), %u, %u);\n", d->address + d->opcode_size, c->mode, width)
                 : xdc_printf(&c->out, "    x86_branch(cpu, t, %u);\n    return;\n", c->mode);
 }
+static bool xn_variable_names(xn_context *c, const cdisasm_instruction *d)
+{
+    if ((!c->o->local_name && !c->o->global_name) || (d->opcode_groups & (CDISASM_GROUP_CALL | CDISASM_GROUP_JUMP))) return true;
+    for (unsigned i = 0; i < d->operand_count; ++i) {
+        const cdisasm_opcode *p = d->opcode + i;
+        if (p->type != CDISASM_OPERAND_MEMORY || p->index_reg || p->segment_reg) continue;
+        const char *base = NULL;
+        switch (p->base_reg) {
+            case CDISASM_X86_REG_SP: case CDISASM_X86_REG_BP:
+            case CDISASM_X86_REG_ESP: case CDISASM_X86_REG_EBP:
+            case CDISASM_X86_REG_RSP: case CDISASM_X86_REG_RBP: base = xn_reg(p->base_reg); break;
+            default: if (!(p->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS)) continue;
+        }
+        unsigned bits = xn_address_bits(c, d);
+        int64_t delta = bits == 16 ? (int16_t)p->imm : bits == 32 ? (int32_t)p->imm : (int64_t)p->imm;
+        if (!xdc_variable_annotation(&c->out, c->o, c->ins[0].d.address, d->address, base, delta, p->address)) return false;
+    }
+    return true;
+}
+
 static bool xn_emit(xn_context *c, const cdisasm_instruction *d)
 {
     const cdisasm_opcode *a = d->opcode, *b = d->opcode + 1;
@@ -357,7 +386,7 @@ xxdecompiler_status xdc_decompile_x86(const xxdecompiler_method *m, const xxdeco
         cdisasm_instruction *d = &c.ins[i].d;
         c.pc = (uint32_t)d->address;
         if (c.ins[i].block) ok = xdc_printf(&c.out, "L_%04" PRIx64 ":\n", d->address);
-        if (ok) ok = xn_emit(&c, d);
+        if (ok) ok = xn_variable_names(&c, d) && xn_emit(&c, d);
     }
     if (ok) ok = xdc_printf(&c.out, "    x86_fallthrough(cpu, UINT64_C(0x%zx), %u);\n}\n", m->code_size, c.mode);
     if (!ok && r->status == XXDECOMPILER_OK) xdc_fail(r, c.out.status ? c.out.status : XXDECOMPILER_UNSUPPORTED, c.pc, "cannot emit x86 pseudo C");
@@ -442,7 +471,7 @@ xxdecompiler_status xdc_decompile_x86_listing(const xxdecompiler_method *m, cons
         size_t saved, j;
         c.pc = (uint32_t)i;
         if (c.ins[i].block) ok = xdc_printf(&c.out, "L_%04" PRIx64 ":;\n", d->address);
-        if (!ok) break;
+        if (!ok || !(ok = xn_variable_names(&c, d))) break;
         saved = c.out.size;
         ok = xn_emit(&c, d);
         if (!ok && c.out.status == XXDECOMPILER_OK && r->status == XXDECOMPILER_UNSUPPORTED) {

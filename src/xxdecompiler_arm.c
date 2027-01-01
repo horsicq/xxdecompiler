@@ -183,6 +183,7 @@ static bool aa_branch(xa_arm *c, const cdisasm_arm_instruction *d)
     if (d->name_id == CDISASM_ARM_NAME_B) return aa_target(c, d->branch_target);
     if (d->operand_count != 1 || !aa_set_value(c, "a", p, c->mode == 64 ? 64 : 32)) return aa_error(c, XXDECOMPILER_UNSUPPORTED, "unsupported ARM branch operands");
     if (call) {
+        if (c->listing && p->type == CDISASM_OPERAND_IMMEDIATE && !xdc_call_annotation(&c->out, c->o, d->branch_target, false)) return false;
         uint64_t next = d->address + d->opcode_size;
         if (c->mode == 16) next |= 1;
         xdc_printf(&c->out, "        %s = UINT64_C(0x%" PRIx64 ");\n", c->mode == 64 ? "cpu->x[30]" : "cpu->r[14]", next);
@@ -419,6 +420,26 @@ static bool aa_alu(xa_arm *c, const cdisasm_arm_instruction *d)
     return true;
 }
 
+static bool aa_variable_names(xa_arm *c, const cdisasm_arm_instruction *d)
+{
+    if (!c->o->local_name && !c->o->global_name) return true;
+    for (unsigned i = 0; i < d->operand_count; ++i) {
+        const cdisasm_arm_operand *p = d->operand + i;
+        if (p->type != CDISASM_OPERAND_MEMORY || p->index_reg) continue;
+        const char *base = NULL;
+        switch (p->base_reg) {
+            case CDISASM_ARM_REG_SP: case CDISASM_ARM_REG_R13: base = "sp"; break;
+            case CDISASM_ARM_REG_R7: base = "r7"; break;
+            case CDISASM_ARM_REG_R11: base = "r11"; break;
+            case CDISASM_ARM_REG_X29: base = "x29"; break;
+            default: if (!(p->flags & CDISASM_OPERAND_FLAG_HAS_ADDRESS)) continue;
+        }
+        int64_t delta = (d->instruction_flags & CDISASM_ARM_INSTRUCTION_FLAG_POST_INDEX) ? 0 : (int64_t)p->imm;
+        if (!xdc_variable_annotation(&c->out, c->o, c->ins[0].address, d->address, base, delta, p->address)) return false;
+    }
+    return true;
+}
+
 static bool aa_emit(xa_arm *c, const cdisasm_arm_instruction *d)
 {
     switch (d->name_id) {
@@ -513,7 +534,7 @@ xxdecompiler_status xdc_decompile_arm(const xxdecompiler_method *m, const xxdeco
         if (d->condition < CDISASM_ARM_CONDITION_AL) xdc_printf(&c.out, "    if (arm_condition(cpu, %u)) {\n", d->condition);
         else xdc_append(&c.out, "    {\n");
         xdc_append(&c.out, "        uint64_t a = 0, b = 0, value = 0, address = 0;\n        unsigned carry = cpu->c;\n");
-        ok = aa_emit(&c, d);
+        ok = aa_variable_names(&c, d) && aa_emit(&c, d);
         xdc_append(&c.out, "    }\n");
         if (c.out.status != XXDECOMPILER_OK) ok = false;
     }
@@ -601,6 +622,7 @@ xxdecompiler_status xdc_decompile_arm_listing(const xxdecompiler_method *m, cons
         c.pc = (uint32_t)d->address;
         if (c.leaders[i]) xdc_printf(&c.out, "L_%08" PRIx64 ":;\n", d->address);
         xdc_printf(&c.out, "    /* 0x%" PRIx64 ": opcode 0x%08x */\n", d->address, d->raw_instruction);
+        if (!(ok = aa_variable_names(&c, d))) break;
         saved = c.out.size;
         if (d->condition < CDISASM_ARM_CONDITION_AL) xdc_printf(&c.out, "    if (arm_condition(cpu, %u)) {\n", d->condition);
         else xdc_append(&c.out, "    {\n");

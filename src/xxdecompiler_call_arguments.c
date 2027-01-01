@@ -341,8 +341,16 @@ xxdecompiler_status xdc_decompile_with_prototypes(const xxdecompiler_source_func
     xxdecompiler_status status = XXDECOMPILER_OK;
     size_t sites, callees, flows = f ? f->flow_override_count : 0;
     hand *h;
-    if (!text || !*text || !f || !r || f->dialect != XXDECOMPILER_SOURCE_DISPLAY || !f->infer_signature || f->indirect_call_count > 64 || f->callee_count > 64 || f->flow_override_count > 64)
+    if (!f || !r || f->dialect != XXDECOMPILER_SOURCE_DISPLAY || !f->infer_signature || f->indirect_call_count > 64 || f->callee_count > 64 || f->flow_override_count > 64)
         return xdc_decompile_source_function(f, options, r);
+    bool matched_body = false;
+    const bool explicit_list = f->unit_prototypes || (text && *text);
+    const xxdecompiler_prototype *own = NULL;
+    if (!explicit_list) {
+        if (options && options->function_prototype)
+            own = options->function_prototype(options->function_prototype_user, f->address, false, NULL, NULL);
+        if (!own) return xdc_decompile_source_function(f, options, r);
+    }
     h = calloc(1, sizeof(*h));
     if (!h) return hand_fail(r, "", "out of memory");
     stated = *f;
@@ -355,10 +363,24 @@ xxdecompiler_status xdc_decompile_with_prototypes(const xxdecompiler_source_func
     if (callees) memcpy(h->callees, f->callees, callees * sizeof(*h->callees));
     const bool ne = f->family == XXDECOMPILER_FAMILY_X86 && f->mode == XXDECOMPILER_X86_16 && f->import_slot_count;
     for (size_t declaration = 0;; ++declaration) {
-        if (f->unit_prototypes) {
-            if (declaration == f->unit_prototype_count) break;
-            h->parsed = f->unit_prototypes[declaration];
-        } else if (!(ne ? xxdecompiler_prototype_next_ne : xxdecompiler_prototype_next)(&text, &h->parsed, &problem)) break;
+        bool available = false;
+        if (explicit_list && f->unit_prototypes) {
+            if (declaration < f->unit_prototype_count) {
+                h->parsed = f->unit_prototypes[declaration];
+                available = true;
+            }
+        } else if (explicit_list) {
+            available = (ne ? xxdecompiler_prototype_next_ne : xxdecompiler_prototype_next)(&text, &h->parsed, &problem);
+        }
+        if (!available) {
+            /* Apply the provider only if no explicit declaration matched this body. */
+            if (problem || matched_body || !options || !options->function_prototype) break;
+            if (explicit_list) own = options->function_prototype(options->function_prototype_user, f->address, false, NULL, NULL);
+            if (!own || own->pointer || own->variadic) break;
+            h->parsed = *own;
+            h->parsed.has_address = true;
+            h->parsed.address = f->address;
+        }
         const xxdecompiler_prototype *const p = &h->parsed;
         size_t count = 0;
         if (p->pointer) {
@@ -386,6 +408,7 @@ xxdecompiler_status xdc_decompile_with_prototypes(const xxdecompiler_source_func
             }
 #endif
         } else if (p->has_address ? p->address == f->address : f->name && !strcmp(p->name, f->name)) {
+            matched_body = true;
             if (p->variadic) continue; /* What the body does with ... is read from it. */
             if (!xxdecompiler_prototype_place(p, NULL, &target, h->own, XXDECOMPILER_PROTOTYPE_PARAMETERS, &count)) {
                 problem = "a parameter in a place that is not supported";
@@ -399,6 +422,7 @@ xxdecompiler_status xdc_decompile_with_prototypes(const xxdecompiler_source_func
             stated.parameter_count = count;
             stated.return_type = xxdecompiler_prototype_type(p->result, &target);
             stated.infer_signature = stated.infer_return_type = false;
+            if (!available) break;
         } else if (p->has_address) {
             size_t at = 0;
             /* An import slot names its target. The image may already

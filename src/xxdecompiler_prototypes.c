@@ -217,6 +217,10 @@ bool xxdecompiler_prototype_place(const xxdecompiler_prototype *prototype, const
         memset(parameters + place, 0, sizeof(parameters[place]));
         parameters[place].register_index = at;
         parameters[place].type = type;
+        if (letter == 'p' && i < fixed && i < XXDECOMPILER_PROTOTYPE_PARAMETERS) {
+            const char kind = prototype->pointer_kinds[i];
+            if (kind == 'a' || (target->windows && (kind == 'h' || kind == 'w'))) parameters[place].pointer_kind = kind;
+        }
     }
     if (skipped) {
         memset(parameters + 1, 0, sizeof(parameters[1]));
@@ -491,8 +495,11 @@ static char named_type(const char *word)
 }
 /* The specifiers and stars of a type: its letter. *unknown is the name of one
  * that is only usable behind a pointer. */
-static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *decorated)
+static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *decorated, char *pointer_kind,
+                      xxdecompiler_typedef_fn lookup, const void *user, uint32_t *ref)
 {
+    bool immutable = false, is_volatile = false;
+    char alias = 0;
     unsigned longs = 0, shorts = 0, chars = 0, ints = 0, unsigneds = 0, signeds = 0, named = 0;
     const char *ms_integer = NULL;
     char letter = 0;
@@ -501,7 +508,9 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
         char word[128];
         const char *const before = r->at;
         if (!identifier(r, word)) break;
-        if (among(word, "const volatile restrict __restrict __restrict__ register extern static IN OUT CONST")) continue;
+        if (among(word, "const CONST")) { immutable = true; continue; }
+        if (!strcmp(word, "volatile")) { is_volatile = true; continue; }
+        if (among(word, "restrict __restrict __restrict__ register extern static IN OUT")) continue;
         if (!strcmp(word, "unsigned")) ++unsigneds;
         else if (!strcmp(word, "signed")) ++signeds;
         else if (!strcmp(word, "long")) ++longs;
@@ -529,6 +538,9 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
             break;
         } else {
             letter = named_type(word);
+            if (among(word, "LPCSTR PCSTR")) alias = 'a';
+            else if (among(word, "LPCWSTR PCWSTR")) alias = 'w';
+            else if (!strcmp(word, "HWND")) alias = 'h';
             /* A 16-bit int is a word, including INT and BOOL. Preserve
              * explicitly sized dwords and distinguish Win16 handles
              * from far pointers before the generic aliases merge them. */
@@ -536,6 +548,16 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
                 if (among(word, "int32_t __time32_t INT32 LONG32 LRESULT LPARAM")) letter = 'l';
                 else if (among(word, "uint32_t UINT32 ULONG32 DWORD32 COLORREF LCID char32_t")) letter = 'L';
                 else if (among(word, "HANDLE HWND HMODULE HINSTANCE HDC HKEY HICON HCURSOR HMENU HBRUSH HPEN HFONT HBITMAP HGDIOBJ HGLOBAL HLOCAL HRSRC HHOOK HDROP HACCEL HPALETTE HRGN")) letter = 'H';
+            }
+            if (lookup) {
+                char kind = 0;
+                uint32_t id = 0;
+                char code = lookup(user, word, &kind, &id);
+                if (code && strchr("viulLqQhHbBnzwpfd", code)) {
+                    letter = code;
+                    alias = code == 'p' ? kind : 0;
+                    *ref = id;
+                }
             }
             if (!letter) snprintf(unknown, 128, "%s", word);
             ++named;
@@ -558,6 +580,8 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
     }
     while (symbol(r, '*')) {
         char word[128];
+        *ref = 0;
+        alias = immutable && !is_volatile && letter != 'p' ? (chars && !unsigneds && !signeds ? 'a' : letter == 'w' ? 'w' : 0) : 0;
         letter = 'p';
         unknown[0] = 0;
         for (;;) {
@@ -567,6 +591,7 @@ static char type_read(reader *r, char unknown[128], xxdecompiler_prototype *deco
             break;
         }
     }
+    if (pointer_kind) *pointer_kind = r->ne || is_volatile ? 0 : alias;
     return letter;
 }
 static bool skip_brackets(reader *r)
@@ -614,13 +639,14 @@ bool xxdecompiler_prototype_stdcall(const char *decorated, xxdecompiler_prototyp
     memset(found->parameters, 'u', (size_t)bytes / 4);
     return true;
 }
-static const char *prototype_parse(const char **text, xxdecompiler_prototype *parsed, bool ne)
+static const char *prototype_parse(const char **text, xxdecompiler_prototype *parsed, bool ne,
+                                   xxdecompiler_typedef_fn lookup, const void *user)
 {
     reader r = {*text, NULL, ne};
     char unknown[128], word[128];
     size_t count = 0;
     memset(parsed, 0, sizeof(*parsed));
-    parsed->result = type_read(&r, unknown, parsed);
+    parsed->result = type_read(&r, unknown, parsed, &parsed->result_pointer_kind, lookup, user, &parsed->result_ref);
     if (r.error) return r.error;
     if (unknown[0]) return unknown_type(parsed, unknown);
     while (identifier(&r, word))
@@ -657,17 +683,19 @@ static const char *prototype_parse(const char **text, xxdecompiler_prototype *pa
                 if (!symbol(&r, ')')) return "a ) is missing after ...";
                 break;
             }
-            letter = type_read(&r, unknown, parsed);
+            char pointer_kind = 0;
+            uint32_t ref = 0;
+            letter = type_read(&r, unknown, parsed, &pointer_kind, lookup, user, &ref);
             if (r.error) return r.error;
             if (symbol(&r, '(')) { /* A pointer to a function. */
                 if (!skip_brackets(&r) || !symbol(&r, '(') || !skip_brackets(&r)) return "a parameter that is not understood";
-                letter = 'p', unknown[0] = 0;
+                letter = 'p', unknown[0] = 0, pointer_kind = 0, ref = 0;
             } else {
                 (void)identifier(&r, word);
                 while (symbol(&r, '[')) {
                     while (*r.at && *r.at != ']') ++r.at;
                     if (!symbol(&r, ']')) return "a ] is missing";
-                    letter = 'p', unknown[0] = 0;
+                    letter = 'p', unknown[0] = 0, pointer_kind = 0, ref = 0;
                 }
             }
             if (unknown[0]) return unknown_type(parsed, unknown);
@@ -676,6 +704,8 @@ static const char *prototype_parse(const char **text, xxdecompiler_prototype *pa
                 break;
             }
             if (count == XXDECOMPILER_PROTOTYPE_PARAMETERS) return "more than sixteen parameters";
+            parsed->parameter_refs[count] = ref;
+            parsed->pointer_kinds[count] = pointer_kind;
             parsed->parameters[count++] = letter;
             if (symbol(&r, ',')) continue;
             if (!symbol(&r, ')')) return "a ) is missing after the parameters";
@@ -725,9 +755,10 @@ static const char *prototype_parse(const char **text, xxdecompiler_prototype *pa
 }
 const char *xxdecompiler_prototype_parse(const char **text, xxdecompiler_prototype *parsed)
 {
-    return prototype_parse(text, parsed, false);
+    return prototype_parse(text, parsed, false, NULL, NULL);
 }
-static bool prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem, bool ne)
+static bool prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem, bool ne,
+                           xxdecompiler_typedef_fn lookup, const void *user)
 {
     const char *at = *text;
     *problem = NULL;
@@ -749,7 +780,7 @@ static bool prototype_next(const char **text, xxdecompiler_prototype *parsed, co
             } else {
                 memcpy(line, at, size);
                 line[size] = 0;
-                *problem = prototype_parse(&from, parsed, ne);
+                *problem = prototype_parse(&from, parsed, ne, lookup, user);
             }
             /* The parser already formats unknown types in parsed->problem. */
             if (*problem && *problem != parsed->problem)
@@ -762,11 +793,16 @@ static bool prototype_next(const char **text, xxdecompiler_prototype *parsed, co
 }
 bool xxdecompiler_prototype_next(const char **text, xxdecompiler_prototype *parsed, const char **problem)
 {
-    return prototype_next(text, parsed, problem, false);
+    return prototype_next(text, parsed, problem, false, NULL, NULL);
+}
+bool xxdecompiler_prototype_next_typed(const char **text, xxdecompiler_prototype *parsed, const char **problem,
+                                        xxdecompiler_typedef_fn lookup, const void *user)
+{
+    return prototype_next(text, parsed, problem, false, lookup, user);
 }
 bool xxdecompiler_prototype_next_ne(const char **text, xxdecompiler_prototype *parsed, const char **problem)
 {
-    return prototype_next(text, parsed, problem, true);
+    return prototype_next(text, parsed, problem, true, NULL, NULL);
 }
 void xxdecompiler_prototype_target_of(const xxdecompiler_source_function *f, xxdecompiler_prototype_target *target)
 {
@@ -776,4 +812,19 @@ void xxdecompiler_prototype_target_of(const xxdecompiler_source_function *f, xxd
     target->abi = f->abi;
     target->windows = f->system == XXDECOMPILER_SOURCE_SYSTEM_WINDOWS || f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS || f->abi == XXDECOMPILER_SOURCE_ABI_X86_MSVC;
     target->apple = f->system == XXDECOMPILER_SOURCE_SYSTEM_DARWIN;
+}
+
+void xxdecompiler_prototype_attach_types(const xxdecompiler_prototype *p, const struct xxdecompiler_type_graph *graph,
+                                         xxdecompiler_source_parameter *parameters, xxdecompiler_source_callee *callee)
+{
+    if (!graph || !p || p->types != graph || !callee || callee->parameter_count != strlen(p->parameters)) return;
+    if (p->result_ref && p->result != 'v') {
+        memset(&callee->return_type, 0, sizeof(callee->return_type));
+        callee->return_type.type_ref = p->result_ref;
+    }
+    for (size_t i = 0; parameters && i < callee->parameter_count && i < XXDECOMPILER_PROTOTYPE_PARAMETERS; ++i) {
+        if (!p->parameter_refs[i]) continue;
+        memset(&parameters[i].type, 0, sizeof(parameters[i].type));
+        parameters[i].type.type_ref = p->parameter_refs[i];
+    }
 }
