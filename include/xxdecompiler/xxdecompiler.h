@@ -273,6 +273,12 @@ typedef enum xxdecompiler_native_abi {
     XXDECOMPILER_NATIVE_ABI_DEFAULT = 0,
     XXDECOMPILER_NATIVE_ABI_MICROSOFT = 1
 } xxdecompiler_native_abi;
+/* Native image clients can supply a name by address. PE imports use the
+ * IAT slot VA, never the temporary address used to model the callee.
+ * Return a stable, unique source-safe identifier (borrowed through decompilation)
+ * or NULL to fall back to the import table. Parallel callers share user. */
+typedef const char *(*xxdecompiler_function_name_fn)(void *user, uint64_t address, bool import_prefixes);
+
 typedef struct xxdecompiler_options {
     size_t max_instructions;        /* Zero selects 100000. */
     size_t max_blocks;              /* Zero selects 4096. */
@@ -315,6 +321,11 @@ typedef struct xxdecompiler_options {
      * address calls. They are believed: what the code says otherwise is not
      * asked for. Text that is not understood is refused. */
     const char *prototypes;
+    /* Native PE presentation only. Zero-initialized options use the import
+     * table and omit DLL prefixes. Prototypes retain their original names. */
+    bool import_prefixes;
+    xxdecompiler_function_name_fn function_name;
+    void *function_name_user;
 } xxdecompiler_options;
 /* Additive, best-effort diagnostics for source pseudo-C and signature recovery.
  * Empty strings/false presence flags mean unavailable, never a guessed cause.

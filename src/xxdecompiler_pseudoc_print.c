@@ -12096,17 +12096,19 @@ static bool select_local_inline_loads(source_printer *p)
             }
         }
         if (!clear || (use_block == n->block && use != XDC_IR_NONE && use <= i)) continue;
+        /* Only intervening statements can prevent inlining. Check the
+         * path before resolving each store's forwarded loads. */
         for (size_t k = 0; k < g->node_count && clear; k++) {
             const xdc_ir_node *m = g->nodes + k;
-            if (k == i || k == use || m->block == XDC_IR_NONE || (private_store(p, k) && (own == SIZE_MAX || !touches_local(p, (xdc_ir_id)k, own))) || !source_effect(p, k)) continue;
+            if (k == i || k == use || m->block == XDC_IR_NONE) continue;
+            if ((m->block == n->block && k < i) || (m->block == use_block && use != XDC_IR_NONE && k > use)) continue;
+            size_t c = 0;
+            while (c < length && chain[c] != m->block) ++c;
+            if (c == length || (private_store(p, k) && (own == SIZE_MAX || !touches_local(p, (xdc_ir_id)k, own))) || !source_effect(p, k)) continue;
             /* Another read consumed by the same statement evaluates there too. */
             if (m->op == XDC_IR_LOAD && !(m->effects & XDC_IR_EFFECT_VOLATILE) && p->load_uses[k] == 1 && p->load_use_block[k] == use_block && p->load_use_node[k] == use)
                 continue;
-            for (size_t c = 0; c < length; c++)
-                if (m->block == chain[c]) {
-                    bool after_load = m->block != n->block || k > i, before_use = m->block != use_block || use == XDC_IR_NONE || k < use;
-                    if (after_load && before_use) clear = false;
-                }
+            clear = false;
         }
         for (size_t k = 0; clear && k < g->node_count; k++)
             if (p->coalesced[k] != XDC_IR_NONE) {
