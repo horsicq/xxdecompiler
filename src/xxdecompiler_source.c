@@ -6237,29 +6237,6 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                                      : f->abi == XXDECOMPILER_SOURCE_ABI_X64_WINDOWS ? UINT64_C(0xf07)
                                                                                      : UINT64_C(0xfc7);
             c->memory_effects = XXDECOMPILER_SOURCE_MEMORY_READ | XXDECOMPILER_SOURCE_MEMORY_WRITE | XXDECOMPILER_SOURCE_MEMORY_UNKNOWN;
-            const char *resolved = options && options->function_name ?
-                options->function_name(options->function_name_user, c->address, options->import_prefixes) : NULL;
-            if (resolved && strlen(resolved) >= sizeof(records[record_count].name)) {
-                problem = "function name from callback exceeds 127 bytes";
-                break;
-            }
-            if (resolved && *resolved) snprintf(records[record_count].name, sizeof(records[record_count].name), "%s", resolved);
-            else snprintf(records[record_count].name, sizeof(records[record_count].name), "func_0x%08" PRIx64, c->address);
-            if (options && options->function_prototype) {
-                const xxdecompiler_prototype *p = options->function_prototype(options->function_prototype_user, c->address, false, NULL, NULL);
-                if (p && !p->variadic) {
-                    xxdecompiler_prototype_target target;
-                    xxdecompiler_prototype_target_of(f, &target);
-                    if (xxdecompiler_prototype_describe(p, &target, c->address, parameters[i], 16, c)) {
-                        xxdecompiler_prototype_attach_types(p, f->types, parameters[i], c);
-                        c->name = resolved && *resolved ? resolved : p->name;
-                        xxdecompiler_prototype_local_effects(f, c);
-                        continue;
-                    }
-                    problem = "unsupported prototype from callback";
-                    break;
-                }
-            }
         } else {
             callees[i] = f->callees[i];
             if (!f->callees[i].infer_prototype) continue;
@@ -6270,6 +6247,36 @@ static xxdecompiler_status source_inferred_callees(const xxdecompiler_source_fun
                 break;
             }
             if (c->name) snprintf(records[record_count].name, sizeof(records[record_count].name), "%s", c->name);
+        }
+        /* A proven no-return edge already has a placeholder, but its
+         * declaration may still be supplied lazily by the analyzer. */
+        if (synthesized || (callees[i].does_not_return && !callees[i].imported && options && options->function_prototype)) {
+            xxdecompiler_source_callee *c = callees + i;
+            const char *resolved = options && options->function_name ?
+                options->function_name(options->function_name_user, c->address, options->import_prefixes) : NULL;
+            if (resolved && strlen(resolved) >= sizeof(records[record_count].name)) {
+                problem = "function name from callback exceeds 127 bytes";
+                break;
+            }
+            if (resolved && *resolved) snprintf(records[record_count].name, sizeof(records[record_count].name), "%s", resolved);
+            else if (synthesized) snprintf(records[record_count].name, sizeof(records[record_count].name), "func_0x%08" PRIx64, c->address);
+            if (options && options->function_prototype) {
+                const xxdecompiler_prototype *p = options->function_prototype(options->function_prototype_user, c->address, false, NULL, NULL);
+                if (p && !p->variadic) {
+                    const bool no_return = c->does_not_return;
+                    xxdecompiler_prototype_target target;
+                    xxdecompiler_prototype_target_of(f, &target);
+                    if (xxdecompiler_prototype_describe(p, &target, c->address, parameters[i], 16, c)) {
+                        xxdecompiler_prototype_attach_types(p, f->types, parameters[i], c);
+                        if (no_return) c->does_not_return = true;
+                        c->name = resolved && *resolved ? resolved : p->name;
+                        xxdecompiler_prototype_local_effects(f, c);
+                        continue;
+                    }
+                    problem = "unsupported prototype from callback";
+                    break;
+                }
+            }
         }
         /* A value passed straight on to an undeclared caller's return
          * would otherwise disappear. Use the same assumed integer ABI
